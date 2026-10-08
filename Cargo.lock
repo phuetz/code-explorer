@@ -617,6 +617,7 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures-util",
+ "libc",
  "once_cell",
  "regex",
  "reqwest 0.12.28",

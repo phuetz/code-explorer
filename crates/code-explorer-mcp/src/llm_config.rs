@@ -355,4 +355,51 @@ mod tests {
         assert_eq!(file_mode, 0o600);
         assert!(body.contains("sk-test-FACTICE"), "la clé doit être écrite");
     }
+
+    /// Review 2026-10-08 (reprise 2): a directory that others can write to lets
+    /// them replace the file (the 0600 mode does not protect against a rename).
+    #[cfg(unix)]
+    #[test]
+    fn save_config_closes_an_open_config_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_dir("llm-config-open-dir");
+        let dir = root.join(".codeexplorer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = dir.join("chat-config.json");
+
+        save_llm_config_at(&path, &secret_config()).expect("save config");
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(dir_mode & 0o022, 0, "répertoire encore inscriptible: {dir_mode:o}");
+        assert_eq!(file_mode, 0o600);
+    }
+
+    /// The config file is written where the program says, never through a link
+    /// that someone else may have put in its place.
+    #[cfg(unix)]
+    #[test]
+    fn save_config_refuses_to_write_through_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_dir("llm-config-symlink");
+        std::fs::create_dir_all(&root).unwrap();
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "BEFORE").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let path = root.join("chat-config.json");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+
+        let result = save_llm_config_at(&path, &secret_config());
+
+        let body = std::fs::read_to_string(&victim).unwrap();
+        let mode = std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_err(), "écriture à travers un lien acceptée");
+        assert_eq!(body, "BEFORE");
+        assert_eq!(mode, 0o666, "le mode de la cible ne doit pas être touché");
+    }
 }
