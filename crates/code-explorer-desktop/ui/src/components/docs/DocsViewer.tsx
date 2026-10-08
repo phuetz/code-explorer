@@ -167,8 +167,8 @@ export function DocsViewer() {
             )}
           </button>
           {generateMutation.isError && (
-            <p className="mt-4 text-xs" style={{ color: "var(--rose)" }}>
-              {(generateMutation.error as Error).message}
+            <p role="alert" className="mt-4 text-xs" style={{ color: "var(--rose)" }}>
+              {generateMutation.error instanceof Error ? generateMutation.error.message : String(generateMutation.error)}
             </p>
           )}
         </div>

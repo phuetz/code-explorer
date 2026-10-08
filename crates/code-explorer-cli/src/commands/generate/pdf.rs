@@ -280,8 +280,7 @@ fn extract_table_value(row: &str) -> String {
 }
 
 fn sanitize_pdf_markdown(content: &str) -> String {
-    content
-        .replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FE0F}'], "")
+    content.replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FE0F}'], "")
 }
 
 fn chrono_date() -> String {
@@ -888,7 +887,7 @@ const CSS_CORPORATE: &str = r#"
 
 const MERMAID_BOOTSTRAP_JS: &str = r#"
     (function () {
-      window.__code-explorerMermaidReady = false;
+      window.__codeExplorerMermaidReady = false;
 
       function createCodeBlock(source) {
         var pre = document.createElement('pre');
@@ -947,7 +946,7 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
 
       if (!window.mermaid) {
         document.querySelectorAll('.mermaid-figure').forEach(revealSource);
-        window.__code-explorerMermaidReady = true;
+        window.__codeExplorerMermaidReady = true;
         return;
       }
 
@@ -971,7 +970,7 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
           document.querySelectorAll('.mermaid-figure').forEach(revealSource);
         })
         .finally(function () {
-          window.__code-explorerMermaidReady = true;
+          window.__codeExplorerMermaidReady = true;
         });
     })();
 "#;
@@ -1207,7 +1206,7 @@ mod tests {
         );
 
         assert!(html.contains("securityLevel: 'strict'"));
-        assert!(html.contains("__code-explorerMermaidReady"));
+        assert!(html.contains("__codeExplorerMermaidReady"));
         assert!(html.contains("mermaid-source"));
         assert!(html.contains("data-document-profile=\"technical-book\""));
         assert!(html.contains("diagramLabel"));

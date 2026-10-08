@@ -108,6 +108,23 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
         let mut page_links = 0;
 
         for (name, link) in &known_names {
+            // Stored targets are relative to docs/, but inserted links must
+            // resolve from the directory of the page containing them.
+            let target = link
+                .trim_start_matches("./")
+                .split('#')
+                .next()
+                .unwrap_or("");
+            if !docs_dir.join(target).is_file() {
+                continue;
+            }
+            let relative_link = if file_path.parent() == Some(docs_dir) {
+                link.clone()
+            } else if file_path.parent() == Some(modules_dir.as_path()) {
+                link.replacen("./modules/", "./", 1)
+            } else {
+                link.replacen("./", "../", 1)
+            };
             // Skip if already linked on this page
             if linked_names.contains(name) {
                 continue;
@@ -166,7 +183,7 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
                         "{}[{}]({}){}",
                         &modified[..idx],
                         name,
-                        link,
+                        relative_link,
                         &modified[idx + name.len()..]
                     );
                     linked_names.insert(name.clone());
@@ -226,4 +243,48 @@ fn sanitize_for_anchor(s: &str) -> String {
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn j1_cross_references_resolve_from_each_page_directory() {
+        let dir = std::env::temp_dir().join(format!("ce-xref-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("modules")).unwrap();
+        std::fs::create_dir_all(dir.join("processes")).unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "ExternalService:RemoteClient".into(),
+            label: NodeLabel::ExternalService,
+            properties: NodeProperties {
+                name: "RemoteClient".into(),
+                ..Default::default()
+            },
+        });
+        std::fs::write(
+            dir.join("modules/external-services.md"),
+            "# External services\n",
+        )
+        .unwrap();
+        for page in ["overview.md", "modules/orders.md", "processes/order.md"] {
+            std::fs::write(dir.join(page), "# Page\n\nRemoteClient is used here.\n").unwrap();
+        }
+        apply_cross_references(&dir, &graph).unwrap();
+        let result = ["overview.md", "modules/orders.md", "processes/order.md"].map(|page| {
+            let text = std::fs::read_to_string(dir.join(page)).unwrap();
+            let target = text.split("](").nth(1).unwrap().split(')').next().unwrap();
+            (
+                page,
+                target.to_string(),
+                dir.join(page).parent().unwrap().join(target).is_file(),
+            )
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            result.iter().all(|(_, _, exists)| *exists),
+            "broken links: {result:?}"
+        );
+    }
 }

@@ -21,7 +21,7 @@ const queryClient = new QueryClient({
     },
     mutations: {
       onError: (error) => {
-        toast.error(error instanceof Error ? error.message : "An error occurred");
+        toast.error(error instanceof Error ? error.message : String(error));
       },
     },
   },

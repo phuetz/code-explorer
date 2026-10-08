@@ -58,7 +58,7 @@ echo.
 
 REM ─── Step 1: Build CLI ────────────────────────────────────────────
 
-if "%MODE%"=="desktop" goto :skip_cli
+REM Desktop requires the CLI sidecar, so always build it.
 
 echo [INFO]  Building CLI (release)...
 cargo build --release -p code-explorer-cli
@@ -81,7 +81,7 @@ if "%MODE%"=="cli" goto :summary
 REM 2a. Install frontend dependencies
 echo [INFO]  Installing frontend dependencies...
 pushd "%UI_DIR%"
-call npm install
+call npm ci
 if not exist "node_modules" (
     echo [ERR]   npm install failed
     popd
@@ -100,10 +100,10 @@ if errorlevel 1 (
 echo [OK]    Frontend built
 popd
 
-REM 2c. Build Tauri app (skip beforeBuildCommand since we already built frontend)
+REM 2c. Build Tauri app; the hook stages the CLI sidecar and builds the UI
 echo [INFO]  Building Desktop app (release)...
 cd /d "%DESKTOP_DIR%"
-cargo tauri build --config "{\"build\":{\"beforeBuildCommand\":\"\"}}"
+cargo tauri build
 if errorlevel 1 (
     echo [ERR]   Desktop build failed
     exit /b 1

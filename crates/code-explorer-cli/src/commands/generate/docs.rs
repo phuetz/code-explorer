@@ -23,6 +23,7 @@ pub(super) fn generate_docs(
     graph: &KnowledgeGraph,
     repo_path: &Path,
     docs_dir: &Path,
+    include_authors: bool,
 ) -> Result<()> {
     // Clean old generated files to avoid stale duplicates. Propagate the
     // remove error so callers know the directory wasn't actually cleared
@@ -103,7 +104,7 @@ pub(super) fn generate_docs(
     generate_deployment_guide(docs_dir, repo_name, graph)?;
 
     // 5d. Generate git analytics pages (hotspots, coupling, ownership)
-    let git_analytics_count = generate_git_analytics_pages(docs_dir, repo_path)?;
+    let git_analytics_count = generate_git_analytics_pages(docs_dir, repo_path, include_authors)?;
 
     // 5e. Business-process documentation is provided by an optional domain plugin
     // (not part of the open-source build).
@@ -376,6 +377,21 @@ fn generate_docs_index(
             "children": aspnet_children
         }));
     }
+
+    // Analytics pages are optional. Do not advertise absent pages (including
+    // ownership when author publication was not explicitly requested).
+    if let Some(git) = pages_array.iter_mut().find(|p| p["id"] == "git-analytics") {
+        if let Some(children) = git["children"].as_array_mut() {
+            children.retain(|p| {
+                p["path"]
+                    .as_str()
+                    .is_some_and(|s| docs_dir.join(s).is_file())
+            });
+        }
+    }
+    pages_array.retain(|p| {
+        p["id"] != "git-analytics" || p["children"].as_array().is_some_and(|c| !c.is_empty())
+    });
 
     if pages_array.is_empty() {
         warn!("No documentation pages found in _index.json");
@@ -4873,8 +4889,10 @@ mod tests {
 
     #[test]
     fn architecture_diagram_uses_merged_modules_without_duplicate_nodes() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-architecture-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-architecture-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
@@ -4912,7 +4930,8 @@ mod tests {
 
     #[test]
     fn code_map_page_hides_internal_markers_and_uses_french_navigation() {
-        let root = std::env::temp_dir().join(format!("code-explorer-code-map-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-code-map-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
@@ -4958,8 +4977,10 @@ mod tests {
 
     #[test]
     fn getting_started_page_hides_internal_markers_and_uses_french_copy() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-getting-started-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-getting-started-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
@@ -5208,8 +5229,10 @@ mod tests {
 
     #[test]
     fn generate_wiki_steering_pages_writes_plan_and_guided_pages() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-wiki-steering-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-wiki-steering-{}",
+            uuid::Uuid::new_v4()
+        ));
         let repo = root.join("repo");
         let docs = root.join("docs");
         std::fs::create_dir_all(repo.join(".devin")).expect("repo config dir");

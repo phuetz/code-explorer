@@ -19,7 +19,7 @@ mod skills;
 mod utils;
 mod wiki;
 
-pub(crate) use enrichment::{load_llm_config, load_llm_config_checked};
+pub(crate) use enrichment::{load_llm_config, load_llm_config_checked, test_enrichment};
 
 use std::path::Path;
 
@@ -54,6 +54,7 @@ pub fn run(
     path: Option<&str>,
     output_dir: Option<&str>,
     enrich: bool,
+    include_authors: bool,
     enrich_profile: &str,
     enrich_lang: &str,
     enrich_citations: bool,
@@ -110,7 +111,7 @@ pub fn run(
         TARGET_WIKI => wiki::generate_wiki(&graph, &repo_path)?,
         TARGET_SKILLS => skills::generate_skills(&graph, &repo_path)?,
         TARGET_DOCS => {
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
+            docs::generate_docs(&graph, &repo_path, &docs_dir, include_authors)?;
             process_doc::generate_process_docs(
                 &graph,
                 &repo_path,
@@ -189,7 +190,7 @@ pub fn run(
             )?;
         }
         TARGET_DOCX => {
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
+            docs::generate_docs(&graph, &repo_path, &docs_dir, include_authors)?;
             process_doc::generate_process_docs(
                 &graph,
                 &repo_path,
@@ -249,7 +250,7 @@ pub fn run(
                 )?;
             } else {
                 if !enrich_only {
-                    docs::generate_docs(&graph, &repo_path, &docs_dir)?;
+                    docs::generate_docs(&graph, &repo_path, &docs_dir, include_authors)?;
                     process_doc::generate_process_docs(
                         &graph,
                         &repo_path,
@@ -316,7 +317,7 @@ pub fn run(
             );
         }
         TARGET_PDF => {
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
+            docs::generate_docs(&graph, &repo_path, &docs_dir, include_authors)?;
             process_doc::generate_process_docs(
                 &graph,
                 &repo_path,
@@ -367,7 +368,7 @@ pub fn run(
             agent_skill::generate_agent_skill(&graph, &repo_path)?;
             wiki::generate_wiki(&graph, &repo_path)?;
             skills::generate_skills(&graph, &repo_path)?;
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
+            docs::generate_docs(&graph, &repo_path, &docs_dir, include_authors)?;
             process_doc::generate_process_docs(
                 &graph,
                 &repo_path,
@@ -513,10 +514,7 @@ mod tests {
     #[test]
     fn test_sanitize_filename() {
         assert_eq!(sanitize_filename("Hello World"), "hello_world");
-        assert_eq!(
-            sanitize_filename("CasesController"),
-            "casescontroller"
-        );
+        assert_eq!(sanitize_filename("CasesController"), "casescontroller");
         assert_eq!(sanitize_filename("a-b_c"), "a-b_c");
     }
 

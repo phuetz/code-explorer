@@ -169,7 +169,39 @@ impl LlmConfig {
         self.enrichment
             .as_ref()
             .and_then(|e| e.monolithic_max_tokens_floor)
-            .unwrap_or(Self::DEFAULT_MONOLITHIC_MAX_TOKENS_FLOOR)
+            .unwrap_or_else(|| {
+                if self.is_anthropic() {
+                    compat::CLAUDE_MIN_MAX_TOKENS
+                } else {
+                    Self::DEFAULT_MONOLITHIC_MAX_TOKENS_FLOOR
+                }
+            })
+    }
+
+    fn is_anthropic(&self) -> bool {
+        self.provider.eq_ignore_ascii_case("anthropic")
+            || compat::is_claude_target(&self.base_url, &self.model)
+    }
+
+    fn enrichment_max_tokens(&self) -> u32 {
+        let requested = self.max_tokens.max(self.monolithic_max_tokens_floor());
+        if self.is_anthropic() {
+            requested.clamp(4096, 64_000)
+        } else {
+            requested
+        }
+    }
+
+    fn adapt_enrichment_request(&self, body: &mut serde_json::Value) {
+        if self.is_anthropic() {
+            // Claude's OpenAI compatibility layer does not guarantee JSON
+            // mode. Keep the JSON instruction and validate the actual reply
+            // locally, rather than sending json_object or strict:false.
+            body.as_object_mut().unwrap().remove("response_format");
+            if let Some(tokens) = body["max_tokens"].as_u64() {
+                body["max_tokens"] = json!(tokens.clamp(4096, 64_000));
+            }
+        }
     }
 
     pub(crate) fn section_content_snippet_bytes(&self) -> usize {
@@ -451,12 +483,11 @@ fn append_responses_text(event: &serde_json::Value, output: &mut String) {
                 output.push_str(delta);
             }
         }
-        "response.output_text.done"
-            if output.is_empty() => {
-                if let Some(text) = event.get("text").and_then(|v| v.as_str()) {
-                    output.push_str(text);
-                }
+        "response.output_text.done" if output.is_empty() => {
+            if let Some(text) = event.get("text").and_then(|v| v.as_str()) {
+                output.push_str(text);
             }
+        }
         "response.completed" if output.is_empty() => {
             if let Some(items) = event
                 .get("response")
@@ -925,9 +956,8 @@ pub(crate) fn load_llm_config_checked() -> Result<Option<LlmConfig>, String> {
             .join(".codeexplorer")
             .join("chat-config.json");
         if config_path.exists() {
-            let content = std::fs::read_to_string(&config_path).map_err(|e| {
-                format!("cannot read {}: {e}", config_path.display())
-            })?;
+            let content = std::fs::read_to_string(&config_path)
+                .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
             let content = content.trim_start_matches('\u{feff}');
             return serde_json::from_str(content)
                 .map(|config| Some(hydrate_api_key_from_env(config)))
@@ -1775,6 +1805,9 @@ fn call_structured_llm(
     config: &LlmConfig,
     timeout_secs: u64,
 ) -> Result<String> {
+    let mut adapted_body = body.clone();
+    config.adapt_enrichment_request(&mut adapted_body);
+    let body = &adapted_body;
     if let Some(cached) = try_cached_llm_response(page_path, body) {
         return Ok(cached);
     }
@@ -1921,6 +1954,7 @@ fn enrich_lead_closing(
         "response_format": {"type": "json_object"},
     });
     config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -2023,6 +2057,7 @@ fn enrich_single_section(
         "response_format": {"type": "json_object"},
     });
     config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -2760,8 +2795,7 @@ fn enrich_page_structured(
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
+    let max_tokens = config.enrichment_max_tokens();
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
@@ -2769,6 +2803,7 @@ fn enrich_page_structured(
         "stream": false
     });
     config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 3 / scope 6.1 — ask Gemini to enforce the schema
     // server-side via its OpenAI compatibility layer. The layer
@@ -2794,6 +2829,8 @@ fn enrich_page_structured(
     } else {
         serde_json::json!({ "type": "json_object" })
     };
+
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.2 — clamp reasoning_effort for enrichment.
     // Enrichment is a structured rewrite; high reasoning just
@@ -2849,7 +2886,7 @@ fn enrich_page_structured(
             //   - Retry-After: if present on 429, overrides computed delay
             //   - After 2 consecutive 503s: switch to json_object (lighter payload)
             //   - 10 max attempts
-            let max_attempts = profile.max_retries.max(9) as usize + 1; // at least 10
+            let max_attempts = profile.max_retries as usize + 1;
             let mut current_body = body.clone();
             let mut json_resp: Option<serde_json::Value> = None;
             let mut last_err: Option<anyhow::Error> = None;
@@ -2861,7 +2898,7 @@ fn enrich_page_structured(
             for attempt in 0..max_attempts {
                 if attempt > 0 {
                     // After 2 consecutive 503s, drop json_schema to reduce payload
-                    if consecutive_503 >= 2 {
+                    if consecutive_503 >= 2 && !config.is_anthropic() {
                         current_body["response_format"] =
                             serde_json::json!({ "type": "json_object" });
                         debug!("503 fallback: switched to json_object response_format");
@@ -3105,6 +3142,37 @@ fn enrich_page_structured(
     .map(Some)
 }
 
+/// Exercises the production structured enrichment path on a small public,
+/// synthetic page. No repository content is sent by `config test`.
+pub(crate) fn test_enrichment(config: &LlmConfig) -> Result<String> {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("ce-config-test-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(scratch.0.join("docs"))?;
+    let page = scratch.0.join("docs/overview.md");
+    let content = "# Test de documentation\n<!-- GNX:LEAD -->\n\n## Périmètre\nCette page synthétique teste le contrat JSON et l'insertion de prose. Aucun dépôt client n'est utilisé.\n";
+    std::fs::write(&page, content)?;
+    let graph = KnowledgeGraph::new();
+    let mut profile = get_profile("fast");
+    profile.max_retries = 0;
+    enrich_page_structured(&page, &graph, config, &scratch.0, &profile, "fr", false)?;
+    let enriched = std::fs::read_to_string(page)?;
+    let applied_lead = enriched
+        .split_once("<!-- GNX:LEAD -->")
+        .and_then(|(_, tail)| tail.trim_start().lines().next())
+        .is_some_and(|line| line.starts_with("> ") && line.len() > 2);
+    anyhow::ensure!(
+        enriched != content && applied_lead,
+        "Enrichment returned no applied lead; configuration is not ready"
+    );
+    Ok(enriched)
+}
+
 // ─── Freeform Enrichment (legacy fallback) ────────────────────────────
 
 fn build_freeform_system_prompt(entities: &[String]) -> String {
@@ -3198,8 +3266,7 @@ fn enrich_page_freeform(
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
+    let max_tokens = config.enrichment_max_tokens();
     let mut body = json!({
         "model": config.model,
         "messages": messages,
@@ -3207,6 +3274,7 @@ fn enrich_page_freeform(
         "stream": false
     });
     config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.2 — clamp reasoning_effort here too.
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
@@ -3398,8 +3466,7 @@ DOCUMENT ORIGINAL (pour comparaison) :
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
+    let max_tokens = config.enrichment_max_tokens();
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
@@ -3407,6 +3474,7 @@ DOCUMENT ORIGINAL (pour comparaison) :
         "stream": false
     });
     config.apply_temperature(&mut body, 0.1);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.1 — dynamic timeout.
     let timeout = dynamic_timeout_secs(profile.timeout_secs, max_tokens);
@@ -4155,8 +4223,10 @@ mod tests {
             step: None,
         });
 
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-rag-screenshot-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-rag-screenshot-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(root.join("src")).expect("repo dir");
         std::fs::write(root.join("src/commission.rs"), "fn commission() {}\n").expect("source");
 
@@ -4235,8 +4305,10 @@ mod tests {
 
     #[test]
     fn inject_enrichment_renders_used_sources_by_evidence_type() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-used-sources-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-used-sources-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).expect("repo dir");
         let page = root.join("commission.md");
         std::fs::write(
@@ -4428,7 +4500,8 @@ mod tests {
     fn test_llm_cache_roundtrip_in_docs_tree() {
         // Build a minimal docs/ tree so meta_dir_for can resolve _meta/
         // relative to it, then store and retrieve a fake LLM response.
-        let root = std::env::temp_dir().join(format!("code-explorer-enr-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-enr-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         let page_dir = docs_dir.join("modules");
         std::fs::create_dir_all(&page_dir).unwrap();
@@ -4473,7 +4546,8 @@ mod tests {
 
     #[test]
     fn test_dump_debug_raw_writes_to_meta_debug() {
-        let root = std::env::temp_dir().join(format!("code-explorer-debug-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-debug-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         std::fs::create_dir_all(&docs_dir).unwrap();
         let page = docs_dir.join("broken.md");

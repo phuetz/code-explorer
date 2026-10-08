@@ -49,12 +49,13 @@ test.describe("DeepWiki HTML Output", () => {
   test("can switch to dark/light theme", async ({ page }) => {
     await page.goto(htmlUrl);
 
-    const themeBtn = page.getByRole("button", { name: /Theme/i });
+    const themeBtn = page.getByRole("button", { name: /Basculer le thème|Toggle theme/i });
+    const before = await page.locator("html").getAttribute("data-theme");
     await themeBtn.click();
 
     // Check if data-theme changed (accept any value — the page may
     // default to either theme depending on the OS preference).
-    await expect(page.locator("html")).toHaveAttribute("data-theme", /.+/);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", before === "dark" ? "light" : "dark");
   });
 
   test("mermaid diagrams render on a diagram-bearing page", async ({ page }) => {
@@ -88,6 +89,7 @@ test.describe("DeepWiki HTML Output", () => {
     // different DeepWiki template versions.
     const mermaidDiv = page.locator(".mermaid").first();
     await expect(mermaidDiv).toBeVisible({ timeout: 15000 });
+    await expect(mermaidDiv.locator("svg")).toBeVisible({ timeout: 15000 });
 
     // Sanity check: the modal container exists in the DOM (even if
     // hidden) — confirms the modal plumbing is wired up.

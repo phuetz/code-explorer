@@ -18,7 +18,18 @@ fn fixture(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../code-explorer-core/tests/fixtures/anthropic-5-5")
         .join(name);
-    fs::read_to_string(&path).unwrap_or_else(|e| panic!("fixture {}: {e}", path.display()))
+    let raw =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("fixture {}: {e}", path.display()));
+    if name == "b-plain.json" {
+        // config test now exercises an enrichment, not a greeting.
+        let mut response: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        response["choices"][0]["message"]["content"] = serde_json::json!(
+            "{\"lead\":\"Hello. Documentation synthétique enrichie.\",\"section_augments\":[],\"related_pages\":[],\"relevant_source_ids\":[]}"
+        );
+        response.to_string()
+    } else {
+        raw
+    }
 }
 
 struct Mock {
