@@ -59,8 +59,9 @@ Règles (`crates/code-explorer-core/src/config/third_party.rs`) :
   verrous (`package-lock.json`, `packages.lock.json`, `Cargo.lock`…) ;
 * **bibliothèque embarquée** : un dossier conventionnel (`Scripts/`, `wwwroot/lib/`, `vendor/`, `lib/`…) **et** une
   signature : bannière NuGet (« NUGET: BEGIN LICENSE TEXT »), ligne d'en-tête qui **commence** par l'annonce d'une
-  bibliothèque connue **avec sa version** (« jQuery v1.10.2… », « Bootstrap v3.0.0… »), dans un bloc qui indique une
-  licence, et qui n'est pas une remarque (« Lodash is not used in this module » n'est pas une bannière), entrée de `libman.json` (les fichiers qu'elle liste dans
+  bibliothèque connue **suivie aussitôt de sa version** (« jQuery v1.10.2… », « Bootstrap v3.0.0… »), dans un bloc qui
+  indique une licence, et qui n'est pas une remarque (« Lodash is not used in this module » n'est pas une bannière ;
+  « Lodash compatibility layer for Acme release 1.2.3 » non plus : la version n'est pas celle de Lodash), entrée de `libman.json` (les fichiers qu'elle liste dans
   `files`, jamais leurs voisins d'une destination partagée ; sans `files`, un dossier dédié à la bibliothèque comme
   `wwwroot/lib/jquery`), identifiant de `packages.config`
   égal au nom du fichier, dossier portant le nom d'une dépendance de `package.json` / `bower.json`, ou `vendor/` d'un
@@ -76,7 +77,9 @@ ou motif avec `*`), `--exclude-file <chemin>` en écarte un (listé comme « dé
 `.codeexplorer/third-party.json` (`{"keep": [], "drop": []}`, lu automatiquement). `--include-third-party` remet tout.
 Ces options existent sur `analyze`, `report`, `coverage`, `hotspots`, `coupling` et `ownership`.
 
-Limites : seuls les fichiers de code que l'indexeur lit portent l'étiquette ; un outil tiers sans bannière ni manifeste
+Limites : la preuve est lexicale. Un texte écrit à la main qui imite exactement la bannière d'une bibliothèque connue
+(nom, version aussitôt après, licence dans le bloc) dans un dossier conventionnel est écarté : le rapport le liste avec sa
+preuve et `--include-file` le remet. Seuls les fichiers de code que l'indexeur lit portent l'étiquette ; un outil tiers sans bannière ni manifeste
 (par exemple les scripts d'un rapport dotCover) n'est pas reconnu : le décider avec `--exclude-file`.
 
 ## Ce que valent les suspicions
@@ -105,7 +108,8 @@ un appel. Le rapport relit donc le code avant de recommander quoi que ce soit :
   aucune autre classe ne porte ce nom. Un appel non qualifié n'est pas prouvé si une variable, un paramètre ou un
   paramètre de lambda du même nom est dans la portée (le délégué masque la méthode). Un appel via une
   variable d'un autre type (`service.Next(n)` avec `service` de type `System.Random`), une interface, une expression ou
-  `base` n'est pas prouvé ; sinon la cellule dit ce qui n'est pas prouvé. Un cycle
+  `base` n'est pas prouvé. Un nom déclaré dans le fichier de l'appelant est une variable, même s'il s'écrit comme la
+  classe : `System.Random Calculator; Calculator.Next(n)` n'appelle pas la classe locale `Calculator` ; sinon la cellule dit ce qui n'est pas prouvé. Un cycle
   prouvé n'est pas un défaut en soi (récursion voulue) ; le plan demande de décider, pas de « casser » ;
 * **annotations** : un constat annoté `false_positive` ne figure plus au plan d'action.
 
