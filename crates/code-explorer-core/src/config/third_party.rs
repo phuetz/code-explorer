@@ -571,6 +571,18 @@ fn has_version(text: &str) -> bool {
         .any(|i| b[i] == b'.' && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
 }
 
+/// Does a dotted version come **right after** the library's name
+/// (`jQuery v1.10.2`, `Lodash 4.17.21`, `jQuery UI - v1.12.1`)? A number
+/// further on in the sentence (`Lodash compatibility layer for Acme release
+/// 1.2.3`) is the version of something else.
+fn version_follows(rest: &str) -> bool {
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || "-–—:@(".contains(c));
+    let rest = rest.strip_prefix("version ").unwrap_or(rest);
+    let rest = rest.strip_prefix('v').unwrap_or(rest);
+    let token: &str = rest.split_whitespace().next().unwrap_or("");
+    token.starts_with(|c: char| c.is_ascii_digit()) && has_version(token)
+}
+
 /// Words that turn a library's name into a remark about it, not its banner
 /// (`Lodash is not used in this module`, `replaced by jQuery 3.1`).
 const MENTION_MARKERS: &[&str] = &[
@@ -630,7 +642,7 @@ fn library_banner(block: &[String]) -> Option<String> {
                 // Microsoft's banner carries no version, but a copyright line.
                 return lines.iter().any(|x| x.starts_with("copyright"));
             }
-            has_version(&l[k.len()..]) && licence
+            version_follows(&l[k.len()..]) && licence
         })
     });
     known.map(|k| format!("bannière de bibliothèque connue (« {k}… » avec version et licence)"))
@@ -1005,6 +1017,18 @@ mod tests {
         ] {
             let head = format!("{line}\nfunction f() {{}}\n");
             assert_eq!(kind("Scripts/own.js", Some(&head)), None, "{line}");
+        }
+        // The reviewer's second case: the version is the product's, not the library's.
+        for line in [
+            "// Lodash compatibility layer for Acme checkout release 1.2.3, MIT license.",
+            "// jQuery shim for the Acme portal, build 2.0.1, MIT license.",
+        ] {
+            let head = format!("{line}\nfunction f() {{}}\n");
+            assert_eq!(
+                kind("Scripts/customer-checkout.js", Some(&head)),
+                None,
+                "{line}"
+            );
         }
         // A versioned announcement without any licence statement is not enough.
         let bare = "/*! Lodash 4.17.21 */\nfunction f() {}\n";

@@ -1212,3 +1212,37 @@ fn a_local_delegate_hides_the_method_it_is_named_after() {
     let why = items[0]["verification"].as_str().unwrap();
     assert!(why.contains("variable locale"), "{why}");
 }
+
+// ─── Reprise 4: the version is the library's, a variable is not a class ──
+
+#[test]
+fn a_version_that_belongs_to_the_product_does_not_make_a_library_banner() {
+    // Reviewer, reprise 3: `release 1.2.3` is Acme's, not Lodash's.
+    let f = Fixture::new("lodash-compat");
+    f.write(
+        "Scripts/customer-checkout.js",
+        "// Lodash compatibility layer for Acme checkout release 1.2.3, MIT license.\nfunction CalculateCustomerPrice(total) { if (total>100) return total*0.9; return total; }\n",
+    );
+    f.commit("lodash-compat", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    assert_eq!(audit["scope"]["files_analyzed"], 1, "{}", audit["scope"]);
+    assert_eq!(audit["scope"]["third_party_total"], 0);
+    assert!(dead_labels(&audit).contains(&"CalculateCustomerPrice".to_string()));
+}
+
+#[test]
+fn a_variable_named_like_the_class_does_not_prove_a_static_call() {
+    // Reviewer, reprise 3: `System.Random Calculator`, then `Calculator.Next(n)`
+    // calls `System.Random.Next`, not the local method. Compiles in C#.
+    let audit = cycle_fixture(
+        "class-name-local",
+        "src/Calculator.cs",
+        "class Calculator\n{\n public int Ping(int n)\n {\n  System.Random Calculator = new System.Random();\n  return Calculator.Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n",
+    );
+    let items = audit["cycles"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["verified"], false, "{}", items[0]);
+    let why = items[0]["verification"].as_str().unwrap();
+    assert!(why.contains("pas prouvé"), "{why}");
+}

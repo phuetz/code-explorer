@@ -704,9 +704,15 @@ fn call_lands_on(
         Qualifier::Named(n) => {
             // `Calculator.Next(…)`: the class itself; `calc.Next(…)`: a
             // variable declared with the callee's class.
-            scopes.names_callee_class(n, info)
-                || declared_type(scopes.caller_file, n)
-                    .is_some_and(|ty| scopes.names_callee_class(&ty, info))
+            // A name declared in the caller's file is a variable, whatever
+            // else it spells (`System.Random Calculator; Calculator.Next(n)`):
+            // its declared type decides, and an undecidable one proves nothing.
+            match declared_type(scopes.caller_file, n) {
+                Some(ty) => scopes.names_callee_class(&ty, info),
+                None => {
+                    !declares_local(scopes.caller_file, n) && scopes.names_callee_class(n, info)
+                }
+            }
         }
     }
 }
@@ -1155,6 +1161,37 @@ mod tests {
             },
         );
         assert!(proof.target_proven, "{proof:?}");
+    }
+
+    #[test]
+    fn a_variable_named_like_the_class_does_not_make_a_static_call() {
+        let edge = |src: &str| {
+            let s = Sources::from_map(&[("Calculator.cs", src)]);
+            verify_edge(
+                &s,
+                &node("Ping", "Calculator.cs", 3, 7),
+                &node("Next", "Calculator.cs", 8, 11),
+                1,
+                ClassInfo {
+                    caller: Some("Calculator"),
+                    callee: Some("Calculator"),
+                    callee_class_count: 1,
+                },
+            )
+        };
+        let body = |decl: &str| {
+            format!("class Calculator\n{{\n    public int Ping(int n)\n    {{\n        {decl}\n        return Calculator.Next(n);\n    }}\n    public int Next(int n)\n    {{\n        return Ping(n);\n    }}\n}}\n")
+        };
+        // The reviewer's case: the local `Calculator` is a `System.Random`.
+        let proof = edge(&body("System.Random Calculator = new System.Random();"));
+        assert!(proof.call_found && !proof.target_proven, "{proof:?}");
+        // An untyped local of that name: undecidable, so nothing is proven.
+        let proof = edge(&body("var Calculator = Make();"));
+        assert!(!proof.target_proven, "{proof:?}");
+        // A parameter-less static call with no such variable stays proven…
+        assert!(edge(&body("")).target_proven);
+        // …and a variable of the class's own type (`Color Color`) too.
+        assert!(edge(&body("Calculator Calculator = new Calculator();")).target_proven);
     }
 
     #[test]
