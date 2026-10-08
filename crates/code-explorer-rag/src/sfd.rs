@@ -115,9 +115,49 @@ pub fn write_draft(repo_path: &Path, page: &str, content: &str) -> Result<DraftW
     let drafts_dir = repo_path.join(".codeexplorer").join("docs").join("_drafts");
     std::fs::create_dir_all(&drafts_dir)
         .with_context(|| format!("create drafts dir: {}", drafts_dir.display()))?;
-    let target = drafts_dir.join(trimmed);
+    // The canonical drafts directory is the trust root (the owner may relocate
+    // `_drafts` itself with a symlink); nothing below it may resolve elsewhere.
+    // A repository that gets indexed can ship symlinks under `.codeexplorer/`,
+    // and `page` comes from MCP clients, so a name like `link/x.md` must not be
+    // allowed to write through `link` to another directory.
+    let drafts_root = drafts_dir
+        .canonicalize()
+        .with_context(|| format!("resolve drafts dir: {}", drafts_dir.display()))?;
+    let requested = drafts_root.join(trimmed);
+    let parent = requested
+        .parent()
+        .ok_or_else(|| anyhow!("invalid page name '{}'", page))?
+        .canonicalize()
+        .with_context(|| format!("resolve draft directory for '{}'", page))?;
+    if !parent.starts_with(&drafts_root) {
+        return Err(anyhow!(
+            "invalid page name '{}' (resolves outside the drafts directory)",
+            page
+        ));
+    }
+    let file_name = requested
+        .file_name()
+        .ok_or_else(|| anyhow!("invalid page name '{}'", page))?;
+    let target = parent.join(file_name);
     let tmp = target.with_extension("md.tmp");
-    std::fs::write(&tmp, content).with_context(|| format!("write draft tmp: {}", tmp.display()))?;
+    // `remove_file` drops a planted symlink itself (not what it points to) and
+    // `create_new` (O_EXCL) never follows one, so the temporary file is always
+    // a fresh regular file inside the drafts directory.
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("clear stale tmp: {}", tmp.display())),
+    }
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("write draft tmp: {}", tmp.display()))?;
+        file.write_all(content.as_bytes())
+            .with_context(|| format!("write draft tmp: {}", tmp.display()))?;
+    }
     std::fs::rename(&tmp, &target)
         .with_context(|| format!("rename {} -> {}", tmp.display(), target.display()))?;
     Ok(DraftWritten {
@@ -201,6 +241,94 @@ mod tests {
         assert_eq!(body, "# Dossiers\n");
         let leftover = written.path.with_extension("md.tmp");
         assert!(!leftover.exists(), "tmp file should have been renamed away");
+    }
+
+    // --- I2 (audit Grok 2026-10-08): write_draft must not follow links out of
+    // the drafts directory. A repository that Code Explorer indexes can ship
+    // symlinks under `.codeexplorer/`, and the page name comes from MCP clients.
+
+    #[cfg(unix)]
+    fn drafts_dir(repo: &Path) -> std::path::PathBuf {
+        let dir = repo.join(".codeexplorer").join("docs").join("_drafts");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_refuses_to_write_through_a_symlinked_subdirectory() {
+        let repo = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let drafts = drafts_dir(repo.path());
+        std::os::unix::fs::symlink(outside.path(), drafts.join("link")).unwrap();
+
+        let result = write_draft(repo.path(), "link/nested.md", "WRITTEN_OUTSIDE");
+
+        assert!(result.is_err(), "écriture à travers un lien acceptée: {result:?}");
+        assert!(
+            !outside.path().join("nested.md").exists(),
+            "un fichier a été écrit hors de _drafts"
+        );
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_does_not_follow_a_planted_tmp_symlink() {
+        let repo = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let victim = outside.path().join("victim.txt");
+        std::fs::write(&victim, "ORIGINAL").unwrap();
+        let drafts = drafts_dir(repo.path());
+        std::os::unix::fs::symlink(&victim, drafts.join("page.md.tmp")).unwrap();
+
+        let written = write_draft(repo.path(), "page.md", "# page\n");
+
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "ORIGINAL",
+            "le lien .tmp a été suivi hors de _drafts"
+        );
+        let written = written.expect("le brouillon reste écrivable");
+        assert_eq!(std::fs::read_to_string(written.path).unwrap(), "# page\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_still_accepts_real_subdirectories_and_a_relocated_drafts_dir() {
+        let repo = TempDir::new().unwrap();
+        let drafts = drafts_dir(repo.path());
+        std::fs::create_dir(drafts.join("sub")).unwrap();
+        let ok = write_draft(repo.path(), "sub/p.md", "x").unwrap();
+        assert!(ok.path.ends_with("_drafts/sub/p.md"));
+
+        // `_drafts` itself relocated by the owner (legitimate symlink).
+        let other = TempDir::new().unwrap();
+        let repo2 = TempDir::new().unwrap();
+        let docs = repo2.path().join(".codeexplorer").join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::os::unix::fs::symlink(other.path(), docs.join("_drafts")).unwrap();
+        write_draft(repo2.path(), "a.md", "y").unwrap();
+        assert_eq!(std::fs::read_to_string(other.path().join("a.md")).unwrap(), "y");
+    }
+
+    /// The validator reports on `.md` files below `_drafts`; it must not walk
+    /// through links to read files (or loop forever) outside that tree.
+    #[cfg(unix)]
+    #[test]
+    fn validate_draft_does_not_walk_symlinks_out_of_the_tree() {
+        let repo = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        std::fs::write(outside.path().join("private.md"), "TODO: secret note\n").unwrap();
+        let drafts = drafts_dir(repo.path());
+        std::fs::write(drafts.join("ok.md"), "# ok\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), drafts.join("link")).unwrap();
+        std::os::unix::fs::symlink(&drafts, drafts.join("loop")).unwrap();
+
+        let report = validate_draft(repo.path(), "_drafts").unwrap();
+
+        assert_eq!(report.total_pages, 1, "seul ok.md est dans l'arbre");
+        assert!(report.pages.iter().all(|p| !p.path.contains("private.md")));
     }
 
     #[test]

@@ -126,7 +126,13 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         {
             continue;
         }
-        if path.is_dir() {
+        // Never follow links: a symlink planted under the docs tree would make
+        // the validator read files outside it (or loop on a cycle).
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
             walk(&path, out)?;
         } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
             out.push(path);
