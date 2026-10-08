@@ -12,6 +12,20 @@ const path = require("path");
 const fs = require("fs");
 const { chromium } = require("playwright");
 
+const ALLOWED_HTTPS_HOSTS = new Set(["cdn.jsdelivr.net"]);
+
+function isAllowedResource(url) {
+  if (url === "about:blank" || url.startsWith("data:") || url.startsWith("blob:")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && ALLOWED_HTTPS_HOSTS.has(parsed.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function printPDF(htmlPath, pdfPath) {
   // Chromium's sandbox stays on: generated docs embed text taken from the
   // indexed repository. Hosts where it cannot start (containers, root,
@@ -27,11 +41,37 @@ async function printPDF(htmlPath, pdfPath) {
     );
   });
 
-  const page = await browser.newPage();
+  // Mermaid is loaded from a CDN (see the page template); nothing else may be
+  // fetched. The document is loaded as inline content (opaque `about:blank`
+  // origin) instead of `file://<path>`, so it cannot embed other local files
+  // (`<iframe src="file:///...">`), and every request outside the allow-list is
+  // aborted.
+  const context = await browser.newContext();
+  await context.route("**/*", (route) => {
+    if (isAllowedResource(route.request().url())) {
+      return route.continue();
+    }
+    return route.abort("blockedbyclient");
+  });
+  if (typeof context.routeWebSocket === "function") {
+    await context.routeWebSocket(/.*/, (ws) => ws.close());
+  }
+  await context.addInitScript(() => {
+    // Defence in depth for what request interception does not cover.
+    for (const name of ["WebSocket", "EventSource", "RTCPeerConnection"]) {
+      try {
+        Object.defineProperty(window, name, { value: undefined, configurable: false });
+      } catch (_) {}
+    }
+    try {
+      navigator.sendBeacon = () => false;
+    } catch (_) {}
+  });
+  const page = await context.newPage();
 
-  const fileUrl = `file://${path.resolve(htmlPath)}`;
+  const html = fs.readFileSync(path.resolve(htmlPath), "utf8");
   // networkidle: waits for mermaid.js CDN to load + render
-  await page.goto(fileUrl, { waitUntil: "networkidle", timeout: 60000 });
+  await page.setContent(html, { waitUntil: "networkidle", timeout: 60000 });
 
   // Extra wait: ensure all mermaid diagrams have been processed
   await page.waitForFunction(() => {

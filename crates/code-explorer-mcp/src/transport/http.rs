@@ -850,9 +850,14 @@ fn validate_pdf_html(html: &str) -> Result<(), String> {
 async fn render_pdf_with_playwright(html: &str) -> Result<Vec<u8>, String> {
     let work_dir = native_pdf_work_dir();
     let result = async {
-        tokio::fs::create_dir_all(&work_dir)
-            .await
-            .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?;
+        // Owner-only: Node executes a script from this directory.
+        let private_dir = work_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            code_explorer_core::secret_store::create_private_dir_all(&private_dir)
+        })
+        .await
+        .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?
+        .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?;
         let html_path = work_dir.join("code-explorer-chat-export.html");
         let pdf_path = work_dir.join("code-explorer-chat-export.pdf");
         let js_path = work_dir.join("native-print-pdf.js");
@@ -2327,7 +2332,10 @@ mod tests {
                 "<html><body><h1>Rapport</h1>\
                  <iframe src=\"file://{}\" width=\"900\" height=\"120\"></iframe>\
                  <img src=\"http://127.0.0.1:{port}/beacon.png\">\
-                 <script>fetch('http://127.0.0.1:{port}/exfil').catch(()=>{{}});</script>\
+                 <script>fetch('http://127.0.0.1:{port}/exfil').catch(()=>{{}});\
+                 try {{ new WebSocket('ws://127.0.0.1:{port}/ws'); }} catch (e) {{}}\
+                 try {{ document.body.appendChild(document.createElement('iframe')).contentWindow.WebSocket && new (document.querySelector('iframe').contentWindow.WebSocket)('ws://127.0.0.1:{port}/ws2'); }} catch (e) {{}}\
+                 try {{ navigator.sendBeacon('http://127.0.0.1:{port}/beacon'); }} catch (e) {{}}</script>\
                  </body></html>",
                 secret.display()
             ),

@@ -112,8 +112,8 @@ fn generate_pdf(
     let html = build_full_html(metadata, &toc_html, &full_body);
 
     // Step 4: Write HTML to temp file
-    let temp_dir = std::env::temp_dir();
-    let html_path = temp_dir.join("code-explorer-pdf-temp.html");
+    let work_dir = private_work_dir()?;
+    let html_path = work_dir.join("code-explorer-pdf-temp.html");
     std::fs::write(&html_path, &html)
         .with_context(|| format!("Cannot write temp HTML to {}", html_path.display()))?;
 
@@ -122,8 +122,8 @@ fn generate_pdf(
     // Step 5: Run Playwright to convert HTML → PDF
     let result = run_playwright(&html_path, output_path);
 
-    // Step 6: Cleanup temp file
-    let _ = std::fs::remove_file(&html_path);
+    // Step 6: Cleanup temp dir
+    let _ = std::fs::remove_dir_all(&work_dir);
 
     result?;
 
@@ -978,10 +978,34 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
 
 // ─── Playwright orchestration ─────────────────────────────────────────────
 
+/// A fresh, owner-only (`0700`) directory under the system temp dir. The files
+/// that Node executes or Chromium renders used to live at fixed names directly
+/// in `/tmp`, where another local account could plant or swap them.
+fn private_work_dir() -> Result<PathBuf> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!(
+        "code-explorer-pdf-{}-{nanos}",
+        std::process::id()
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&dir)
+        .with_context(|| format!("Cannot create private temp dir {}", dir.display()))?;
+    Ok(dir)
+}
+
 fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
     // Write the bundled print-pdf.js to a temp file
-    let temp_dir = std::env::temp_dir();
-    let js_path = temp_dir.join("code-explorer-print-pdf.js");
+    let js_dir = private_work_dir()?;
+    let js_path = js_dir.join("code-explorer-print-pdf.js");
     std::fs::write(&js_path, PRINT_PDF_JS)
         .with_context(|| "Cannot write print-pdf.js to temp directory")?;
 
@@ -1006,7 +1030,7 @@ fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
         .with_context(|| format!("Failed to run: {} print-pdf.js", node))?;
 
     // Cleanup JS temp file
-    let _ = std::fs::remove_file(&js_path);
+    let _ = std::fs::remove_dir_all(&js_dir);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1092,6 +1116,19 @@ fn find_global_node_modules() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn private_work_dir_is_fresh_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = private_work_dir().unwrap();
+        let b = private_work_dir().unwrap();
+        assert_ne!(a, b);
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+        assert_eq!(mode, 0o700);
+    }
 
     #[test]
     fn test_extract_metadata_from_sfd() {
@@ -1213,5 +1250,103 @@ mod tests {
         assert!(html.contains("diagramLabel"));
         assert!(html.contains("theme: 'base'"));
         assert!(html.contains("print-color-adjust: exact"));
+    }
+
+    /// Review 2026-10-08 (I4, second entry point): the CLI renderer must not
+    /// read local files or reach arbitrary hosts when the document carries
+    /// markup. Needs Node + Playwright + Chromium: runs only when
+    /// `CODE_EXPLORER_TEST_NODE_PATH` points at a `node_modules` with
+    /// `playwright` (otherwise it skips).
+    #[test]
+    fn cli_pdf_renderer_cannot_read_local_files_or_reach_other_hosts() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let Some(node_path) = std::env::var_os("CODE_EXPLORER_TEST_NODE_PATH") else {
+            eprintln!("skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright");
+            return;
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-cli-pdf-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "CANARY-SECRET-FICHIER-LOCAL-12345").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (hits2, stop2) = (hits.clone(), stop.clone());
+        let server = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                if let Ok((mut conn, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = conn.read(&mut buf);
+                    hits2.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+
+        let html_path = dir.join("attack.html");
+        std::fs::write(
+            &html_path,
+            format!(
+                "<html><body><h1>Rapport</h1>\
+                 <div><iframe src=\"file://{}\" width=\"900\" height=\"120\"></iframe></div>\
+                 <img src=\"http://127.0.0.1:{port}/beacon.png\">\
+                 <script>fetch('http://127.0.0.1:{port}/exfil').catch(()=>{{}});\
+                 try {{ new WebSocket('ws://127.0.0.1:{port}/ws'); }} catch (e) {{}}</script>\
+                 </body></html>",
+                secret.display()
+            ),
+        )
+        .unwrap();
+        let js_path = dir.join("print-pdf.js");
+        std::fs::write(&js_path, PRINT_PDF_JS).unwrap();
+        let pdf_path = dir.join("out.pdf");
+
+        let output = Command::new("node")
+            .arg(&js_path)
+            .arg(&html_path)
+            .arg(&pdf_path)
+            .env("NODE_PATH", node_path)
+            .output()
+            .expect("node must be installed when CODE_EXPLORER_TEST_NODE_PATH is set");
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let pdf = std::fs::read(&pdf_path).unwrap_or_default();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            output.status.success() && pdf.starts_with(b"%PDF"),
+            "le rendu légitime doit réussir: {stdout} {stderr}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "le rendu a émis des requêtes réseau");
+        if let Ok(mut child) = Command::new("pdftotext")
+            .args(["-", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(&pdf).unwrap();
+            let text = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).to_string();
+            assert!(!text.contains("CANARY-SECRET"), "fichier local dans le PDF: {text}");
+            assert!(text.contains("Rapport"), "le rapport doit être rendu: {text}");
+        }
     }
 }

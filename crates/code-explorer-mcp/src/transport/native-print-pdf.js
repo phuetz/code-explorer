@@ -44,7 +44,13 @@ async function printPdf(htmlPath, pdfPath) {
     const context = await browser.newContext({
       viewport: { width: 1240, height: 1754 },
       serviceWorkers: "block",
+      // The document is self-contained: no network at all. `offline` also
+      // covers what request interception does not see (WebSocket, beacons).
+      offline: true,
     });
+    if (typeof context.routeWebSocket === "function") {
+      await context.routeWebSocket(/.*/, (ws) => ws.close());
+    }
     await context.route("**/*", (route) => {
       if (isInlineResource(route.request().url())) {
         return route.continue();
