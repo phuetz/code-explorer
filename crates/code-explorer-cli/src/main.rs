@@ -324,6 +324,9 @@ enum Commands {
         /// Minimum number of shared commits
         #[arg(long, default_value = "3")]
         min: u32,
+        /// Only consider commits from the last N days
+        #[arg(long, default_value = "180")]
+        since: u32,
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
@@ -357,17 +360,41 @@ enum Commands {
         #[arg(short, long)]
         path: Option<String>,
     },
-    /// Generate a combined code health report (hotspots + coupling + ownership + graph stats)
+    /// Generate a combined code health report (hotspots + coupling + ownership + graph stats),
+    /// or, with --audit / --format html, the consultant's audit report
     #[command(
-        after_help = "Examples:\n  code-explorer report\n  code-explorer report --path D:\\taf\\MyProject\n  code-explorer report --json"
+        after_help = "Examples:\n  code-explorer report\n  code-explorer report --json\n  code-explorer report --format html --output rapport-audit.html\n  code-explorer report --audit --format json --since 730\n  code-explorer report --format html --annotations audit-annotations.json"
     )]
     Report {
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
-        /// Output as JSON
+        /// Output as JSON (same as --format json)
         #[arg(long)]
         json: bool,
+        /// Output format: text (default), json, md, html or pdf.
+        /// html, md and pdf produce the audit report.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+        /// Build the audit report (scope, findings with file:line and the
+        /// command that reproduces each, confirmed / to-confirm sections).
+        /// Implied by --format html|md|pdf.
+        #[arg(long)]
+        audit: bool,
+        /// File to write the audit to (default rapport-audit-<repo>.<ext>)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<String>,
+        /// Git history window in days for the audit (default 365)
+        #[arg(long, value_name = "DAYS")]
+        since: Option<u32>,
+        /// Annotations file read at generation (the consultant's verdicts).
+        /// Default .codeexplorer/audit-annotations.json; a skeleton is written
+        /// there on the first run.
+        #[arg(long, value_name = "FILE")]
+        annotations: Option<String>,
+        /// Keep vendored libraries, minified bundles and generated files
+        #[arg(long)]
+        include_third_party: bool,
     },
     /// Test LLM configuration (validate API key and connectivity)
     #[command(after_help = "Examples:\n  code-explorer config test")]
@@ -714,17 +741,36 @@ async fn async_main() -> anyhow::Result<()> {
         } => commands::hotspots::run(since, path.as_deref(), json, include_third_party),
         Commands::Coupling {
             min,
+            since,
             path,
             json,
             include_third_party,
-        } => commands::coupling_cmd::run(min, path.as_deref(), json, include_third_party),
+        } => commands::coupling_cmd::run(min, since, path.as_deref(), json, include_third_party),
         Commands::Ownership {
             path,
             json,
             include_third_party,
         } => commands::ownership_cmd::run(path.as_deref(), json, include_third_party),
         Commands::Ask { question, path } => commands::ask::run(&question, path.as_deref()).await,
-        Commands::Report { path, json } => commands::report::run(path.as_deref(), json),
+        Commands::Report {
+            path,
+            json,
+            format,
+            audit,
+            output,
+            since,
+            annotations,
+            include_third_party,
+        } => commands::report::run(commands::report::ReportArgs {
+            path,
+            json,
+            format,
+            audit,
+            output,
+            since,
+            annotations,
+            include_third_party,
+        }),
         Commands::Config { action } => match action.as_str() {
             "test" => tokio::task::spawn_blocking(commands::config_cmd::run_test)
                 .await

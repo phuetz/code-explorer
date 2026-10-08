@@ -57,16 +57,18 @@ impl ThirdPartySummary {
             .collect::<Vec<_>>()
             .join(", ");
         if self.included {
+            let n = self.files.len();
             format!(
-                "{} fichiers tiers INCLUS dans l'analyse (--include-third-party)",
-                self.files.len()
+                "{n} {} dans l'analyse (--include-third-party)",
+                if n == 1 { "fichier tiers INCLUS" } else { "fichiers tiers INCLUS" }
             )
         } else if self.files.is_empty() {
             "0 fichier tiers exclu".to_string()
         } else {
+            let n = self.files.len();
             format!(
-                "{} fichiers tiers exclus ({detail}) — option --include-third-party pour les inclure",
-                self.files.len()
+                "{n} {} ({detail}) — option --include-third-party pour les inclure",
+                if n == 1 { "fichier tiers exclu" } else { "fichiers tiers exclus" }
             )
         }
     }

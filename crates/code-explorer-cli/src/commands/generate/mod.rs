@@ -20,6 +20,7 @@ mod utils;
 mod wiki;
 
 pub(crate) use enrichment::load_llm_config;
+pub(crate) use pdf::{print_html_to_pdf, render_standalone_html, StandaloneDoc};
 
 use std::path::Path;
 

@@ -29,13 +29,13 @@ pub(super) fn generate_pdf_from_docs(
         bail!("No Markdown files found in {}", docs_dir.display());
     }
 
-    let metadata = PdfMetadata {
-        title: project_name.to_string(),
-        subtitle: "Documentation Technique et Fonctionnelle".to_string(),
-        version: String::new(),
-        date: chrono_date(),
-        author: String::new(),
-    };
+    let metadata = PdfMetadata::documentation(
+        project_name.to_string(),
+        "Documentation Technique et Fonctionnelle".to_string(),
+        String::new(),
+        chrono_date(),
+        String::new(),
+    );
 
     generate_pdf(&md_files, output_path, &metadata)
 }
@@ -65,6 +65,59 @@ pub(super) fn generate_pdf_from_input(input_path: &Path, output_path: &Path) -> 
     generate_pdf(&md_files, output_path, &metadata)
 }
 
+// ─── Standalone documents (audit report) ──────────────────────────────────
+
+/// Cover data of a standalone document.
+pub(crate) struct StandaloneDoc<'a> {
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub version: &'a str,
+    pub date: &'a str,
+    pub author: &'a str,
+    /// Small label above the title on the cover.
+    pub brand: &'a str,
+    /// Stylesheet appended after the corporate one.
+    pub extra_css: &'a str,
+}
+
+/// Markdown → ONE self-contained, printable HTML file: cover page, table of
+/// contents, the corporate print stylesheet, no external resource and no
+/// script (mermaid is not loaded).
+pub(crate) fn render_standalone_html(md: &str, doc: &StandaloneDoc<'_>) -> String {
+    let metadata = PdfMetadata {
+        title: doc.title.to_string(),
+        subtitle: doc.subtitle.to_string(),
+        version: doc.version.to_string(),
+        date: doc.date.to_string(),
+        author: doc.author.to_string(),
+        brand: doc.brand.to_string(),
+        diagrams: false,
+        extra_css: doc.extra_css.to_string(),
+    };
+    let body = markdown_to_html(&sanitize_pdf_markdown(md));
+    let mut counter = 0u32;
+    let (body, toc_entries) = inject_heading_ids_and_collect(&body, &mut counter);
+    build_full_html(&metadata, &build_toc_html(&toc_entries), &body)
+}
+
+/// Print a standalone HTML document to PDF with the same Playwright/Chromium
+/// pipeline as `generate pdf`.
+pub(crate) fn print_html_to_pdf(html: &str, output_path: &Path) -> Result<()> {
+    // print-pdf.js waits for a mermaid-ready flag; a document without
+    // diagrams sets it itself so the wait is not spent.
+    let ready = "<script>window.__codeExplorerMermaidReady = true;</script>\n</body>";
+    let printable = html.replacen("</body>", ready, 1);
+    let html_path = std::env::temp_dir().join(format!(
+        "code-explorer-audit-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&html_path, printable)
+        .with_context(|| format!("Cannot write temp HTML to {}", html_path.display()))?;
+    let result = run_playwright(&html_path, output_path);
+    let _ = std::fs::remove_file(&html_path);
+    result
+}
+
 // ─── Core pipeline ────────────────────────────────────────────────────────
 
 struct PdfMetadata {
@@ -73,6 +126,34 @@ struct PdfMetadata {
     version: String,
     date: String,
     author: String,
+    /// Small label above the title on the cover ("DOCUMENTATION", "AUDIT"…).
+    brand: String,
+    /// Load mermaid (CDN script + bootstrap). Off for documents that must not
+    /// fetch anything, like the audit report.
+    diagrams: bool,
+    /// Extra stylesheet appended after the corporate one.
+    extra_css: String,
+}
+
+impl PdfMetadata {
+    fn documentation(
+        title: String,
+        subtitle: String,
+        version: String,
+        date: String,
+        author: String,
+    ) -> Self {
+        Self {
+            title,
+            subtitle,
+            version,
+            date,
+            author,
+            brand: "DOCUMENTATION".to_string(),
+            diagrams: true,
+            extra_css: String::new(),
+        }
+    }
 }
 
 /// Main pipeline: Markdown files → HTML → Playwright → PDF.
@@ -254,13 +335,7 @@ fn extract_metadata(content: &str) -> PdfMetadata {
         title = "Document".to_string();
     }
 
-    PdfMetadata {
-        title,
-        subtitle,
-        version,
-        date,
-        author,
-    }
+    PdfMetadata::documentation(title, subtitle, version, date, author)
 }
 
 /// Extract the value cell from a table row like `| **Key** | Value |`.
@@ -470,16 +545,17 @@ fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> S
 <head>
   <meta charset="UTF-8">
   <title>{title}</title>
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  {mermaid_script}
   <style>
 {css}
+{extra_css}
   </style>
 </head>
 <body data-document-profile="technical-book">
 
   <!-- Cover page -->
   <div class="cover-page">
-    <div class="cover-brand">DOCUMENTATION</div>
+    <div class="cover-brand">{brand}</div>
     <div class="cover-title">{title}</div>
     <div class="cover-subtitle">{subtitle}</div>
     {version_line}
@@ -495,9 +571,7 @@ fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> S
     {body_html}
   </div>
 
-  <script>
-{mermaid_bootstrap}
-  </script>
+  {mermaid_bootstrap}
 </body>
 </html>"#,
         title = html_escape(&metadata.title),
@@ -507,7 +581,18 @@ fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> S
         author_line = author_line,
         toc_html = toc_html,
         body_html = body_html,
-        mermaid_bootstrap = MERMAID_BOOTSTRAP_JS,
+        brand = html_escape(&metadata.brand),
+        extra_css = metadata.extra_css,
+        mermaid_script = if metadata.diagrams {
+            r#"<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>"#
+        } else {
+            ""
+        },
+        mermaid_bootstrap = if metadata.diagrams {
+            format!("<script>\n{MERMAID_BOOTSTRAP_JS}\n  </script>")
+        } else {
+            String::new()
+        },
     )
 }
 
@@ -888,7 +973,7 @@ const CSS_CORPORATE: &str = r#"
 
 const MERMAID_BOOTSTRAP_JS: &str = r#"
     (function () {
-      window.__code-explorerMermaidReady = false;
+      window.__codeExplorerMermaidReady = false;
 
       function createCodeBlock(source) {
         var pre = document.createElement('pre');
@@ -947,7 +1032,7 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
 
       if (!window.mermaid) {
         document.querySelectorAll('.mermaid-figure').forEach(revealSource);
-        window.__code-explorerMermaidReady = true;
+        window.__codeExplorerMermaidReady = true;
         return;
       }
 
@@ -971,7 +1056,7 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
           document.querySelectorAll('.mermaid-figure').forEach(revealSource);
         })
         .finally(function () {
-          window.__code-explorerMermaidReady = true;
+          window.__codeExplorerMermaidReady = true;
         });
     })();
 "#;
@@ -996,9 +1081,17 @@ fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
         .arg(html_path.to_str().unwrap_or(""))
         .arg(output_path.to_str().unwrap_or(""));
 
-    // Set NODE_PATH so globally installed playwright can be found
+    // Set NODE_PATH so globally installed playwright can be found, keeping
+    // whatever the caller already exported (a project-local install).
     if let Some(ref np) = node_path {
-        cmd.env("NODE_PATH", np);
+        let mut paths = vec![PathBuf::from(np)];
+        if let Some(existing) = std::env::var_os("NODE_PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        match std::env::join_paths(paths) {
+            Ok(joined) => cmd.env("NODE_PATH", joined),
+            Err(_) => cmd.env("NODE_PATH", np),
+        };
     }
 
     let output = cmd
@@ -1193,13 +1286,13 @@ mod tests {
 
     #[test]
     fn test_build_full_html_uses_safe_mermaid_bootstrap() {
-        let metadata = PdfMetadata {
-            title: "Doc".into(),
-            subtitle: "Sub".into(),
-            version: String::new(),
-            date: "01/01/2026".into(),
-            author: String::new(),
-        };
+        let metadata = PdfMetadata::documentation(
+            "Doc".into(),
+            "Sub".into(),
+            String::new(),
+            "01/01/2026".into(),
+            String::new(),
+        );
         let html = build_full_html(
             &metadata,
             "",
@@ -1207,7 +1300,7 @@ mod tests {
         );
 
         assert!(html.contains("securityLevel: 'strict'"));
-        assert!(html.contains("__code-explorerMermaidReady"));
+        assert!(html.contains("__codeExplorerMermaidReady"));
         assert!(html.contains("mermaid-source"));
         assert!(html.contains("data-document-profile=\"technical-book\""));
         assert!(html.contains("diagramLabel"));
