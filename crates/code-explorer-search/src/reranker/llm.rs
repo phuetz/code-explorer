@@ -180,7 +180,13 @@ impl Reranker for LlmReranker {
             ],
             "max_tokens": max_tokens,
         });
-        compat::apply_temperature(&mut body, &self.endpoint, &self.model, self.temperature, 0.0);
+        compat::apply_temperature(
+            &mut body,
+            &self.endpoint,
+            &self.model,
+            self.temperature,
+            0.0,
+        );
 
         let client = reqwest::blocking::Client::builder()
             .timeout(self.timeout)

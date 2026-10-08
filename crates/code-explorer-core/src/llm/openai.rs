@@ -423,7 +423,11 @@ impl OpenAILlmProvider {
                 empty_response_error(
                     &self.model,
                     finish_reason.as_deref(),
-                    Some(effective_max_tokens(&self.base_url, &self.model, self.max_tokens)),
+                    Some(effective_max_tokens(
+                        &self.base_url,
+                        &self.model,
+                        self.max_tokens
+                    )),
                 ),
                 effort
             )));

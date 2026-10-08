@@ -158,7 +158,8 @@ pub async fn run(trace_file: &str, output_file: Option<&str>, path: Option<&str>
     ];
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let max_tokens = compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
+    let max_tokens =
+        compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,

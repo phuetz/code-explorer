@@ -102,13 +102,15 @@ pub fn finish_reason(resp: &Value) -> Option<&str> {
 }
 
 /// Error for an answer that carries no text at all.
-pub fn empty_response_error(model: &str, finish_reason: Option<&str>, max_tokens: Option<u32>) -> String {
+pub fn empty_response_error(
+    model: &str,
+    finish_reason: Option<&str>,
+    max_tokens: Option<u32>,
+) -> String {
     let reason = finish_reason.unwrap_or("absent");
     let mut msg = format!("Réponse vide du modèle {model} (finish_reason={reason})");
     if reason == "length" {
-        msg.push_str(
-            ": le budget max_tokens",
-        );
+        msg.push_str(": le budget max_tokens");
         if let Some(n) = max_tokens {
             msg.push_str(&format!(" ({n})"));
         }
@@ -205,22 +207,36 @@ mod tests {
     fn anthropic_endpoint_detection() {
         assert!(is_anthropic_endpoint("https://api.anthropic.com/v1"));
         assert!(is_anthropic_endpoint("https://API.Anthropic.com:443/v1/"));
-        assert!(!is_anthropic_endpoint("https://evil.example/anthropic.com/v1"));
+        assert!(!is_anthropic_endpoint(
+            "https://evil.example/anthropic.com/v1"
+        ));
         assert!(!is_anthropic_endpoint("https://notanthropic.com/v1"));
         assert!(!is_anthropic_endpoint("http://localhost:11434/v1"));
     }
 
     #[test]
     fn claude_target_covers_proxies() {
-        assert!(is_claude_target("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5-5"));
-        assert!(is_claude_target("http://litellm.local/v1", "claude-haiku-5-5"));
-        assert!(!is_claude_target("https://api.openai.com/v1", "gpt-4o-mini"));
+        assert!(is_claude_target(
+            "https://openrouter.ai/api/v1",
+            "anthropic/claude-sonnet-5-5"
+        ));
+        assert!(is_claude_target(
+            "http://litellm.local/v1",
+            "claude-haiku-5-5"
+        ));
+        assert!(!is_claude_target(
+            "https://api.openai.com/v1",
+            "gpt-4o-mini"
+        ));
     }
 
     #[test]
     fn temperature_is_never_defaulted_for_claude() {
         let url = "https://api.anthropic.com/v1";
-        assert_eq!(effective_temperature(url, "claude-haiku-5-5", None, 0.3), None);
+        assert_eq!(
+            effective_temperature(url, "claude-haiku-5-5", None, 0.3),
+            None
+        );
         assert_eq!(
             effective_temperature(url, "claude-haiku-5-5", Some(1.0), 0.3),
             Some(1.0)
@@ -239,9 +255,15 @@ mod tests {
     #[test]
     fn claude_max_tokens_has_a_floor() {
         let url = "https://api.anthropic.com/v1";
-        assert_eq!(effective_max_tokens(url, "claude-haiku-5-5", 10), CLAUDE_MIN_MAX_TOKENS);
+        assert_eq!(
+            effective_max_tokens(url, "claude-haiku-5-5", 10),
+            CLAUDE_MIN_MAX_TOKENS
+        );
         assert_eq!(effective_max_tokens(url, "claude-haiku-5-5", 8192), 8192);
-        assert_eq!(effective_max_tokens("http://localhost:1/v1", "llama3", 10), 10);
+        assert_eq!(
+            effective_max_tokens("http://localhost:1/v1", "llama3", 10),
+            10
+        );
     }
 
     #[test]

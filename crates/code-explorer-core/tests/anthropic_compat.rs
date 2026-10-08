@@ -217,7 +217,11 @@ async fn http_404_names_the_unknown_model_and_is_not_retried() {
     let err = collect_text(&provider(&server, "claude-sonnet-4-20250514"))
         .await
         .unwrap_err();
-    assert_eq!(server.request_bodies().len(), 1, "a 404 must not be retried");
+    assert_eq!(
+        server.request_bodies().len(),
+        1,
+        "a 404 must not be retried"
+    );
     assert!(err.contains("404"), "{err}");
     assert!(err.contains("claude-sonnet-4-20250514"), "{err}");
 }
