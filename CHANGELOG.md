@@ -21,6 +21,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fichiers écartés et la preuve de chacun sont dans le rapport ; `--include-file` / `--exclude-file` /
   `.codeexplorer/third-party.json` corrigent le périmètre. Sur un MVC 5 réel, 548 des 573 candidats au code mort
   étaient du jQuery embarqué.
+- Les cas ambigus sont conservés : une longue ligne, un en-tête de licence maison ou un nom de bibliothèque
+  n'écartent plus un fichier ; le minifié n'est que la forme minifiée d'une bibliothèque prouvée.
+- Le plan d'action respecte les annotations (`false_positive` retire le constat), ne présente plus un cycle prouvé
+  comme un défaut, et ne s'appuie que sur des fichiers à jour : l'index est comparé aux empreintes de l'indexation et
+  les appels sont cherchés hors commentaires et chaînes.
 - Le rapport d'audit classe les candidats au code mort par preuve (privé et nom cité nulle part ailleurs : fort) et ne
   recommande que les cycles dont chaque arête est retrouvée dans le code.
 
