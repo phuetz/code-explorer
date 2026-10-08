@@ -753,9 +753,10 @@ mod tests {
         fn repo(&self, name: &str) -> PathBuf {
             let p = self.root.join(name);
             std::fs::create_dir_all(&p).unwrap();
-            // Its own repository root: an ambient `.gitignore` in a parent of
-            // the temp dir (`/tmp/.gitignore` listing `node_modules/`) must not
-            // change what the walk sees.
+            // Its own repository root: a stray `.git` + `.gitignore` in a parent
+            // of the temp dir (`/tmp/.gitignore` listing `node_modules/`) would
+            // otherwise make it part of that repository and change what the
+            // walk sees.
             std::fs::create_dir_all(p.join(".git")).unwrap();
             p
         }
