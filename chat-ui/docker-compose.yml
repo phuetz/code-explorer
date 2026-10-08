@@ -24,7 +24,7 @@ services:
       - code-explorer-data:/data
     environment:
       RUST_LOG: info
-      # CODE_EXPLORER_HTTP_TOKEN: changeme  # auth Bearer optionnelle
+      CODE_EXPLORER_HTTP_TOKEN: ${CODE_EXPLORER_HTTP_TOKEN:?définir CODE_EXPLORER_HTTP_TOKEN}  # auth Bearer obligatoire (serve refuse de démarrer sans)
     restart: unless-stopped
 
 volumes:
