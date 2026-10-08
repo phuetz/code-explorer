@@ -193,6 +193,25 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "L'arbre de travail contient des modifications non commitées : l'index peut ne pas correspondre au commit indiqué.");
         let _ = writeln!(m, ":::\n");
     }
+    if a.index.digests_available && a.index.added_total > 0 {
+        let shown = a
+            .index
+            .added_files
+            .iter()
+            .take(8)
+            .map(|f| code(f))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(m, ":::warning Index incomplet : fichiers ajoutés");
+        let _ = writeln!(
+            m,
+            "{} fichier(s) existent depuis l'indexation sans y figurer ({}{}). Le graphe d'appels et les comptes de noms les ignorent : aucun cycle n'est dit « prouvé » et aucun candidat au code mort n'a de preuve tant que l'index n'est pas reconstruit. Relancer `code-explorer analyze` avant de remettre le rapport.",
+            a.index.added_total,
+            shown,
+            if a.index.added_total > 8 { ", …" } else { "" }
+        );
+        let _ = writeln!(m, ":::\n");
+    }
     if a.index.digests_available && a.index.modified_total > 0 {
         let shown = a
             .index

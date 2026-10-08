@@ -43,6 +43,8 @@ pub struct Sources {
     memory: HashMap<String, String>,
     /// Digests recorded at indexing time (`manifest.json`), by path.
     indexed: Option<HashMap<String, String>>,
+    /// Indexable files on disk that the indexing run did not see (sorted).
+    added: Vec<String>,
     code_cache: RefCell<HashMap<String, Option<Rc<Vec<String>>>>>,
 }
 
@@ -64,6 +66,7 @@ impl Sources {
             root: Some(root.to_path_buf()),
             memory: HashMap::new(),
             indexed: None,
+            added: Vec::new(),
             code_cache: RefCell::default(),
         }
     }
@@ -78,6 +81,7 @@ impl Sources {
                 .map(|(p, c)| (p.to_string(), c.to_string()))
                 .collect(),
             indexed: None,
+            added: Vec::new(),
             code_cache: RefCell::default(),
         }
     }
@@ -86,6 +90,27 @@ impl Sources {
     pub fn with_index_digests(mut self, digests: HashMap<String, String>) -> Self {
         self.indexed = Some(digests);
         self
+    }
+
+    /// Say which indexable files exist now: those the manifest does not know
+    /// are *added* since the indexing run.
+    pub fn with_current_files(mut self, current: &[String]) -> Self {
+        if let Some(indexed) = &self.indexed {
+            let mut added: Vec<String> = current
+                .iter()
+                .filter(|p| !indexed.contains_key(*p))
+                .cloned()
+                .collect();
+            added.sort();
+            self.added = added;
+        }
+        self
+    }
+
+    /// Files added since the indexing run: the index misses them, so nothing
+    /// it says about "who calls what" or "who mentions a name" is complete.
+    pub fn added_files(&self) -> &[String] {
+        &self.added
     }
 
     fn read_bytes(&self, key: &str) -> Option<Vec<u8>> {
@@ -141,11 +166,11 @@ impl Sources {
         }
     }
 
-    /// Whether digests exist, how many files were compared, and which of them
-    /// changed since indexing (sorted).
-    pub fn index_report(&self) -> (bool, usize, Vec<String>) {
+    /// Whether digests exist, how many files were compared, which of them
+    /// changed since indexing (sorted), and which indexable files were added.
+    pub fn index_report(&self) -> IndexReport {
         let Some(indexed) = &self.indexed else {
-            return (false, 0, Vec::new());
+            return IndexReport::default();
         };
         let mut modified: Vec<String> = indexed
             .keys()
@@ -153,8 +178,22 @@ impl Sources {
             .cloned()
             .collect();
         modified.sort();
-        (true, indexed.len(), modified)
+        IndexReport {
+            digests_available: true,
+            compared: indexed.len(),
+            modified,
+            added: self.added.clone(),
+        }
     }
+}
+
+/// What the comparison of the index with the disk found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexReport {
+    pub digests_available: bool,
+    pub compared: usize,
+    pub modified: Vec<String>,
+    pub added: Vec<String>,
 }
 
 /// Blank out comments and string / char literals, keeping every newline and
@@ -849,7 +888,12 @@ mod tests {
             .problem()
             .unwrap()
             .contains("modifié depuis l'indexation"));
-        assert_eq!(stale.index_report(), (true, 1, vec!["B.cs".to_string()]));
+        let report = stale.index_report();
+        assert!(report.digests_available);
+        assert_eq!(
+            (report.compared, report.modified),
+            (1, vec!["B.cs".to_string()])
+        );
     }
 
     /// One caller in `Calculator`, one callee in `callee_class`.

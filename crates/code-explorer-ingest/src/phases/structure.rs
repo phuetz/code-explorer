@@ -165,6 +165,37 @@ pub fn scan_candidates(
     Ok(scan)
 }
 
+/// The repository's indexable files (a supported language, at most 2 MB) as
+/// the indexer would see them now, relative with forward slashes. Compared
+/// with the manifest of the indexing run, it tells which files were added.
+pub fn list_indexable_files(
+    repo_path: &Path,
+    rules: &ExclusionRules,
+) -> Result<Vec<String>, crate::IngestError> {
+    let mut out = Vec::new();
+    for result in build_walker(repo_path, rules) {
+        let entry = result.map_err(|e| crate::IngestError::PhaseError {
+            phase: "structure".to_string(),
+            message: e.to_string(),
+        })?;
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let abs_path = entry.path();
+        let rel_path = abs_path
+            .strip_prefix(repo_path)
+            .unwrap_or(abs_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if size <= 2 * 1024 * 1024 && detect_language_for_path(abs_path, &rel_path).is_some() {
+            out.push(rel_path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Walk repository and discover all source files under explicit rules.
 pub fn walk_repository_with(
     repo_path: &Path,

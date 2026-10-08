@@ -987,3 +987,69 @@ fn a_cycle_through_an_external_receiver_is_not_proven() {
     let actions = audit["actions"].to_string();
     assert!(!actions.contains("existence est prouvée"), "{actions}");
 }
+
+#[test]
+fn a_file_added_after_indexing_suspends_every_proof() {
+    // Reviewer, reprise 2: `Use.cs` is added after the indexing and calls
+    // `Legacy`; the report kept "strong, mentioned nowhere".
+    let f = Fixture::new("added");
+    f.write(
+        "src/Calculator.cs",
+        "partial class Calculator\n{\n    private int Legacy(int n)\n    {\n        if (n < 0) return 0;\n        return n * 2;\n    }\n}\n",
+    );
+    f.write(
+        "src/Cyc.cs",
+        "class Cyc\n{\n    public int Ping(int n)\n    {\n        if (n > 0) { return Pong(n - 1); }\n        return 0;\n    }\n\n    public int Pong(int n)\n    {\n        return Ping(n);\n    }\n}\n",
+    );
+    f.commit("calculator", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let evidence = |a: &serde_json::Value| {
+        a["dead_code"]["all"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["label"] == "Legacy")
+            .unwrap()["evidence"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let before = dead_ids(&f);
+    assert_eq!(evidence(&before), "strong");
+    assert_eq!(before["index"]["added_total"], 0);
+    assert_eq!(before["cycles"]["items"][0]["verified"], true);
+
+    f.write(
+        "src/Use.cs",
+        "partial class Calculator { public int Run(int n) { return Legacy(n); } }\n",
+    );
+    let after = dead_ids(&f);
+    assert_eq!(after["index"]["added_total"], 1, "{}", after["index"]);
+    assert_eq!(after["index"]["added_files"][0], "src/Use.cs");
+    assert_eq!(evidence(&after), "unchecked", "plus de preuve forte");
+    assert_eq!(after["dead_code"]["strong"], 0);
+    let cycle = &after["cycles"]["items"][0];
+    assert_eq!(cycle["verified"], false, "{cycle}");
+    assert!(cycle["verification"]
+        .as_str()
+        .unwrap()
+        .contains("ajouté(s)"));
+    let actions = after["actions"].to_string();
+    assert!(
+        !actions.contains("Examiner les candidats au code mort à preuve forte"),
+        "{actions}"
+    );
+    let html = report_html(&f, &[]);
+    assert!(
+        html.contains("fichiers ajoutés"),
+        "avertissement dans le rapport"
+    );
+
+    // Re-indexed, `Use.cs` is known: `Legacy` is still a candidate (the graph
+    // does not resolve the call across the partial class) but its name is now
+    // cited elsewhere, so the evidence is weak, not strong.
+    f.explorer_ok(&["analyze", &f.p(), "--force"]);
+    let reindexed = dead_ids(&f);
+    assert_eq!(reindexed["index"]["added_total"], 0);
+    assert_eq!(evidence(&reindexed), "weak");
+}

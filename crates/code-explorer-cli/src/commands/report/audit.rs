@@ -109,6 +109,11 @@ pub struct IndexInfo {
     /// Files edited, replaced or deleted since indexing (first 20).
     pub modified_files: Vec<String>,
     pub modified_total: usize,
+    /// Indexable files on disk that the indexing run never saw (first 20).
+    /// The index is then incomplete: its call graph and its name counts miss
+    /// them, so no proof is given until it is rebuilt.
+    pub added_files: Vec<String>,
+    pub added_total: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1015,8 +1020,10 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
             verify::declaration_of(s, &n.properties.file_path, n.properties.start_line?)
         });
         // A file edited since the indexing: the graph says nothing reliable.
+        // A file added since leaves the call graph and the name counts
+        // incomplete: nothing proves "no one mentions this".
         let fresh = sources.map_or(true, |s| {
-            s.freshness(&n.properties.file_path) == Freshness::Current
+            s.freshness(&n.properties.file_path) == Freshness::Current && s.added_files().is_empty()
         });
         let evidence = if fresh {
             verify::dead_evidence(mentions, decl)
@@ -1090,16 +1097,18 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     };
 
     // Annotation bookkeeping -------------------------------------------------
-    let (digests_available, files_compared, modified) = inputs
+    let index_report = inputs
         .sources
         .as_ref()
-        .map_or((false, 0, Vec::new()), Sources::index_report);
+        .map_or_else(verify::IndexReport::default, Sources::index_report);
     let mut audit = Audit {
         index: IndexInfo {
-            digests_available,
-            files_compared,
-            modified_total: modified.len(),
-            modified_files: modified.into_iter().take(20).collect(),
+            digests_available: index_report.digests_available,
+            files_compared: index_report.compared,
+            modified_total: index_report.modified.len(),
+            modified_files: index_report.modified.iter().take(20).cloned().collect(),
+            added_total: index_report.added.len(),
+            added_files: index_report.added.iter().take(20).cloned().collect(),
         },
         meta: inputs.meta,
         scope,
@@ -1169,6 +1178,15 @@ fn verify_cycle(
     let Some(sources) = sources else {
         return (false, "sources non lues : cycle non vérifié".to_string());
     };
+    if !sources.added_files().is_empty() {
+        return (
+            false,
+            format!(
+                "suspect : {} fichier(s) ajouté(s) depuis l'indexation (index incomplet) ; relancer `code-explorer analyze`",
+                sources.added_files().len()
+            ),
+        );
+    }
     let members: HashSet<&str> = nodes.iter().map(String::as_str).collect();
     let mut checked = 0usize;
     let mut problems: Vec<String> = Vec::new();
@@ -1553,7 +1571,22 @@ pub fn collect(
             sources: Some({
                 let sources = Sources::from_dir(repo_path);
                 match third_party::load_index_digests(repo_path) {
-                    Some(digests) => sources.with_index_digests(digests),
+                    Some(digests) => {
+                        // What the indexer would walk today, to spot additions.
+                        // Exclusions are the repository's own (config files);
+                        // flags given to `analyze` are not recorded.
+                        let current =
+                            code_explorer_ingest::phases::structure::list_indexable_files(
+                                repo_path,
+                                &code_explorer_core::config::exclusions::ExclusionRules::for_repo(
+                                    repo_path,
+                                ),
+                            )
+                            .unwrap_or_default();
+                        sources
+                            .with_index_digests(digests)
+                            .with_current_files(&current)
+                    }
                     None => sources,
                 }
             }),
