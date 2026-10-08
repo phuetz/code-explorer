@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **`code-explorer serve` exige désormais une authentification, même sur `127.0.0.1`** (audit sécurité du 2026-10-08, B2). Sans `CODE_EXPLORER_HTTP_TOKEN`, le serveur refuse de démarrer ; `--insecure-no-auth` rétablit l'ancien comportement, sur boucle locale uniquement. La documentation générée servie en statique passe derrière le même contrôle. **Changement de comportement** : les lanceurs et scripts qui démarrent `serve` sans jeton doivent poser un jeton ou passer `--insecure-no-auth` ; l'interface web lit le jeton dans `localStorage['code-explorer.httpToken']`.
+- La clé LLM enregistrée n'est plus rattachée à une `base_url` fournie par l'appelant (`POST /api/llm-config` et `/api/llm-config/test`, B1) : changer l'URL du fournisseur demande de ressaisir la clé.
+- `~/.codeexplorer/chat-config.json` est écrit en `0600` (répertoire créé en `0700`), y compris par l'application bureau (B3) ; un fichier existant plus ouvert est resserré à la prochaine sauvegarde.
+
 ## [0.2.1] - 2026-09-16
 
 ### Added

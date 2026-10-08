@@ -188,7 +188,9 @@ echo  Press Ctrl+C in this window to stop the server
 echo.
 
 start "" "http://localhost:3000"
-"%~dp0code-explorer.exe" serve --host 127.0.0.1 --port 3000
+REM Kit mono-utilisateur sur boucle locale: authentification desactivee explicitement
+REM (par defaut `serve` exige CODE_EXPLORER_HTTP_TOKEN depuis l'audit du 2026-10-08).
+"%~dp0code-explorer.exe" serve --host 127.0.0.1 --port 3000 --insecure-no-auth
 
 endlocal
 '@

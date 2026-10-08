@@ -665,7 +665,7 @@ switch ($Command) {
 
     "serve" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli serve --port "$BackendPort"
+        Invoke-Code ExplorerCli serve --port "$BackendPort" --insecure-no-auth
     }
 
     "chat" {
@@ -699,7 +699,7 @@ switch ($Command) {
             }
             else {
                 Write-Step "Lancement backend Code Explorer HTTP sur $backendUrl"
-                $backendCommand = "Set-Location -LiteralPath $(Quote-ForPowerShell $RepoRoot); cargo run -p code-explorer-cli --target-dir $(Quote-ForPowerShell $CliTargetDir) -- serve --port $BackendPort"
+                $backendCommand = "Set-Location -LiteralPath $(Quote-ForPowerShell $RepoRoot); cargo run -p code-explorer-cli --target-dir $(Quote-ForPowerShell $CliTargetDir) -- serve --port $BackendPort --insecure-no-auth"
                 Start-PowerShellWindow -Title "Code Explorer backend :$BackendPort" -CommandLine $backendCommand
                 if (-not (Wait-HttpOk -Url $backendHealthUrl -TimeoutSeconds 90)) {
                     throw "Le backend ne repond pas sur $backendHealthUrl. Consulte la fenetre Code Explorer backend :$BackendPort."

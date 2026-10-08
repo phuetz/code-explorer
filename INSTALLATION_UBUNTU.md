@@ -201,17 +201,24 @@ code-explorer analyze /chemin/vers/mon-projet --force
 Terminal 1:
 
 ```bash
+export CODE_EXPLORER_HTTP_TOKEN='changer-cette-valeur'
 code-explorer serve --port 3010
 ```
+
+Depuis la version suivant l'audit du 2026-10-08, `serve` exige un token meme sur
+`127.0.0.1` (la boucle locale est partagee par tous les comptes de la machine).
+Sur une machine mono-utilisateur, `code-explorer serve --insecure-no-auth`
+demarre sans authentification (boucle locale uniquement).
 
 Tester:
 
 ```bash
 curl http://127.0.0.1:3010/health
+curl -H "Authorization: Bearer $CODE_EXPLORER_HTTP_TOKEN" http://127.0.0.1:3010/api/repos
 ```
 
 Le serveur ecoute par defaut sur `127.0.0.1`. Si vous le liez a une interface
-reseau, definir d'abord un token:
+reseau, le token est obligatoire (comme ci-dessus):
 
 ```bash
 export CODE_EXPLORER_HTTP_TOKEN='changer-cette-valeur'
