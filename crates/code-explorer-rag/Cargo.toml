@@ -15,5 +15,8 @@ base64 = "0.22"
 zip.workspace = true
 quick-xml = "0.38"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
