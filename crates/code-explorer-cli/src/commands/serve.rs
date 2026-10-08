@@ -379,7 +379,7 @@ fn percent_decode_path(path: &str) -> Option<String> {
 
 /// Whether the file a request path maps to stays inside `root` once symlinks
 /// are resolved. A path that does not exist is left to the file service (404).
-fn static_request_stays_inside(root: &Path, request_path: &str) -> bool {
+fn static_request_stays_inside(root: &Path, request_path: &str, allow_hard_links: bool) -> bool {
     let Some(decoded) = percent_decode_path(request_path) else {
         return false;
     };
@@ -397,16 +397,41 @@ fn static_request_stays_inside(root: &Path, request_path: &str) -> bool {
     let Ok(resolved) = candidate.canonicalize() else {
         return true;
     };
-    if !resolved.starts_with(root) {
+    if !resolved.starts_with(root) || !is_servable_file_or_dir(&resolved, allow_hard_links) {
         return false;
     }
     // A directory is answered with its `index.html`, which may itself be a link.
     if resolved.is_dir() {
         if let Ok(index) = resolved.join("index.html").canonicalize() {
-            return index.starts_with(root);
+            return index.starts_with(root) && is_servable_file_or_dir(&index, allow_hard_links);
         }
     }
     true
+}
+
+/// A hard link has no target to resolve: `canonicalize` cannot tell a second
+/// name for a file elsewhere on the disk from a regular file. Files with more
+/// than one name are therefore not served, unless the operator opts in with
+/// `CODE_EXPLORER_ALLOW_HARDLINKED_STATIC=1` (trees built with `cp -l`,
+/// `rsync --link-dest`, pnpm-style stores...).
+fn is_servable_file_or_dir(path: &Path, allow_hard_links: bool) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !allow_hard_links {
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.is_file() && meta.nlink() > 1 {
+                    return false;
+                }
+            }
+        }
+    }
+    let _ = (path, allow_hard_links);
+    true
+}
+
+fn allow_hardlinked_static() -> bool {
+    std::env::var("CODE_EXPLORER_ALLOW_HARDLINKED_STATIC").is_ok_and(|v| v == "1")
 }
 
 async fn contain_static_middleware(
@@ -414,7 +439,7 @@ async fn contain_static_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    if static_request_stays_inside(&root, request.uri().path()) {
+    if static_request_stays_inside(&root, request.uri().path(), allow_hardlinked_static()) {
         next.run(request).await
     } else {
         StatusCode::NOT_FOUND.into_response()
@@ -2218,6 +2243,26 @@ Contexte technique.
                 assert!(!body.contains("CANARY-OUTSIDE-FILE"), "{path}: fuite");
             }
         }
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
+    }
+
+    /// Review 2026-10-08 (reprise 2): a hard link has no "target" to resolve, so
+    /// `canonicalize` cannot tell it from a regular file. A file with several
+    /// names is not served unless the operator opts in.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directories_do_not_serve_hard_links() {
+        let (web, outside) = temp_tree("hard");
+        std::fs::hard_link(outside.join("secret.txt"), web.join("hard.txt")).unwrap();
+        let addr = serve_static(web.clone(), None).await;
+        let (status, body) = raw_get(addr, "/hard.txt", None).await;
+        assert_eq!(status, 404, "{body}");
+        assert!(!body.contains("CANARY-OUTSIDE-FILE"));
+        // The explicit opt-in (function level: the environment is process-wide).
+        let root = web.canonicalize().unwrap();
+        assert!(!super::static_request_stays_inside(&root, "/hard.txt", false));
+        assert!(super::static_request_stays_inside(&root, "/hard.txt", true));
+        assert!(super::static_request_stays_inside(&root, "/app.js", false));
         let _ = std::fs::remove_dir_all(web.parent().unwrap());
     }
 
