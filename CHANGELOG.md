@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 - **`code-explorer serve` exige désormais une authentification, même sur `127.0.0.1`** (audit sécurité du 2026-10-08, B2). Sans `CODE_EXPLORER_HTTP_TOKEN`, le serveur refuse de démarrer ; `--insecure-no-auth` rétablit l'ancien comportement, sur boucle locale uniquement. La documentation générée servie en statique passe derrière le même contrôle. **Changement de comportement** : les lanceurs et scripts qui démarrent `serve` sans jeton doivent poser un jeton ou passer `--insecure-no-auth` ; l'interface web lit le jeton dans `localStorage['code-explorer.httpToken']`.
 - La clé LLM enregistrée n'est plus rattachée à une `base_url` fournie par l'appelant (`POST /api/llm-config` et `/api/llm-config/test`, B1) : changer l'URL du fournisseur demande de ressaisir la clé.
+- `config test` n'affiche plus aucun caractère de la clé API, seulement « present » / « absent » (I1).
+- `write_sfd_draft` / `write_draft` ne suit plus les liens symboliques hors de `_drafts` ; le validateur de docs ne parcourt plus les liens (I2).
+- Les courriels d'auteurs git ne sont plus sérialisés (outil MCP `ownership`, application bureau) (I3).
+- Export PDF (`POST /api/export/pdf`) : le HTML est rendu hors `file://`, sans accès réseau, et le bac à sable Chromium reste actif. Si Chromium ne peut pas le démarrer sur votre hôte (conteneur, root, espaces de noms utilisateur restreints), posez `CODE_EXPLORER_PDF_NO_SANDBOX=1` (I4).
+- Le workflow de release publie une somme SHA-256 par archive et une attestation de provenance Sigstore (`gh attestation verify <archive> --repo phuetz/code-explorer`) ; `INSTALLATION_UBUNTU.md` ne recommande plus `curl | sh` pour rustup et nvm (I5).
+- `is_write_query` refuse aussi `COPY`, `LOAD`, `EXPORT`, `IMPORT`, `ATTACH`, `INSTALL` (I7).
 - `~/.codeexplorer/chat-config.json` est écrit en `0600` (répertoire créé en `0700`), y compris par l'application bureau (B3) ; un fichier existant plus ouvert est resserré à la prochaine sauvegarde.
 
 ## [0.2.1] - 2026-09-16

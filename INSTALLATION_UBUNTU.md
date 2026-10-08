@@ -60,7 +60,12 @@ Notes:
 ## 3. Installer Rust
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Telecharger rustup-init et sa somme SHA-256 publiee par le projet Rust,
+# verifier, puis seulement executer (pas de `curl | sh`).
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+sha256sum -c rustup-init.sha256
+chmod +x rustup-init && ./rustup-init
 source "$HOME/.cargo/env"
 rustup default stable
 rustc --version
@@ -78,7 +83,12 @@ Node.js 22 LTS ou plus recent; Node 18 n'est plus suffisant pour tout compiler.
 Installation conseillee via `nvm`:
 
 ```bash
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+# Telecharger le script nvm (version epinglee), verifier sa somme, puis l'executer.
+# Somme relevee le 2026-10-08 pour v0.40.3 : a recouper avec une 2e source
+# (page de la release nvm) avant de faire confiance a ce document.
+curl -fsSL -o nvm-install.sh https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+echo "2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f  nvm-install.sh" | sha256sum -c -
+bash nvm-install.sh
 source "$HOME/.nvm/nvm.sh"
 nvm install 22
 nvm alias default 22
@@ -393,10 +403,20 @@ cargo build --release -p code-explorer-cli
 sudo apt update
 sudo apt install -y git curl wget ca-certificates gnupg build-essential pkg-config cmake file libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
 
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Telecharger rustup-init et sa somme SHA-256 publiee par le projet Rust,
+# verifier, puis seulement executer (pas de `curl | sh`).
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+sha256sum -c rustup-init.sha256
+chmod +x rustup-init && ./rustup-init
 source "$HOME/.cargo/env"
 
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+# Telecharger le script nvm (version epinglee), verifier sa somme, puis l'executer.
+# Somme relevee le 2026-10-08 pour v0.40.3 : a recouper avec une 2e source
+# (page de la release nvm) avant de faire confiance a ce document.
+curl -fsSL -o nvm-install.sh https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+echo "2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f  nvm-install.sh" | sha256sum -c -
+bash nvm-install.sh
 source "$HOME/.nvm/nvm.sh"
 nvm install 22
 nvm alias default 22
