@@ -1,0 +1,6 @@
+data: {"id":"msg_011CfpWeJFnEBpZpotGHtEVE","choices":[{"index":0,"delta":{"role":"assistant"}}],"created":1791450724,"model":"claude-haiku-5-5","object":"chat.completion.chunk"       }
+
+data: {"id":"msg_011CfpWeJFnEBpZpotGHtEVE","choices":[{"index":0,"delta":{},"finish_reason":"length"}],"created":1791450724,"model":"claude-haiku-5-5","object":"chat.completion.chunk"              }
+
+data: [DONE]
+

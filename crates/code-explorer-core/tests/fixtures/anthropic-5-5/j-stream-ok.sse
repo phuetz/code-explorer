@@ -1,0 +1,8 @@
+data: {"id":"msg_011CfpWeFFhw7kiF3TVHv83m","choices":[{"index":0,"delta":{"role":"assistant"}}],"created":1791450723,"model":"claude-haiku-5-5","object":"chat.completion.chunk"   }
+
+data: {"id":"msg_011CfpWeFFhw7kiF3TVHv83m","choices":[{"index":0,"delta":{"content":"Hello"}}],"created":1791450723,"model":"claude-haiku-5-5","object":"chat.completion.chunk"    }
+
+data: {"id":"msg_011CfpWeFFhw7kiF3TVHv83m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"created":1791450723,"model":"claude-haiku-5-5","object":"chat.completion.chunk"      }
+
+data: [DONE]
+
