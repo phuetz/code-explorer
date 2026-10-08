@@ -1300,8 +1300,13 @@ fn build_actions(a: &Audit) -> Vec<Action> {
             priority: "P3".into(),
             title: "Ne rien supprimer sur la seule foi des candidats au code mort".into(),
             why: format!(
-                "{} candidats, aucun à preuve forte (ou ceux à preuve forte ont été écartés par annotation) : chacun peut être appelé par un délégué, une interface, la réflexion ou un framework. Les vérifier un à un avant tout retrait (fichier d'annotations).",
-                a.dead_code.production_total
+                "{} candidats, aucun à preuve forte{} : chacun peut être appelé par un délégué, une interface, la réflexion ou un framework. Les vérifier un à un avant tout retrait (fichier d'annotations).",
+                a.dead_code.production_total,
+                if a.dead_code.strong > 0 {
+                    " retenu (ceux à preuve forte ont été écartés par annotation)"
+                } else {
+                    ""
+                }
             ),
             refs: ids(a.dead_code.items.iter().map(|d| &d.f).collect()),
         });
