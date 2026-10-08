@@ -943,7 +943,6 @@ export interface GitCoupling {
 
 export interface GitAuthorContribution {
   name: string;
-  email: string;
   commits: number;
   pct: number;
 }

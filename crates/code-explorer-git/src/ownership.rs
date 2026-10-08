@@ -124,6 +124,57 @@ pub fn analyze_ownership(repo_path: &Path) -> Result<Vec<FileOwnership>, Ownersh
 mod tests {
     use super::*;
 
+    fn run_git(repo: &Path, args: &[&str], name: &str, email: &str) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .expect("git must be installed to run this test");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    /// I3 (audit Grok 2026-10-08): author e-mail addresses must not leave the
+    /// process — `tool_ownership` serializes this structure straight into the
+    /// MCP/HTTP answer, and the desktop copies it to the webview.
+    #[test]
+    fn ownership_output_never_carries_author_emails() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let repo = std::env::temp_dir().join(format!(
+            "code-explorer-ownership-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git(&repo, &["init", "-q"], "Ada Lovelace", "ada@example.invalid");
+        std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
+        run_git(&repo, &["add", "main.rs"], "Ada Lovelace", "ada@example.invalid");
+        run_git(
+            &repo,
+            &["commit", "-q", "-m", "init"],
+            "Ada Lovelace",
+            "ada@example.invalid",
+        );
+
+        let result = analyze_ownership(&repo);
+        let _ = std::fs::remove_dir_all(&repo);
+        let ownerships = result.expect("ownership analysis");
+
+        assert_eq!(ownerships.len(), 1);
+        assert_eq!(ownerships[0].primary_author, "Ada Lovelace");
+        let json = serde_json::to_string(&ownerships).unwrap();
+        assert!(json.contains("Ada Lovelace"), "{json}");
+        assert!(!json.contains("ada@example.invalid"), "e-mail leaked: {json}");
+        assert!(!json.contains("email"), "email field serialized: {json}");
+    }
+
     #[test]
     fn test_analyze_ownership_on_self() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
