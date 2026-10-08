@@ -29,7 +29,7 @@ use code_explorer_db::analytics::cycles::{find_cycles, CycleScope};
 use code_explorer_git::types::{ChangeCoupling, FileHotspot, FileOwnership};
 
 use super::annotations::{self, Annotation, AnnotationFile, Status};
-use super::verify::{self, Sources};
+use super::verify::{self, Freshness, Sources};
 use crate::commands::third_party::{self, GitFilter, ThirdPartySummary};
 
 // ─── Options ────────────────────────────────────────────────────────────
@@ -98,6 +98,17 @@ pub struct Meta {
     /// The index was built at another commit than `commit`.
     pub index_commit_differs: bool,
     pub history: HistoryInfo,
+}
+
+/// Is the index still the code on disk?
+#[derive(Debug, Clone, Serialize)]
+pub struct IndexInfo {
+    /// The digests of the indexing run were available.
+    pub digests_available: bool,
+    pub files_compared: usize,
+    /// Files edited, replaced or deleted since indexing (first 20).
+    pub modified_files: Vec<String>,
+    pub modified_total: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,11 +302,16 @@ pub struct AnnotationState {
     pub confirmed: usize,
     pub to_confirm: usize,
     pub false_positive: usize,
+    /// Notes (the consultant's own text, shown as written) that contain a
+    /// web address / an e-mail address: to reread before handing the report over.
+    pub notes_with_url: usize,
+    pub notes_with_email: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Audit {
     pub meta: Meta,
+    pub index: IndexInfo,
     pub scope: Scope,
     pub hotspots: Hotspots,
     pub cycles: Cycles,
@@ -982,7 +998,15 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         let decl = sources.and_then(|s| {
             verify::declaration_of(s, &n.properties.file_path, n.properties.start_line?)
         });
-        let evidence = verify::dead_evidence(mentions, decl);
+        // A file edited since the indexing: the graph says nothing reliable.
+        let fresh = sources.map_or(true, |s| {
+            s.freshness(&n.properties.file_path) == Freshness::Current
+        });
+        let evidence = if fresh {
+            verify::dead_evidence(mentions, decl)
+        } else {
+            verify::DeadEvidence::Unchecked
+        };
         DeadItem {
             name_mentions: mentions,
             evidence: evidence.as_str().to_string(),
@@ -1050,7 +1074,17 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     };
 
     // Annotation bookkeeping -------------------------------------------------
+    let (digests_available, files_compared, modified) = inputs
+        .sources
+        .as_ref()
+        .map_or((false, 0, Vec::new()), Sources::index_report);
     let mut audit = Audit {
+        index: IndexInfo {
+            digests_available,
+            files_compared,
+            modified_total: modified.len(),
+            modified_files: modified.into_iter().take(20).collect(),
+        },
         meta: inputs.meta,
         scope,
         hotspots,
@@ -1066,6 +1100,8 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
             confirmed: 0,
             to_confirm: 0,
             false_positive: 0,
+            notes_with_url: 0,
+            notes_with_email: 0,
         },
     };
     audit.actions = build_actions(&audit);
@@ -1086,12 +1122,20 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
             _ => {}
         }
     }
+    let shown_notes = audit
+        .all_findings()
+        .into_iter()
+        .map(|f| f.note.as_str())
+        .filter(|n| !n.is_empty())
+        .collect::<Vec<_>>();
     audit.annotations = AnnotationState {
         applied,
         stale,
         confirmed: c,
         to_confirm: t,
         false_positive: fp,
+        notes_with_url: shown_notes.iter().filter(|n| has_url(n)).count(),
+        notes_with_email: shown_notes.iter().filter(|n| has_email(n)).count(),
     };
     audit
 }
@@ -1149,50 +1193,98 @@ fn verify_cycle(
     }
 }
 
+/// The plan, from findings the consultant has not rejected: an item
+/// annotated `false_positive` never appears in it, and an action left with no
+/// item disappears.
+/// A web address in free text.
+pub fn has_url(text: &str) -> bool {
+    text.contains("://") || text.to_ascii_lowercase().contains("www.")
+}
+
+/// An e-mail address in free text (`x@y.tld`).
+pub fn has_email(text: &str) -> bool {
+    text.split_whitespace().any(|t| {
+        t.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && domain
+                    .trim_end_matches(|c: char| !c.is_alphanumeric())
+                    .split_once('.')
+                    .is_some_and(|(h, tld)| !h.is_empty() && tld.len() >= 2)
+        })
+    })
+}
+
 fn build_actions(a: &Audit) -> Vec<Action> {
+    let live = |f: &Finding| f.status != "false_positive";
+    let ids = |items: Vec<&Finding>| -> Vec<String> {
+        items
+            .into_iter()
+            .filter(|f| live(f))
+            .take(5)
+            .map(|f| f.id.clone())
+            .collect()
+    };
     let mut out = Vec::new();
+
     // Hot AND complex files come first: that is where a change costs most.
-    let hot_complex: Vec<&HotItem> = a
+    let hot = ids(a
         .hotspots
         .items
         .iter()
         .filter(|h| h.entry_point.is_some())
-        .take(5)
-        .collect();
-    if !hot_complex.is_empty() {
+        .map(|h| &h.f)
+        .collect());
+    if !hot.is_empty() {
         out.push(Action {
             priority: "P1".into(),
             title: "Sécuriser les fichiers à la fois très modifiés et complexes".into(),
             why: "Ces fichiers changent souvent et contiennent des fonctions complexes : c'est là qu'une modification coûte le plus et casse le plus. Écrire des tests de caractérisation avant tout remaniement.".into(),
-            refs: hot_complex.iter().map(|h| h.f.id.clone()).collect(),
+            refs: hot,
         });
     }
-    // Only what the sources back is recommended; the rest is a suspicion to
-    // read first.
-    let verified_cycles: Vec<String> = a
+
+    // Cycles. "Verified" proves the cycle exists in the code, never that it is
+    // a defect: a deliberate recursion (tree walk, recursive delete) is one.
+    let verified = ids(a
         .cycles
         .items
         .iter()
         .filter(|c| c.verified)
-        .take(5)
-        .map(|c| c.f.id.clone())
-        .collect();
-    if !verified_cycles.is_empty() {
+        .map(|c| &c.f)
+        .collect());
+    let suspect = ids(a
+        .cycles
+        .items
+        .iter()
+        .filter(|c| !c.verified)
+        .map(|c| &c.f)
+        .collect());
+    if !verified.is_empty() {
         out.push(Action {
-            priority: "P2".into(),
-            title: "Casser les cycles d'appels vérifiés dans le code".into(),
-            why: "Chaque arête de ces cycles a été retrouvée dans le corps de l'appelant et porte un nom unique : introduire une interface ou déplacer l'appel pour les rompre.".into(),
-            refs: verified_cycles,
+            priority: "P3".into(),
+            title: "Décider du sort des cycles d'appels dont l'existence est prouvée".into(),
+            why: "Chaque arête de ces cycles est retrouvée dans le code et porte un nom unique : le cycle existe. Ce n'est pas un défaut en soi (une récursion voulue est normale) : lire le code, rompre le cycle seulement s'il n'est pas voulu, et annoter « faux positif » les récursions voulues pour les sortir du plan.".into(),
+            refs: verified,
         });
-    } else if !a.cycles.items.is_empty() {
+    }
+    if !suspect.is_empty() {
         out.push(Action {
             priority: "P3".into(),
             title: "Relire les cycles suspects avant d'en tirer une conclusion".into(),
-            why: "Aucun cycle listé n'est prouvé par le code : l'index confond souvent des méthodes de même nom. Relire les lignes indiquées avant toute décision.".into(),
-            refs: a.cycles.items.iter().take(5).map(|c| c.f.id.clone()).collect(),
+            why: "Ces cycles ne sont pas prouvés par le code : l'index confond souvent des méthodes de même nom, ou le fichier a changé depuis l'indexation. Relire les lignes indiquées avant toute décision.".into(),
+            refs: suspect,
         });
     }
-    if a.dead_code.strong > 0 {
+
+    // Dead code: only what the sources back; everything else is a suspicion.
+    let strong = ids(a
+        .dead_code
+        .items
+        .iter()
+        .filter(|d| d.evidence == "strong")
+        .map(|d| &d.f)
+        .collect());
+    if !strong.is_empty() {
         out.push(Action {
             priority: "P2".into(),
             title: "Examiner les candidats au code mort à preuve forte".into(),
@@ -1201,55 +1293,51 @@ fn build_actions(a: &Audit) -> Vec<Action> {
                 a.dead_code.strong,
                 a.dead_code.production_total - a.dead_code.strong
             ),
-            refs: a
-                .dead_code
-                .items
-                .iter()
-                .filter(|d| d.evidence == "strong")
-                .take(5)
-                .map(|d| d.f.id.clone())
-                .collect(),
+            refs: strong,
         });
     } else if a.dead_code.production_total > 0 {
         out.push(Action {
             priority: "P3".into(),
             title: "Ne rien supprimer sur la seule foi des candidats au code mort".into(),
             why: format!(
-                "{} candidats, aucun à preuve forte : chacun peut être appelé par un délégué, une interface, la réflexion ou un framework. Les vérifier un à un avant tout retrait (fichier d'annotations).",
+                "{} candidats, aucun à preuve forte (ou ceux à preuve forte ont été écartés par annotation) : chacun peut être appelé par un délégué, une interface, la réflexion ou un framework. Les vérifier un à un avant tout retrait (fichier d'annotations).",
                 a.dead_code.production_total
             ),
-            refs: a.dead_code.items.iter().take(5).map(|d| d.f.id.clone()).collect(),
+            refs: ids(a.dead_code.items.iter().map(|d| &d.f).collect()),
         });
     }
-    if a.complexity.items.iter().any(|i| i.complexity > 20) {
+
+    let critical = ids(a
+        .complexity
+        .items
+        .iter()
+        .filter(|i| i.complexity > 20)
+        .map(|i| &i.f)
+        .collect());
+    if !critical.is_empty() {
         out.push(Action {
             priority: "P2".into(),
             title: "Découper les fonctions de complexité critique (> 20)".into(),
             why: "Une complexité cyclomatique supérieure à 20 rend une fonction difficile à tester et à relire.".into(),
-            refs: a
-                .complexity
-                .items
-                .iter()
-                .filter(|i| i.complexity > 20)
-                .take(5)
-                .map(|i| i.f.id.clone())
-                .collect(),
+            refs: critical,
         });
     }
-    if a.coupling.strong > 0 {
+    let coupled = ids(a.coupling.items.iter().map(|c| &c.f).collect());
+    if a.coupling.strong > 0 && !coupled.is_empty() {
         out.push(Action {
             priority: "P3".into(),
             title: "Traiter les couplages temporels forts".into(),
             why: "Des fichiers qui changent presque toujours ensemble cachent souvent une dépendance non exprimée dans le code : la rendre explicite (même module, interface commune) ou la documenter.".into(),
-            refs: a.coupling.items.iter().take(5).map(|c| c.f.id.clone()).collect(),
+            refs: coupled,
         });
     }
-    if !a.ownership.exposed.is_empty() {
+    let exposed = ids(a.ownership.exposed.iter().map(|e| &e.f).collect());
+    if !exposed.is_empty() {
         out.push(Action {
             priority: "P3".into(),
             title: "Partager la connaissance des fichiers à propriétaire unique".into(),
             why: "Des fichiers très modifiés sont écrits presque entièrement par une seule personne : organiser des relectures croisées et de la documentation sur ces fichiers.".into(),
-            refs: a.ownership.exposed.iter().take(5).map(|e| e.f.id.clone()).collect(),
+            refs: exposed,
         });
     }
     if a.scope.third_party_total > 0 && !a.scope.third_party_included {
@@ -1430,7 +1518,13 @@ pub fn collect(
             meta,
             annotations,
             name_counts,
-            sources: Some(Sources::from_dir(repo_path)),
+            sources: Some({
+                let sources = Sources::from_dir(repo_path);
+                match third_party::load_index_digests(repo_path) {
+                    Some(digests) => sources.with_index_digests(digests),
+                    None => sources,
+                }
+            }),
         },
         opts,
     ))
@@ -1910,10 +2004,20 @@ mod tests {
         assert!(!a
             .actions
             .iter()
-            .any(|x| x.title.contains("Casser les cycles")));
+            .any(|x| x.title.contains("existence est prouvée")));
         // Without sources nothing can be proven.
         let blind = build_with(None);
         assert!(!blind.cycles.items[0].verified);
+    }
+
+    #[test]
+    fn urls_and_emails_in_free_text_are_detected() {
+        assert!(has_url("voir https://example.org/x"));
+        assert!(has_url("www.example.org"));
+        assert!(!has_url("pas d'adresse ici"));
+        assert!(has_email("écrire à jean.dupont@exemple.fr."));
+        assert!(!has_email("@Override et a@b"));
+        assert!(!has_email("rien"));
     }
 
     #[test]

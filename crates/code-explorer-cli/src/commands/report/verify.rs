@@ -25,11 +25,36 @@ use std::rc::Rc;
 
 use code_explorer_core::graph::types::GraphNode;
 
-/// Lazy, cached access to the source files of the audited repository.
+/// Is a source file still the one that was indexed?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// Same content as at indexing time.
+    Current,
+    /// Edited, replaced or deleted since: the graph says nothing reliable.
+    Modified,
+    /// No indexing-time digest to compare with.
+    Unknown,
+}
+
+/// Lazy, cached access to the source files of the audited repository, with
+/// the digests of the indexing run to tell whether a file has moved since.
 pub struct Sources {
     root: Option<PathBuf>,
     memory: HashMap<String, String>,
-    cache: RefCell<HashMap<String, Option<Rc<Vec<String>>>>>,
+    /// Digests recorded at indexing time (`manifest.json`), by path.
+    indexed: Option<HashMap<String, String>>,
+    code_cache: RefCell<HashMap<String, Option<Rc<Vec<String>>>>>,
+}
+
+fn path_key(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// The digest the indexer recorded for a file's content: a file that is not
+/// valid UTF-8 was indexed as empty text.
+fn index_digest(bytes: &[u8]) -> String {
+    let text = String::from_utf8(bytes.to_vec()).unwrap_or_default();
+    code_explorer_ingest::manifest::compute_hash_from_content(&text)
 }
 
 impl Sources {
@@ -38,7 +63,8 @@ impl Sources {
         Self {
             root: Some(root.to_path_buf()),
             memory: HashMap::new(),
-            cache: RefCell::default(),
+            indexed: None,
+            code_cache: RefCell::default(),
         }
     }
 
@@ -51,31 +77,190 @@ impl Sources {
                 .iter()
                 .map(|(p, c)| (p.to_string(), c.to_string()))
                 .collect(),
-            cache: RefCell::default(),
+            indexed: None,
+            code_cache: RefCell::default(),
         }
     }
 
-    pub fn lines(&self, path: &str) -> Option<Rc<Vec<String>>> {
-        let key = path.replace('\\', "/");
-        if let Some(hit) = self.cache.borrow().get(&key) {
-            return hit.clone();
-        }
-        let text = match &self.root {
+    /// Attach the digests of the indexing run (path -> SHA-256 of content).
+    pub fn with_index_digests(mut self, digests: HashMap<String, String>) -> Self {
+        self.indexed = Some(digests);
+        self
+    }
+
+    fn read_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        match &self.root {
             Some(root) => {
-                let full = root.join(&key);
+                let full = root.join(key);
                 match std::fs::metadata(&full) {
-                    Ok(m) if m.len() <= 2 * 1024 * 1024 => std::fs::read(&full)
-                        .ok()
-                        .map(|b| String::from_utf8_lossy(&b).into_owned()),
+                    Ok(m) if m.len() <= 2 * 1024 * 1024 => std::fs::read(&full).ok(),
                     _ => None,
                 }
             }
-            None => self.memory.get(&key).cloned(),
-        };
-        let lines = text.map(|t| Rc::new(t.lines().map(str::to_string).collect::<Vec<_>>()));
-        self.cache.borrow_mut().insert(key, lines.clone());
-        lines
+            None => self.memory.get(key).map(|t| t.as_bytes().to_vec()),
+        }
     }
+
+    /// The same lines with comments and string/char literals blanked out
+    /// (line numbers and columns kept): what is left is syntax. A call that
+    /// only appears in a comment or a string is not a call.
+    pub fn code_lines(&self, path: &str) -> Option<Rc<Vec<String>>> {
+        let key = path_key(path);
+        if let Some(hit) = self.code_cache.borrow().get(&key) {
+            return hit.clone();
+        }
+        let ext = key
+            .rsplit_once('.')
+            .map_or("", |(_, e)| e)
+            .to_ascii_lowercase();
+        let code = self.read_bytes(&key).map(|b| {
+            let stripped = strip_comments_and_strings(&String::from_utf8_lossy(&b), &ext);
+            Rc::new(stripped.lines().map(str::to_string).collect::<Vec<_>>())
+        });
+        self.code_cache.borrow_mut().insert(key, code.clone());
+        code
+    }
+
+    /// Has this file changed since it was indexed?
+    pub fn freshness(&self, path: &str) -> Freshness {
+        let key = path_key(path);
+        let Some(indexed) = &self.indexed else {
+            // In-memory sources (tests) have nothing to be stale against.
+            return if self.root.is_none() {
+                Freshness::Current
+            } else {
+                Freshness::Unknown
+            };
+        };
+        let Some(expected) = indexed.get(&key) else {
+            return Freshness::Unknown;
+        };
+        match self.read_bytes(&key) {
+            Some(bytes) if &index_digest(&bytes) == expected => Freshness::Current,
+            _ => Freshness::Modified,
+        }
+    }
+
+    /// Whether digests exist, how many files were compared, and which of them
+    /// changed since indexing (sorted).
+    pub fn index_report(&self) -> (bool, usize, Vec<String>) {
+        let Some(indexed) = &self.indexed else {
+            return (false, 0, Vec::new());
+        };
+        let mut modified: Vec<String> = indexed
+            .keys()
+            .filter(|p| self.freshness(p) == Freshness::Modified)
+            .cloned()
+            .collect();
+        modified.sort();
+        (true, indexed.len(), modified)
+    }
+}
+
+/// Blank out comments and string / char literals, keeping every newline and
+/// column. C-like languages (`//`, `/* */`), hash-comment languages (`#`),
+/// verbatim and triple-quoted strings are handled; this is a scanner, not a
+/// parser, and errs toward leaving code visible.
+pub fn strip_comments_and_strings(text: &str, ext: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let slash = !matches!(
+        ext,
+        "py" | "rb" | "sh" | "bash" | "yml" | "yaml" | "toml" | "r" | "pl"
+    );
+    let hash = matches!(
+        ext,
+        "py" | "rb" | "sh" | "bash" | "yml" | "yaml" | "toml" | "r" | "pl" | "php"
+    );
+    let triple = ext == "py";
+    let mut out = String::with_capacity(text.len());
+    let blank = |out: &mut String, c: char| out.push(if c == '\n' { '\n' } else { ' ' });
+    let mut i = 0;
+    while i < n {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if slash && c == '/' && next == Some('/') {
+            while i < n && chars[i] != '\n' {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
+        if slash && c == '/' && next == Some('*') {
+            out.push_str("  ");
+            i += 2;
+            while i < n && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                blank(&mut out, chars[i]);
+                i += 1;
+            }
+            if i < n {
+                out.push_str("  ");
+                i += 2;
+            }
+            continue;
+        }
+        if hash && c == '#' {
+            while i < n && chars[i] != '\n' {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
+        if c == '"' || c == '\'' || c == '`' {
+            let verbatim = c == '"' && i > 0 && chars[i - 1] == '@';
+            let is_triple = triple
+                && (c == '"' || c == '\'')
+                && chars.get(i + 1) == Some(&c)
+                && chars.get(i + 2) == Some(&c);
+            let multiline = verbatim || is_triple || c == '`';
+            // Find the end of the literal; None when it does not close.
+            let mut j = i + if is_triple { 3 } else { 1 };
+            let mut end: Option<usize> = None;
+            while j < n {
+                let d = chars[j];
+                if is_triple {
+                    if d == c && chars.get(j + 1) == Some(&c) && chars.get(j + 2) == Some(&c) {
+                        end = Some(j + 3);
+                        break;
+                    }
+                } else if verbatim && d == '"' {
+                    if chars.get(j + 1) == Some(&'"') {
+                        j += 2;
+                        continue;
+                    }
+                    end = Some(j + 1);
+                    break;
+                } else if d == '\\' && !verbatim {
+                    j += 2;
+                    continue;
+                } else if d == c {
+                    end = Some(j + 1);
+                    break;
+                } else if d == '\n' && !multiline {
+                    break;
+                }
+                j += 1;
+            }
+            match end {
+                Some(e) => {
+                    for &d in &chars[i..e] {
+                        blank(&mut out, d);
+                    }
+                    i = e;
+                }
+                None => {
+                    // An apostrophe, a lifetime, an unclosed quote: not a
+                    // literal. Keep it as it is.
+                    out.push(c);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// What the line that declares a symbol says about who may call it.
@@ -95,7 +280,7 @@ fn has_token(line: &str, token: &str) -> bool {
 
 /// Read the declaration of the symbol that starts at `start_line` (1-based).
 pub fn declaration_of(sources: &Sources, path: &str, start_line: u32) -> Option<Declaration> {
-    let lines = sources.lines(path)?;
+    let lines = sources.code_lines(path)?;
     let idx = (start_line as usize).checked_sub(1)?;
     let line = lines.get(idx)?;
     // The attribute (`[Fact]`, `@Override`…) sits on the line right above.
@@ -235,11 +420,17 @@ pub struct EdgeProof {
     pub homonyms: usize,
     /// Declarations of that name in the callee's own file.
     pub declarations_in_file: usize,
+    /// Files whose content differs from what was indexed (or whose digest is
+    /// unknown): the graph's edge cannot be trusted against them.
+    pub unfresh_files: Vec<String>,
 }
 
 impl EdgeProof {
     pub fn ok(&self) -> bool {
-        self.call_found && self.homonyms == 0 && self.declarations_in_file <= 1
+        self.call_found
+            && self.homonyms == 0
+            && self.declarations_in_file <= 1
+            && self.unfresh_files.is_empty()
     }
 
     pub fn problem(&self) -> Option<String> {
@@ -247,8 +438,17 @@ impl EdgeProof {
             return None;
         }
         let mut why = Vec::new();
+        if !self.unfresh_files.is_empty() {
+            why.push(format!(
+                "fichier modifié depuis l'indexation, index périmé ({})",
+                self.unfresh_files.join(", ")
+            ));
+        }
         if !self.call_found {
-            why.push("appel non retrouvé dans le corps de l'appelant".to_string());
+            why.push(
+                "appel (hors commentaire et chaîne) non retrouvé dans le corps de l'appelant"
+                    .to_string(),
+            );
         }
         if self.homonyms > 0 {
             why.push(format!(
@@ -285,7 +485,7 @@ pub fn verify_edge(
         .start_line
         .zip(caller.properties.end_line)
         .and_then(|(s, e)| {
-            let lines = sources.lines(&caller.properties.file_path)?;
+            let lines = sources.code_lines(&caller.properties.file_path)?;
             let from = (s as usize).saturating_sub(1);
             let to = (e as usize).min(lines.len());
             (from < to).then(|| {
@@ -296,7 +496,7 @@ pub fn verify_edge(
         })
         .unwrap_or(false);
     let declarations_in_file = sources
-        .lines(&callee.properties.file_path)
+        .code_lines(&callee.properties.file_path)
         .map(|l| declaration_count(&l, callee_name))
         .unwrap_or(0);
     EdgeProof {
@@ -305,6 +505,17 @@ pub fn verify_edge(
         call_found,
         homonyms: same_name.saturating_sub(1),
         declarations_in_file,
+        unfresh_files: {
+            let mut files = vec![
+                caller.properties.file_path.clone(),
+                callee.properties.file_path.clone(),
+            ];
+            files.dedup();
+            files
+                .into_iter()
+                .filter(|f| sources.freshness(f) != Freshness::Current)
+                .collect()
+        },
     }
 }
 
@@ -388,7 +599,10 @@ mod tests {
             .contains("2 autre(s) méthode(s)"));
         // The call is not in the body.
         let elsewhere = verify_edge(&s, &node("A", "B.cs", 2, 2), &callee, 1);
-        assert!(elsewhere.problem().unwrap().contains("appel non retrouvé"));
+        assert!(elsewhere
+            .problem()
+            .unwrap()
+            .contains("non retrouvé dans le corps"));
     }
 
     #[test]
@@ -404,5 +618,79 @@ mod tests {
         assert!(proof.call_found);
         assert_eq!(proof.declarations_in_file, 2);
         assert!(!proof.ok());
+    }
+
+    #[test]
+    fn comments_and_strings_are_blanked_but_lines_and_columns_stay() {
+        let src = "int a = 1; // Pong(n - 1) was removed\nvar s = \"Pong(1)\";\n/* Pong(2)\n   Pong(3) */ int b = Real(4);\nchar c = '(';\n";
+        let out = strip_comments_and_strings(src, "cs");
+        assert_eq!(out.lines().count(), src.lines().count());
+        for (a, b) in src.lines().zip(out.lines()) {
+            assert_eq!(a.chars().count(), b.chars().count(), "{a:?} / {b:?}");
+        }
+        assert!(!out.contains("Pong"), "{out}");
+        assert!(out.contains("Real(4)"), "{out}");
+        // C# verbatim strings span lines and escape quotes by doubling.
+        let verbatim =
+            strip_comments_and_strings("var q = @\"a \"\"Pong(\"\"\n Pong(\";\nGo();\n", "cs");
+        assert!(!verbatim.contains("Pong"), "{verbatim}");
+        assert!(verbatim.contains("Go()"), "{verbatim}");
+        // Python: hash comments and triple-quoted docstrings.
+        let py = strip_comments_and_strings(
+            "def f():\n    \"\"\"calls g()\n    g()\"\"\"\n    # g()\n    h()\n",
+            "py",
+        );
+        assert!(!py.contains("g()"), "{py}");
+        assert!(py.contains("h()"), "{py}");
+        // A Rust lifetime is not a literal.
+        let rs = strip_comments_and_strings("fn f<'a>(x: &'a str) { call(x); }\n", "rs");
+        assert!(rs.contains("call(x)"), "{rs}");
+    }
+
+    #[test]
+    fn a_call_that_is_only_a_comment_or_a_string_is_not_a_call() {
+        let src = "class B {\n  void A() {\n    // Target() was removed\n    var s = \"Target(\";\n    return;\n  }\n  void Target() { }\n}\n";
+        let s = Sources::from_map(&[("B.cs", src)]);
+        let proof = verify_edge(
+            &s,
+            &node("A", "B.cs", 2, 6),
+            &node("Target", "B.cs", 7, 7),
+            1,
+        );
+        assert!(!proof.call_found, "un commentaire n'est pas un appel");
+        assert!(proof.problem().unwrap().contains("hors commentaire"));
+        // The same body with a real call is proven.
+        let real = "class B {\n  void A() {\n    Target();\n  }\n  void Target() { }\n}\n";
+        let s = Sources::from_map(&[("B.cs", real)]);
+        assert!(verify_edge(
+            &s,
+            &node("A", "B.cs", 2, 4),
+            &node("Target", "B.cs", 5, 5),
+            1
+        )
+        .ok());
+    }
+
+    #[test]
+    fn a_file_edited_since_the_index_proves_nothing() {
+        let before = "class B {\n  void A() {\n    Target();\n  }\n  void Target() { }\n}\n";
+        let after =
+            "class B {\n  void A() {\n    return; // Target();\n  }\n  void Target() { }\n}\n";
+        let digests: HashMap<String, String> =
+            [("B.cs".to_string(), index_digest(before.as_bytes()))].into();
+        let fresh = Sources::from_map(&[("B.cs", before)]).with_index_digests(digests.clone());
+        let stale = Sources::from_map(&[("B.cs", after)]).with_index_digests(digests);
+        assert_eq!(fresh.freshness("B.cs"), Freshness::Current);
+        assert_eq!(stale.freshness("B.cs"), Freshness::Modified);
+        assert_eq!(stale.freshness("Other.cs"), Freshness::Unknown);
+        let (caller, callee) = (node("A", "B.cs", 2, 4), node("Target", "B.cs", 5, 5));
+        assert!(verify_edge(&fresh, &caller, &callee, 1).ok());
+        let proof = verify_edge(&stale, &caller, &callee, 1);
+        assert!(!proof.ok());
+        assert!(proof
+            .problem()
+            .unwrap()
+            .contains("modifié depuis l'indexation"));
+        assert_eq!(stale.index_report(), (true, 1, vec!["B.cs".to_string()]));
     }
 }

@@ -744,6 +744,10 @@ fn an_annotation_cannot_put_an_external_link_in_the_report() {
     .unwrap();
     let html = report_html(&f, &["--annotations", ann.to_str().unwrap()]);
     assert!(html.contains("le schéma"), "le texte de la note reste");
+    assert!(
+        html.contains("Notes à relire avant remise"),
+        "adresses signalées"
+    );
     for forbidden in ["href=\"http", "src=\"http", "<a href=\"https", "<img"] {
         assert!(!html.contains(forbidden), "lien externe : {forbidden}");
     }
@@ -804,12 +808,108 @@ fn a_cycle_the_code_proves_edge_by_edge_is_marked_verified() {
         .as_str()
         .unwrap()
         .contains("arêtes retrouvées"));
-    // Only verified cycles are recommended for fixing.
+    assert!(pingpong["verification"]
+        .as_str()
+        .unwrap()
+        .contains("arêtes retrouvées"));
+    // The plan says the cycle exists, never that it is a defect…
     let actions = audit["actions"].to_string();
+    assert!(actions.contains("existence est prouvée"), "{actions}");
+    assert!(!actions.contains("Casser"), "{actions}");
+
+    // …and a consultant's `false_positive` takes it out of the plan.
+    let id = pingpong["id"].as_str().unwrap();
+    let ann = f.path().join("cycle-annotations.json");
+    fs::write(
+        &ann,
+        serde_json::json!({"annotations": [
+            {"id": id, "status": "false_positive", "note": "récursion voulue"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let json = f.explorer_ok(&[
+        "report",
+        "--path",
+        &f.p(),
+        "--audit",
+        "--format",
+        "json",
+        "--annotations",
+        ann.to_str().unwrap(),
+    ]);
+    let annotated: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let cycle = &annotated["cycles"]["items"][0];
+    assert_eq!(cycle["status"], "false_positive");
+    let actions = annotated["actions"].to_string();
+    assert!(!actions.contains("existence est prouvée"), "{actions}");
     assert!(
-        actions.contains("Casser les cycles d'appels vérifiés"),
-        "{actions}"
+        !actions.contains(id),
+        "l'identifiant rejeté ne figure plus au plan"
     );
+}
+
+#[test]
+fn a_file_edited_after_indexing_cannot_be_verified_by_a_comment() {
+    // Reviewer, reprise 1: the call is replaced by a comment that still
+    // contains its text; before re-indexing the cycle stayed "verified".
+    let f = Fixture::new("stale");
+    f.write(
+        "src/Cyc.cs",
+        "class Cyc\n{\n    public int Ping(int n)\n    {\n        if (n > 0) { return Pong(n - 1); }\n        return 0;\n    }\n\n    public int Pong(int n)\n    {\n        return Ping(n);\n    }\n}\n",
+    );
+    f.commit("cycle", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let fresh = dead_ids(&f);
+    assert_eq!(fresh["cycles"]["items"][0]["verified"], true);
+    assert_eq!(fresh["index"]["modified_total"], 0);
+
+    f.write(
+        "src/Cyc.cs",
+        "class Cyc\n{\n    public int Ping(int n)\n    {\n        if (n > 0) { return 0; /* Pong(n - 1) was removed */ }\n        return 0;\n    }\n\n    public int Pong(int n)\n    {\n        return Ping(n);\n    }\n}\n",
+    );
+    let stale = dead_ids(&f);
+    assert_eq!(stale["index"]["modified_total"], 1, "{}", stale["index"]);
+    assert_eq!(stale["index"]["modified_files"][0], "src/Cyc.cs");
+    let cycle = &stale["cycles"]["items"][0];
+    assert_eq!(cycle["verified"], false, "{cycle}");
+    let why = cycle["verification"].as_str().unwrap();
+    assert!(why.contains("modifié depuis l'indexation"), "{why}");
+    let html = report_html(&f, &[]);
+    assert!(
+        html.contains("Index périmé"),
+        "avertissement dans le rapport"
+    );
+    assert!(!html.contains("existence prouvée"));
+
+    // Re-indexed, the call is gone and so is the cycle.
+    f.explorer_ok(&["analyze", &f.p(), "--force"]);
+    let reindexed = dead_ids(&f);
+    assert_eq!(reindexed["index"]["modified_total"], 0);
+    assert!(reindexed["cycles"]["items"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn dead_code_evidence_is_withheld_for_a_file_edited_since_indexing() {
+    let f = seeded("stale-dead");
+    let label = "ForgottenHelper";
+    let before = dead_ids(&f);
+    let ev = |a: &serde_json::Value| {
+        a["dead_code"]["all"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["label"] == label)
+            .unwrap()["evidence"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(ev(&before), "strong");
+    let path = f.path().join("src/Orders.cs");
+    let edited = fs::read_to_string(&path).unwrap() + "\n// touched after indexing\n";
+    fs::write(&path, edited).unwrap();
+    assert_eq!(ev(&dead_ids(&f)), "unchecked");
 }
 
 #[test]

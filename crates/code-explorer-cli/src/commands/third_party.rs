@@ -144,6 +144,26 @@ pub fn load_graph(repo_path: &Path) -> Option<KnowledgeGraph> {
     }
 }
 
+/// The content digests recorded when the repository was indexed
+/// (`manifest.json`), by path; `None` when the index has none.
+pub fn load_index_digests(repo_path: &Path) -> Option<std::collections::HashMap<String, String>> {
+    let local = repo_path.join(".codeexplorer").join("manifest.json");
+    let path = if local.exists() {
+        local
+    } else {
+        let storage = code_explorer_core::storage::repo_manager::get_storage_paths(repo_path);
+        code_explorer_ingest::manifest::manifest_path(Path::new(&storage.storage_path))
+    };
+    let manifest = code_explorer_ingest::manifest::load_manifest(&path).ok()??;
+    Some(
+        manifest
+            .files
+            .into_iter()
+            .map(|(p, d)| (p, d.hash))
+            .collect(),
+    )
+}
+
 /// The `--include-third-party` / `--include-file` / `--exclude-file` flags,
 /// shared by every command that sets third-party files aside.
 #[derive(clap::Args, Debug, Clone, Default)]

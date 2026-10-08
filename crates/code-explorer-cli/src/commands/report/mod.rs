@@ -148,6 +148,7 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
     // The promise is "nothing is loaded from the network", whatever the
     // annotations contain: links that slipped through become plain text.
     let html = scrub_external_links(&html);
+    report_final_document(&html);
     if format == "html" {
         let out = output_path(args, &audit, "html");
         write_file(&out, &html)?;
@@ -165,6 +166,29 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
     print_html_to_pdf(&html, &out)?;
     println!("{} rapport PDF : {}", "OK".green(), out.display());
     Ok(())
+}
+
+/// Last look at the document that will leave: addresses and e-mail addresses
+/// that remain in its text come from the consultant's notes. Warn, on stderr.
+fn report_final_document(html: &str) {
+    let text = regex::Regex::new(r"<[^>]*>")
+        .expect("static regex")
+        .replace_all(html, " ");
+    let urls = regex::Regex::new(r#"https?://[^\s<"']+"#)
+        .expect("static regex")
+        .find_iter(&text)
+        .count();
+    let emails =
+        regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+            .expect("static regex")
+            .find_iter(&text)
+            .count();
+    if urls + emails > 0 {
+        eprintln!(
+            "{} contrôle du document final : {urls} adresse(s) web et {emails} adresse(s) e-mail dans le texte (notes du consultant) — à relire avant remise",
+            "Attention:".yellow().bold()
+        );
+    }
 }
 
 /// Turn any `<a href="http…">text</a>` into `text` and drop any external

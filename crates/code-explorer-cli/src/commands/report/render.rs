@@ -193,6 +193,29 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "L'arbre de travail contient des modifications non commitées : l'index peut ne pas correspondre au commit indiqué.");
         let _ = writeln!(m, ":::\n");
     }
+    if a.index.digests_available && a.index.modified_total > 0 {
+        let shown = a
+            .index
+            .modified_files
+            .iter()
+            .take(8)
+            .map(|f| code(f))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(m, ":::warning Index périmé");
+        let _ = writeln!(
+            m,
+            "{} fichier(s) ont changé depuis l'indexation ({}{}). Les contrôles de ce rapport (cycles « vérifiés », preuves du code mort) sont désactivés sur ces fichiers ; relancer `code-explorer analyze` avant de remettre le rapport.",
+            a.index.modified_total,
+            shown,
+            if a.index.modified_total > 8 { ", …" } else { "" }
+        );
+        let _ = writeln!(m, ":::\n");
+    } else if !a.index.digests_available {
+        let _ = writeln!(m, ":::warning Actualité de l'index inconnue");
+        let _ = writeln!(m, "L'index ne contient pas les empreintes des fichiers : impossible de savoir si le code a changé depuis l'indexation. Les preuves du code mort ne sont pas évaluées et aucun cycle n'est dit « vérifié ». Relancer `code-explorer analyze --force`.");
+        let _ = writeln!(m, ":::\n");
+    }
     if meta.index_commit_differs {
         let _ = writeln!(m, ":::warning Index antérieur au commit");
         let _ = writeln!(m, "L'index a été construit sur un autre commit que HEAD. Relancer `code-explorer analyze` avant de générer le rapport.");
@@ -336,7 +359,10 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 severity_fr(&c.severity),
                 members,
                 if c.verified {
-                    format!("**vérifié** : {}", cell(&c.verification))
+                    format!(
+                        "**existence prouvée** : {} (un cycle n'est pas en soi un défaut)",
+                        cell(&c.verification)
+                    )
                 } else {
                     cell(&c.verification)
                 },
@@ -566,6 +592,15 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
             String::new()
         }
     );
+    if st.notes_with_url + st.notes_with_email > 0 {
+        let _ = writeln!(m, ":::warning Notes à relire avant remise");
+        let _ = writeln!(
+            m,
+            "{} note(s) contiennent une adresse web et {} une adresse e-mail. Les notes sont le texte du consultant, reproduit tel quel : les liens y sont aplatis en texte (aucun lien actif) mais les adresses restent lisibles. Les retirer si le rapport est remis hors du cercle prévu.",
+            st.notes_with_url, st.notes_with_email
+        );
+        let _ = writeln!(m, ":::\n");
+    }
     let findings = a.all_findings();
     let with = |status: &str| -> Vec<&&Finding> {
         findings.iter().filter(|f| f.status == status).collect()
