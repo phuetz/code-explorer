@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-const FAKE_KEY: &str = "sk-ant-api03-QRSTUVWXYZ0123456789-FAKEKEY-wxyz";
+const FAKE_KEY: &str = "fake-key-QRSTUVWXYZ0123456789-FAKEKEY-wxyz";
 
 fn fixture(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

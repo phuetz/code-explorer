@@ -19,7 +19,7 @@ mod skills;
 mod utils;
 mod wiki;
 
-pub(crate) use enrichment::load_llm_config;
+pub(crate) use enrichment::{load_llm_config, load_llm_config_checked};
 
 use std::path::Path;
 

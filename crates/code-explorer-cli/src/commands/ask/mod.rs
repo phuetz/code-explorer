@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex as TokioMutex;
 
 use code_explorer_core::llm as core_llm;
+use code_explorer_core::llm::compat;
 use code_explorer_db::snapshot;
 use code_explorer_mcp::backend::local::LocalBackend;
 
@@ -231,13 +232,14 @@ pub fn ask_question(
     ];
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+    let max_tokens = compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
-        "max_tokens": config.max_tokens,
-        "temperature": 0.3,
+        "max_tokens": max_tokens,
         "stream": stream_cb.is_some()
     });
+    config.apply_temperature(&mut body, 0.3);
 
     let effort = config.reasoning_effort.trim().to_lowercase();
     if !effort.is_empty() && effort != "none" {
@@ -255,12 +257,22 @@ pub fn ask_question(
 
     let response = request.send()?;
     if !response.status().is_success() {
-        return Err(anyhow::anyhow!("LLM error: {}", response.status()));
+        let status = response.status();
+        let body_text = response.text().unwrap_or_default();
+        return Err(anyhow::anyhow!(compat::format_api_error(
+            status.as_u16(),
+            status.canonical_reason().unwrap_or(""),
+            &body_text,
+            &config.model,
+            &[&config.api_key],
+            1_200,
+        )));
     }
 
     use std::io::{BufRead, BufReader};
 
     let mut full_answer = String::new();
+    let mut finish_reason: Option<String> = None;
     let reader = BufReader::new(response);
     for line in reader.lines() {
         let line = line?;
@@ -269,6 +281,9 @@ pub fn ask_question(
                 break;
             }
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
+                if let Some(reason) = compat::finish_reason(&json) {
+                    finish_reason = Some(reason.to_string());
+                }
                 if let Some(delta) = json
                     .get("choices")
                     .and_then(|c| c.get(0))
@@ -294,8 +309,28 @@ pub fn ask_question(
                 {
                     full_answer.push_str(content);
                 }
+                if let Some(reason) = compat::finish_reason(&json) {
+                    finish_reason = Some(reason.to_string());
+                }
             }
         }
+    }
+
+    // An answer without any text is an error, never an empty success; a cut
+    // answer says so.
+    if full_answer.trim().is_empty() {
+        return Err(anyhow::anyhow!(compat::empty_response_error(
+            &config.model,
+            finish_reason.as_deref(),
+            Some(max_tokens),
+        )));
+    }
+    if finish_reason.as_deref() == Some("length") {
+        let note = truncation_note(max_tokens);
+        if let Some(cb) = &stream_cb {
+            cb(&note);
+        }
+        full_answer.push_str(&note);
     }
 
     let top_nodes_vec = top_nodes.iter().map(|(n, s)| ((*n).clone(), *s)).collect();
@@ -525,6 +560,9 @@ pub async fn ask_question_with_tools(
 
     // ── Phase 3: tool loop ────────────────────────────────────────────────
     let mut total_tool_calls = 0usize;
+    let mut last_finish_reason: Option<String> = None;
+    let max_tokens =
+        compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
     let mut successful_tool_calls = 0usize;
     let mut failed_tool_calls: Vec<String> = Vec::new();
 
@@ -655,10 +693,10 @@ pub async fn ask_question_with_tools(
                     "messages": messages,
                     "tools": tools,
                     "tool_choice": "auto",
-                    "max_tokens": config.max_tokens,
-                    "temperature": 0.3,
+                    "max_tokens": max_tokens,
                     "stream": false,
                 });
+                config.apply_temperature(&mut body, 0.3);
                 let effort = config.reasoning_effort.trim().to_lowercase();
                 if !effort.is_empty() && effort != "none" {
                     body["reasoning_effort"] = Value::String(effort);
@@ -675,11 +713,14 @@ pub async fn ask_question_with_tools(
                 if !response.status().is_success() {
                     let status = response.status();
                     let body_text = response.text().await.unwrap_or_default();
-                    return Err(anyhow::anyhow!(
-                        "LLM error: {} {}",
-                        status,
-                        sanitize_llm_error_body(&body_text, key)
-                    ));
+                    return Err(anyhow::anyhow!(compat::format_api_error(
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or(""),
+                        &body_text,
+                        &config.model,
+                        &[key],
+                        MAX_ERROR_BODY_CHARS,
+                    )));
                 }
                 let resp: Value = response.json().await?;
 
@@ -694,10 +735,18 @@ pub async fn ask_question_with_tools(
                     .unwrap_or("stop")
                     .to_string();
 
+                last_finish_reason = Some(finish_reason.clone());
                 if !content.is_empty() {
                     full_answer.push_str(content);
                     if let Some(cb) = stream_cb.as_ref() {
                         cb(StreamEvent::Delta(content.to_string()));
+                    }
+                    if finish_reason == "length" {
+                        let note = truncation_note(max_tokens);
+                        full_answer.push_str(&note);
+                        if let Some(cb) = stream_cb.as_ref() {
+                            cb(StreamEvent::Delta(note));
+                        }
                     }
                 }
 
@@ -775,6 +824,16 @@ pub async fn ask_question_with_tools(
         }
     }
 
+    if full_answer.trim().is_empty() && total_tool_calls == 0 {
+        // No tool ran and no text came back (e.g. adaptive thinking spent the
+        // whole max_tokens): an error naming finish_reason, not an empty success.
+        return Err(anyhow::anyhow!(compat::empty_response_error(
+            &config.model,
+            last_finish_reason.as_deref(),
+            Some(max_tokens),
+        )));
+    }
+
     if full_answer.trim().is_empty() {
         let diagnostic =
             empty_answer_diagnostic(total_tool_calls, successful_tool_calls, &failed_tool_calls);
@@ -819,9 +878,13 @@ fn empty_answer_diagnostic(
     message
 }
 
-fn sanitize_llm_error_body(body: &str, api_key: &str) -> String {
-    const MAX_ERROR_BODY_CHARS: usize = 1_200;
-    core_llm::sanitize_llm_error_body(body, &[api_key], MAX_ERROR_BODY_CHARS)
+const MAX_ERROR_BODY_CHARS: usize = 1_200;
+
+/// Appended to an answer the provider cut at the output budget.
+fn truncation_note(max_tokens: u32) -> String {
+    format!(
+        "\n\n> ⚠ Réponse tronquée (finish_reason=length) : max_tokens ({max_tokens}) atteint — augmenter max_tokens dans chat-config.json."
+    )
 }
 
 const LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS: usize = 8_000;
@@ -999,16 +1062,20 @@ mod tests {
     use super::{
         build_local_tool_loop_system_prompt, build_tool_loop_system_prompt,
         build_user_context_message, compact_tool_result_for_local_model, empty_answer_diagnostic,
-        final_answer_prompt, force_tool_repo, is_local_tool_name, sanitize_llm_error_body,
+        final_answer_prompt, force_tool_repo, is_local_tool_name,
         searchable_question_terms, should_compact_openai_compat_tool_results,
         CHATGPT_RESPONSES_TOOL_RESULT_MAX_CHARS, LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS,
     };
 
     #[test]
-    fn sanitize_llm_error_body_redacts_configured_api_key() {
-        let sanitized = sanitize_llm_error_body(
+    fn llm_error_redacts_configured_api_key() {
+        let sanitized = code_explorer_core::llm::compat::format_api_error(
+            400,
+            "Bad Request",
             r#"{"error":"bad key sk-test-secret in request"}"#,
-            "sk-test-secret",
+            "m",
+            &["sk-test-secret"],
+            super::MAX_ERROR_BODY_CHARS,
         );
 
         assert!(!sanitized.contains("sk-test-secret"));

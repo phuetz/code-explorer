@@ -12,6 +12,7 @@ use tracing::{debug, warn};
 
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
+use code_explorer_core::llm::compat;
 use code_explorer_core::llm::{
     format_untrusted_context, sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY,
 };
@@ -40,10 +41,17 @@ pub(crate) struct LlmConfig {
     #[serde(alias = "baseUrl")]
     pub(crate) base_url: String,
     pub(crate) model: String,
-    #[serde(alias = "maxTokens")]
+    /// Optional: absent means the default output budget (same as the MCP
+    /// crate). It used to be mandatory, and a config without it was reported
+    /// as "No LLM config found".
+    #[serde(default = "default_max_tokens", alias = "maxTokens")]
     pub(crate) max_tokens: u32,
     #[serde(default, alias = "reasoningEffort")]
     pub(crate) reasoning_effort: String,
+    /// Sampling temperature, sent ONLY when set here. Claude 5.x refuses the
+    /// parameter (400 "deprecated"), so there is no imposed default for it.
+    #[serde(default)]
+    pub(crate) temperature: Option<f64>,
 
     // Big-context fallback (Jour 1 roadmap doc-livrable-Sample).
     // When a page exceeds `big_context_threshold_bytes`, all its LLM calls
@@ -65,6 +73,25 @@ pub(crate) struct LlmConfig {
     // All fields optional; absent block = exact same behavior as before.
     #[serde(default)]
     pub(crate) enrichment: Option<EnrichmentConfig>,
+}
+
+fn default_max_tokens() -> u32 {
+    8192
+}
+
+impl LlmConfig {
+    /// Adds `temperature` to a request body following the shared rules:
+    /// the user's explicit value if any, otherwise `legacy_default` except
+    /// for Claude targets, which get none.
+    pub(crate) fn apply_temperature(&self, body: &mut serde_json::Value, legacy_default: f64) {
+        compat::apply_temperature(
+            body,
+            &self.base_url,
+            &self.model,
+            self.temperature,
+            legacy_default,
+        );
+    }
 }
 
 /// Enrichment knobs exposed via `chat-config.json`. Every field is `Option<>`
@@ -865,8 +892,23 @@ fn atomic_write_page(page_path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, page_path)
 }
 
-/// Load LLM config from ~/.codeexplorer/chat-config.json
+/// Load LLM config from ~/.codeexplorer/chat-config.json.
+///
+/// A file that exists but cannot be read or parsed is reported on stderr (with
+/// the path and the parse error) instead of being treated as "no config".
 pub(crate) fn load_llm_config() -> Option<LlmConfig> {
+    match load_llm_config_checked() {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("warning: {message}");
+            None
+        }
+    }
+}
+
+/// Like [`load_llm_config`] but tells "no config file" (`Ok(None)`) apart from
+/// "config file present but unusable" (`Err` with the path and the cause).
+pub(crate) fn load_llm_config_checked() -> Result<Option<LlmConfig>, String> {
     // Try multiple home directory sources for cross-platform compatibility
     let candidates = [
         std::env::var("USERPROFILE").ok(),
@@ -883,16 +925,17 @@ pub(crate) fn load_llm_config() -> Option<LlmConfig> {
             .join(".codeexplorer")
             .join("chat-config.json");
         if config_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&config_path) {
-                let content = content.trim_start_matches('\u{feff}');
-                return serde_json::from_str(content)
-                    .ok()
-                    .map(hydrate_api_key_from_env);
-            }
+            let content = std::fs::read_to_string(&config_path).map_err(|e| {
+                format!("cannot read {}: {e}", config_path.display())
+            })?;
+            let content = content.trim_start_matches('\u{feff}');
+            return serde_json::from_str(content)
+                .map(|config| Some(hydrate_api_key_from_env(config)))
+                .map_err(|e| format!("cannot parse {}: {e}", config_path.display()));
         }
     }
 
-    None
+    Ok(None)
 }
 
 fn env_api_key_candidates(provider: &str) -> &'static [&'static str] {
@@ -1757,10 +1800,12 @@ fn call_structured_llm(
                     let status = resp.status();
                     if status.is_success() {
                         let j: serde_json::Value = resp.json()?;
-                        return Ok(j["choices"][0]["message"]["content"]
-                            .as_str()
-                            .ok_or_else(|| anyhow::anyhow!("No content field"))?
-                            .to_string());
+                        return compat::chat_completion_text(
+                            &j,
+                            &config.model,
+                            body["max_tokens"].as_u64().map(|n| n as u32),
+                        )
+                        .map_err(|e| anyhow::anyhow!(e));
                     } else if status.as_u16() == 503 || status.as_u16() == 429 {
                         if attempt + 1 < 5 {
                             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -1768,8 +1813,14 @@ fn call_structured_llm(
                         }
                     } else {
                         let body_text = resp.text().unwrap_or_else(|_| String::from("<no body>"));
-                        let short = sanitize_llm_error_body(&body_text, &[&config.api_key], 500);
-                        return Err(anyhow::anyhow!("HTTP {} body={}", status, short));
+                        return Err(anyhow::anyhow!(compat::format_api_error(
+                            status.as_u16(),
+                            status.canonical_reason().unwrap_or(""),
+                            &body_text,
+                            &config.model,
+                            &[&config.api_key],
+                            500,
+                        )));
                     }
                 }
                 Err(e) => {
@@ -1866,10 +1917,10 @@ fn enrich_lead_closing(
             )},
         ],
         "max_tokens": config.section_max_tokens(),
-        "temperature": 0.3,
         "stream": false,
         "response_format": {"type": "json_object"},
     });
+    config.apply_temperature(&mut body, 0.3);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -1968,10 +2019,10 @@ fn enrich_single_section(
             )},
         ],
         "max_tokens": config.section_max_tokens(),
-        "temperature": 0.3,
         "stream": false,
         "response_format": {"type": "json_object"},
     });
+    config.apply_temperature(&mut body, 0.3);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -2715,9 +2766,9 @@ fn enrich_page_structured(
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.3,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.3);
 
     // Phase 3 / scope 6.1 — ask Gemini to enforce the schema
     // server-side via its OpenAI compatibility layer. The layer
@@ -2905,7 +2956,14 @@ fn enrich_page_structured(
                             continue;
                         }
                         // Non-retryable error — bail immediately
-                        return Err(anyhow::anyhow!("LLM error: {} — {}", status, snippet));
+                        return Err(anyhow::anyhow!(
+                            "LLM error: {} — {}{}",
+                            status,
+                            compat::status_hint(status_u16, &config.model)
+                                .map(|hint| format!("{hint} — "))
+                                .unwrap_or_default(),
+                            snippet
+                        ));
                     }
                     Err(e) => {
                         last_err = Some(anyhow::anyhow!("LLM request: {}", e));
@@ -2927,15 +2985,15 @@ fn enrich_page_structured(
 
             let json_resp =
                 json_resp.ok_or_else(|| anyhow::anyhow!("No LLM response after retries"))?;
-            let raw = json_resp["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("No content"))?
-                .to_string();
+            let raw = compat::chat_completion_text(
+                &json_resp,
+                &config.model,
+                body["max_tokens"].as_u64().map(|n| n as u32),
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
 
             // Phase 4 / scope 7.3 — surface truncation explicitly.
-            let finish_reason = json_resp["choices"][0]["finish_reason"]
-                .as_str()
-                .unwrap_or("");
+            let finish_reason = compat::finish_reason(&json_resp).unwrap_or("");
             let was_truncated = finish_reason == "length";
             if was_truncated {
                 warn!(
@@ -3146,9 +3204,9 @@ fn enrich_page_freeform(
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.3,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.3);
 
     // Phase 4 / scope 7.2 — clamp reasoning_effort here too.
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
@@ -3208,8 +3266,18 @@ fn enrich_page_freeform(
             if !response.status().is_success() {
                 let status = response.status();
                 let err = response.text().unwrap_or_default();
-                let err = sanitize_llm_error_body(&err, &[&config.api_key], 500);
-                last_err = Some(anyhow::anyhow!("LLM error ({}): {}", status, err));
+                let message = compat::format_api_error(
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or(""),
+                    &err,
+                    &config.model,
+                    &[&config.api_key],
+                    500,
+                );
+                if !compat::is_retryable_status(status.as_u16()) {
+                    return Err(anyhow::anyhow!(message));
+                }
+                last_err = Some(anyhow::anyhow!(message));
                 continue;
             }
 
@@ -3221,14 +3289,18 @@ fn enrich_page_freeform(
                 }
             };
 
-            match json_resp["choices"][0]["message"]["content"].as_str() {
-                Some(s) => {
-                    raw = Some(s.to_string());
+            match compat::chat_completion_text(
+                &json_resp,
+                &config.model,
+                body["max_tokens"].as_u64().map(|n| n as u32),
+            ) {
+                Ok(s) => {
+                    raw = Some(s);
                     last_err = None;
                     break;
                 }
-                None => {
-                    last_err = Some(anyhow::anyhow!("No content in LLM response"));
+                Err(e) => {
+                    last_err = Some(anyhow::anyhow!(e));
                 }
             }
         }
@@ -3328,13 +3400,13 @@ DOCUMENT ORIGINAL (pour comparaison) :
     // helper scales to ~466 s automatically for that budget.
     let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
     let max_tokens = config.max_tokens.max(max_tokens_floor);
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.1,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.1);
 
     // Phase 4 / scope 7.1 — dynamic timeout.
     let timeout = dynamic_timeout_secs(profile.timeout_secs, max_tokens);
@@ -3356,9 +3428,8 @@ DOCUMENT ORIGINAL (pour comparaison) :
         }
 
         let json: serde_json::Value = response.json()?;
-        json["choices"][0]["message"]["content"]
-            .as_str()
-            .map(ToOwned::to_owned)
+        // A review that came back empty keeps the enriched version.
+        compat::chat_completion_text(&json, &config.model, None).ok()
     };
 
     if let Some(reviewed) = reviewed_owned.as_deref() {

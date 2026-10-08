@@ -2,38 +2,33 @@
 
 use anyhow::Result;
 use colored::Colorize;
-use code_explorer_core::llm::{sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY};
+use code_explorer_core::llm::compat;
+use code_explorer_core::llm::PROMPT_CONTEXT_SAFETY;
 
-/// Format an API key as `prefix...suffix` for display, hiding the middle.
-///
-/// Operates on chars, not bytes. The previous inline implementation
-/// (`&api_key[..api_key.len().min(8)]` + `&api_key[api_key.len() - 4..]`)
-/// panicked whenever a byte boundary fell inside a multi-byte UTF-8
-/// character — e.g., the 11-byte string `"abcéééé"` has char boundaries
-/// at 0,1,2,3,5,7,9,11, so `[..8]` panics with
-/// `"byte index 8 is not a char boundary; it is inside 'é' (bytes 7..9)"`.
-/// Real-world API keys are usually ASCII, but a diagnostic helper that
-/// crashes on user-supplied non-ASCII input is its own bug.
-fn mask_api_key(api_key: &str) -> String {
-    let char_count = api_key.chars().count();
-    let prefix: String = api_key.chars().take(8).collect();
-    if char_count > 8 {
-        let suffix: String = api_key.chars().skip(char_count.saturating_sub(4)).collect();
-        format!("{}...{}", prefix, suffix)
+/// Describe an API key without revealing any character of it: only whether a
+/// key is configured and how long it is. (The previous helper printed the
+/// first 8 and last 4 characters, which ended up in session logs.)
+fn api_key_status(api_key: &str) -> String {
+    let chars = api_key.chars().count();
+    if chars == 0 {
+        "absent (none configured)".to_string()
     } else {
-        format!("{}...", prefix)
+        format!("present ({chars} characters)")
     }
 }
 
-fn sanitize_error_preview(body: &str, api_key: &str) -> String {
-    sanitize_llm_error_body(body, &[api_key], 200)
-}
-
 pub fn run_test() -> Result<()> {
-    let config = super::generate::load_llm_config();
-    let config = match config {
-        Some(c) => c,
-        None => {
+    let config = match super::generate::load_llm_config_checked() {
+        Ok(Some(c)) => c,
+        Err(message) => {
+            // The file exists but is unusable: say why, do not pretend it is missing.
+            println!("{} LLM config unusable: {}", "ERROR".red(), message);
+            println!();
+            println!("  Fix ~/.codeexplorer/chat-config.json (valid JSON with at least");
+            println!("  base_url and model; max_tokens is optional).");
+            return Ok(());
+        }
+        Ok(None) => {
             println!("{} No LLM config found.", "ERROR".red());
             println!();
             println!("  Create ~/.codeexplorer/chat-config.json with:");
@@ -48,6 +43,10 @@ pub fn run_test() -> Result<()> {
             println!("    \"max_tokens\": 8192,");
             println!("    \"reasoning_effort\": \"high\"");
             println!("  }}");
+            println!();
+            println!("  Anthropic: \"base_url\": \"https://api.anthropic.com/v1\" and a model id");
+            println!("  from GET https://api.anthropic.com/v1/models (e.g. claude-sonnet-5-5);");
+            println!("  no temperature is sent unless you set \"temperature\" yourself.");
             return Ok(());
         }
     };
@@ -57,7 +56,7 @@ pub fn run_test() -> Result<()> {
     println!("  Model:     {}", config.model);
     println!("  Base URL:  {}", config.base_url);
     println!("  Max tokens: {}", config.max_tokens);
-    println!("  API key:   {}", mask_api_key(&config.api_key));
+    println!("  API key:   {}", api_key_status(&config.api_key));
 
     if config.provider.eq_ignore_ascii_case("chatgpt") {
         println!();
@@ -91,15 +90,18 @@ pub fn run_test() -> Result<()> {
     println!("{} Testing connection...", "->".cyan());
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let body = serde_json::json!({
+    // Claude spends part of the budget on adaptive thinking: a tiny budget
+    // would return an empty answer, so it gets a floor.
+    let max_tokens = compat::effective_max_tokens(&config.base_url, &config.model, 10);
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": [
             {"role": "system", "content": PROMPT_CONTEXT_SAFETY},
             {"role": "user", "content": "Say hello in one word."}
         ],
-        "max_tokens": 10,
-        "temperature": 0.0,
+        "max_tokens": max_tokens,
     });
+    config.apply_temperature(&mut body, 0.0);
 
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -114,28 +116,33 @@ pub fn run_test() -> Result<()> {
         Ok(resp) => {
             let status = resp.status();
             if status.is_success() {
-                println!("{} Connection successful (HTTP {})", "OK".green(), status);
-                if let Ok(json) = resp.json::<serde_json::Value>() {
-                    if let Some(content) = json
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|c| c.get("message"))
-                        .and_then(|m| m.get("content"))
-                        .and_then(|v| v.as_str())
-                    {
-                        println!("  Response: {}", content.trim());
+                match resp.json::<serde_json::Value>() {
+                    Ok(json) => {
+                        match compat::chat_completion_text(&json, &config.model, Some(max_tokens)) {
+                            Ok(content) => {
+                                println!("{} Connection successful (HTTP {})", "OK".green(), status);
+                                println!("  Response: {}", content.trim());
+                            }
+                            // HTTP 200 without any text is not a working setup.
+                            Err(message) => println!("{} {}", "ERROR".red(), message),
+                        }
                     }
+                    Err(e) => println!("{} Invalid JSON in the response: {}", "ERROR".red(), e),
                 }
             } else {
+                let body = resp.text().unwrap_or_default();
                 println!(
-                    "{} HTTP {} — {}",
+                    "{} {}",
                     "ERROR".red(),
-                    status,
-                    status.canonical_reason().unwrap_or("")
+                    compat::format_api_error(
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or(""),
+                        &body,
+                        &config.model,
+                        &[&config.api_key],
+                        300,
+                    )
                 );
-                if let Ok(body) = resp.text() {
-                    println!("  {}", sanitize_error_preview(&body, &config.api_key));
-                }
             }
         }
         Err(e) => {
@@ -151,47 +158,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mask_api_key_short_ascii() {
-        // <= 8 chars: no suffix
-        assert_eq!(mask_api_key(""), "...");
-        assert_eq!(mask_api_key("abc"), "abc...");
-        assert_eq!(mask_api_key("12345678"), "12345678...");
+    fn api_key_status_never_contains_a_key_character() {
+        let key = "fake-ABCDEFGHIJKLMNOPQRS-wxyz";
+        let status = api_key_status(key);
+        assert_eq!(status, "present (29 characters)");
+        assert!(!status.contains("fake"));
+        assert!(!status.contains("wxyz"));
     }
 
     #[test]
-    fn mask_api_key_long_ascii() {
-        // > 8 chars: prefix(8)...suffix(4)
-        assert_eq!(mask_api_key("sk-1234567890abcdef"), "sk-12345...cdef");
-    }
-
-    #[test]
-    fn mask_api_key_unicode_does_not_panic() {
-        // The pre-fix code panicked here:
-        //   `byte index 8 is not a char boundary; it is inside 'é'`.
-        // 11 bytes / 7 chars: short branch (no suffix), but the OLD code
-        // unconditionally evaluated `&api_key[..len.min(8)]` which used 8 as
-        // a byte index and crashed.
-        let _ = mask_api_key("abcéééé");
-
-        // 18 bytes / 9 chars: long branch — exercises both the take(8) and
-        // the suffix extraction.
-        let result = mask_api_key("aaaa🌍bbbcccc");
-        // Just assert it returned something containing the prefix + ellipsis.
-        assert!(result.contains("..."));
-
-        // Pure non-ASCII: every char is multi-byte. Must not panic.
-        let _ = mask_api_key("日本語秘密キーずっと長い");
-    }
-
-    #[test]
-    fn mask_api_key_exact_eight_chars() {
-        // Exactly 8 chars goes to the no-suffix branch (count > 8 is false).
-        assert_eq!(mask_api_key("abcdefgh"), "abcdefgh...");
+    fn api_key_status_handles_empty_and_unicode() {
+        assert_eq!(api_key_status(""), "absent (none configured)");
+        // Counts chars, not bytes, and does not panic on multi-byte input.
+        assert_eq!(api_key_status("日本語秘密キー"), "present (7 characters)");
     }
 
     #[test]
     fn sanitize_error_preview_redacts_api_key() {
-        let preview = sanitize_error_preview("provider echoed sk-live-secret", "sk-live-secret");
+        let preview = compat::format_api_error(
+            401,
+            "Unauthorized",
+            "provider echoed sk-live-secret",
+            "m",
+            &["sk-live-secret"],
+            200,
+        );
 
         assert!(!preview.contains("sk-live-secret"));
         assert!(preview.contains("[redacted-secret]"));
