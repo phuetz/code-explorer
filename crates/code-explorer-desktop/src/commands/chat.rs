@@ -450,12 +450,15 @@ fn load_persisted_config() -> ChatConfig {
 
 fn save_config(config: &ChatConfig) -> Result<(), String> {
     let path = config_path();
+    // The file holds the provider API key in clear text: keep it owner-only.
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        code_explorer_core::secret_store::create_private_dir_all(parent)
+            .map_err(|e| e.to_string())?;
     }
     let content = serde_json::to_string_pretty(&PersistedChatConfig::from(config))
         .map_err(|e| e.to_string())?;
-    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    code_explorer_core::secret_store::write_private_file(&path, content.as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

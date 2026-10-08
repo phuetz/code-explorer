@@ -69,6 +69,53 @@ pub fn secret_payload_needs_migration(stored: &[u8]) -> bool {
     }
 }
 
+/// Create `path` and any missing parents, restricting the directories this
+/// call creates to the owner (`0700` on Unix). Directories that already exist
+/// keep their current mode.
+pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+    }
+
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
+/// Write a file that holds a secret (API key, token) so that other local
+/// accounts cannot read it, whatever the process umask is.
+///
+/// On Unix the file is created `0600`, and an existing file written by an
+/// older version with a looser mode is tightened *before* the new contents are
+/// written, so the secret is never exposed under a permissive mode. On
+/// Windows the user-profile ACLs apply (see [`encode_secret_for_storage`]).
+pub fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.set_len(0)?;
+    file.write_all(contents)?;
+    file.flush()
+}
+
 #[cfg(windows)]
 mod windows_dpapi {
     use super::SecretStoreError;
