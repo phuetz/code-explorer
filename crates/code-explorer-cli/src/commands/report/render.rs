@@ -159,6 +159,12 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "| Historique git | **indisponible** : points chauds, couplage et propriété ne sont pas évalués |");
     }
     let _ = writeln!(m);
+    if a.scope.files_analyzed == 0 && a.scope.third_party_total > 0 && !a.scope.third_party_included
+    {
+        let _ = writeln!(m, ":::warning Rien à analyser");
+        let _ = writeln!(m, "Tous les fichiers de code du dépôt sont des bibliothèques embarquées, du code minifié ou du code généré : les sections ci-dessous sont vides. Ajouter `--include-third-party` pour analyser ces fichiers quand même.");
+        let _ = writeln!(m, ":::\n");
+    }
     if hist.shallow {
         let _ = writeln!(m, ":::warning Clone superficiel");
         let _ = writeln!(m, "Le dépôt est un clone superficiel (historique tronqué). Les commits de frontière apparaissent comme des ajouts complets de fichiers : le churn des points chauds est gonflé et la propriété est biaisée. Relancer l'audit sur un clone complet pour des chiffres fiables.");
