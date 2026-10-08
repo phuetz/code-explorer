@@ -18,7 +18,8 @@
 //!   `vendor/`…) **and** a signature: a leading-comment line that opens with a
 //!   known library's own announcement (`jQuery v1.10.2…`) or the NuGet licence
 //!   block (a company licence header, even versioned, is not one), a
-//!   `libman.json` destination, a `packages.config` id matching the file, a dependency name
+//!   `libman.json` entry (the files it lists, or a folder dedicated to the
+//!   library; never a shared destination's other files), a `packages.config` id matching the file, a dependency name
 //!   from `package.json` / `bower.json` as folder name, or a composer / Go
 //!   `vendor/` tree;
 //! * **minified**: the minified form (`.min.`, a 1 000-character line) of a
@@ -153,12 +154,24 @@ fn is_script_or_style(name: &str) -> bool {
 pub struct Manifests {
     /// `packages.config`: (folder, lowercase package ids).
     nuget: Vec<(String, BTreeSet<String>)>,
-    /// `libman.json`: destination folders (lowercase, repo-relative).
-    libman_dirs: Vec<String>,
+    /// `libman.json`: what each declared library puts where.
+    libman: Vec<LibmanEntry>,
     /// `package.json` / `bower.json`: (folder, lowercase dependency names).
     package_names: Vec<(String, BTreeSet<String>)>,
     /// `vendor/` trees a package manager owns (composer, Go modules).
     managed_vendor_roots: Vec<String>,
+}
+
+/// One library of a `libman.json`.
+#[derive(Debug, Clone)]
+struct LibmanEntry {
+    /// `jquery@3.7.1`, as declared.
+    library: String,
+    /// Destination folder (lowercase, repo-relative, no trailing slash).
+    dest: String,
+    /// The files LibMan was told to copy, relative to `dest` (lowercase).
+    /// `None`: the whole library, which lands in `dest`.
+    files: Option<Vec<String>>,
 }
 
 /// File names [`Manifests::scan`] wants to read.
@@ -218,7 +231,7 @@ impl Manifests {
                         m.nuget.push((dir, ids));
                     }
                 }
-                "libman.json" => m.libman_dirs.extend(libman_destinations(&dir, &text)),
+                "libman.json" => m.libman.extend(libman_entries(&dir, &text)),
                 _ => {
                     let names = dependency_names(&text);
                     if !names.is_empty() {
@@ -239,11 +252,49 @@ impl Manifests {
         })
     }
 
-    fn libman_covers(&self, norm: &str) -> Option<&str> {
-        self.libman_dirs
-            .iter()
-            .find(|d| !d.is_empty() && under(norm, d))
-            .map(String::as_str)
+    /// Is this file one LibMan put there? A manifest that lists `files`
+    /// declares exactly those files, never their neighbours (`Scripts/` may
+    /// also hold the client's own scripts). Without `files` the whole library
+    /// lands in its destination, which only proves the folder when it is
+    /// dedicated to the library (`wwwroot/lib/jquery` for `jquery@3.7.1`).
+    fn libman_covers(&self, norm: &str) -> Option<String> {
+        for e in &self.libman {
+            if e.dest.is_empty() || !under(norm, &e.dest) {
+                continue;
+            }
+            let rel = &norm[e.dest.len() + 1..];
+            match &e.files {
+                Some(files) => {
+                    let base = rel.rsplit('/').next().unwrap_or(rel);
+                    if files.iter().any(|f| {
+                        f == rel || f.rsplit('/').next().unwrap_or(f) == base && !rel.contains('/')
+                    }) {
+                        return Some(format!(
+                            "fichier déclaré par libman.json (`{}` → `{}`)",
+                            e.library, e.dest
+                        ));
+                    }
+                }
+                None => {
+                    let name = e
+                        .library
+                        .rsplit_once('@')
+                        .map_or(e.library.as_str(), |(n, _)| n)
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let last = e.dest.rsplit('/').next().unwrap_or("");
+                    if !name.is_empty() && last == name {
+                        return Some(format!(
+                            "dossier `{}` dédié à `{}` dans libman.json",
+                            e.dest, e.library
+                        ));
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn vendor_root_of(&self, norm: &str) -> Option<&str> {
@@ -288,7 +339,7 @@ fn nuget_ids(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn libman_destinations(dir: &str, text: &str) -> Vec<String> {
+fn libman_entries(dir: &str, text: &str) -> Vec<LibmanEntry> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
         return Vec::new();
     };
@@ -300,22 +351,39 @@ fn libman_destinations(dir: &str, text: &str) -> Vec<String> {
         .into_iter()
         .flatten()
     {
-        let dest = lib.get("destination").and_then(|d| d.as_str());
-        match (dest, default_dest) {
-            (Some(d), _) => out.push(join_norm(dir, d)),
-            (None, Some(def)) => {
-                // LibMan names the folder after the library, version dropped.
-                let name = lib
-                    .get("library")
-                    .and_then(|l| l.as_str())
-                    .map(|l| l.rsplit_once('@').map_or(l, |(n, _)| n))
-                    .unwrap_or("");
-                if !name.is_empty() {
-                    out.push(join_norm(&join_norm(dir, def), name));
-                }
-            }
-            _ => {}
-        }
+        let library = lib
+            .get("library")
+            .and_then(|l| l.as_str())
+            .unwrap_or("")
+            .to_string();
+        let name = library
+            .rsplit_once('@')
+            .map_or(library.as_str(), |(n, _)| n)
+            .to_string();
+        let dest = match (
+            lib.get("destination").and_then(|d| d.as_str()),
+            default_dest,
+        ) {
+            (Some(d), _) => join_norm(dir, d),
+            // LibMan names the folder after the library, version dropped.
+            (None, Some(def)) if !name.is_empty() => join_norm(&join_norm(dir, def), &name),
+            _ => continue,
+        };
+        let files = lib.get("files").and_then(|f| f.as_array()).map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|x| {
+                    x.replace('\\', "/")
+                        .trim_start_matches("./")
+                        .to_ascii_lowercase()
+                })
+                .collect()
+        });
+        out.push(LibmanEntry {
+            library,
+            dest,
+            files,
+        });
     }
     out
 }
@@ -596,11 +664,8 @@ pub fn classify(path: &str, head: Option<&str>, manifests: &Manifests) -> Option
             format!("`{root}/` géré par composer ou Go modules (manifeste présent)"),
         );
     }
-    if let Some(dest) = manifests.libman_covers(&norm) {
-        return hit(
-            ThirdPartyKind::Vendored,
-            format!("destination LibMan `{dest}` déclarée dans libman.json"),
-        );
+    if let Some(why) = manifests.libman_covers(&norm) {
+        return hit(ThirdPartyKind::Vendored, why);
     }
 
     let head = head?;
@@ -1065,6 +1130,46 @@ mod tests {
             classify("Other/vendor/acme/Thing.php", Some("<?php class T {}"), &m),
             None
         );
+    }
+
+    #[test]
+    fn libman_declares_its_files_not_the_neighbours_of_a_shared_destination() {
+        // The reviewer's case: LibMan copies only `jquery.min.js` into `Scripts/`,
+        // where the client keeps its own scripts.
+        let files = vec!["libman.json".to_string()];
+        let m = Manifests::scan(&files, |_| {
+            Some(
+                r#"{"version":"1.0","libraries":[
+                    {"library":"jquery@3.7.1","destination":"Scripts/","files":["jquery.min.js"]},
+                    {"library":"bootstrap@5.3.0","destination":"wwwroot/lib/bootstrap","files":["dist/js/bootstrap.js"]},
+                    {"library":"lodash@4","destination":"vendor-libs"}
+                ]}"#
+                .into(),
+            )
+        });
+        let own =
+            "// Tarifs maintenus par le client\nfunction GetClientPrice(total) { return total; }\n";
+        assert_eq!(classify("Scripts/customer-pricing.js", Some(own), &m), None);
+        let declared = classify("Scripts/jquery.min.js", Some("var a;"), &m).unwrap();
+        assert!(
+            declared.reason.contains("libman.json"),
+            "{}",
+            declared.reason
+        );
+        // A file listed with a sub-path is covered where LibMan puts it.
+        assert!(classify(
+            "wwwroot/lib/bootstrap/dist/js/bootstrap.js",
+            Some("var a;"),
+            &m
+        )
+        .is_some());
+        assert_eq!(
+            classify("wwwroot/lib/bootstrap/ours.js", Some(own), &m),
+            None
+        );
+        // No `files` and a destination that is not the library's own folder:
+        // ambiguous, kept.
+        assert_eq!(classify("vendor-libs/pricing.js", Some(own), &m), None);
     }
 
     #[test]

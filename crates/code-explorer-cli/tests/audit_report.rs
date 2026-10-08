@@ -931,3 +931,37 @@ fn status_does_not_call_an_index_without_a_graph_snapshot_indexed() {
     assert!(after.contains("INCOMPLETE"), "{after}");
     assert!(!after.contains("Status: INDEXED"), "{after}");
 }
+
+// ─── Reprise 2: manifests prove what they declare, no more ────────────────
+
+#[test]
+fn libman_declares_its_files_and_not_the_clients_scripts_beside_them() {
+    // Reviewer, reprise 2: LibMan copies only `jquery.min.js` into `Scripts/`,
+    // where the client keeps `customer-pricing.js`.
+    let f = Fixture::new("libman");
+    f.write(
+        "libman.json",
+        r#"{"version":"1.0","defaultProvider":"cdnjs","libraries":[{"library":"jquery@3.7.1","destination":"Scripts/","files":["jquery.min.js"]}]}"#,
+    );
+    f.write(
+        "Scripts/jquery.min.js",
+        "/*! jQuery v3.7.1 */\nfunction jqUnused(){return 0;}\n",
+    );
+    f.write(
+        "Scripts/customer-pricing.js",
+        "// Tarifs maintenus par le client\nfunction GetClientPrice(total) { if (total > 100) return total * 0.9; return total; }\n",
+    );
+    f.commit("libman", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    let labels = dead_labels(&audit);
+    assert!(labels.contains(&"GetClientPrice".to_string()), "{labels:?}");
+    assert!(!labels.contains(&"jqUnused".to_string()), "{labels:?}");
+    let excluded = audit["scope"]["third_party_files"].as_array().unwrap();
+    assert_eq!(excluded.len(), 1, "{excluded:?}");
+    assert_eq!(excluded[0]["path"], "Scripts/jquery.min.js");
+    assert!(excluded[0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("libman.json"));
+}
