@@ -59,7 +59,8 @@ Règles (`crates/code-explorer-core/src/config/third_party.rs`) :
   verrous (`package-lock.json`, `packages.lock.json`, `Cargo.lock`…) ;
 * **bibliothèque embarquée** : un dossier conventionnel (`Scripts/`, `wwwroot/lib/`, `vendor/`, `lib/`…) **et** une
   signature : bannière NuGet (« NUGET: BEGIN LICENSE TEXT »), ligne d'en-tête qui **commence** par l'annonce d'une
-  bibliothèque connue (« jQuery v1.10.2… », « Bootstrap v3… »), entrée de `libman.json` (les fichiers qu'elle liste dans
+  bibliothèque connue **avec sa version** (« jQuery v1.10.2… », « Bootstrap v3.0.0… »), dans un bloc qui indique une
+  licence, et qui n'est pas une remarque (« Lodash is not used in this module » n'est pas une bannière), entrée de `libman.json` (les fichiers qu'elle liste dans
   `files`, jamais leurs voisins d'une destination partagée ; sans `files`, un dossier dédié à la bibliothèque comme
   `wwwroot/lib/jquery`), identifiant de `packages.config`
   égal au nom du fichier, dossier portant le nom d'une dépendance de `package.json` / `bower.json`, ou `vendor/` d'un
@@ -98,7 +99,11 @@ un appel. Le rapport relit donc le code avant de recommander quoi que ce soit :
   les forts ;
 * **cycles** : « existence prouvée » seulement si chaque arête est retrouvée dans le corps de l'appelant (hors
   commentaire), porte un nom unique, dans des fichiers à jour, **et si le récepteur est prouvé** : appel non qualifié ou
-  `this` dans la même classe, appel statique par nom de classe, ou variable déclarée du type de la cible. Un appel via une
+  `this` dans la même classe (même espace de noms), appel statique par nom de classe, ou variable déclarée du type de la
+  cible. Un type écrit avec son espace de noms (`System.Random`) n'est la classe locale `Random` que si c'est son nom
+  qualifié complet ; un type nu se résout par l'espace de noms commun, ou par un `using` de l'espace de noms de la cible si
+  aucune autre classe ne porte ce nom. Un appel non qualifié n'est pas prouvé si une variable, un paramètre ou un
+  paramètre de lambda du même nom est dans la portée (le délégué masque la méthode). Un appel via une
   variable d'un autre type (`service.Next(n)` avec `service` de type `System.Random`), une interface, une expression ou
   `base` n'est pas prouvé ; sinon la cellule dit ce qui n'est pas prouvé. Un cycle
   prouvé n'est pas un défaut en soi (récursion voulue) ; le plan demande de décider, pas de « casser » ;

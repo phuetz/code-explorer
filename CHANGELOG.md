@@ -26,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - LibMan : seuls les fichiers que `libman.json` déclare (`files`) sont reconnus, pas leurs voisins d'une destination
   partagée. Une arête de cycle n'est prouvée que si le récepteur l'est (pas `service.Next()` d'un `System.Random`) ;
   un fichier ajouté depuis l'indexation suspend toute preuve ; `report --redact-notes` retire les adresses des notes.
+- Bannière de bibliothèque : annonce du nom + version + licence, jamais une phrase de remarque. Preuve de cycle : un type
+  qualifié (`System.Random`) n'est pas la classe locale du même nom court ; un délégué ou un paramètre masque la méthode
+  du même nom.
 - Le plan d'action respecte les annotations (`false_positive` retire le constat), ne présente plus un cycle prouvé
   comme un défaut, et ne s'appuie que sur des fichiers à jour : l'index est comparé aux empreintes de l'indexation et
   les appels sont cherchés hors commentaires et chaînes.
