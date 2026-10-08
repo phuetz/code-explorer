@@ -160,7 +160,7 @@ mod tests {
             "shortkey1",
             "twelvechars!",
             "sk-1234567890abcdef",
-            "AIzaSyD9xxxxxxxxxxxxxxxxxxxxxxxxxxx7890",
+            "gemini-fake-key-xxxxxxxxxxxxxxxxxxxxxxx7890",
         ] {
             assert_eq!(mask_api_key(key), "present", "key of {} chars", key.len());
         }
