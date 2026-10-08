@@ -358,3 +358,26 @@ describe('MCPClient errors', () => {
     expect(String(fetchMock.mock.calls[2][0])).toContain('node_id=Method%3Asrc%2FApp.tsx%3AApp');
   });
 });
+
+describe('MCPClient HTTP token', () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('reads the server token stored in the browser (serve requires one by default)', () => {
+    window.localStorage.setItem('code-explorer.httpToken', 'stored-token');
+    expect(new MCPClient('http://127.0.0.1:3010').token).toBe('stored-token');
+  });
+
+  it('prefers an explicit token and sends it as a Bearer header', async () => {
+    window.localStorage.setItem('code-explorer.httpToken', 'stored-token');
+    const fetchMock = vi.fn(async () => new Response('[]', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new MCPClient('http://127.0.0.1:3010', 'explicit-token').listRepos().catch(() => undefined);
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer explicit-token');
+    vi.unstubAllGlobals();
+  });
+});
