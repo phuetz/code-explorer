@@ -23,6 +23,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   étaient du jQuery embarqué.
 - Les cas ambigus sont conservés : une longue ligne, un en-tête de licence maison ou un nom de bibliothèque
   n'écartent plus un fichier ; le minifié n'est que la forme minifiée d'une bibliothèque prouvée.
+- LibMan : seuls les fichiers que `libman.json` déclare (`files`) sont reconnus, pas leurs voisins d'une destination
+  partagée. Une arête de cycle n'est prouvée que si le récepteur l'est (pas `service.Next()` d'un `System.Random`) ;
+  un fichier ajouté depuis l'indexation suspend toute preuve ; `report --redact-notes` retire les adresses des notes.
 - Le plan d'action respecte les annotations (`false_positive` retire le constat), ne présente plus un cycle prouvé
   comme un défaut, et ne s'appuie que sur des fichiers à jour : l'index est comparé aux empreintes de l'indexation et
   les appels sont cherchés hors commentaires et chaînes.
@@ -30,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   recommande que les cycles dont chaque arête est retrouvée dans le code.
 
 ### Fixed
+- `analyze` écrit `meta.json` (commit, date) en dernier : une analyse morte sur l'état global en lecture seule
+  laissait `status` dire « up-to-date » sur l'ancien graphe.
 - `status` annonçait « INDEXED » pour un index sans instantané du graphe (analyse interrompue) ; il dit maintenant
   « INCOMPLETE ».
 - `report` sans historique git donnait la note A (100/100) ; il indique maintenant « N/A ».

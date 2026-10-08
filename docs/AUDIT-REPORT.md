@@ -39,6 +39,10 @@ sous-commande `cycles` (voir l'outil MCP `find_cycles` ou l'export JSON).
 * aucun lien ni image externe : même une note d'annotation qui contient un lien Markdown est aplatie en texte, et le
   HTML final est contrôlé avant écriture.
 
+`--redact-notes` remplace par « (adresse retirée) » toute adresse web ou e-mail écrite dans une note : le document final
+n'en porte alors aucune (un nom écrit en clair n'est pas détectable). Sans l'option, le rapport signale « Notes à
+relire avant remise » et la génération avertit sur stderr.
+
 Un test de bout en bout (`crates/code-explorer-cli/tests/audit_report.rs`) vérifie ces points contre `git log` du dépôt
 de test. Ce que le consultant écrit lui-même dans une note est son texte : relire le rapport annoté avant de le remettre.
 
@@ -55,7 +59,9 @@ Règles (`crates/code-explorer-core/src/config/third_party.rs`) :
   verrous (`package-lock.json`, `packages.lock.json`, `Cargo.lock`…) ;
 * **bibliothèque embarquée** : un dossier conventionnel (`Scripts/`, `wwwroot/lib/`, `vendor/`, `lib/`…) **et** une
   signature : bannière NuGet (« NUGET: BEGIN LICENSE TEXT »), ligne d'en-tête qui **commence** par l'annonce d'une
-  bibliothèque connue (« jQuery v1.10.2… », « Bootstrap v3… »), destination de `libman.json`, identifiant de `packages.config`
+  bibliothèque connue (« jQuery v1.10.2… », « Bootstrap v3… »), entrée de `libman.json` (les fichiers qu'elle liste dans
+  `files`, jamais leurs voisins d'une destination partagée ; sans `files`, un dossier dédié à la bibliothèque comme
+  `wwwroot/lib/jquery`), identifiant de `packages.config`
   égal au nom du fichier, dossier portant le nom d'une dépendance de `package.json` / `bower.json`, ou `vendor/` d'un
   projet composer / Go ;
 * **minifié** : seulement la forme minifiée (`.min.`, ligne de 1 000 caractères ou plus) d'une bibliothèque prouvée comme
@@ -79,7 +85,11 @@ un appel. Le rapport relit donc le code avant de recommander quoi que ce soit :
 
 * **actualité de l'index** : les empreintes des fichiers enregistrées à l'indexation sont comparées au code sur disque ;
   un fichier modifié depuis ne prouve rien (cycle jamais « vérifié », preuve du code mort « non vérifiée ») et le rapport
-  liste les fichiers périmés. Relancer `code-explorer analyze` avant de remettre un rapport ;
+  liste les fichiers périmés. Un fichier **ajouté** depuis (présent sur disque, absent de l'index) rend l'index
+  incomplet : le graphe d'appels et les comptes de noms l'ignorent, donc plus aucune preuve forte ni cycle prouvé tant
+  que l'index n'est pas reconstruit. Les exclusions données à `analyze` en ligne de commande ne sont pas enregistrées :
+  les persister dans `.codeexplorer/config`, sinon les fichiers exclus apparaissent comme ajoutés. Relancer
+  `code-explorer analyze` avant de remettre un rapport ;
 * **appels** : la recherche d'un appel ignore les commentaires et les chaînes (un appel retiré mais cité dans un
   commentaire n'est pas un appel) ;
 * **code mort** : preuve *forte* = méthode privée, sans attribut ni redéfinition, dont le nom n'apparaît nulle part ailleurs
@@ -87,7 +97,10 @@ un appel. Le rapport relit donc le code avant de recommander quoi que ce soit :
   *faible* = nom cité ailleurs. Les candidats sont listés dans cet ordre ; le plan d'action ne recommande d'examiner que
   les forts ;
 * **cycles** : « existence prouvée » seulement si chaque arête est retrouvée dans le corps de l'appelant (hors
-  commentaire) et porte un nom unique, dans des fichiers à jour ; sinon la cellule dit ce qui n'est pas prouvé. Un cycle
+  commentaire), porte un nom unique, dans des fichiers à jour, **et si le récepteur est prouvé** : appel non qualifié ou
+  `this` dans la même classe, appel statique par nom de classe, ou variable déclarée du type de la cible. Un appel via une
+  variable d'un autre type (`service.Next(n)` avec `service` de type `System.Random`), une interface, une expression ou
+  `base` n'est pas prouvé ; sinon la cellule dit ce qui n'est pas prouvé. Un cycle
   prouvé n'est pas un défaut en soi (récursion voulue) ; le plan demande de décider, pas de « casser » ;
 * **annotations** : un constat annoté `false_positive` ne figure plus au plan d'action.
 
