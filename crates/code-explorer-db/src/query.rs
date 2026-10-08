@@ -80,7 +80,10 @@ fn strip_cypher_comments(query: &str) -> String {
 /// Check if a Cypher query is a write/mutation query.
 ///
 /// Returns `true` if the query contains any write operations:
-/// CREATE, DELETE, SET, MERGE, DROP, REMOVE, DETACH, ALTER.
+/// CREATE, DELETE, SET, MERGE, DROP, REMOVE, DETACH, ALTER — and the statements
+/// that touch files or extensions on the database host: COPY, LOAD, EXPORT,
+/// IMPORT, ATTACH, INSTALL (e.g. `LOAD FROM '/etc/passwd'`,
+/// `COPY User FROM '<path>'`).
 /// Uses case-insensitive word-boundary matching to avoid false positives
 /// (e.g., matching "CREATE" inside a string literal is acceptable for
 /// safety since we err on the side of caution).
@@ -90,7 +93,8 @@ pub fn is_write_query(query: &str) -> bool {
     let upper = cleaned.to_uppercase();
     // Check for write keywords as whole words (preceded by whitespace or start-of-string)
     let write_patterns = [
-        "CREATE", "DELETE", "SET", "MERGE", "DROP", "REMOVE", "DETACH", "ALTER",
+        "CREATE", "DELETE", "SET", "MERGE", "DROP", "REMOVE", "DETACH", "ALTER", "COPY", "LOAD",
+        "EXPORT", "IMPORT", "ATTACH", "INSTALL",
     ];
 
     for pattern in &write_patterns {
@@ -169,6 +173,40 @@ mod tests {
         assert!(!is_write_query(
             "MATCH (n:File) WHERE n.name = 'test' RETURN n"
         ));
+    }
+
+    /// I7 (audit Grok 2026-10-08): statements that read or write server-side
+    /// files (`COPY`, `LOAD FROM`, `EXPORT/IMPORT DATABASE`, `ATTACH`,
+    /// `INSTALL`) are not read-only queries even though they have no CREATE/SET.
+    #[test]
+    fn test_is_write_query_flags_file_and_extension_statements() {
+        for query in [
+            "LOAD FROM '/etc/passwd' RETURN *",
+            "COPY Secret TO '/tmp/out.csv'",
+            "COPY User FROM '/home/user/.codeexplorer/chat-config.json'",
+            "copy User from '/tmp/x.csv'",
+            "MATCH (n) RETURN n; COPY (MATCH (a) RETURN a) TO '/tmp/o.csv'",
+            "EXPORT DATABASE '/tmp/dump'",
+            "IMPORT DATABASE '/tmp/dump'",
+            "ATTACH '/tmp/other.db' AS other (dbtype kuzu)",
+            "INSTALL json",
+            "LOAD EXTENSION json",
+        ] {
+            assert!(is_write_query(query), "doit être refusé: {query}");
+        }
+    }
+
+    #[test]
+    fn test_is_write_query_keeps_accepting_plain_reads_with_similar_words() {
+        for query in [
+            "MATCH (n:Import) RETURN n",
+            "MATCH (n:File) WHERE n.name = 'copy' RETURN n",
+            "MATCH (n) WHERE n.name CONTAINS 'load' RETURN n.name",
+            "MATCH (n:Function {name: 'Download'}) RETURN n",
+            "MATCH (c:Class) RETURN c.copyright, c.payload, c.exported",
+        ] {
+            assert!(!is_write_query(query), "faux positif: {query}");
+        }
     }
 
     #[test]
