@@ -899,6 +899,17 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     }) {
         *same_name.entry(n.properties.name.clone()).or_insert(0) += 1;
     }
+    // The class that holds each method: a call is only proven to land on a
+    // method if its receiver is that class.
+    let mut classes: HashMap<String, String> = HashMap::new();
+    for rel in graph
+        .iter_relationships()
+        .filter(|r| r.rel_type == RelationshipType::HasMethod)
+    {
+        if let Some(class) = graph.get_node(&rel.source_id) {
+            classes.insert(rel.target_id.clone(), class.properties.name.clone());
+        }
+    }
     let mut cycle_items: Vec<CycleItem> = Vec::new();
     for (scope_name, list) in [("calls", &call_cycles), ("imports", &import_cycles)] {
         for c in list.iter().filter(|c| c.length >= 2) {
@@ -919,8 +930,13 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
                 .and_then(|id| graph.get_node(id))
                 .map(node_loc)
                 .unwrap_or_default();
-            let (verified, verification) =
-                verify_cycle(graph, inputs.sources.as_ref(), &c.nodes, &same_name);
+            let (verified, verification) = verify_cycle(
+                graph,
+                inputs.sources.as_ref(),
+                &c.nodes,
+                &same_name,
+                &classes,
+            );
             cycle_items.push(CycleItem {
                 f: finding(
                     "CYC",
@@ -1148,6 +1164,7 @@ fn verify_cycle(
     sources: Option<&Sources>,
     nodes: &[String],
     same_name: &HashMap<String, usize>,
+    classes: &HashMap<String, String>,
 ) -> (bool, String) {
     let Some(sources) = sources else {
         return (false, "sources non lues : cycle non vérifié".to_string());
@@ -1168,7 +1185,17 @@ fn verify_cycle(
         };
         checked += 1;
         let same = same_name.get(&callee.properties.name).copied().unwrap_or(1);
-        if let Some(p) = verify::verify_edge(sources, caller, callee, same).problem() {
+        let class_of = |id: &str| classes.get(id).map(String::as_str);
+        if let Some(p) = verify::verify_edge(
+            sources,
+            caller,
+            callee,
+            same,
+            class_of(&rel.source_id),
+            class_of(&rel.target_id),
+        )
+        .problem()
+        {
             problems.push(p);
         }
     }

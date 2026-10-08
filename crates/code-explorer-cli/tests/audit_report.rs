@@ -965,3 +965,25 @@ fn libman_declares_its_files_and_not_the_clients_scripts_beside_them() {
         .unwrap()
         .contains("libman.json"));
 }
+
+#[test]
+fn a_cycle_through_an_external_receiver_is_not_proven() {
+    // Reviewer, reprise 2: `service.Next(n)` is System.Random.Next, there is no
+    // `Ping <-> Next` cycle inside `Calculator`.
+    let f = Fixture::new("receiver");
+    f.write(
+        "src/Calculator.cs",
+        "class Calculator\n{\n private System.Random service = new System.Random();\n public int Ping(int n)\n {\n  return service.Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n",
+    );
+    f.commit("calculator", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    let items = audit["cycles"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "le graphe a bien ce cycle : {items:?}");
+    let cycle = &items[0];
+    assert_eq!(cycle["verified"], false, "{cycle}");
+    let why = cycle["verification"].as_str().unwrap();
+    assert!(why.contains("type n'est pas prouvé (service)"), "{why}");
+    let actions = audit["actions"].to_string();
+    assert!(!actions.contains("existence est prouvée"), "{actions}");
+}

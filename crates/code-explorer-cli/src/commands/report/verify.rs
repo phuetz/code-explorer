@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use code_explorer_core::graph::types::GraphNode;
+use code_explorer_core::graph::types::{GraphNode, NodeLabel};
 
 /// Is a source file still the one that was indexed?
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +416,12 @@ pub struct EdgeProof {
     pub callee: String,
     /// The caller's body contains a call to the callee's name.
     pub call_found: bool,
+    /// …and at least one of those calls provably lands on the callee: not
+    /// through a receiver whose type is another class (`System.Random.Next`),
+    /// an interface, or an expression.
+    pub target_proven: bool,
+    /// The receivers of the calls that could not be tied to the callee.
+    pub unproven_receivers: Vec<String>,
     /// Other code-base methods bearing the callee's name.
     pub homonyms: usize,
     /// Declarations of that name in the callee's own file.
@@ -428,6 +434,7 @@ pub struct EdgeProof {
 impl EdgeProof {
     pub fn ok(&self) -> bool {
         self.call_found
+            && self.target_proven
             && self.homonyms == 0
             && self.declarations_in_file <= 1
             && self.unfresh_files.is_empty()
@@ -442,6 +449,12 @@ impl EdgeProof {
             why.push(format!(
                 "fichier modifié depuis l'indexation, index périmé ({})",
                 self.unfresh_files.join(", ")
+            ));
+        }
+        if self.call_found && !self.target_proven {
+            why.push(format!(
+                "appel(s) via un récepteur dont le type n'est pas prouvé ({}) : la cible peut être une autre classe",
+                self.unproven_receivers.join(", ")
             ));
         }
         if !self.call_found {
@@ -471,16 +484,126 @@ impl EdgeProof {
     }
 }
 
+/// How a call site names its receiver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Qualifier {
+    /// `Name(…)`: a call in the caller's own scope.
+    Bare,
+    This,
+    Base,
+    /// `new Name(…)`.
+    New,
+    /// `receiver.Name(…)` / `Type::Name(…)` with a plain identifier.
+    Named(String),
+    /// A chain or an expression: `a.b.Name(…)`, `f().Name(…)`.
+    Expr,
+}
+
+fn qualifier_of(line: &str, at: usize) -> Qualifier {
+    let before = line[..at].trim_end();
+    let qualified = before
+        .strip_suffix("?.")
+        .or_else(|| before.strip_suffix('.'))
+        .or_else(|| before.strip_suffix("::"));
+    if let Some(rest) = qualified {
+        let rest = rest.trim_end();
+        let token: String = rest
+            .chars()
+            .rev()
+            .take_while(|c| is_ident_char(*c))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if token.is_empty() || rest[..rest.len() - token.len()].ends_with(['.', ':']) {
+            return Qualifier::Expr;
+        }
+        return match token.as_str() {
+            "this" | "self" => Qualifier::This,
+            "base" | "super" => Qualifier::Base,
+            _ => Qualifier::Named(token),
+        };
+    }
+    let word: String = before
+        .chars()
+        .rev()
+        .take_while(|c| is_ident_char(*c))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if word == "new" {
+        return Qualifier::New;
+    }
+    Qualifier::Bare
+}
+
+/// The type a variable is declared with in this file (field, parameter, local),
+/// by its last path segment: `System.Random service` → `Random`. `None` when
+/// it is not declared, or declared with several different types.
+fn declared_type(lines: &[String], variable: &str) -> Option<String> {
+    let var = regex::escape(variable);
+    let typed = regex::Regex::new(&format!(
+        r"([A-Za-z_][\w.]*)(?:<[^;(){{}}]*>)?\??(?:\[\])*\s+{var}\s*(?:=|;|,|\)|\{{|=>)"
+    ))
+    .ok()?;
+    let created = regex::Regex::new(&format!(r"\b{var}\s*=\s*new\s+([A-Za-z_][\w.]*)")).ok()?;
+    let mut found: Vec<String> = Vec::new();
+    for line in lines {
+        for c in typed.captures_iter(line) {
+            let ty = &c[1];
+            if NOT_A_TYPE.contains(&ty) || ty == "var" || ty == "let" || ty == "const" {
+                continue;
+            }
+            found.push(ty.rsplit('.').next().unwrap_or(ty).to_string());
+        }
+        for c in created.captures_iter(line) {
+            let ty = &c[1];
+            found.push(ty.rsplit('.').next().unwrap_or(ty).to_string());
+        }
+    }
+    found.sort();
+    found.dedup();
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+/// Does this call provably land on the callee?
+fn call_lands_on(
+    q: &Qualifier,
+    lines: &[String],
+    caller_class: Option<&str>,
+    callee_class: Option<&str>,
+    callee_is_ctor: bool,
+) -> bool {
+    match q {
+        Qualifier::Bare | Qualifier::This => callee_class == caller_class,
+        Qualifier::Base | Qualifier::Expr => false,
+        Qualifier::New => callee_is_ctor,
+        Qualifier::Named(n) => {
+            // `Calculator.Next(…)`: the class itself; `calc.Next(…)`: a
+            // variable declared with the callee's class.
+            callee_class.is_some_and(|c| n == c || declared_type(lines, n).as_deref() == Some(c))
+        }
+    }
+}
+
 /// Verify one edge against the sources. `same_name` is how many nodes of the
-/// graph bear the callee's name (itself included).
+/// graph bear the callee's name (itself included); the classes are the
+/// enclosing classes of the two methods, when they have one.
 pub fn verify_edge(
     sources: &Sources,
     caller: &GraphNode,
     callee: &GraphNode,
     same_name: usize,
+    caller_class: Option<&str>,
+    callee_class: Option<&str>,
 ) -> EdgeProof {
     let callee_name = &callee.properties.name;
-    let call_found = caller
+    let callee_is_ctor = callee.label == NodeLabel::Constructor;
+    let mut call_found = false;
+    let mut target_proven = false;
+    let mut unproven: Vec<String> = Vec::new();
+    if let Some(lines) = caller
         .properties
         .start_line
         .zip(caller.properties.end_line)
@@ -488,13 +611,33 @@ pub fn verify_edge(
             let lines = sources.code_lines(&caller.properties.file_path)?;
             let from = (s as usize).saturating_sub(1);
             let to = (e as usize).min(lines.len());
-            (from < to).then(|| {
-                lines[from..to]
-                    .iter()
-                    .any(|l| !call_sites(l, callee_name).is_empty())
-            })
+            (from < to).then_some((lines, from, to))
         })
-        .unwrap_or(false);
+    {
+        let (all, from, to) = lines;
+        for line in &all[from..to] {
+            for at in call_sites(line, callee_name) {
+                call_found = true;
+                let q = qualifier_of(line, at);
+                if call_lands_on(&q, &all, caller_class, callee_class, callee_is_ctor) {
+                    target_proven = true;
+                } else {
+                    let shown = match q {
+                        Qualifier::Named(n) => n,
+                        Qualifier::Base => "base".to_string(),
+                        Qualifier::Expr => "expression".to_string(),
+                        Qualifier::Bare | Qualifier::This => {
+                            "appel non qualifié vers une autre classe".to_string()
+                        }
+                        Qualifier::New => "new".to_string(),
+                    };
+                    if !unproven.contains(&shown) {
+                        unproven.push(shown);
+                    }
+                }
+            }
+        }
+    }
     let declarations_in_file = sources
         .code_lines(&callee.properties.file_path)
         .map(|l| declaration_count(&l, callee_name))
@@ -503,6 +646,8 @@ pub fn verify_edge(
         caller: caller.properties.name.clone(),
         callee: callee_name.clone(),
         call_found,
+        target_proven,
+        unproven_receivers: unproven,
         homonyms: same_name.saturating_sub(1),
         declarations_in_file,
         unfresh_files: {
@@ -588,17 +733,24 @@ mod tests {
         let s = Sources::from_map(&[("B.cs", src)]);
         let caller = node("A", "B.cs", 2, 4);
         let callee = node("Target", "B.cs", 5, 5);
-        let proof = verify_edge(&s, &caller, &callee, 1);
+        let proof = verify_edge(&s, &caller, &callee, 1, Some("B"), Some("B"));
         assert!(proof.ok(), "{:?}", proof.problem());
         // Another method of the code base bears the name: ambiguous.
-        let ambiguous = verify_edge(&s, &caller, &callee, 3);
+        let ambiguous = verify_edge(&s, &caller, &callee, 3, Some("B"), Some("B"));
         assert!(!ambiguous.ok());
         assert!(ambiguous
             .problem()
             .unwrap()
             .contains("2 autre(s) méthode(s)"));
         // The call is not in the body.
-        let elsewhere = verify_edge(&s, &node("A", "B.cs", 2, 2), &callee, 1);
+        let elsewhere = verify_edge(
+            &s,
+            &node("A", "B.cs", 2, 2),
+            &callee,
+            1,
+            Some("B"),
+            Some("B"),
+        );
         assert!(elsewhere
             .problem()
             .unwrap()
@@ -614,6 +766,8 @@ mod tests {
             &node("Run", "X.cs", 3, 3),
             &node("Execute", "X.cs", 2, 2),
             1,
+            Some("R"),
+            Some("P"),
         );
         assert!(proof.call_found);
         assert_eq!(proof.declarations_in_file, 2);
@@ -656,6 +810,8 @@ mod tests {
             &node("A", "B.cs", 2, 6),
             &node("Target", "B.cs", 7, 7),
             1,
+            Some("B"),
+            Some("B"),
         );
         assert!(!proof.call_found, "un commentaire n'est pas un appel");
         assert!(proof.problem().unwrap().contains("hors commentaire"));
@@ -666,7 +822,9 @@ mod tests {
             &s,
             &node("A", "B.cs", 2, 4),
             &node("Target", "B.cs", 5, 5),
-            1
+            1,
+            Some("B"),
+            Some("B")
         )
         .ok());
     }
@@ -684,13 +842,115 @@ mod tests {
         assert_eq!(stale.freshness("B.cs"), Freshness::Modified);
         assert_eq!(stale.freshness("Other.cs"), Freshness::Unknown);
         let (caller, callee) = (node("A", "B.cs", 2, 4), node("Target", "B.cs", 5, 5));
-        assert!(verify_edge(&fresh, &caller, &callee, 1).ok());
-        let proof = verify_edge(&stale, &caller, &callee, 1);
+        assert!(verify_edge(&fresh, &caller, &callee, 1, Some("B"), Some("B")).ok());
+        let proof = verify_edge(&stale, &caller, &callee, 1, Some("B"), Some("B"));
         assert!(!proof.ok());
         assert!(proof
             .problem()
             .unwrap()
             .contains("modifié depuis l'indexation"));
         assert_eq!(stale.index_report(), (true, 1, vec!["B.cs".to_string()]));
+    }
+
+    /// One caller in `Calculator`, one callee in `callee_class`.
+    fn proof_for(src: &str, callee_class: &str) -> EdgeProof {
+        let s = Sources::from_map(&[("C.cs", src)]);
+        verify_edge(
+            &s,
+            &node("Ping", "C.cs", 3, 6),
+            &node("Next", "C.cs", 8, 11),
+            1,
+            Some("Calculator"),
+            Some(callee_class),
+        )
+    }
+
+    const EXTERNAL: &str = "class Calculator\n{\n    public int Ping(int n)\n    {\n        return service.Next(n);\n    }\n    private System.Random service = new System.Random();\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
+
+    #[test]
+    fn a_call_through_an_external_receiver_does_not_prove_the_internal_target() {
+        // The reviewer's case: `service` is a System.Random, `Next` is Random's.
+        let proof = proof_for(EXTERNAL, "Calculator");
+        assert!(proof.call_found && !proof.target_proven, "{proof:?}");
+        assert!(!proof.ok());
+        let why = proof.problem().unwrap();
+        assert!(why.contains("type n'est pas prouvé (service)"), "{why}");
+    }
+
+    #[test]
+    fn calls_that_name_their_target_are_proven() {
+        let call = |body: &str| {
+            let src = format!("class Calculator\n{{\n    public int Ping(int n)\n    {{\n        {body}\n    }}\n    Calculator other;\n    public int Next(int n)\n    {{\n        return 0;\n    }}\n}}\n");
+            proof_for(&src, "Calculator")
+        };
+        assert!(
+            call("return Next(n);").target_proven,
+            "appel non qualifié, même classe"
+        );
+        assert!(call("return this.Next(n);").target_proven);
+        assert!(
+            call("return other.Next(n);").target_proven,
+            "variable déclarée Calculator"
+        );
+        assert!(
+            call("return Calculator.Next(n);").target_proven,
+            "appel statique"
+        );
+        assert!(!call("return base.Next(n);").target_proven);
+        assert!(!call("return Make().Next(n);").target_proven, "expression");
+        assert!(
+            !call("return a.b.Next(n);").target_proven,
+            "chaîne de membres"
+        );
+        assert!(
+            !call("return stranger.Next(n);").target_proven,
+            "variable non déclarée"
+        );
+    }
+
+    #[test]
+    fn an_interface_typed_receiver_or_another_class_is_not_the_callee() {
+        let src = "class Calculator\n{\n    IService service;\n    public int Ping(int n)\n    {\n        return service.Next(n);\n    }\n}\nclass Impl\n{\n    public int Next(int n) { return 0; }\n}\n";
+        let s = Sources::from_map(&[("C.cs", src)]);
+        let proof = verify_edge(
+            &s,
+            &node("Ping", "C.cs", 4, 7),
+            &node("Next", "C.cs", 11, 11),
+            1,
+            Some("Calculator"),
+            Some("Impl"),
+        );
+        assert!(!proof.target_proven, "{proof:?}");
+        // A bare call from another class (inheritance, static import) is not proven either.
+        let bare = "class A { void Ping() { Next(); } }\nclass B { void Next() { } }\n";
+        let s = Sources::from_map(&[("D.cs", bare)]);
+        let proof = verify_edge(
+            &s,
+            &node("Ping", "D.cs", 1, 1),
+            &node("Next", "D.cs", 2, 2),
+            1,
+            Some("A"),
+            Some("B"),
+        );
+        assert!(!proof.target_proven);
+    }
+
+    #[test]
+    fn declared_types_use_the_last_segment_and_refuse_ambiguity() {
+        let lines: Vec<String> = [
+            "private System.Random service = new System.Random();",
+            "Calculator calc;",
+            "var made = new Calculator();",
+            "Foo twice; Bar twice;",
+            "return service;",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(declared_type(&lines, "service").as_deref(), Some("Random"));
+        assert_eq!(declared_type(&lines, "calc").as_deref(), Some("Calculator"));
+        assert_eq!(declared_type(&lines, "made").as_deref(), Some("Calculator"));
+        assert_eq!(declared_type(&lines, "twice"), None, "deux types : ambigu");
+        assert_eq!(declared_type(&lines, "ghost"), None);
     }
 }
