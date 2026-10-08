@@ -807,19 +807,145 @@ fn is_safe_passthrough_html_line(line: &str) -> bool {
         return false;
     }
 
-    if lower.starts_with("<a ") {
-        return extract_attr_value(line, "href")
-            .as_deref()
-            .is_some_and(is_safe_link_url);
-    }
+    // The line may START with an allowed tag and still carry other markup
+    // (`<div><iframe src="file:///...">`): every tag of the line is checked.
+    passthrough_markup_is_allowed(line)
+}
 
-    if lower.starts_with("<img") {
-        return extract_attr_value(line, "src")
-            .as_deref()
-            .is_some_and(is_safe_image_url);
-    }
+/// Tags that may appear in raw HTML copied from Markdown into the generated
+/// site and the PDF. Anything active or network-capable (`iframe`, `object`,
+/// `embed`, `meta`, `link`, `base`, `form`, `svg`, `style`, `video`...) is out.
+const PASSTHROUGH_TAGS: &[&str] = &[
+    "details", "summary", "div", "span", "p", "br", "hr", "a", "img", "b", "i", "u", "s", "em",
+    "strong", "code", "pre", "kbd", "small", "sub", "sup", "mark", "ul", "ol", "li", "table",
+    "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "blockquote", "center", "h1", "h2",
+    "h3", "h4", "h5", "h6",
+];
 
+const PASSTHROUGH_ATTRS: &[&str] = &[
+    "class", "id", "style", "title", "alt", "src", "href", "width", "height", "align", "open",
+    "colspan", "rowspan", "target", "rel", "loading",
+];
+
+/// Whether every tag of a raw HTML line is on the allow-list, with allowed
+/// attributes only, and URLs that cannot reach local files or the network.
+fn passthrough_markup_is_allowed(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '<' {
+            i += 1;
+            continue;
+        }
+        if chars[i..].starts_with(&['<', '!', '-', '-']) {
+            match find_seq(&chars, i + 4, &['-', '-', '>']) {
+                Some(end) => {
+                    i = end + 3;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        i += 1;
+        if i < chars.len() && chars[i] == '/' {
+            i += 1;
+        }
+        let name_start = i;
+        while i < chars.len() && chars[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        let name: String = chars[name_start..i]
+            .iter()
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if !PASSTHROUGH_TAGS.contains(&name.as_str()) {
+            return false;
+        }
+        // Attributes, up to the closing '>'.
+        loop {
+            while i < chars.len() && (chars[i].is_whitespace() || chars[i] == '/') {
+                i += 1;
+            }
+            match chars.get(i) {
+                None => return false, // unterminated tag
+                Some('>') => {
+                    i += 1;
+                    break;
+                }
+                _ => {}
+            }
+            let attr_start = i;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], '=' | '>' | '/')
+            {
+                i += 1;
+            }
+            let attr: String = chars[attr_start..i]
+                .iter()
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if attr.is_empty() || !PASSTHROUGH_ATTRS.contains(&attr.as_str()) {
+                return false;
+            }
+            let mut value = String::new();
+            if chars.get(i) == Some(&'=') {
+                i += 1;
+                match chars.get(i) {
+                    Some(&quote) if quote == '"' || quote == '\'' => {
+                        i += 1;
+                        let start = i;
+                        while i < chars.len() && chars[i] != quote {
+                            i += 1;
+                        }
+                        if i >= chars.len() {
+                            return false; // unterminated value
+                        }
+                        value = chars[start..i].iter().collect();
+                        i += 1;
+                    }
+                    Some(_) => {
+                        let start = i;
+                        while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '>' {
+                            i += 1;
+                        }
+                        value = chars[start..i].iter().collect();
+                    }
+                    None => return false,
+                }
+            }
+            if !passthrough_attr_is_safe(&name, &attr, &value) {
+                return false;
+            }
+        }
+    }
     true
+}
+
+fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
+    (from..chars.len().saturating_sub(needle.len() - 1)).find(|&k| chars[k..].starts_with(needle))
+}
+
+fn passthrough_attr_is_safe(tag: &str, attr: &str, value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    // Entities can spell `file:` / `javascript:` past the literal checks.
+    if lower.contains("&#") || lower.contains("&colon") || lower.contains("&tab") || lower.contains("&newline") {
+        return false;
+    }
+    match attr {
+        "style" => {
+            !(lower.contains("url(")
+                || lower.contains("@import")
+                || lower.contains("expression")
+                || lower.contains("javascript")
+                || lower.contains("behavior")
+                || lower.contains("binding")
+                || lower.contains('\\'))
+        }
+        "href" => tag == "a" && is_safe_link_url(value),
+        "src" => tag == "img" && is_safe_image_url(value),
+        _ => true,
+    }
 }
 
 fn contains_event_handler_attr(lowercase_html: &str) -> bool {
@@ -908,6 +1034,11 @@ fn is_safe_image_url(url: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
+    // `//host/x` is scheme-relative: rendered from a `file:` page it names a
+    // network share, so it is not accepted.
+    if trimmed.starts_with("//") || trimmed.contains('\\') {
+        return false;
+    }
     if lower.starts_with("http://") || lower.starts_with("https://") || trimmed.starts_with('/') {
         return true;
     }
@@ -1052,5 +1183,53 @@ mod tests {
         let html = markdown_to_html(md);
         assert!(html.contains("![x](javascript:alert(1))"));
         assert!(!html.contains("<img"));
+    }
+
+    // --- Review 2026-10-08 (I4, second entry point): raw HTML pass-through -----
+    // A line may START with an allowed tag and still carry another one. Markdown
+    // comes from the indexed repository and is rendered by Chromium in the PDF
+    // export, so `<div><iframe src="file:///...">` must not survive.
+
+    #[test]
+    fn passthrough_lines_with_hidden_active_tags_are_escaped() {
+        for line in [
+            r#"<div><iframe src="file:///etc/hostname" width="900"></iframe></div>"#,
+            r#"<div><img src="file:///etc/passwd"></div>"#,
+            r#"<div><img src="&#102;ile:///etc/passwd"></div>"#,
+            r#"<div><img src="//attacker.invalid/x.png"></div>"#,
+            r#"<div><object data="file:///etc/passwd"></object></div>"#,
+            r#"<div><embed src="file:///etc/passwd"></div>"#,
+            r#"<details><meta http-equiv="refresh" content="0;url=file:///etc/passwd"></details>"#,
+            r#"<div><link rel="stylesheet" href="http://attacker.invalid/x.css"></div>"#,
+            r#"<div><svg><image href="file:///etc/passwd"/></svg></div>"#,
+            r#"<div style="background:url(file:///etc/passwd)">x</div>"#,
+            r#"<div style="background:u\72l(file:///etc/passwd)">x</div>"#,
+            r#"<div><img srcset="file:///etc/passwd 1x" src="a.png"></div>"#,
+            r#"<div><a href="a" ping="http://attacker.invalid/p">x</a></div>"#,
+            r#"<div><iframe srcdoc="<p>x</p>"></iframe></div>"#,
+            r#"<div title="never closed"#,
+        ] {
+            let html = markdown_to_html(&format!("{line}\n"));
+            // The whole line must come out as text: no raw tag of any kind.
+            assert!(html.contains("&lt;"), "{line}\n=> {html}");
+            for active in ["<iframe", "<object", "<embed", "<meta", "<link", "<svg", "<div", "<details", "<img", "<a "] {
+                assert!(!html.contains(active), "{line}\n=> {html}");
+            }
+        }
+    }
+
+    #[test]
+    fn passthrough_keeps_the_small_legitimate_html_subset() {
+        let md = concat!(
+            "<details>\n<summary>Titre</summary>\n",
+            "<div class=\"note\" style=\"margin:12px 0;text-align:center;\"><a href=\"https://example.com/a?x=1&amp;y=2\">lien</a> <img src=\"img/a.png\" alt=\"a\" width=\"40\"></div>\n",
+            "<div align=\"center\"><b>gras</b> <code>code</code><br></div>\n",
+        );
+        let html = markdown_to_html(md);
+        assert!(html.contains("<details>"), "{html}");
+        assert!(html.contains("<div class=\"note\" style=\"margin:12px 0;text-align:center;\">"), "{html}");
+        assert!(html.contains("<a href=\"https://example.com/a?x=1&amp;y=2\">lien</a>"), "{html}");
+        assert!(html.contains("<img src=\"img/a.png\" alt=\"a\" width=\"40\">"), "{html}");
+        assert!(html.contains("<div align=\"center\"><b>gras</b> <code>code</code><br></div>"), "{html}");
     }
 }
