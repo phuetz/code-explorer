@@ -2276,6 +2276,117 @@ mod tests {
         assert!(!text.contains("refresh_token"));
     }
 
+    /// I4 (audit Grok 2026-10-08): the HTML sent to POST /api/export/pdf is
+    /// caller-controlled. Rendering it must neither read local files (iframe /
+    /// img on `file://`) nor reach the network. Needs Node + Playwright +
+    /// Chromium, so it only runs when `CODE_EXPLORER_TEST_NODE_PATH` points at a
+    /// `node_modules` directory that provides `playwright`.
+    #[test]
+    fn native_pdf_renderer_cannot_read_local_files_or_reach_the_network() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let Some(node_path) = std::env::var_os("CODE_EXPLORER_TEST_NODE_PATH") else {
+            eprintln!("skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright");
+            return;
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-pdf-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "CANARY-SECRET-FICHIER-LOCAL-12345").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (hits2, stop2) = (hits.clone(), stop.clone());
+        let server = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                if let Ok((mut conn, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = conn.read(&mut buf);
+                    hits2.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let html_path = dir.join("attack.html");
+        std::fs::write(
+            &html_path,
+            format!(
+                "<html><body><h1>Rapport</h1>\
+                 <iframe src=\"file://{}\" width=\"900\" height=\"120\"></iframe>\
+                 <img src=\"http://127.0.0.1:{port}/beacon.png\">\
+                 <script>fetch('http://127.0.0.1:{port}/exfil').catch(()=>{{}});</script>\
+                 </body></html>",
+                secret.display()
+            ),
+        )
+        .unwrap();
+        let js_path = dir.join("native-print-pdf.js");
+        std::fs::write(&js_path, NATIVE_PRINT_PDF_JS).unwrap();
+        let pdf_path = dir.join("out.pdf");
+
+        let output = std::process::Command::new("node")
+            .arg(&js_path)
+            .arg(&html_path)
+            .arg(&pdf_path)
+            .env("NODE_PATH", node_path)
+            .output()
+            .expect("node must be installed when CODE_EXPLORER_TEST_NODE_PATH is set");
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let pdf = std::fs::read(&pdf_path).unwrap_or_default();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            output.status.success() && pdf.starts_with(b"%PDF"),
+            "le rendu légitime doit réussir: {stdout} {stderr}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "le rendu a émis des requêtes réseau"
+        );
+        // Chromium stores page text in Flate streams, so the PDF bytes cannot be
+        // searched directly: the CANARY check goes through the rendered text
+        // via `pdftotext` when it is installed.
+        if let Ok(text) = pdf_text(&pdf) {
+            assert!(
+                !text.contains("CANARY-SECRET"),
+                "le contenu d'un fichier local est dans le PDF: {text}"
+            );
+            assert!(text.contains("Rapport"), "le PDF doit contenir le rapport: {text}");
+        }
+    }
+
+    fn pdf_text(pdf: &[u8]) -> Result<String, std::io::Error> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("pdftotext")
+            .args(["-", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(pdf)?;
+        let out = child.wait_with_output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
     #[test]
     fn pdf_export_validation_rejects_empty_and_oversized_html() {
         assert!(validate_pdf_html("<html><body>OK</body></html>").is_ok());

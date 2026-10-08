@@ -13,9 +13,18 @@ const fs = require("fs");
 const { chromium } = require("playwright");
 
 async function printPDF(htmlPath, pdfPath) {
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+  // Chromium's sandbox stays on: generated docs embed text taken from the
+  // indexed repository. Hosts where it cannot start (containers, root,
+  // restricted user namespaces) can opt out with CODE_EXPLORER_PDF_NO_SANDBOX=1.
+  const args =
+    process.env.CODE_EXPLORER_PDF_NO_SANDBOX === "1"
+      ? ["--no-sandbox", "--disable-setuid-sandbox"]
+      : [];
+  const browser = await chromium.launch({ headless: true, args }).catch((err) => {
+    throw new Error(
+      `${err && err.message ? err.message : err}\n` +
+        "If Chromium cannot start its sandbox on this host, set CODE_EXPLORER_PDF_NO_SANDBOX=1."
+    );
   });
 
   const page = await browser.newPage();
