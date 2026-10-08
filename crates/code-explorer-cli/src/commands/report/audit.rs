@@ -673,13 +673,8 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         top_symbol_of_file
             .entry(norm(&s.file_path))
             .or_insert_with(|| match s.start_line {
-                Some(l) => format!(
-                    "{} ({}:{l}, complexité {})",
-                    s.name,
-                    norm(&s.file_path),
-                    s.complexity
-                ),
-                None => format!("{} ({})", s.name, norm(&s.file_path)),
+                Some(l) => format!("{} (ligne {l}, complexité {})", s.name, s.complexity),
+                None => format!("{} (complexité {})", s.name, s.complexity),
             });
     }
 
@@ -1545,6 +1540,15 @@ mod tests {
         ] {
             assert!(!is_test_path(p), "{p}");
         }
+    }
+
+    #[test]
+    fn module_is_the_project_folder_under_src() {
+        assert_eq!(module_of("src/Abc.Zebus.Directory/A.cs"), "src/Abc.Zebus.Directory");
+        assert_eq!(module_of("Tests/Unit/A.cs"), "Tests/Unit");
+        assert_eq!(module_of("MyApp/Controllers/Home.cs"), "MyApp");
+        assert_eq!(module_of("Program.cs"), "(racine)");
+        assert_eq!(module_of("src\\Core\\A.cs"), "src/Core");
     }
 
     #[test]

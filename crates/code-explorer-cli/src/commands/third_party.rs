@@ -60,7 +60,11 @@ impl ThirdPartySummary {
             let n = self.files.len();
             format!(
                 "{n} {} dans l'analyse (--include-third-party)",
-                if n == 1 { "fichier tiers INCLUS" } else { "fichiers tiers INCLUS" }
+                if n == 1 {
+                    "fichier tiers INCLUS"
+                } else {
+                    "fichiers tiers INCLUS"
+                }
             )
         } else if self.files.is_empty() {
             "0 fichier tiers exclu".to_string()
@@ -68,7 +72,11 @@ impl ThirdPartySummary {
             let n = self.files.len();
             format!(
                 "{n} {} ({detail}) — option --include-third-party pour les inclure",
-                if n == 1 { "fichier tiers exclu" } else { "fichiers tiers exclus" }
+                if n == 1 {
+                    "fichier tiers exclu"
+                } else {
+                    "fichiers tiers exclus"
+                }
             )
         }
     }

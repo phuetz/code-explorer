@@ -249,6 +249,27 @@ pub fn classify_path(path: &str) -> Option<ThirdPartyMatch> {
             "nom de fichier généré (Designer, .g.cs, .generated…)",
         );
     }
+    // Lock files are written by the package manager, never by hand.
+    if matches!(
+        name,
+        "packages.lock.json"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "composer.lock"
+            | "gemfile.lock"
+            | "poetry.lock"
+            | "pipfile.lock"
+            | "cargo.lock"
+            | "go.sum"
+            | "paket.lock"
+            | "project.assets.json"
+    ) {
+        return m(
+            ThirdPartyKind::Generated,
+            "fichier verrou de dépendances (écrit par le gestionnaire de paquets)",
+        );
+    }
     if dirs
         .iter()
         .any(|d| *d == "service references" || *d == "connected services")
@@ -529,6 +550,20 @@ mod tests {
             kind("Service References/Foo/Reference.cs"),
             Some(ThirdPartyKind::Generated)
         );
+    }
+
+    #[test]
+    fn dependency_lock_files_are_generated() {
+        for p in [
+            "src/Foo/packages.lock.json",
+            "web/package-lock.json",
+            "Cargo.lock",
+            "yarn.lock",
+        ] {
+            assert_eq!(kind(p), Some(ThirdPartyKind::Generated), "{p}");
+        }
+        assert_eq!(kind("src/lock.json"), None);
+        assert_eq!(kind("docs/locks.md"), None);
     }
 
     #[test]

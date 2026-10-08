@@ -20,6 +20,24 @@ fn cell(s: &str) -> String {
     s.replace('|', "¦").replace(['\n', '\r'], " ")
 }
 
+fn severity_fr(s: &str) -> &str {
+    match s {
+        "low" => "faible",
+        "medium" => "moyenne",
+        "high" => "élevée",
+        "critical" => "critique",
+        other => other,
+    }
+}
+
+fn scope_fr(s: &str) -> &str {
+    match s {
+        "calls" => "appels",
+        "imports" => "imports",
+        other => other,
+    }
+}
+
 /// Decimal comma, as French readers expect.
 fn fr(x: f64) -> String {
     let s = format!("{x}");
@@ -289,9 +307,9 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 m,
                 "| {} | {} | {} | {} | {} | {} |",
                 code(&c.f.id),
-                c.scope,
+                scope_fr(&c.scope),
                 c.length,
-                c.severity,
+                severity_fr(&c.severity),
                 members,
                 status_cell(&c.f)
             );
@@ -449,7 +467,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 code(&cell(&c.f.label)),
                 code(&c.f.location),
                 c.complexity,
-                c.severity,
+                severity_fr(&c.severity),
                 c.lines.map(|l| l.to_string()).unwrap_or_else(|| "—".into()),
                 status_cell(&c.f)
             );
@@ -637,6 +655,14 @@ mod tests {
     fn cell_and_code_cannot_break_a_row() {
         assert_eq!(cell("a|b\nc"), "a¦b c");
         assert_eq!(code("a`b"), "`a'b`");
+    }
+
+    #[test]
+    fn numbers_use_the_french_decimal_comma() {
+        assert_eq!(fr(1.9), "1,9");
+        assert_eq!(fr(12.0), "12");
+        assert_eq!(severity_fr("high"), "élevée");
+        assert_eq!(scope_fr("calls"), "appels");
     }
 
     #[test]

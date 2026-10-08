@@ -45,7 +45,8 @@ pub struct ReportArgs {
 
 const AUDIT_CSS: &str = "
     td code, li code { word-break: break-all; }
-    table { font-size: 9pt; }
+    td:first-child code { white-space: nowrap; word-break: normal; }
+    table { font-size: 8.5pt; }
     h3 { margin-top: 1.2em; }
 ";
 
