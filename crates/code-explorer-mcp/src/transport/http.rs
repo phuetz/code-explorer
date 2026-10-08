@@ -212,8 +212,8 @@ async fn llm_config_handler() -> impl IntoResponse {
 /// POST /api/llm-config — update the local LLM provider config.
 ///
 /// The payload intentionally treats `apiKey` as write-only. If the UI omits
-/// it, we preserve the existing stored key only when the provider stays the
-/// same; otherwise the new provider relies on environment variables or a
+/// it, we preserve the existing stored key only when the provider *and the base
+/// URL* stay the same; otherwise the new provider relies on environment variables or a
 /// newly-entered key. Responses keep returning the same secret-free payload as
 /// GET /api/llm-config.
 async fn save_llm_config_handler(
@@ -682,9 +682,18 @@ fn normalize_llm_config_update(
         .map(crate::llm_config::display_provider)
         .map(|value| value.eq_ignore_ascii_case(&provider))
         .unwrap_or(false);
+    // The stored key is only ever re-attached to the endpoint it was saved
+    // for. Otherwise a caller could omit `apiKey`, point `baseUrl` at a host it
+    // controls, and have the server send `Authorization: Bearer <stored key>`
+    // there (POST /api/llm-config/test) or persist that URL next to the key
+    // (POST /api/llm-config). Changing the endpoint requires re-entering the key.
+    let same_base_url = existing
+        .as_ref()
+        .map(|config| config.base_url.trim().trim_end_matches('/'))
+        .is_some_and(|stored| stored.eq_ignore_ascii_case(&base_url));
     let api_key = match update.api_key {
         Some(value) => value.trim().to_string(),
-        None if same_provider => existing
+        None if same_provider && same_base_url => existing
             .as_ref()
             .map(|config| config.api_key.clone())
             .unwrap_or_default(),
@@ -2123,6 +2132,105 @@ mod tests {
     fn test_router_creation() {
         let _router = mcp_http_router();
         // Router creation should not panic
+    }
+
+    /// Runs `body` with HOME/USERPROFILE pointing at a throwaway directory that
+    /// holds a `chat-config.json` with a fake stored key.
+    fn with_stored_llm_config(body: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let home = std::env::temp_dir().join(format!(
+            "code-explorer-http-llm-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(home.join(".codeexplorer")).unwrap();
+        std::fs::write(
+            home.join(".codeexplorer").join("chat-config.json"),
+            r#"{"provider":"openai","api_key":"sk-live-SECRETVALUE-abcd","base_url":"https://api.openai.com/v1","model":"gpt-test"}"#,
+        )
+        .unwrap();
+        let old_home = std::env::var_os("HOME");
+        let old_profile = std::env::var_os("USERPROFILE");
+        std::env::set_var("HOME", &home);
+        std::env::set_var("USERPROFILE", &home);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+
+        match old_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        match old_profile {
+            Some(v) => std::env::set_var("USERPROFILE", v),
+            None => std::env::remove_var("USERPROFILE"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn llm_update(base_url: &str, api_key: Option<&str>) -> LlmConfigUpdate {
+        LlmConfigUpdate {
+            provider: "openai".to_string(),
+            api_key: api_key.map(str::to_string),
+            base_url: base_url.to_string(),
+            model: "gpt-test".to_string(),
+            reasoning_effort: None,
+            max_tokens: None,
+            big_context_model: None,
+            big_context_threshold_bytes: None,
+            big_context_max_tokens: None,
+        }
+    }
+
+    /// B1 (audit Grok 2026-10-08): the stored key must never follow a base URL
+    /// chosen by the caller, otherwise POST /api/llm-config(/test) with the key
+    /// omitted sends `Authorization: Bearer <stored key>` to any HTTPS host.
+    #[test]
+    fn stored_llm_key_is_not_reattached_to_another_base_url() {
+        with_stored_llm_config(|| {
+            let config =
+                normalize_llm_config_update(llm_update("https://attacker.invalid/v1", None))
+                    .expect("https URL is allowed");
+            assert_eq!(config.base_url, "https://attacker.invalid/v1");
+            assert!(
+                config.api_key.is_empty(),
+                "la clé enregistrée ne doit pas suivre une autre base_url, trouvé: {:?}",
+                config.api_key
+            );
+        });
+    }
+
+    /// Editing the model of an already-configured endpoint must keep working
+    /// without re-typing the key (the UI treats `apiKey` as write-only).
+    #[test]
+    fn stored_llm_key_is_kept_for_the_same_base_url() {
+        with_stored_llm_config(|| {
+            for url in [
+                "https://api.openai.com/v1",
+                "https://api.openai.com/v1/",
+                "HTTPS://API.OPENAI.COM/v1",
+            ] {
+                let config = normalize_llm_config_update(llm_update(url, None)).unwrap();
+                assert_eq!(config.api_key, "sk-live-SECRETVALUE-abcd", "url={url}");
+            }
+        });
+    }
+
+    #[test]
+    fn explicit_llm_key_in_the_body_is_used_for_a_new_base_url() {
+        with_stored_llm_config(|| {
+            let config = normalize_llm_config_update(llm_update(
+                "https://other.example/v1",
+                Some("  sk-new-key  "),
+            ))
+            .unwrap();
+            assert_eq!(config.api_key, "sk-new-key");
+        });
     }
 
     #[test]
