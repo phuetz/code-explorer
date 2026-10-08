@@ -187,10 +187,19 @@ echo  Browser will open at http://localhost:3000
 echo  Press Ctrl+C in this window to stop the server
 echo.
 
-start "" "http://localhost:3000"
-REM Kit mono-utilisateur sur boucle locale: authentification desactivee explicitement
-REM (par defaut `serve` exige CODE_EXPLORER_HTTP_TOKEN depuis l'audit du 2026-10-08).
-"%~dp0code-explorer.exe" serve --host 127.0.0.1 --port 3000 --insecure-no-auth
+REM `serve` exige un jeton (audit securite 2026-10-08). Un jeton aleatoire est genere
+REM a chaque lancement ; le navigateur le recoit dans le fragment de l'URL (jamais
+REM envoye au serveur) et l'interface le garde dans le stockage local du navigateur.
+if not defined CODE_EXPLORER_HTTP_TOKEN (
+    for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "(New-Guid).ToString('N') + (New-Guid).ToString('N')"`) do set CODE_EXPLORER_HTTP_TOKEN=%%i
+)
+if not defined CODE_EXPLORER_HTTP_TOKEN (
+    echo  ERREUR: impossible de generer un jeton. Definissez CODE_EXPLORER_HTTP_TOKEN puis relancez.
+    exit /b 1
+)
+
+start "" "http://localhost:3000/#token=%CODE_EXPLORER_HTTP_TOKEN%"
+"%~dp0code-explorer.exe" serve --host 127.0.0.1 --port 3000
 
 endlocal
 '@
