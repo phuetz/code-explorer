@@ -18,9 +18,9 @@ pub struct WalkOptions {
     pub no_default_excludes: bool,
     /// `--max-files`: refuse a repository bigger than this. 0 disables.
     pub max_files: usize,
-    /// `--include-third-party`: keep vendored libraries, minified bundles and
-    /// generated files in the dead-code analysis.
-    pub include_third_party: bool,
+    /// `--include-third-party` / `--include-file` / `--exclude-file`: what the
+    /// dead-code analysis does with proven third-party files.
+    pub third_party: super::third_party::ThirdPartyArgs,
 }
 
 impl WalkOptions {
@@ -158,7 +158,7 @@ pub async fn run(
         llm_enrich: llm_config,
         include_docs,
         exclusions: Some(exclusions.clone()),
-        include_third_party: walk.include_third_party,
+        third_party: walk.third_party.policy(&repo_path)?,
     };
 
     let result = code_explorer_ingest::pipeline::run_pipeline(&repo_path, Some(tx), options).await;

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use code_explorer_core::config::exclusions::ExclusionRules;
 use code_explorer_core::config::languages::SupportedLanguage;
+use code_explorer_core::config::third_party::{classify, is_manifest_name, Manifests};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
@@ -220,25 +221,66 @@ pub fn walk_repository_with(
     Ok(entries)
 }
 
-/// `File`-node tag for a vendored, minified or generated file (head-aware).
-fn third_party_tag(path: &str, content: &str) -> Option<String> {
+/// `File`-node tag (kind, proof) for a vendored, minified or generated file.
+/// Only proven files get one: see `code_explorer_core::config::third_party`.
+fn third_party_tag(
+    path: &str,
+    content: &str,
+    manifests: &Manifests,
+) -> (Option<String>, Option<String>) {
     // The first 8 KB are enough for banners and for spotting one-line files.
     let mut end = content.len().min(8192);
     while !content.is_char_boundary(end) {
         end -= 1;
     }
-    code_explorer_core::config::third_party::classify(path, Some(&content[..end]))
-        .map(|c| c.kind.as_str().to_string())
+    match classify(path, Some(&content[..end]), manifests) {
+        Some(found) => (Some(found.kind.as_str().to_string()), Some(found.reason)),
+        None => (None, None),
+    }
 }
 
-/// Create File and Folder nodes with CONTAINS edges.
+/// Read the dependency manifests (`packages.config`, `libman.json`,
+/// `package.json`, `bower.json`, composer / Go `vendor/` markers) of a
+/// repository: the evidence that makes a vendored library provable.
+pub fn scan_manifests(repo_path: &Path, rules: &ExclusionRules) -> Manifests {
+    let mut files: Vec<String> = Vec::new();
+    for entry in build_walker(repo_path, rules).flatten() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(repo_path) {
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let name = rel.rsplit('/').next().unwrap_or(&rel);
+            let marker = rel.ends_with("composer/installed.json")
+                || rel.ends_with("vendor/modules.txt")
+                || rel.ends_with("vendor/autoload.php");
+            if is_manifest_name(name) || marker {
+                files.push(rel);
+            }
+        }
+    }
+    Manifests::scan_dir(repo_path, &files)
+}
+
+/// Create File and Folder nodes with CONTAINS edges (no manifest evidence).
 pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
+    create_structure_nodes_with(graph, files, &Manifests::default());
+}
+
+/// Create File and Folder nodes with CONTAINS edges; `File` nodes carry the
+/// third-party tag when the file, or the manifests, prove it.
+pub fn create_structure_nodes_with(
+    graph: &mut KnowledgeGraph,
+    files: &[FileEntry],
+    manifests: &Manifests,
+) {
     let mut created_folders: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for file in files {
         let parts: Vec<&str> = file.path.split('/').collect();
         let mut current_path = String::new();
         let mut parent_id: Option<String> = None;
+        let tag = third_party_tag(&file.path, &file.content, manifests);
 
         for (i, part) in parts.iter().enumerate() {
             if !current_path.is_empty() {
@@ -263,11 +305,8 @@ pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
                         name: part.to_string(),
                         file_path: current_path.clone(),
                         language: if is_file { file.language } else { None },
-                        third_party: if is_file {
-                            third_party_tag(&file.path, &file.content)
-                        } else {
-                            None
-                        },
+                        third_party: tag.0.clone().filter(|_| is_file),
+                        third_party_reason: tag.1.clone().filter(|_| is_file),
                         ..Default::default()
                     },
                 };

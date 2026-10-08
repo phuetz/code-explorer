@@ -2,13 +2,13 @@
 
 use std::path::PathBuf;
 
-use super::third_party::GitFilter;
+use super::third_party::{GitFilter, ThirdPartyArgs};
 use code_explorer_git::ownership::analyze_ownership;
 use code_explorer_output::terminal::TerminalFormatter;
 use code_explorer_output::traits::OutputFormatter;
 use colored::Colorize;
 
-pub fn run(path: Option<&str>, json: bool, include_third_party: bool) -> anyhow::Result<()> {
+pub fn run(path: Option<&str>, json: bool, third_party: &ThirdPartyArgs) -> anyhow::Result<()> {
     let repo_path = match path {
         Some(p) => PathBuf::from(p)
             .canonicalize()
@@ -17,7 +17,7 @@ pub fn run(path: Option<&str>, json: bool, include_third_party: bool) -> anyhow:
     };
 
     let mut ownerships = analyze_ownership(&repo_path).map_err(|e| anyhow::anyhow!("{}", e))?;
-    let filter = GitFilter::new(&repo_path, include_third_party);
+    let filter = GitFilter::new(&repo_path, &third_party.policy(&repo_path)?);
     ownerships.retain(|o| filter.keeps(&o.path));
 
     if !filter.included() {

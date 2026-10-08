@@ -614,6 +614,11 @@ pub struct NodeProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub third_party: Option<String>,
 
+    /// The proof behind `third_party` (the banner, manifest or header that
+    /// established it), so a report can show why the file was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_party_reason: Option<String>,
+
     /// Cyclomatic complexity (CC) for Method/Function/Constructor nodes
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complexity: Option<u32>,

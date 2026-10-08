@@ -52,12 +52,29 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// A consultant's note as a table cell: Markdown links and images are
+/// flattened to plain text, so a note cannot put an external `href` or `src`
+/// in a report promised to load nothing from the network.
+fn note_cell(note: &str) -> String {
+    cell(&note.replace('[', "(").replace(']', ")"))
+}
+
 fn status_cell(f: &Finding) -> String {
     let mut s = format!("**{}**", f.status_fr);
     if !f.note.is_empty() {
-        let _ = write!(s, " — {}", cell(&f.note));
+        let _ = write!(s, " — {}", note_cell(&f.note));
     }
     s
+}
+
+fn kind_fr(kind: &str) -> &str {
+    match kind {
+        "vendored" => "bibliothèque embarquée",
+        "minified" => "minifié",
+        "generated" => "généré",
+        "declared" => "décision du consultant",
+        other => other,
+    }
 }
 
 /// A finding's reproduction command, as the row under its table.
@@ -125,6 +142,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                     "vendored" => "bibliothèques embarquées",
                     "minified" => "minifiés ou bundles",
                     "generated" => "générés",
+                    "declared" => "écartés par décision du consultant",
                     _ => "autres",
                 };
                 format!("{n} {label}")
@@ -569,7 +587,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 if f.note.is_empty() {
                     "—".to_string()
                 } else {
-                    cell(&f.note)
+                    note_cell(&f.note)
                 }
             );
         }
@@ -640,16 +658,24 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
             (false, true) => "exclu de",
             (false, false) => "exclus de",
         };
-        let _ = writeln!(m, "{} {} l'analyse. Premiers fichiers (liste complète : `code-explorer report --audit --format json`) :\n", plural(n, "fichier", "fichiers"), verb);
-        let _ = writeln!(m, "| Fichier | Type | Règle |");
+        let _ = writeln!(m, "{} {} l'analyse. **Un fichier n'est écarté que sur preuve** (bannière de bibliothèque, manifeste de dépendances, en-tête déclarant du code généré, contenu minifié, dossier d'un gestionnaire de paquets) ; un nom qui ressemble à une bibliothèque ou un commentaire dans le corps du fichier ne suffit jamais. La colonne « Preuve » dit ce qui a été constaté pour chaque fichier. Pour corriger une erreur : `--include-file <chemin>` remet un fichier dans l'analyse, `--exclude-file <chemin>` en écarte un (décision du consultant, signalée comme telle), ou le fichier `.codeexplorer/third-party.json` (`{{\"keep\": [], \"drop\": []}}`).\n", plural(n, "fichier", "fichiers"), verb);
+        let _ = writeln!(m, "| Fichier | Type | Preuve |");
         let _ = writeln!(m, "|---|---|---|");
-        for f in &a.scope.third_party_files {
+        const MAX_ROWS: usize = 400;
+        for f in a.scope.third_party_files.iter().take(MAX_ROWS) {
             let _ = writeln!(
                 m,
                 "| {} | {} | {} |",
                 code(&f.path),
-                f.kind,
+                kind_fr(&f.kind),
                 cell(&f.reason)
+            );
+        }
+        if a.scope.third_party_files.len() > MAX_ROWS {
+            let _ = writeln!(
+                m,
+                "\n… et {} autres fichiers (liste complète : `code-explorer report --audit --format json`, clé `scope.third_party_files`).",
+                a.scope.third_party_files.len() - MAX_ROWS
             );
         }
         let _ = writeln!(m);

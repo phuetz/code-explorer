@@ -188,7 +188,11 @@ pub fn incremental_update(
         let edges_before = graph.relationship_count();
 
         // Create file/folder structure nodes for new files
-        phases::structure::create_structure_nodes(graph, &parse_entries);
+        let manifests = phases::structure::scan_manifests(
+            repo_path,
+            &code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path),
+        );
+        phases::structure::create_structure_nodes_with(graph, &parse_entries, &manifests);
 
         // Parse AST
         let extracted = phases::parsing::parse_files(graph, &parse_entries, None)?;

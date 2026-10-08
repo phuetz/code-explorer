@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use code_explorer_core::config::third_party::{classify_path, ThirdPartyIndex, ThirdPartyKind};
+use code_explorer_core::config::third_party::{ThirdPartyIndex, ThirdPartyKind, ThirdPartyPolicy};
 use code_explorer_core::graph::types::NodeLabel;
 use code_explorer_core::graph::KnowledgeGraph;
 
@@ -17,7 +17,8 @@ use code_explorer_core::graph::KnowledgeGraph;
 pub struct TaggedFile {
     pub path: String,
     pub kind: ThirdPartyKind,
-    /// The rule that matched, so a reader can check the exclusion.
+    /// The proof (banner, manifest, header…) behind the exclusion, so a reader
+    /// can check it.
     pub reason: String,
 }
 
@@ -87,24 +88,26 @@ fn label_fr(kind: &str) -> &'static str {
         "vendored" => "bibliothèques embarquées",
         "minified" => "minifiés ou bundles",
         "generated" => "générés",
+        "declared" => "écartés par décision du consultant",
         _ => "autres",
     }
 }
 
-/// List the third-party `File` nodes of a graph.
-pub fn summarize(graph: &KnowledgeGraph, included: bool) -> ThirdPartySummary {
-    let index = ThirdPartyIndex::from_graph(graph);
+/// List the third-party `File` nodes of a graph, under `policy`.
+pub fn summarize(graph: &KnowledgeGraph, policy: &ThirdPartyPolicy) -> ThirdPartySummary {
+    // Even when everything is included, say how many files would have been set
+    // aside: list them under the non-including twin of the policy.
+    let listing = ThirdPartyPolicy {
+        include_all: false,
+        ..policy.clone()
+    };
+    let index = ThirdPartyIndex::from_graph(graph, &listing);
     let mut files: Vec<TaggedFile> = graph
         .iter_nodes()
         .filter(|n| n.label == NodeLabel::File)
         .filter_map(|n| {
             let path = &n.properties.file_path;
-            let kind = index.kind_of(path)?;
-            let reason = classify_path(path)
-                .map(|c| c.reason.to_string())
-                .unwrap_or_else(|| {
-                    "contenu du fichier (en-tête déclarant du code généré, ou minifié)".to_string()
-                });
+            let (kind, reason) = index.entry_of(path)?;
             Some(TaggedFile {
                 path: path.replace('\\', "/"),
                 kind,
@@ -113,14 +116,17 @@ pub fn summarize(graph: &KnowledgeGraph, included: bool) -> ThirdPartySummary {
         })
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    ThirdPartySummary { included, files }
+    ThirdPartySummary {
+        included: policy.include_all,
+        files,
+    }
 }
 
-/// Recompute the dead-code flags of a loaded graph for the requested setting
-/// (no re-indexing: the tags are in the snapshot) and list what was set aside.
-pub fn apply(graph: &mut KnowledgeGraph, include: bool) -> ThirdPartySummary {
-    code_explorer_ingest::phases::dead_code::mark_dead_code(graph, include);
-    summarize(graph, include)
+/// Recompute the dead-code flags of a loaded graph for the requested policy
+/// (no re-indexing: the proofs are in the snapshot) and list what was set aside.
+pub fn apply(graph: &mut KnowledgeGraph, policy: &ThirdPartyPolicy) -> ThirdPartySummary {
+    code_explorer_ingest::phases::dead_code::mark_dead_code(graph, policy);
+    summarize(graph, policy)
 }
 
 /// Load the snapshot of `repo_path` if it has been indexed.
@@ -138,35 +144,61 @@ pub fn load_graph(repo_path: &Path) -> Option<KnowledgeGraph> {
     }
 }
 
-/// Path filter for the git analytics. With an index it knows the tags written
-/// at indexing time (file heads included); without one, the path rules alone.
+/// The `--include-third-party` / `--include-file` / `--exclude-file` flags,
+/// shared by every command that sets third-party files aside.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct ThirdPartyArgs {
+    /// Keep vendored libraries, minified bundles and generated files in the
+    /// analysis (they are set aside by default, only when proven).
+    #[arg(long)]
+    pub include_third_party: bool,
+    /// Put one file back although it was set aside: a path, a folder ending
+    /// in `/`, or a pattern with `*`. Repeatable.
+    #[arg(long = "include-file", value_name = "PATH")]
+    pub include_file: Vec<String>,
+    /// Set one file aside although nothing proves it third-party (a decision,
+    /// shown as such in the report). Repeatable. Also read from
+    /// `.codeexplorer/third-party.json` (`{"keep": [], "drop": []}`).
+    #[arg(long = "exclude-file", value_name = "PATH")]
+    pub exclude_file: Vec<String>,
+}
+
+impl ThirdPartyArgs {
+    /// The policy for `repo_path`: flags plus the repository's config file.
+    pub fn policy(&self, repo_path: &Path) -> anyhow::Result<ThirdPartyPolicy> {
+        ThirdPartyPolicy::for_repo(
+            repo_path,
+            self.include_third_party,
+            &self.include_file,
+            &self.exclude_file,
+        )
+    }
+}
+
+/// Path filter for the git analytics. With an index it knows the proofs
+/// written at indexing time (file heads and manifests included); without one,
+/// only what a path proves (package-manager folders, lock files).
 pub struct GitFilter {
-    include: bool,
     index: ThirdPartyIndex,
     pub excluded_paths: std::cell::Cell<usize>,
+    include_all: bool,
 }
 
 impl GitFilter {
-    pub fn new(repo_path: &Path, include: bool) -> Self {
-        let index = if include {
-            ThirdPartyIndex::default()
-        } else {
-            load_graph(repo_path)
-                .map(|g| ThirdPartyIndex::from_graph(&g))
-                .unwrap_or_default()
+    pub fn new(repo_path: &Path, policy: &ThirdPartyPolicy) -> Self {
+        let index = match load_graph(repo_path) {
+            Some(g) => ThirdPartyIndex::from_graph(&g, policy),
+            None => ThirdPartyIndex::from_graph(&KnowledgeGraph::new(), policy),
         };
         Self {
-            include,
             index,
             excluded_paths: std::cell::Cell::new(0),
+            include_all: policy.include_all,
         }
     }
 
     /// `true` when `path` stays in the analysis.
     pub fn keeps(&self, path: &str) -> bool {
-        if self.include {
-            return true;
-        }
         let third = self.index.is_third_party(path);
         if third {
             self.excluded_paths.set(self.excluded_paths.get() + 1);
@@ -175,7 +207,7 @@ impl GitFilter {
     }
 
     pub fn included(&self) -> bool {
-        self.include
+        self.include_all
     }
 }
 
@@ -184,47 +216,107 @@ mod tests {
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, NodeProperties};
 
-    fn file(path: &str, tag: Option<&str>) -> GraphNode {
+    fn file(path: &str, tag: Option<(&str, &str)>) -> GraphNode {
         GraphNode {
             id: format!("File:{path}"),
             label: NodeLabel::File,
             properties: NodeProperties {
                 name: path.rsplit('/').next().unwrap().to_string(),
                 file_path: path.to_string(),
-                third_party: tag.map(str::to_string),
+                third_party: tag.map(|t| t.0.to_string()),
+                third_party_reason: tag.map(|t| t.1.to_string()),
                 ..Default::default()
             },
         }
     }
 
-    #[test]
-    fn summary_counts_tags_and_path_rules() {
+    fn sample() -> KnowledgeGraph {
         let mut g = KnowledgeGraph::new();
-        g.add_node(file("Scripts/jquery-1.10.2.js", None)); // path rule
-        g.add_node(file("src/Api.cs", Some("generated"))); // head tag
+        g.add_node(file(
+            "Scripts/jquery-1.10.2.js",
+            Some(("vendored", "bannière NuGet")),
+        ));
+        g.add_node(file("src/Api.cs", Some(("generated", "en-tête"))));
         g.add_node(file("src/Home.cs", None));
-        let s = summarize(&g, false);
-        assert_eq!(s.files.len(), 2);
-        assert_eq!(s.excluded_count(), 2);
-        assert!(
-            s.mention().starts_with("2 fichiers tiers exclus"),
-            "{}",
-            s.mention()
+        // Looks like a library, proven nothing: stays.
+        g.add_node(file("Scripts/bootstrap-customer.js", None));
+        // Lock file: provable by path alone, even in an old snapshot.
+        g.add_node(file("web/package-lock.json", None));
+        g
+    }
+
+    #[test]
+    fn summary_lists_each_file_with_its_proof() {
+        let g = sample();
+        let s = summarize(&g, &ThirdPartyPolicy::default());
+        let paths: Vec<&str> = s.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["Scripts/jquery-1.10.2.js", "src/Api.cs", "web/package-lock.json"]
         );
-        let inc = summarize(&g, true);
+        assert_eq!(s.files[0].reason, "bannière NuGet");
+        assert!(s.mention().starts_with("3 fichiers tiers exclus"), "{}", s.mention());
+        let inc = summarize(
+            &g,
+            &ThirdPartyPolicy {
+                include_all: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(inc.excluded_count(), 0);
         assert!(inc.mention().contains("INCLUS"));
     }
 
     #[test]
-    fn git_filter_without_index_uses_path_rules() {
-        let dir = std::env::temp_dir().join("ce-gitfilter-noindex-test");
+    fn the_consultant_decisions_are_listed_as_such() {
+        let g = sample();
+        let s = summarize(
+            &g,
+            &ThirdPartyPolicy {
+                keep: vec!["src/Api.cs".into()],
+                drop: vec!["src/Home.cs".into()],
+                ..Default::default()
+            },
+        );
+        let by_path: std::collections::HashMap<&str, &TaggedFile> =
+            s.files.iter().map(|f| (f.path.as_str(), f)).collect();
+        assert!(!by_path.contains_key("src/Api.cs"), "kept file is back");
+        assert_eq!(by_path["src/Home.cs"].kind, ThirdPartyKind::Declared);
+        assert!(by_path["src/Home.cs"].reason.contains("décision du consultant"));
+    }
+
+    #[test]
+    fn git_filter_without_index_knows_only_what_a_path_proves() {
+        let dir = std::env::temp_dir().join(format!("ce-gitfilter-noindex-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let f = GitFilter::new(&dir, false);
-        assert!(!f.keeps("Scripts/jquery-1.10.2.min.js"));
+        let f = GitFilter::new(&dir, &ThirdPartyPolicy::default());
+        assert!(!f.keeps("web/node_modules/a/b.js"));
+        assert!(!f.keeps("web/package-lock.json"));
+        // Not proven by its path: kept.
+        assert!(f.keeps("Scripts/jquery-1.10.2.min.js"));
         assert!(f.keeps("src/Home.cs"));
-        assert_eq!(f.excluded_paths.get(), 1);
-        let all = GitFilter::new(&dir, true);
-        assert!(all.keeps("Scripts/jquery-1.10.2.min.js"));
+        assert_eq!(f.excluded_paths.get(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_file_decisions_are_read() {
+        let dir = std::env::temp_dir().join(format!("ce-tp-config-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".codeexplorer")).unwrap();
+        std::fs::write(
+            dir.join(".codeexplorer/third-party.json"),
+            r#"{"keep":["its/"],"drop":["tools/*.js"]}"#,
+        )
+        .unwrap();
+        let args = ThirdPartyArgs {
+            exclude_file: vec!["a.cs".into()],
+            ..Default::default()
+        };
+        let p = args.policy(&dir).unwrap();
+        assert_eq!(p.keep, vec!["its/"]);
+        assert_eq!(p.drop, vec!["a.cs", "tools/*.js"]);
+        std::fs::write(dir.join(".codeexplorer/third-party.json"), "{ cassé").unwrap();
+        assert!(args.policy(&dir).is_err(), "invalid config is an error");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

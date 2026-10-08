@@ -22,7 +22,8 @@ use colored::Colorize;
 use code_explorer_db::snapshot;
 
 use super::generate::{print_html_to_pdf, render_standalone_html, StandaloneDoc};
-use super::third_party::{summarize, GitFilter};
+use super::third_party::{summarize, GitFilter, ThirdPartyArgs};
+use code_explorer_core::config::third_party::ThirdPartyPolicy;
 
 /// Arguments of `code-explorer report`.
 #[derive(Debug, Clone, Default)]
@@ -40,7 +41,8 @@ pub struct ReportArgs {
     pub since: Option<u32>,
     /// Annotations file (default `.codeexplorer/audit-annotations.json`).
     pub annotations: Option<String>,
-    pub include_third_party: bool,
+    /// `--include-third-party`, `--include-file`, `--exclude-file`.
+    pub third_party: ThirdPartyArgs,
 }
 
 const AUDIT_CSS: &str = "
@@ -60,11 +62,7 @@ pub fn run(args: ReportArgs) -> Result<()> {
     }
     let audit_mode = args.audit || matches!(format.as_str(), "md" | "html" | "pdf");
     if !audit_mode {
-        return run_summary(
-            args.path.as_deref(),
-            format == "json",
-            args.include_third_party,
-        );
+        return run_summary(args.path.as_deref(), format == "json", &args.third_party);
     }
     run_audit(&args, &format)
 }
@@ -78,7 +76,7 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
     };
     let opts = audit::AuditOptions {
         since_days: args.since.unwrap_or(365),
-        include_third_party: args.include_third_party,
+        policy: args.third_party.policy(&repo_path)?,
         ..Default::default()
     };
 
@@ -146,6 +144,9 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
             extra_css: AUDIT_CSS,
         },
     );
+    // The promise is "nothing is loaded from the network", whatever the
+    // annotations contain: links that slipped through become plain text.
+    let html = scrub_external_links(&html);
     if format == "html" {
         let out = output_path(args, &audit, "html");
         write_file(&out, &html)?;
@@ -163,6 +164,16 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
     print_html_to_pdf(&html, &out)?;
     println!("{} rapport PDF : {}", "OK".green(), out.display());
     Ok(())
+}
+
+/// Turn any `<a href="http…">text</a>` into `text` and drop any external
+/// `src` / `href` attribute.
+fn scrub_external_links(html: &str) -> String {
+    use regex::Regex;
+    let anchor = Regex::new(r#"(?is)<a\s[^>]*?href\s*=\s*["']?https?://[^>]*>(.*?)</a>"#).expect("static regex");
+    let attr = Regex::new(r#"(?i)\s(?:src|href|srcset)\s*=\s*["']?(?:https?:)?//[^\s>"']*["']?"#).expect("static regex");
+    let without_anchors = anchor.replace_all(html, "$1");
+    attr.replace_all(&without_anchors, "").into_owned()
 }
 
 fn third_party_line(a: &audit::Audit) -> String {
@@ -208,7 +219,7 @@ fn emit_text(text: &str, output: Option<&str>) -> Result<()> {
 
 // ─── Summary (the report that existed before the audit) ──────────────────
 
-fn run_summary(path: Option<&str>, json: bool, include_third_party: bool) -> Result<()> {
+fn run_summary(path: Option<&str>, json: bool, third_party_args: &ThirdPartyArgs) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
     } else {
@@ -229,8 +240,9 @@ fn run_summary(path: Option<&str>, json: bool, include_third_party: bool) -> Res
     let graph = snapshot::load_snapshot(&snap_path)
         .map_err(|e| anyhow::anyhow!("Failed to load graph: {}", e))?;
     // Third-party, minified and generated files are left out unless asked for.
-    let third_party = summarize(&graph, include_third_party);
-    let filter = GitFilter::new(&repo_path, include_third_party);
+    let policy: ThirdPartyPolicy = third_party_args.policy(&repo_path)?;
+    let third_party = summarize(&graph, &policy);
+    let filter = GitFilter::new(&repo_path, &policy);
 
     let node_count = graph.iter_nodes().count();
     let edge_count = graph.iter_relationships().count();
@@ -463,4 +475,18 @@ fn run_summary(path: Option<&str>, json: bool, include_third_party: bool) -> Res
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_links_become_plain_text() {
+        let html = r##"<p>voir <a href="https://example.org/a.png" target="_blank">le schéma</a> et <img src="http://x/y.png"> ok</p><a href="#s1">interne</a>"##;
+        let out = scrub_external_links(html);
+        assert!(out.contains("voir le schéma et"), "{out}");
+        assert!(!out.contains("http"), "{out}");
+        assert!(out.contains(r##"<a href="#s1">interne</a>"##), "internal anchors stay: {out}");
+    }
 }

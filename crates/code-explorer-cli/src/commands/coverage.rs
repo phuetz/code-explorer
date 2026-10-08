@@ -13,7 +13,7 @@ pub fn run(
     path: Option<&str>,
     json: bool,
     trace: bool,
-    include_third_party: bool,
+    third_party_args: &super::third_party::ThirdPartyArgs,
 ) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
@@ -36,7 +36,7 @@ pub fn run(
         .map_err(|e| anyhow::anyhow!("Failed to load graph: {}", e))?;
     // Dead-code flags are recomputed for the requested setting: vendored,
     // minified and generated files are left out unless asked for.
-    let third_party = super::third_party::apply(&mut graph, include_third_party);
+    let third_party = super::third_party::apply(&mut graph, &third_party_args.policy(&repo_path)?);
 
     // Build incoming Calls index: method_id -> set of caller IDs
     let mut incoming_calls: HashMap<String, Vec<String>> = HashMap::new();

@@ -19,7 +19,7 @@ use std::process::Command;
 use anyhow::{bail, Result};
 use serde::Serialize;
 
-use code_explorer_core::config::third_party::ThirdPartyIndex;
+use code_explorer_core::config::third_party::{ThirdPartyIndex, ThirdPartyPolicy};
 use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_db::analytics::complexity::{
@@ -37,8 +37,9 @@ use crate::commands::third_party::{self, GitFilter, ThirdPartySummary};
 pub struct AuditOptions {
     /// Git history window, in days.
     pub since_days: u32,
-    /// Keep third-party files in the analyses.
-    pub include_third_party: bool,
+    /// What to do with proven third-party files, and the consultant's
+    /// overrides.
+    pub policy: ThirdPartyPolicy,
     /// Rows per section (hotspots, coupling, cycles, complexity).
     pub top: usize,
     /// Dead-code candidates listed in the report (the JSON has them all).
@@ -49,7 +50,7 @@ impl Default for AuditOptions {
     fn default() -> Self {
         Self {
             since_days: 365,
-            include_third_party: false,
+            policy: ThirdPartyPolicy::default(),
             top: 15,
             dead_top: 30,
         }
@@ -107,7 +108,7 @@ pub struct Scope {
     pub third_party_included: bool,
     pub third_party_total: usize,
     pub third_party_by_kind: BTreeMap<String, usize>,
-    /// The first files left out, so a reader can check the exclusion.
+    /// Every file left out, with its proof, so a reader can check each one.
     pub third_party_files: Vec<TaggedFile2>,
 }
 
@@ -533,12 +534,8 @@ fn suspect_constructors(graph: &KnowledgeGraph) -> HashSet<String> {
 
 pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     let graph = inputs.graph;
-    let index = if opts.include_third_party {
-        ThirdPartyIndex::default()
-    } else {
-        ThirdPartyIndex::from_graph(graph)
-    };
-    let in_scope = |path: &str| opts.include_third_party || !index.is_third_party(path);
+    let index = ThirdPartyIndex::from_graph(graph, &opts.policy);
+    let in_scope = |path: &str| !index.is_third_party(path);
 
     let empty = AnnotationFile {
         version: annotations::SCHEMA_VERSION,
@@ -593,7 +590,6 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         third_party_files: tp
             .files
             .iter()
-            .take(40)
             .map(|f| TaggedFile2 {
                 path: f.path.clone(),
                 kind: f.kind.as_str().to_string(),
@@ -1258,8 +1254,8 @@ pub fn collect(
     let Some(mut graph) = third_party::load_graph(repo_path) else {
         bail!("Aucun index trouvé. Lancer d'abord : code-explorer analyze");
     };
-    let tp = third_party::apply(&mut graph, opts.include_third_party);
-    let filter = GitFilter::new(repo_path, opts.include_third_party);
+    let tp = third_party::apply(&mut graph, &opts.policy);
+    let filter = GitFilter::new(repo_path, &opts.policy);
 
     let hotspots = code_explorer_git::hotspots::analyze_hotspots(repo_path, opts.since_days)
         .ok()
@@ -1285,9 +1281,9 @@ pub fn collect(
         opts.since_days,
         index_commit(repo_path).as_deref(),
     );
-    let index = ThirdPartyIndex::from_graph(&graph);
+    let index = ThirdPartyIndex::from_graph(&graph, &opts.policy);
     let name_counts = Some(count_identifiers(repo_path, &graph, &|p: &str| {
-        opts.include_third_party || !index.is_third_party(p)
+        !index.is_third_party(p)
     }));
     Ok(build_audit(
         AuditInputs {
@@ -1323,6 +1319,13 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    /// A `File` node the indexer tagged, with its proof.
+    fn proven(mut n: GraphNode, kind: &str) -> GraphNode {
+        n.properties.third_party = Some(kind.to_string());
+        n.properties.third_party_reason = Some("preuve de test".to_string());
+        n
     }
 
     fn dead(mut n: GraphNode) -> GraphNode {
@@ -1376,19 +1379,25 @@ mod tests {
     fn sample_graph() -> KnowledgeGraph {
         let mut g = KnowledgeGraph::new();
         g.add_node(node(NodeLabel::File, "src/Orders.cs", "Orders.cs", 1, None));
-        g.add_node(node(
-            NodeLabel::File,
-            "Scripts/jquery-1.10.2.js",
-            "jquery.js",
-            1,
-            None,
+        g.add_node(proven(
+            node(
+                NodeLabel::File,
+                "Scripts/jquery-1.10.2.js",
+                "jquery.js",
+                1,
+                None,
+            ),
+            "vendored",
         ));
-        g.add_node(node(
-            NodeLabel::File,
-            "src/Orders.Designer.cs",
-            "Orders.Designer.cs",
-            1,
-            None,
+        g.add_node(proven(
+            node(
+                NodeLabel::File,
+                "src/Orders.Designer.cs",
+                "Orders.Designer.cs",
+                1,
+                None,
+            ),
+            "generated",
         ));
         g.add_node(node(
             NodeLabel::File,
@@ -1463,7 +1472,11 @@ mod tests {
     }
 
     fn build(g: &KnowledgeGraph, include: bool) -> Audit {
-        let tp = crate::commands::third_party::summarize(g, include);
+        let policy = ThirdPartyPolicy {
+            include_all: include,
+            ..Default::default()
+        };
+        let tp = crate::commands::third_party::summarize(g, &policy);
         build_audit(
             AuditInputs {
                 graph: g,
@@ -1493,7 +1506,7 @@ mod tests {
                 name_counts: None,
             },
             &AuditOptions {
-                include_third_party: include,
+                policy,
                 ..Default::default()
             },
         )
@@ -1503,7 +1516,7 @@ mod tests {
     fn third_party_and_tests_stay_out_of_the_findings() {
         let mut g = sample_graph();
         // Same recomputation `collect` does before building.
-        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, false);
+        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, &ThirdPartyPolicy::default());
         let a = build(&g, false);
         let names: Vec<&str> = a.dead_code.all.iter().map(|d| d.f.label.as_str()).collect();
         // `Callbacks` (jQuery) and `Helper` (tests) are out; Ping/Pong call each other.
@@ -1515,7 +1528,13 @@ mod tests {
     #[test]
     fn include_third_party_brings_them_back() {
         let mut g = sample_graph();
-        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, true);
+        code_explorer_ingest::phases::dead_code::mark_dead_code(
+            &mut g,
+            &ThirdPartyPolicy {
+                include_all: true,
+                ..Default::default()
+            },
+        );
         let a = build(&g, true);
         assert_eq!(a.dead_code.production_total, 3); // Compute + Legacy + Callbacks
         assert!(a.scope.third_party_included);
@@ -1588,7 +1607,7 @@ mod tests {
                 },
             ],
         };
-        let tp = crate::commands::third_party::summarize(&g, false);
+        let tp = crate::commands::third_party::summarize(&g, &ThirdPartyPolicy::default());
         let a = build_audit(
             AuditInputs {
                 graph: &g,
@@ -1640,8 +1659,8 @@ mod tests {
     #[test]
     fn dead_candidates_whose_name_is_cited_elsewhere_are_flagged() {
         let mut g = sample_graph();
-        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, false);
-        let tp = crate::commands::third_party::summarize(&g, false);
+        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, &ThirdPartyPolicy::default());
+        let tp = crate::commands::third_party::summarize(&g, &ThirdPartyPolicy::default());
         let counts: HashMap<String, u32> = [("Legacy".to_string(), 1), ("Compute".to_string(), 3)]
             .into_iter()
             .collect();
