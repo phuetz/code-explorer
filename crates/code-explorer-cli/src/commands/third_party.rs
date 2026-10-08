@@ -252,10 +252,18 @@ mod tests {
         let paths: Vec<&str> = s.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             paths,
-            vec!["Scripts/jquery-1.10.2.js", "src/Api.cs", "web/package-lock.json"]
+            vec![
+                "Scripts/jquery-1.10.2.js",
+                "src/Api.cs",
+                "web/package-lock.json"
+            ]
         );
         assert_eq!(s.files[0].reason, "bannière NuGet");
-        assert!(s.mention().starts_with("3 fichiers tiers exclus"), "{}", s.mention());
+        assert!(
+            s.mention().starts_with("3 fichiers tiers exclus"),
+            "{}",
+            s.mention()
+        );
         let inc = summarize(
             &g,
             &ThirdPartyPolicy {
@@ -274,7 +282,8 @@ mod tests {
             &g,
             &ThirdPartyPolicy {
                 keep: vec!["src/Api.cs".into()],
-                drop: vec!["src/Home.cs".into()],
+                // `jquery` is already proven: its proof is not overwritten.
+                drop: vec!["src/Home.cs".into(), "Scripts/jquery-1.10.2.js".into()],
                 ..Default::default()
             },
         );
@@ -282,7 +291,9 @@ mod tests {
             s.files.iter().map(|f| (f.path.as_str(), f)).collect();
         assert!(!by_path.contains_key("src/Api.cs"), "kept file is back");
         assert_eq!(by_path["src/Home.cs"].kind, ThirdPartyKind::Declared);
-        assert!(by_path["src/Home.cs"].reason.contains("décision du consultant"));
+        assert!(by_path["src/Home.cs"]
+            .reason
+            .contains("décision du consultant"));
     }
 
     #[test]

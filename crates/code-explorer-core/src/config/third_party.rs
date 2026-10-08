@@ -798,19 +798,23 @@ impl ThirdPartyIndex {
         if self.policy.kept(&norm) {
             return None;
         }
-        if self.policy.dropped(&norm) {
-            return Some((
-                ThirdPartyKind::Declared,
-                "écarté par décision du consultant (--exclude-file ou third-party.json)"
-                    .to_string(),
-            ));
-        }
-        self.tagged.get(&norm).cloned().or_else(|| {
+        // A proof beats a decision: a file already proven keeps its proof.
+        let proven = self.tagged.get(&norm).cloned().or_else(|| {
             if self.policy.include_all {
                 None
             } else {
                 classify_path(&norm).map(|c| (c.kind, c.reason))
             }
+        });
+        if proven.is_some() {
+            return proven;
+        }
+        self.policy.dropped(&norm).then(|| {
+            (
+                ThirdPartyKind::Declared,
+                "écarté par décision du consultant (--exclude-file ou third-party.json)"
+                    .to_string(),
+            )
         })
     }
 
