@@ -233,7 +233,9 @@ impl Manifests {
 
     /// Read the manifests of a repository on disk from a list of its files.
     pub fn scan_dir(repo_path: &Path, files: &[String]) -> Self {
-        Self::scan(files, |rel| std::fs::read_to_string(repo_path.join(rel)).ok())
+        Self::scan(files, |rel| {
+            std::fs::read_to_string(repo_path.join(rel)).ok()
+        })
     }
 
     fn libman_covers(&self, norm: &str) -> Option<&str> {
@@ -278,7 +280,8 @@ impl Manifests {
 }
 
 fn nuget_ids(text: &str) -> BTreeSet<String> {
-    let re = regex::Regex::new(r#"(?i)<package\s[^>]*?\bid\s*=\s*"([^"]+)""#).expect("static regex");
+    let re =
+        regex::Regex::new(r#"(?i)<package\s[^>]*?\bid\s*=\s*"([^"]+)""#).expect("static regex");
     re.captures_iter(text)
         .map(|c| c[1].to_ascii_lowercase())
         .collect()
@@ -395,12 +398,21 @@ fn leading_block(head: &str) -> Vec<String> {
         if i == 0 && (t.starts_with("<?xml") || t.starts_with("#!") || t.starts_with("<?php")) {
             continue;
         }
-        let is_code_directive = ["#region", "#pragma", "#if", "#nullable", "#define", "#line", "#include", "#import"]
-            .iter()
-            .any(|d| t.starts_with(d));
-        if t.starts_with("/*") {
+        let is_code_directive = [
+            "#region",
+            "#pragma",
+            "#if",
+            "#nullable",
+            "#define",
+            "#line",
+            "#include",
+            "#import",
+        ]
+        .iter()
+        .any(|d| t.starts_with(d));
+        if let Some(rest) = t.strip_prefix("/*") {
             out.push(strip_markers(t));
-            if !t[2..].contains("*/") {
+            if !rest.contains("*/") {
                 in_block = true;
             }
         } else if t.starts_with("//")
@@ -418,7 +430,7 @@ fn leading_block(head: &str) -> Vec<String> {
 
 fn strip_markers(line: &str) -> String {
     let t = line.trim_start_matches("<!--");
-    t.trim_start_matches(|c: char| matches!(c, '/' | '*' | '#' | '-' | '!' | ' ' | '\t'))
+    t.trim_start_matches(['/', '*', '#', '-', '!', ' ', '\t'])
         .trim_end_matches("*/")
         .trim_end_matches("-->")
         .trim()
@@ -485,7 +497,8 @@ const KNOWN_LIBRARY_BANNERS: &[&str] = &[
 
 fn has_version(text: &str) -> bool {
     let b = text.as_bytes();
-    (1..b.len().saturating_sub(1)).any(|i| b[i] == b'.' && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
+    (1..b.len().saturating_sub(1))
+        .any(|i| b[i] == b'.' && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
 }
 
 /// Does the head carry a library banner? Returns what was recognised.
@@ -501,9 +514,11 @@ fn library_banner(head: &str, block: &[String]) -> Option<String> {
         .trim_start_matches('\u{feff}')
         .trim_start()
         .starts_with("/*!");
-    let licensed = ["license", "licence", "licensed", "mit", "apache", "bsd", "gpl"]
-        .iter()
-        .any(|w| text.split(|c: char| !c.is_alphanumeric()).any(|t| t == *w));
+    let licensed = [
+        "license", "licence", "licensed", "mit", "apache", "bsd", "gpl",
+    ]
+    .iter()
+    .any(|w| text.split(|c: char| !c.is_alphanumeric()).any(|t| t == *w));
     if (starts_bang || text.contains("@license")) && has_version(&text) && licensed {
         return Some("bannière de licence versionnée (« /*! … vX.Y … licence »)".to_string());
     }
@@ -529,7 +544,12 @@ const LOCK_FILES: &[&str] = &[
 ];
 
 /// Folders a package manager owns outright.
-const MANAGER_DIRS: &[&str] = &["node_modules", "bower_components", "jspm_packages", ".nuget"];
+const MANAGER_DIRS: &[&str] = &[
+    "node_modules",
+    "bower_components",
+    "jspm_packages",
+    ".nuget",
+];
 
 /// Classify from the path alone — only what the path itself proves: a
 /// package manager's folder or a lock file. This is what the git analytics
@@ -560,7 +580,10 @@ pub fn classify_path(path: &str) -> Option<ThirdPartyMatch> {
                 .any(|part| part.starts_with(|c: char| c.is_ascii_digit()))
         });
         if versioned {
-            return hit(ThirdPartyKind::Vendored, "packages NuGet restaurés (`packages/Nom.1.2.3`)");
+            return hit(
+                ThirdPartyKind::Vendored,
+                "packages NuGet restaurés (`packages/Nom.1.2.3`)",
+            );
         }
     }
     None
@@ -778,7 +801,8 @@ impl ThirdPartyIndex {
         if self.policy.dropped(&norm) {
             return Some((
                 ThirdPartyKind::Declared,
-                "écarté par décision du consultant (--exclude-file ou third-party.json)".to_string(),
+                "écarté par décision du consultant (--exclude-file ou third-party.json)"
+                    .to_string(),
             ));
         }
         self.tagged.get(&norm).cloned().or_else(|| {
@@ -850,11 +874,15 @@ mod tests {
         let own_header = "/*\n * Acme Billing\n * Copyright (C) 2024 Acme. Licensed under the LGPL.\n */\nfunction f() {}\n";
         assert_eq!(kind("Scripts/billing.js", Some(own_header)), None);
         // …not even with a version in it, as long as it is not a library banner.
-        let versioned = "/*\n * Acme Billing v2.3\n * Licensed under the MIT license\n */\nfunction f() {}\n";
+        let versioned =
+            "/*\n * Acme Billing v2.3\n * Licensed under the MIT license\n */\nfunction f() {}\n";
         assert_eq!(kind("Scripts/billing.js", Some(versioned)), None);
         // The `/*!` preserved-comment form with version and licence is one.
         let lib = "/*! Tiny Slider v2.3.1 | MIT License */\nfunction f() {}\n";
-        assert_eq!(kind("Scripts/tiny-slider.js", Some(lib)), Some(ThirdPartyKind::Vendored));
+        assert_eq!(
+            kind("Scripts/tiny-slider.js", Some(lib)),
+            Some(ThirdPartyKind::Vendored)
+        );
     }
 
     #[test]
@@ -864,9 +892,19 @@ mod tests {
 
     #[test]
     fn package_manager_territory_and_lock_files_are_proven_by_path() {
-        assert_eq!(kind("web/node_modules/left-pad/index.js", None), Some(ThirdPartyKind::Vendored));
-        assert_eq!(kind("packages/Foo.1.0.3/lib/Foo.cs", None), Some(ThirdPartyKind::Vendored));
-        for p in ["src/Foo/packages.lock.json", "web/package-lock.json", "Cargo.lock"] {
+        assert_eq!(
+            kind("web/node_modules/left-pad/index.js", None),
+            Some(ThirdPartyKind::Vendored)
+        );
+        assert_eq!(
+            kind("packages/Foo.1.0.3/lib/Foo.cs", None),
+            Some(ThirdPartyKind::Vendored)
+        );
+        for p in [
+            "src/Foo/packages.lock.json",
+            "web/package-lock.json",
+            "Cargo.lock",
+        ] {
             assert_eq!(kind(p, None), Some(ThirdPartyKind::Generated), "{p}");
         }
         // A bare `Packages` folder and a file named like a lock are code/docs.
@@ -878,9 +916,15 @@ mod tests {
     #[test]
     fn generation_is_declared_in_the_leading_block_only() {
         let designer = "//------------------------------------------------------------------------------\n// <auto-generated>\n//     This code was generated by a tool.\n// </auto-generated>\n//------------------------------------------------------------------------------\nnamespace Shop { class A {} }\n";
-        assert_eq!(kind("src/A.cs", Some(designer)), Some(ThirdPartyKind::Generated));
+        assert_eq!(
+            kind("src/A.cs", Some(designer)),
+            Some(ThirdPartyKind::Generated)
+        );
         let openapi = "/*\n * Cosmo Tech Platform API\n * Generated by: https://github.com/openapitools/openapi-generator.git\n */\nnamespace X {}\n";
-        assert_eq!(kind("src/Api.cs", Some(openapi)), Some(ThirdPartyKind::Generated));
+        assert_eq!(
+            kind("src/Api.cs", Some(openapi)),
+            Some(ThirdPartyKind::Generated)
+        );
         let go = "// Code generated by protoc-gen-go. DO NOT EDIT.\npackage x\n";
         assert_eq!(kind("x.go", Some(go)), Some(ThirdPartyKind::Generated));
         let angle = "<!-- @generated -->\n<html></html>\n";
@@ -891,7 +935,10 @@ mod tests {
     fn handwritten_comments_never_exclude_a_file() {
         // The Sonar fixture the reviewer found: a comment in the body.
         let program = "using System;\n\nnamespace Fixture\n{\n    class Program\n    {\n        static void Main()\n        {\n            // The foo class is generated by the source generator.\n            Foo.Bar();\n        }\n    }\n}\n";
-        assert_eq!(kind("its/ProjectWithSourceGen/Program.cs", Some(program)), None);
+        assert_eq!(
+            kind("its/ProjectWithSourceGen/Program.cs", Some(program)),
+            None
+        );
         // The reviewer's synthetic cases.
         let manual = "// Do not edit the tax rates without approval from the finance team.\nclass ManualService { }\n";
         assert_eq!(kind("src/ManualService.cs", Some(manual)), None);
@@ -901,7 +948,10 @@ mod tests {
         let about = "// Helper around the generated client.\nclass H { }\n";
         assert_eq!(kind("src/H.cs", Some(about)), None);
         // A declaration that is not a comment is not a declaration.
-        assert_eq!(kind("src/S.cs", Some("var s = \"Generated by hand\";\n")), None);
+        assert_eq!(
+            kind("src/S.cs", Some("var s = \"Generated by hand\";\n")),
+            None
+        );
         // A service worker whose own comment says it can be customised.
         let sw = "// This service worker can be customized!\n// See https://goo.gl/2aRDsh\nimportScripts('x.js');\n// the assets generated by the build are cached below\n";
         assert_eq!(kind("src/service-worker.js", Some(sw)), None);
@@ -909,23 +959,44 @@ mod tests {
 
     #[test]
     fn a_name_like_designer_proves_nothing_without_the_header() {
-        assert_eq!(kind("src/Form1.Designer.cs", Some("namespace A { class Form1 {} }\n")), None);
-        assert_eq!(kind("src/Api.generated.cs", Some("namespace A { class Api {} }\n")), None);
+        assert_eq!(
+            kind(
+                "src/Form1.Designer.cs",
+                Some("namespace A { class Form1 {} }\n")
+            ),
+            None
+        );
+        assert_eq!(
+            kind(
+                "src/Api.generated.cs",
+                Some("namespace A { class Api {} }\n")
+            ),
+            None
+        );
         // With the header the same file is generated.
         let header = "// <auto-generated />\nnamespace A { class Form1 {} }\n";
-        assert_eq!(kind("src/Form1.Designer.cs", Some(header)), Some(ThirdPartyKind::Generated));
+        assert_eq!(
+            kind("src/Form1.Designer.cs", Some(header)),
+            Some(ThirdPartyKind::Generated)
+        );
     }
 
     #[test]
     fn minified_needs_the_content_to_say_so() {
         let one_line = format!("var a=function(){{{}}};", "x=1;".repeat(400));
-        assert_eq!(kind("static/app.min.js", Some(&one_line)), Some(ThirdPartyKind::Minified));
+        assert_eq!(
+            kind("static/app.min.js", Some(&one_line)),
+            Some(ThirdPartyKind::Minified)
+        );
         // A hand-written file that merely carries `.min.` in its name.
         assert_eq!(kind("static/app.min.js", Some("var a = 1;\n")), None);
         // A huge line in a C# file is not a minified script.
         assert_eq!(kind("src/A.cs", Some(&one_line)), None);
         // One huge line, no hint at all, in a short head: minified output.
-        assert_eq!(kind("src/app.js", Some(&one_line)), Some(ThirdPartyKind::Minified));
+        assert_eq!(
+            kind("src/app.js", Some(&one_line)),
+            Some(ThirdPartyKind::Minified)
+        );
     }
 
     #[test]
@@ -938,7 +1009,8 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let m = Manifests::scan(&files, |p| match p {
+        let m = Manifests::scan(&files, |p| {
+            match p {
             "MyApp/packages.config" => Some(
                 r#"<packages><package id="jQuery" version="1.10.2" /><package id="Modernizr" version="2.6.2" /></packages>"#.into(),
             ),
@@ -947,6 +1019,7 @@ mod tests {
             ),
             "Web/package.json" => Some(r#"{"dependencies":{"lodash":"4"}}"#.into()),
             _ => Some("{}".into()),
+        }
         });
         let plain = "function f() { return 1; }\n";
         // packages.config id equals the file's library name.
@@ -955,17 +1028,31 @@ mod tests {
             Some(ThirdPartyKind::Vendored)
         );
         // …but not a plugin of the same family the manifest does not name.
-        assert_eq!(classify("MyApp/Scripts/jquery.monplugin.js", Some(plain), &m), None);
+        assert_eq!(
+            classify("MyApp/Scripts/jquery.monplugin.js", Some(plain), &m),
+            None
+        );
         // LibMan destination covers everything under it, any extension.
         assert!(classify("Web/wwwroot/lib/jquery/dist/core.js", Some(plain), &m).is_some());
         assert!(classify("Web/wwwroot/lib/jquery/readme.txt", None, &m).is_some());
-        assert_eq!(classify("Web/wwwroot/lib/ours/site.js", Some(plain), &m), None);
+        assert_eq!(
+            classify("Web/wwwroot/lib/ours/site.js", Some(plain), &m),
+            None
+        );
         // package.json dependency as a folder name in a library location.
         assert!(classify("Web/wwwroot/lib/lodash/lodash.js", Some(plain), &m).is_some());
         // A composer-owned vendor tree.
-        assert!(classify("Site/vendor/acme/lib/Thing.php", Some("<?php class T {}"), &m).is_some());
+        assert!(classify(
+            "Site/vendor/acme/lib/Thing.php",
+            Some("<?php class T {}"),
+            &m
+        )
+        .is_some());
         // A `vendor/` folder without a manager marker is not.
-        assert_eq!(classify("Other/vendor/acme/Thing.php", Some("<?php class T {}"), &m), None);
+        assert_eq!(
+            classify("Other/vendor/acme/Thing.php", Some("<?php class T {}"), &m),
+            None
+        );
     }
 
     #[test]

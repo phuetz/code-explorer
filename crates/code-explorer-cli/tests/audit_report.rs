@@ -141,6 +141,11 @@ const ORDERS_V1: &str = r#"namespace Shop
             return x - 1;
         }
 
+        private int ForgottenHelper(int x)
+        {
+            return x + 7;
+        }
+
         public System.Func<int, int> Factory()
         {
             return Wrapped;
@@ -727,4 +732,87 @@ fn an_annotation_cannot_put_an_external_link_in_the_report() {
     for forbidden in ["href=\"http", "src=\"http", "<a href=\"https", "<img"] {
         assert!(!html.contains(forbidden), "lien externe : {forbidden}");
     }
+}
+
+// ─── Evidence behind each suspicion (reviewer: calls and delegates) ───────
+
+#[test]
+fn dead_code_candidates_are_sorted_by_the_evidence_the_sources_give() {
+    let f = seeded("evidence");
+    let audit = dead_ids(&f);
+    let all = audit["dead_code"]["all"].as_array().unwrap();
+    let evidence = |label: &str| -> String {
+        all.iter()
+            .find(|d| d["label"] == label)
+            .unwrap_or_else(|| panic!("{label}"))["evidence"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // Private, never mentioned elsewhere: the only thing the sources back.
+    assert_eq!(evidence("ForgottenHelper"), "strong");
+    // Public and never mentioned: could be API.
+    assert_eq!(evidence("LegacyDiscount"), "medium");
+    // Private but passed as a delegate (`return Wrapped;`): the graph missed it.
+    assert_eq!(evidence("Wrapped"), "weak");
+    // The list and the plan put the proven one first.
+    assert_eq!(audit["dead_code"]["items"][0]["label"], "ForgottenHelper");
+    assert_eq!(audit["dead_code"]["strong"], 1);
+    let html = report_html(&f, &[]);
+    assert!(
+        html.contains("preuve forte") || html.contains("forte"),
+        "colonne Preuve"
+    );
+    assert!(html.contains("faible (nom cité 1 fois ailleurs)"));
+}
+
+#[test]
+fn a_cycle_the_code_proves_edge_by_edge_is_marked_verified() {
+    let f = Fixture::new("cycles");
+    f.write(
+        "src/Cyc.cs",
+        "class Cyc\n{\n    public int Ping(int n)\n    {\n        if (n > 0) { return Pong(n - 1); }\n        return 0;\n    }\n\n    public int Pong(int n)\n    {\n        return Ping(n);\n    }\n}\n",
+    );
+    f.commit("cycles", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    let items = audit["cycles"]["items"].as_array().unwrap();
+    let find = |needle: &str| {
+        items
+            .iter()
+            .find(|c| c["members"].to_string().contains(needle))
+            .unwrap_or_else(|| panic!("cycle {needle} absent : {items:?}"))
+    };
+    let pingpong = find("Ping");
+    assert_eq!(pingpong["verified"], true, "{pingpong}");
+    assert!(pingpong["verification"]
+        .as_str()
+        .unwrap()
+        .contains("arêtes retrouvées"));
+    // Only verified cycles are recommended for fixing.
+    let actions = audit["actions"].to_string();
+    assert!(
+        actions.contains("Casser les cycles d'appels vérifiés"),
+        "{actions}"
+    );
+}
+
+#[test]
+fn status_does_not_call_an_index_without_a_graph_snapshot_indexed() {
+    // Reviewer's case: an `analyze` cut short leaves the metadata but no graph.
+    let f = seeded("status");
+    let status = |dir: &Path| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+            .arg("status")
+            .current_dir(dir)
+            .env("CODE_EXPLORER_HOME", &f.home)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(status(f.path()).contains("Status: INDEXED"));
+    fs::remove_file(f.path().join(".codeexplorer/graph.bin")).unwrap();
+    let after = status(f.path());
+    assert!(after.contains("INCOMPLETE"), "{after}");
+    assert!(!after.contains("Status: INDEXED"), "{after}");
 }

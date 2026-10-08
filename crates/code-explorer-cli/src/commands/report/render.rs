@@ -313,13 +313,13 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "Aucun cycle de 2 éléments ou plus à rapporter.\n");
     } else {
         let _ = writeln!(m, ":::warning À vérifier sur le code");
-        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…). Chaque cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
+        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…). Le rapport relit donc le code : un cycle n'est dit « vérifié » que si chaque arête est retrouvée dans le corps de l'appelant et porte un nom unique ; sinon la cellule dit ce qui n'est pas prouvé. Tout cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
         let _ = writeln!(m, ":::\n");
         let _ = writeln!(
             m,
-            "| Id | Portée | Taille | Gravité | Premiers éléments (fichier:ligne) | Statut |"
+            "| Id | Portée | Taille | Gravité | Premiers éléments (fichier:ligne) | Vérification dans le code | Statut |"
         );
-        let _ = writeln!(m, "|---|---|---|---|---|---|");
+        let _ = writeln!(m, "|---|---|---|---|---|---|---|");
         for c in &a.cycles.items {
             let members = c
                 .members
@@ -329,12 +329,17 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 .join(" → ");
             let _ = writeln!(
                 m,
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 code(&c.f.id),
                 scope_fr(&c.scope),
                 c.length,
                 severity_fr(&c.severity),
                 members,
+                if c.verified {
+                    format!("**vérifié** : {}", cell(&c.verification))
+                } else {
+                    cell(&c.verification)
+                },
                 status_cell(&c.f)
             );
         }
@@ -420,8 +425,8 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
     if a.dead_code.name_not_cited + a.dead_code.name_cited > 0 {
         let _ = writeln!(
             m,
-            "Indicateur de tri : le nom du symbole est-il cité ailleurs dans le code (commentaires compris) ? **{} candidats** n'ont leur nom cité nulle part ailleurs : ce sont les plus probables. **{} candidats** ont leur nom cité ailleurs (appel par délégué, surcharge, appel via une interface, réflexion, ou appel que l'index n'a pas résolu) : à vérifier en premier, beaucoup sont des faux positifs. Cet indicateur est un comptage de mots, pas une preuve.\n",
-            a.dead_code.name_not_cited, a.dead_code.name_cited
+            "Le rapport relit le code pour classer les candidats par preuve : **{} à preuve forte** (méthode privée, sans attribut ni redéfinition, dont le nom n'apparaît nulle part ailleurs dans le code, commentaires et chaînes compris) ; **{} à preuve moyenne** (nom cité nulle part, mais méthode publique, redéfinie ou annotée : API, implémentation d'interface ou appel par un framework possibles) ; **{} à preuve faible** (nom cité ailleurs : appel par délégué, par interface, par réflexion ou que l'index n'a pas résolu, la plupart sont de faux positifs). Les preuves sont un comptage de mots et la lecture d'une ligne de déclaration, pas une garantie.\n",
+            a.dead_code.strong, a.dead_code.medium, a.dead_code.name_cited
         );
     }
     if !a.dead_code.by_module.is_empty() {
@@ -433,19 +438,19 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m);
         let _ = writeln!(
             m,
-            "Extrait de {} candidats (les plus probables d'abord, répartis entre les modules ; la liste complète est dans l'export JSON : `code-explorer report --audit --format json`) :\n",
+            "Extrait de {} candidats (les mieux prouvés d'abord, répartis entre les modules ; la liste complète est dans l'export JSON : `code-explorer report --audit --format json`) :\n",
             a.dead_code.items.len()
         );
-        let _ = writeln!(
-            m,
-            "| Id | Symbole | Fichier:ligne | Nom cité ailleurs | Statut |"
-        );
+        let _ = writeln!(m, "| Id | Symbole | Fichier:ligne | Preuve | Statut |");
         let _ = writeln!(m, "|---|---|---|---|---|");
         for d in &a.dead_code.items {
-            let mentions = match d.name_mentions {
-                Some(0) => "non".to_string(),
-                Some(n) => format!("**{n} fois**"),
-                None => "—".to_string(),
+            let proof = match (d.evidence.as_str(), d.name_mentions) {
+                ("strong", _) => "**forte** (privée, nom cité nulle part ailleurs)".to_string(),
+                ("medium", _) => {
+                    "moyenne (nom cité nulle part, mais publique, redéfinie ou annotée)".to_string()
+                }
+                ("weak", Some(n)) => format!("faible (nom cité {n} fois ailleurs)"),
+                _ => "non vérifiée".to_string(),
             };
             let _ = writeln!(
                 m,
@@ -453,7 +458,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 code(&d.f.id),
                 code(&cell(&d.f.label)),
                 code(&d.f.location),
-                mentions,
+                proof,
                 status_cell(&d.f)
             );
         }

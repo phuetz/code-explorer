@@ -29,6 +29,7 @@ use code_explorer_db::analytics::cycles::{find_cycles, CycleScope};
 use code_explorer_git::types::{ChangeCoupling, FileHotspot, FileOwnership};
 
 use super::annotations::{self, Annotation, AnnotationFile, Status};
+use super::verify::{self, Sources};
 use crate::commands::third_party::{self, GitFilter, ThirdPartySummary};
 
 // ─── Options ────────────────────────────────────────────────────────────
@@ -149,11 +150,17 @@ pub struct CycleItem {
     pub severity: String,
     /// `name (path:line)` for the first members.
     pub members: Vec<String>,
+    /// Every edge was found in the caller's source and bears a unique name.
+    pub verified: bool,
+    /// What the sources showed: edges checked, and what could not be proven.
+    pub verification: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Cycles {
     pub call_cycles_total: usize,
+    /// Of the listed cycles, those whose every edge the sources confirm.
+    pub verified_listed: usize,
     /// One-node cycles: almost always an overload calling its sibling.
     pub self_calls: usize,
     pub imports_available: bool,
@@ -215,6 +222,9 @@ pub struct DeadItem {
     /// definitions (comments included). `Some(0)`: nothing else mentions it,
     /// the most likely candidates. `None`: sources not scanned.
     pub name_mentions: Option<u32>,
+    /// `strong`, `medium`, `weak` or `unchecked` (see `verify`).
+    pub evidence: String,
+    pub evidence_fr: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,6 +236,11 @@ pub struct DeadCode {
     /// Candidates whose name is cited elsewhere (delegate, override, interface
     /// call, reflection, or a call the index did not resolve): to check first.
     pub name_cited: usize,
+    /// Private, unannotated, name cited nowhere else: what the sources can
+    /// actually back.
+    pub strong: usize,
+    /// Name cited nowhere else, but public, overridden or annotated.
+    pub medium: usize,
     pub in_test_paths: usize,
     pub by_module: Vec<(String, usize)>,
     /// Listed in the report.
@@ -331,6 +346,8 @@ pub struct AuditInputs<'a> {
     pub ownerships: Option<Vec<FileOwnership>>,
     pub meta: Meta,
     pub annotations: Option<&'a AnnotationFile>,
+    /// The audited repository's sources, for the evidence checks.
+    pub sources: Option<Sources>,
     /// Occurrences of every identifier in the in-scope sources (see
     /// [`count_identifiers`]); `None` when the sources were not scanned.
     pub name_counts: Option<HashMap<String, u32>>,
@@ -855,6 +872,17 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         .into_iter()
         .filter(|c| c.file_paths.iter().any(|p| in_scope(p)))
         .collect();
+    // How many methods bear each name: an edge to a name shared by several
+    // methods cannot be trusted.
+    let mut same_name: HashMap<String, usize> = HashMap::new();
+    for n in graph.iter_nodes().filter(|n| {
+        matches!(
+            n.label,
+            NodeLabel::Method | NodeLabel::Function | NodeLabel::Constructor
+        )
+    }) {
+        *same_name.entry(n.properties.name.clone()).or_insert(0) += 1;
+    }
     let mut cycle_items: Vec<CycleItem> = Vec::new();
     for (scope_name, list) in [("calls", &call_cycles), ("imports", &import_cycles)] {
         for c in list.iter().filter(|c| c.length >= 2) {
@@ -875,6 +903,8 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
                 .and_then(|id| graph.get_node(id))
                 .map(node_loc)
                 .unwrap_or_default();
+            let (verified, verification) =
+                verify_cycle(graph, inputs.sources.as_ref(), &c.nodes, &same_name);
             cycle_items.push(CycleItem {
                 f: finding(
                     "CYC",
@@ -889,15 +919,21 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
                 length: c.length,
                 severity: c.severity.clone(),
                 members,
+                verified,
+                verification,
             });
         }
     }
+    // Verified cycles first: they are the ones worth a consultant's time.
+    cycle_items.sort_by_key(|c| !c.verified);
+    let cycles_listed: Vec<CycleItem> = cycle_items.into_iter().take(opts.top).collect();
     let cycles = Cycles {
+        verified_listed: cycles_listed.iter().filter(|c| c.verified).count(),
         call_cycles_total: call_cycles.len() - self_calls,
         self_calls,
         imports_available,
         import_cycles_total: import_cycles.len(),
-        items: cycle_items.into_iter().take(opts.top).collect(),
+        items: cycles_listed,
     };
 
     // Dead code -----------------------------------------------------------
@@ -937,22 +973,32 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         *defs.entry(n.properties.name.as_str()).or_insert(0) += 1;
     }
     let name_counts = inputs.name_counts.as_ref();
-    let to_item = |n: &GraphNode| DeadItem {
-        name_mentions: name_counts.map(|c| {
+    let sources = inputs.sources.as_ref();
+    let to_item = |n: &GraphNode| {
+        let mentions = name_counts.map(|c| {
             let seen = c.get(&n.properties.name).copied().unwrap_or(0);
             seen.saturating_sub(defs.get(n.properties.name.as_str()).copied().unwrap_or(0))
-        }),
-        f: finding(
-            "DED",
-            &n.id,
-            n.properties.name.clone(),
-            node_loc(n),
-            cypher_symbol_repro(&n.properties.file_path, &n.properties.name, true),
-            false,
-            &ann,
-        ),
-        kind: n.label.as_str().to_string(),
-        module: module_of(&n.properties.file_path),
+        });
+        let decl = sources.and_then(|s| {
+            verify::declaration_of(s, &n.properties.file_path, n.properties.start_line?)
+        });
+        let evidence = verify::dead_evidence(mentions, decl);
+        DeadItem {
+            name_mentions: mentions,
+            evidence: evidence.as_str().to_string(),
+            evidence_fr: evidence.label_fr().to_string(),
+            f: finding(
+                "DED",
+                &n.id,
+                n.properties.name.clone(),
+                node_loc(n),
+                cypher_symbol_repro(&n.properties.file_path, &n.properties.name, true),
+                false,
+                &ann,
+            ),
+            kind: n.label.as_str().to_string(),
+            module: module_of(&n.properties.file_path),
+        }
     };
     let all: Vec<DeadItem> = prod.iter().map(|n| to_item(n)).collect();
     let mut by_module_map: BTreeMap<String, usize> = BTreeMap::new();
@@ -961,14 +1007,11 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     }
     let mut by_module: Vec<(String, usize)> = by_module_map.into_iter().collect();
     by_module.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    // The likeliest first (name cited nowhere else), then the rest; a few per
-    // module, biggest modules first, so the list is representative.
+    // The best-evidenced first, then the rest; a few per module, biggest
+    // modules first, so the list is representative.
     let mut listed: Vec<DeadItem> = Vec::new();
-    for likely_pass in [true, false] {
-        let pool: Vec<&DeadItem> = all
-            .iter()
-            .filter(|i| (i.name_mentions == Some(0)) == likely_pass)
-            .collect();
+    for tier in ["strong", "medium", "weak", "unchecked"] {
+        let pool: Vec<&DeadItem> = all.iter().filter(|i| i.evidence == tier).collect();
         let mut round = 0usize;
         while listed.len() < opts.dead_top {
             let mut added = false;
@@ -992,7 +1035,11 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         .iter()
         .filter(|i| i.name_mentions.is_some_and(|m| m > 0))
         .count();
+    let strong = all.iter().filter(|i| i.evidence == "strong").count();
+    let medium = all.iter().filter(|i| i.evidence == "medium").count();
     let dead_code = DeadCode {
+        strong,
+        medium,
         name_not_cited,
         name_cited,
         production_total: all.len(),
@@ -1049,6 +1096,59 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     audit
 }
 
+/// Check every edge of a call cycle against the sources. A cycle is
+/// "verified" only if each edge's call is found in the caller's body and the
+/// callee's name is unique; otherwise the text says what could not be proven.
+fn verify_cycle(
+    graph: &KnowledgeGraph,
+    sources: Option<&Sources>,
+    nodes: &[String],
+    same_name: &HashMap<String, usize>,
+) -> (bool, String) {
+    let Some(sources) = sources else {
+        return (false, "sources non lues : cycle non vérifié".to_string());
+    };
+    let members: HashSet<&str> = nodes.iter().map(String::as_str).collect();
+    let mut checked = 0usize;
+    let mut problems: Vec<String> = Vec::new();
+    for rel in graph.iter_relationships().filter(|r| {
+        r.rel_type == RelationshipType::Calls
+            && members.contains(r.source_id.as_str())
+            && members.contains(r.target_id.as_str())
+    }) {
+        let (Some(caller), Some(callee)) = (
+            graph.get_node(&rel.source_id),
+            graph.get_node(&rel.target_id),
+        ) else {
+            continue;
+        };
+        checked += 1;
+        let same = same_name.get(&callee.properties.name).copied().unwrap_or(1);
+        if let Some(p) = verify::verify_edge(sources, caller, callee, same).problem() {
+            problems.push(p);
+        }
+    }
+    if checked == 0 {
+        return (false, "aucune arête d'appel à vérifier".to_string());
+    }
+    if problems.is_empty() {
+        (
+            true,
+            format!("{checked} arêtes retrouvées dans le code, noms uniques"),
+        )
+    } else {
+        let shown: Vec<String> = problems.iter().take(2).cloned().collect();
+        (
+            false,
+            format!(
+                "suspect : {} arête(s) sur {checked} non prouvée(s) — {}",
+                problems.len(),
+                shown.join(" ; ")
+            ),
+        )
+    }
+}
+
 fn build_actions(a: &Audit) -> Vec<Action> {
     let mut out = Vec::new();
     // Hot AND complex files come first: that is where a change costs most.
@@ -1067,20 +1167,55 @@ fn build_actions(a: &Audit) -> Vec<Action> {
             refs: hot_complex.iter().map(|h| h.f.id.clone()).collect(),
         });
     }
-    if !a.cycles.items.is_empty() {
+    // Only what the sources back is recommended; the rest is a suspicion to
+    // read first.
+    let verified_cycles: Vec<String> = a
+        .cycles
+        .items
+        .iter()
+        .filter(|c| c.verified)
+        .take(5)
+        .map(|c| c.f.id.clone())
+        .collect();
+    if !verified_cycles.is_empty() {
         out.push(Action {
             priority: "P2".into(),
-            title: "Examiner les cycles de dépendance".into(),
-            why: "Vérifier d'abord, sur le code, que chaque cycle est réel (l'index peut confondre des méthodes homonymes), puis casser les cycles réels en introduisant une interface ou en déplaçant l'appel.".into(),
+            title: "Casser les cycles d'appels vérifiés dans le code".into(),
+            why: "Chaque arête de ces cycles a été retrouvée dans le corps de l'appelant et porte un nom unique : introduire une interface ou déplacer l'appel pour les rompre.".into(),
+            refs: verified_cycles,
+        });
+    } else if !a.cycles.items.is_empty() {
+        out.push(Action {
+            priority: "P3".into(),
+            title: "Relire les cycles suspects avant d'en tirer une conclusion".into(),
+            why: "Aucun cycle listé n'est prouvé par le code : l'index confond souvent des méthodes de même nom. Relire les lignes indiquées avant toute décision.".into(),
             refs: a.cycles.items.iter().take(5).map(|c| c.f.id.clone()).collect(),
         });
     }
-    if a.dead_code.production_total > 0 {
+    if a.dead_code.strong > 0 {
         out.push(Action {
             priority: "P2".into(),
-            title: "Confirmer les candidats au code mort avant toute suppression".into(),
+            title: "Examiner les candidats au code mort à preuve forte".into(),
             why: format!(
-                "{} candidats en code de production. Un candidat peut être appelé par réflexion, par injection de dépendances ou par un framework : ne rien supprimer sans l'avoir vérifié (renseigner le fichier d'annotations).",
+                "{} candidats sont privés, sans attribut, et leur nom n'apparaît nulle part ailleurs dans le code : ce sont les seuls que le code étaye. Les {} autres candidats sont des suspicions (API publique, implémentation d'interface, nom cité ailleurs) à ne pas supprimer sans vérification.",
+                a.dead_code.strong,
+                a.dead_code.production_total - a.dead_code.strong
+            ),
+            refs: a
+                .dead_code
+                .items
+                .iter()
+                .filter(|d| d.evidence == "strong")
+                .take(5)
+                .map(|d| d.f.id.clone())
+                .collect(),
+        });
+    } else if a.dead_code.production_total > 0 {
+        out.push(Action {
+            priority: "P3".into(),
+            title: "Ne rien supprimer sur la seule foi des candidats au code mort".into(),
+            why: format!(
+                "{} candidats, aucun à preuve forte : chacun peut être appelé par un délégué, une interface, la réflexion ou un framework. Les vérifier un à un avant tout retrait (fichier d'annotations).",
                 a.dead_code.production_total
             ),
             refs: a.dead_code.items.iter().take(5).map(|d| d.f.id.clone()).collect(),
@@ -1295,6 +1430,7 @@ pub fn collect(
             meta,
             annotations,
             name_counts,
+            sources: Some(Sources::from_dir(repo_path)),
         },
         opts,
     ))
@@ -1504,6 +1640,7 @@ mod tests {
                 meta: meta(),
                 annotations: None,
                 name_counts: None,
+                sources: None,
             },
             &AuditOptions {
                 policy,
@@ -1516,7 +1653,10 @@ mod tests {
     fn third_party_and_tests_stay_out_of_the_findings() {
         let mut g = sample_graph();
         // Same recomputation `collect` does before building.
-        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, &ThirdPartyPolicy::default());
+        code_explorer_ingest::phases::dead_code::mark_dead_code(
+            &mut g,
+            &ThirdPartyPolicy::default(),
+        );
         let a = build(&g, false);
         let names: Vec<&str> = a.dead_code.all.iter().map(|d| d.f.label.as_str()).collect();
         // `Callbacks` (jQuery) and `Helper` (tests) are out; Ping/Pong call each other.
@@ -1618,6 +1758,7 @@ mod tests {
                 meta: meta(),
                 annotations: Some(&file),
                 name_counts: None,
+                sources: None,
             },
             &AuditOptions::default(),
         );
@@ -1659,7 +1800,10 @@ mod tests {
     #[test]
     fn dead_candidates_whose_name_is_cited_elsewhere_are_flagged() {
         let mut g = sample_graph();
-        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, &ThirdPartyPolicy::default());
+        code_explorer_ingest::phases::dead_code::mark_dead_code(
+            &mut g,
+            &ThirdPartyPolicy::default(),
+        );
         let tp = crate::commands::third_party::summarize(&g, &ThirdPartyPolicy::default());
         let counts: HashMap<String, u32> = [("Legacy".to_string(), 1), ("Compute".to_string(), 3)]
             .into_iter()
@@ -1674,6 +1818,7 @@ mod tests {
                 meta: meta(),
                 annotations: None,
                 name_counts: Some(counts),
+                sources: None,
             },
             &AuditOptions::default(),
         );
@@ -1692,6 +1837,83 @@ mod tests {
         assert_eq!((a.dead_code.name_not_cited, a.dead_code.name_cited), (1, 1));
         // The likeliest candidate is listed first.
         assert_eq!(a.dead_code.items[0].f.label, "Legacy");
+    }
+
+    #[test]
+    fn a_cycle_through_a_shared_method_name_is_suspect_not_verified() {
+        // X.Run -> Y.Step -> X.Run, but a third class also defines `Step`:
+        // the graph may have picked the wrong one, so the cycle is not proven.
+        let mut g = KnowledgeGraph::new();
+        for (path, name, line) in [("X.cs", "Run", 4), ("Y.cs", "Step", 4), ("Z.cs", "Step", 4)] {
+            g.add_node(node(NodeLabel::Method, path, name, line, Some(1)));
+        }
+        for (a, b, ap, bp) in [
+            ("Run", "Step", "X.cs", "Y.cs"),
+            ("Step", "Run", "Y.cs", "X.cs"),
+        ] {
+            g.add_relationship(GraphRelationship {
+                id: format!("calls_{a}_{b}"),
+                source_id: format!("Method:{ap}:{a}"),
+                target_id: format!("Method:{bp}:{b}"),
+                rel_type: RelationshipType::Calls,
+                confidence: 1.0,
+                reason: "test".into(),
+                step: None,
+            });
+        }
+        let sources = Sources::from_map(&[
+            (
+                "X.cs",
+                "class X\n{\n    Y y;\n    public void Run()\n    {\n        y.Step();\n    }\n}\n",
+            ),
+            (
+                "Y.cs",
+                "class Y\n{\n    X x;\n    public void Step()\n    {\n        x.Run();\n    }\n}\n",
+            ),
+            (
+                "Z.cs",
+                "class Z\n{\n    X x;\n    public void Step()\n    {\n    }\n}\n",
+            ),
+        ]);
+        let tp = crate::commands::third_party::summarize(&g, &ThirdPartyPolicy::default());
+        let build_with = |sources: Option<Sources>| {
+            build_audit(
+                AuditInputs {
+                    graph: &g,
+                    third_party: &tp,
+                    hotspots: None,
+                    couplings: None,
+                    ownerships: None,
+                    meta: meta(),
+                    annotations: None,
+                    name_counts: None,
+                    sources,
+                },
+                &AuditOptions::default(),
+            )
+        };
+        let a = build_with(Some(sources));
+        let c = &a.cycles.items[0];
+        assert!(!c.verified, "{}", c.verification);
+        assert!(c.verification.contains("suspect"), "{}", c.verification);
+        assert!(
+            c.verification.contains("autre(s) méthode(s) du même nom"),
+            "{}",
+            c.verification
+        );
+        assert_eq!(a.cycles.verified_listed, 0);
+        // Not recommended as a fix, only as something to read.
+        assert!(a
+            .actions
+            .iter()
+            .any(|x| x.title.contains("cycles suspects")));
+        assert!(!a
+            .actions
+            .iter()
+            .any(|x| x.title.contains("Casser les cycles")));
+        // Without sources nothing can be proven.
+        let blind = build_with(None);
+        assert!(!blind.cycles.items[0].verified);
     }
 
     #[test]

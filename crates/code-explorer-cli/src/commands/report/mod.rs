@@ -13,6 +13,7 @@
 mod annotations;
 mod audit;
 mod render;
+mod verify;
 
 use std::path::{Path, PathBuf};
 
@@ -170,8 +171,10 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
 /// `src` / `href` attribute.
 fn scrub_external_links(html: &str) -> String {
     use regex::Regex;
-    let anchor = Regex::new(r#"(?is)<a\s[^>]*?href\s*=\s*["']?https?://[^>]*>(.*?)</a>"#).expect("static regex");
-    let attr = Regex::new(r#"(?i)\s(?:src|href|srcset)\s*=\s*["']?(?:https?:)?//[^\s>"']*["']?"#).expect("static regex");
+    let anchor = Regex::new(r#"(?is)<a\s[^>]*?href\s*=\s*["']?https?://[^>]*>(.*?)</a>"#)
+        .expect("static regex");
+    let attr = Regex::new(r#"(?i)\s(?:src|href|srcset)\s*=\s*["']?(?:https?:)?//[^\s>"']*["']?"#)
+        .expect("static regex");
     let without_anchors = anchor.replace_all(html, "$1");
     attr.replace_all(&without_anchors, "").into_owned()
 }
@@ -487,6 +490,9 @@ mod tests {
         let out = scrub_external_links(html);
         assert!(out.contains("voir le schéma et"), "{out}");
         assert!(!out.contains("http"), "{out}");
-        assert!(out.contains(r##"<a href="#s1">interne</a>"##), "internal anchors stay: {out}");
+        assert!(
+            out.contains(r##"<a href="#s1">interne</a>"##),
+            "internal anchors stay: {out}"
+        );
     }
 }
