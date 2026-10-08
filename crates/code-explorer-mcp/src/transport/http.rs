@@ -65,13 +65,13 @@ async fn auth_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value == token.as_str())
+        .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
         .unwrap_or(false)
         || request
             .headers()
             .get("x-api-key")
             .and_then(|value| value.to_str().ok())
-            .map(|value| value == token.as_str())
+            .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
             .unwrap_or(false);
 
     if !authorized {

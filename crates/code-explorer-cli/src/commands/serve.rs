@@ -300,13 +300,13 @@ async fn auth_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value == token.as_str())
+        .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
         .unwrap_or(false)
         || request
             .headers()
             .get("x-api-key")
             .and_then(|value| value.to_str().ok())
-            .map(|value| value == token.as_str())
+            .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
             .unwrap_or(false);
 
     if !authorized {
@@ -357,12 +357,85 @@ fn resolve_auth_policy(
     ))
 }
 
-/// Static fallback that serves the generated documentation of the repo `serve`
-/// was started in. The docs embed method bodies and author names, so when a
-/// token is set the fallback sits behind the same check as the API routes
-/// (`route_layer` does not cover fallbacks).
-fn docs_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
-    let router = Router::new().fallback_service(ServeDir::new(dir));
+/// Decode `%XX` escapes of a URL path. `None` when the result is not UTF-8 or
+/// carries a NUL.
+fn percent_decode_path(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.contains('\0')).then_some(decoded)
+}
+
+/// Whether the file a request path maps to stays inside `root` once symlinks
+/// are resolved. A path that does not exist is left to the file service (404).
+fn static_request_stays_inside(root: &Path, request_path: &str) -> bool {
+    let Some(decoded) = percent_decode_path(request_path) else {
+        return false;
+    };
+    if decoded.contains('\\') {
+        return false;
+    }
+    let mut candidate = root.to_path_buf();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return false,
+            part => candidate.push(part),
+        }
+    }
+    let Ok(resolved) = candidate.canonicalize() else {
+        return true;
+    };
+    if !resolved.starts_with(root) {
+        return false;
+    }
+    // A directory is answered with its `index.html`, which may itself be a link.
+    if resolved.is_dir() {
+        if let Ok(index) = resolved.join("index.html").canonicalize() {
+            return index.starts_with(root);
+        }
+    }
+    true
+}
+
+async fn contain_static_middleware(
+    State(root): State<Arc<PathBuf>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if static_request_stays_inside(&root, request.uri().path()) {
+        next.run(request).await
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+/// Static file fallback for a directory (`<binary>/web` or the generated docs).
+///
+/// - Links that resolve outside the directory are answered 404: `ServeDir`
+///   follows symlinks, the API's source reader does not, and a link planted in
+///   `web/` or in a repository's `.codeexplorer/docs` would hand any file of
+///   the user to whoever can reach the server.
+/// - When a token is set, the fallback sits behind the same check as the API
+///   routes (`route_layer` does not cover fallbacks). `<binary>/web` is passed
+///   `None` on purpose: it is the public JavaScript shell, which a browser must
+///   load before it can send a token.
+fn static_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
+    let root = Arc::new(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+    let router = Router::new()
+        .fallback_service(ServeDir::new(dir))
+        .layer(middleware::from_fn_with_state(root, contain_static_middleware));
     match token {
         Some(token) => router.layer(middleware::from_fn_with_state(token, auth_middleware)),
         None => router,
@@ -451,10 +524,10 @@ pub async fn run(port: u16, host: &str, insecure_no_auth: bool) -> anyhow::Resul
 
     let app = if let Some(web_dir) = bin_web_dir {
         println!("Serving chat-ui from {}", web_dir.display());
-        app.fallback_service(ServeDir::new(web_dir))
+        app.fallback_service(static_fallback(web_dir, None))
     } else if cwd_docs_dir.exists() {
         println!("Serving documentation from {}", cwd_docs_dir.display());
-        app.fallback_service(docs_fallback(cwd_docs_dir, auth_token))
+        app.fallback_service(static_fallback(cwd_docs_dir, auth_token))
     } else {
         app
     };
@@ -1516,7 +1589,7 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::{
-        docs_fallback, resolve_auth_policy, AuthPolicy,
+        static_fallback, resolve_auth_policy, AuthPolicy,
         collect_workdoc_question_groups, delete_workdoc_state_at, extract_workdoc_questions,
         is_loopback_host, is_loopback_origin, list_workdoc_states_at, load_workdoc_state_at,
         parse_workdoc_question_line, sanitize_workdoc_export_filename, sanitize_workdoc_filename,
@@ -2056,7 +2129,7 @@ Contexte technique.
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = docs_fallback(dir.clone(), token("s3cret"));
+        let app = static_fallback(dir.clone(), token("s3cret"));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let client = reqwest::Client::new();
@@ -2074,5 +2147,110 @@ Contexte technique.
         assert!(ok.text().await.unwrap().contains("SECRET-BODY"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- Review 2026-10-08 (B2 second entry point): static directories ------
+
+    #[cfg(unix)]
+    async fn raw_get(addr: std::net::SocketAddr, path: &str, bearer: Option<&str>) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let auth = bearer
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n");
+        conn.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        conn.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        (status, text)
+    }
+
+    #[cfg(unix)]
+    async fn serve_static(dir: PathBuf, token: Option<&str>) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = static_fallback(dir, token.map(|t| std::sync::Arc::new(t.to_string())));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    #[cfg(unix)]
+    fn temp_tree(label: &str) -> (PathBuf, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-static-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let web = root.join("web");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "CANARY-OUTSIDE-FILE").unwrap();
+        std::fs::write(web.join("index.html"), "<p>CANARY-WEB-INDEX</p>").unwrap();
+        std::fs::write(web.join("app.js"), "console.log('ok')").unwrap();
+        (web, outside)
+    }
+
+    /// A symlink inside the served directory must not hand out files that live
+    /// outside it, with or without a token (the API refuses the same links).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directories_do_not_follow_links_out_of_the_served_tree() {
+        let (web, outside) = temp_tree("links");
+        std::os::unix::fs::symlink(outside.join("secret.txt"), web.join("leak-outside")).unwrap();
+        std::os::unix::fs::symlink(&outside, web.join("dirlink")).unwrap();
+
+        for token in [None, Some("s3cret")] {
+            let addr = serve_static(web.clone(), token).await;
+            let bearer = token;
+            for path in ["/leak-outside", "/dirlink/secret.txt", "/dirlink/../outside/secret.txt"] {
+                let (status, body) = raw_get(addr, path, bearer).await;
+                assert_eq!(status, 404, "{path} (token={token:?}): {body}");
+                assert!(!body.contains("CANARY-OUTSIDE-FILE"), "{path}: fuite");
+            }
+        }
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directories_keep_serving_regular_files_and_inner_links() {
+        let (web, _outside) = temp_tree("legit");
+        std::os::unix::fs::symlink(web.join("app.js"), web.join("alias.js")).unwrap();
+        let addr = serve_static(web.clone(), None).await;
+
+        for (path, expect) in [
+            ("/", "CANARY-WEB-INDEX"),
+            ("/index.html", "CANARY-WEB-INDEX"),
+            ("/app.js", "console.log"),
+            ("/alias.js", "console.log"),
+        ] {
+            let (status, body) = raw_get(addr, path, None).await;
+            assert_eq!(status, 200, "{path}: {body}");
+            assert!(body.contains(expect), "{path}: {body}");
+        }
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directory_index_symlinked_outside_is_not_served() {
+        let (web, outside) = temp_tree("index");
+        std::fs::remove_file(web.join("index.html")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), web.join("index.html")).unwrap();
+        let addr = serve_static(web.clone(), None).await;
+        let (status, body) = raw_get(addr, "/", None).await;
+        assert_ne!(status, 200, "{body}");
+        assert!(!body.contains("CANARY-OUTSIDE-FILE"));
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
     }
 }
