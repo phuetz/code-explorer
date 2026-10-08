@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use code_explorer_core::config::third_party::ThirdPartyIndex;
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 
@@ -15,7 +16,19 @@ use code_explorer_core::graph::KnowledgeGraph;
 /// - JS functions in views/scripts (event handlers bound in markup)
 /// - Methods that correspond to a ControllerAction (dual-node pattern)
 /// - Code in compiled output directories (obj/, bin/)
-pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
+///
+/// `include_third_party` is the escape hatch for `--include-third-party`:
+/// vendored libraries, minified bundles and generated files (see
+/// `config::third_party`) are skipped unless it is set, so an embedded
+/// jQuery does not drown the application's own candidates.
+pub fn mark_dead_code(graph: &mut KnowledgeGraph, include_third_party: bool) {
+    let third_party = ThirdPartyIndex::from_graph(graph);
+    // Also clears flags left by an earlier run, so the report can recompute
+    // with the other setting without re-indexing.
+    for node in graph.iter_nodes_mut() {
+        node.properties.is_dead_candidate = None;
+    }
+
     // Build set of method IDs that have at least one incoming Calls edge
     let mut has_incoming_call: HashSet<String> = HashSet::new();
     for rel in graph.iter_relationships() {
@@ -149,10 +162,16 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
 
     // Collect method IDs to evaluate — exclude Constructors entirely since
     // they are typically instantiated via DI containers or reflection.
+    let mut third_party_skipped = 0u32;
     let method_ids: Vec<(String, bool)> = graph
         .iter_nodes()
         .filter(|n| matches!(n.label, NodeLabel::Method | NodeLabel::Function))
         .map(|n| {
+            let is_third_party =
+                !include_third_party && third_party.is_third_party(&n.properties.file_path);
+            if is_third_party {
+                third_party_skipped += 1;
+            }
             let is_entry = entry_point_names.contains(n.properties.name.as_str());
             let is_test = is_test_file(&n.properties.file_path);
             let is_interface_method = interface_method_ids.contains(&n.id);
@@ -166,7 +185,12 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
 
             (
                 n.id.clone(),
-                is_entry || is_test || is_interface_method || is_view_script || has_action,
+                is_entry
+                    || is_test
+                    || is_interface_method
+                    || is_view_script
+                    || has_action
+                    || is_third_party,
             )
         })
         .collect();
@@ -188,11 +212,74 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
         }
     }
 
-    tracing::info!(
+    tracing::debug!(
         dead_candidates = dead_count,
         live_methods = live_count,
         excluded_methods = excluded_count,
+        third_party_skipped = third_party_skipped,
         total_methods = method_ids.len(),
         "Dead code detection complete"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use code_explorer_core::graph::types::{GraphNode, NodeProperties};
+
+    fn node(label: NodeLabel, path: &str, name: &str, tag: Option<&str>) -> GraphNode {
+        GraphNode {
+            id: format!("{}:{path}:{name}", label.as_str()),
+            label,
+            properties: NodeProperties {
+                name: name.to_string(),
+                file_path: path.to_string(),
+                third_party: tag.map(str::to_string),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn sample() -> KnowledgeGraph {
+        let mut g = KnowledgeGraph::new();
+        g.add_node(node(NodeLabel::File, "src/Orders.cs", "Orders.cs", None));
+        g.add_node(node(NodeLabel::File, "Scripts/jquery-1.10.2.js", "jquery-1.10.2.js", None));
+        g.add_node(node(NodeLabel::File, "src/Api.cs", "Api.cs", Some("generated")));
+        g.add_node(node(NodeLabel::Method, "src/Orders.cs", "Unused", None));
+        g.add_node(node(NodeLabel::Method, "src/Api.cs", "GenUnused", None));
+        g.add_node(node(NodeLabel::Function, "Scripts/jquery-1.10.2.js", "Callbacks", None));
+        g
+    }
+
+    fn dead_names(g: &KnowledgeGraph) -> Vec<String> {
+        let mut v: Vec<String> = g
+            .iter_nodes()
+            .filter(|n| n.properties.is_dead_candidate == Some(true))
+            .map(|n| n.properties.name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn third_party_files_are_left_out_by_default() {
+        let mut g = sample();
+        mark_dead_code(&mut g, false);
+        assert_eq!(dead_names(&g), vec!["Unused"]);
+    }
+
+    #[test]
+    fn include_third_party_restores_every_candidate() {
+        let mut g = sample();
+        mark_dead_code(&mut g, true);
+        assert_eq!(dead_names(&g), vec!["Callbacks", "GenUnused", "Unused"]);
+    }
+
+    #[test]
+    fn rerun_with_the_other_setting_clears_old_flags() {
+        let mut g = sample();
+        mark_dead_code(&mut g, true);
+        mark_dead_code(&mut g, false);
+        assert_eq!(dead_names(&g), vec!["Unused"]);
+    }
 }

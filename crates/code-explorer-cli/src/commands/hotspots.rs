@@ -2,12 +2,13 @@
 
 use std::path::PathBuf;
 
+use super::third_party::GitFilter;
 use colored::Colorize;
 use code_explorer_git::hotspots::analyze_hotspots;
 use code_explorer_output::terminal::TerminalFormatter;
 use code_explorer_output::traits::OutputFormatter;
 
-pub fn run(since_days: u32, path: Option<&str>, json: bool) -> anyhow::Result<()> {
+pub fn run(since_days: u32, path: Option<&str>, json: bool, include_third_party: bool) -> anyhow::Result<()> {
     let repo_path = match path {
         Some(p) => PathBuf::from(p)
             .canonicalize()
@@ -15,8 +16,19 @@ pub fn run(since_days: u32, path: Option<&str>, json: bool) -> anyhow::Result<()
         None => std::env::current_dir()?,
     };
 
-    let hotspots =
+    let mut hotspots =
         analyze_hotspots(&repo_path, since_days).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let filter = GitFilter::new(&repo_path, include_third_party);
+    hotspots.retain(|h| filter.keeps(&h.path));
+
+    if !filter.included() {
+        // stderr: the JSON array on stdout keeps its shape.
+        eprintln!(
+            "{} {} fichiers tiers exclus (option --include-third-party pour les inclure)",
+            "Info:".cyan().bold(),
+            filter.excluded_paths.get()
+        );
+    }
 
     if hotspots.is_empty() {
         if json {

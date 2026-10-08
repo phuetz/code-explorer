@@ -55,6 +55,9 @@ pub struct PipelineOptions {
     /// Directories to keep out of the walk. `None` resolves the repository's
     /// own rules (defaults + `.codeexplorer/config` + `code-explorer.toml`).
     pub exclusions: Option<code_explorer_core::config::exclusions::ExclusionRules>,
+    /// Keep vendored libraries, minified bundles and generated files in the
+    /// dead-code analysis (`analyze --include-third-party`). Off by default.
+    pub include_third_party: bool,
 }
 
 /// Run the full ingestion pipeline on a repository.
@@ -502,7 +505,7 @@ pub async fn run_pipeline(
 
     // Phase 7: Dead code detection
     let phase_start = Instant::now();
-    phases::dead_code::mark_dead_code(&mut graph);
+    phases::dead_code::mark_dead_code(&mut graph, options.include_third_party);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "dead_code",

@@ -608,6 +608,12 @@ pub struct NodeProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_dead_candidate: Option<bool>,
 
+    /// Set on `File` nodes that are not the application's own code:
+    /// `"vendored"`, `"minified"` or `"generated"` (see
+    /// `config::third_party`). Analyses leave these files out by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_party: Option<String>,
+
     /// Cyclomatic complexity (CC) for Method/Function/Constructor nodes
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complexity: Option<u32>,

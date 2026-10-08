@@ -220,6 +220,17 @@ pub fn walk_repository_with(
     Ok(entries)
 }
 
+/// `File`-node tag for a vendored, minified or generated file (head-aware).
+fn third_party_tag(path: &str, content: &str) -> Option<String> {
+    // The first 8 KB are enough for banners and for spotting one-line files.
+    let mut end = content.len().min(8192);
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    code_explorer_core::config::third_party::classify(path, Some(&content[..end]))
+        .map(|c| c.kind.as_str().to_string())
+}
+
 /// Create File and Folder nodes with CONTAINS edges.
 pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
     let mut created_folders: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -252,6 +263,11 @@ pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
                         name: part.to_string(),
                         file_path: current_path.clone(),
                         language: if is_file { file.language } else { None },
+                        third_party: if is_file {
+                            third_party_tag(&file.path, &file.content)
+                        } else {
+                            None
+                        },
                         ..Default::default()
                     },
                 };

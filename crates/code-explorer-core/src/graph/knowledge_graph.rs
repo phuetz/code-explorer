@@ -185,6 +185,12 @@ impl KnowledgeGraph {
         self.nodes.values()
     }
 
+    /// Mutable iteration over every node (no index is touched, so only
+    /// properties that are not keyed — like analysis flags — should change).
+    pub fn iter_nodes_mut(&mut self) -> impl Iterator<Item = &mut GraphNode> {
+        self.nodes.values_mut()
+    }
+
     /// Get all node IDs for a given file path.
     pub fn nodes_by_file(&self, file_path: &str) -> Option<&[String]> {
         self.file_index.get(file_path).map(|v| v.as_slice())
