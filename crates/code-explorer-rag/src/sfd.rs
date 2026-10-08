@@ -45,12 +45,49 @@ pub struct DraftWritten {
     pub bytes: usize,
 }
 
+/// Opt-in for owners who deliberately keep `.codeexplorer` (or its `docs` /
+/// `_drafts`) outside the repository through a symlink. Read from the process
+/// environment only, so a repository cannot turn it on.
+fn allow_external_docs_root() -> bool {
+    std::env::var("CODE_EXPLORER_ALLOW_EXTERNAL_DOCS").is_ok_and(|v| v == "1")
+}
+
+/// Canonicalize `path`, or its deepest existing ancestor when it does not exist
+/// yet, so a link anywhere on the chain is resolved *before* anything is created.
+fn resolve_deepest_existing(path: &Path) -> std::io::Result<PathBuf> {
+    let mut probe = path;
+    loop {
+        match probe.canonicalize() {
+            Ok(resolved) => return Ok(resolved),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match probe.parent() {
+                Some(parent) => probe = parent,
+                None => return Err(e),
+            },
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The documentation tree must live inside the repository: `.codeexplorer`,
+/// `docs` or `_drafts` may be symlinks planted by an indexed repository, and
+/// the page name comes from MCP clients.
+fn docs_path_stays_in_repo(repo_path: &Path, path: &Path, allow_external: bool) -> bool {
+    if allow_external {
+        return true;
+    }
+    match (repo_path.canonicalize(), resolve_deepest_existing(path)) {
+        (Ok(repo), Ok(resolved)) => resolved.starts_with(repo),
+        _ => false,
+    }
+}
+
 /// Walk `.codeexplorer/docs/modules/` and `.codeexplorer/docs/_drafts/` and return
 /// the sorted list of `.md` file names. The returned struct also flags the
 /// "no docs yet" case so callers can surface a friendly hint.
 pub fn list_pages(repo_path: &Path) -> SfdPagesList {
     let docs_dir = repo_path.join(".codeexplorer").join("docs");
-    if !docs_dir.exists() {
+    if !docs_dir.exists() || !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root())
+    {
         return SfdPagesList {
             docs_dir,
             missing: true,
@@ -101,6 +138,15 @@ fn collect_md_filenames(dir: &Path) -> Vec<String> {
 /// backslashes, leading slashes and empty names are rejected — drafts must
 /// land inside the drafts directory, never anywhere else on disk.
 pub fn write_draft(repo_path: &Path, page: &str, content: &str) -> Result<DraftWritten> {
+    write_draft_with(repo_path, page, content, allow_external_docs_root())
+}
+
+fn write_draft_with(
+    repo_path: &Path,
+    page: &str,
+    content: &str,
+    allow_external: bool,
+) -> Result<DraftWritten> {
     let trimmed = page.trim();
     if trimmed.is_empty()
         || trimmed.contains("..")
@@ -113,13 +159,21 @@ pub fn write_draft(repo_path: &Path, page: &str, content: &str) -> Result<DraftW
         ));
     }
     let drafts_dir = repo_path.join(".codeexplorer").join("docs").join("_drafts");
+    // Resolve the whole chain (`.codeexplorer`, `docs`, `_drafts`) before
+    // creating anything: a repository that gets indexed can ship any of them as
+    // a symlink, and `create_dir_all` would follow it.
+    if !docs_path_stays_in_repo(repo_path, &drafts_dir, allow_external) {
+        return Err(anyhow!(
+            "refusing to write drafts: '{}' resolves outside the repository \
+             (set CODE_EXPLORER_ALLOW_EXTERNAL_DOCS=1 if .codeexplorer is deliberately linked elsewhere)",
+            drafts_dir.display()
+        ));
+    }
     std::fs::create_dir_all(&drafts_dir)
         .with_context(|| format!("create drafts dir: {}", drafts_dir.display()))?;
-    // The canonical drafts directory is the trust root (the owner may relocate
-    // `_drafts` itself with a symlink); nothing below it may resolve elsewhere.
-    // A repository that gets indexed can ship symlinks under `.codeexplorer/`,
-    // and `page` comes from MCP clients, so a name like `link/x.md` must not be
-    // allowed to write through `link` to another directory.
+    // The canonical drafts directory is the trust root for what lies *below*
+    // it: a name like `link/x.md` must not write through `link` to another
+    // directory.
     let drafts_root = drafts_dir
         .canonicalize()
         .with_context(|| format!("resolve drafts dir: {}", drafts_dir.display()))?;
@@ -183,6 +237,13 @@ pub fn validate_draft(repo_path: &Path, sub_path: &str) -> Result<ValidationRepo
         }
         repo_path.join(".codeexplorer").join("docs").join(sub_path)
     };
+    if !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root()) {
+        return Err(anyhow!(
+            "refusing to validate '{}': it resolves outside the repository \
+             (set CODE_EXPLORER_ALLOW_EXTERNAL_DOCS=1 if .codeexplorer is deliberately linked elsewhere)",
+            docs_dir.display()
+        ));
+    }
     validator::validate(&docs_dir, &repo_path.display().to_string())
 }
 
@@ -295,21 +356,123 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_draft_still_accepts_real_subdirectories_and_a_relocated_drafts_dir() {
+    fn write_draft_still_accepts_real_subdirectories_and_a_drafts_dir_relocated_inside_the_repo() {
         let repo = TempDir::new().unwrap();
         let drafts = drafts_dir(repo.path());
         std::fs::create_dir(drafts.join("sub")).unwrap();
         let ok = write_draft(repo.path(), "sub/p.md", "x").unwrap();
         assert!(ok.path.ends_with("_drafts/sub/p.md"));
 
-        // `_drafts` itself relocated by the owner (legitimate symlink).
-        let other = TempDir::new().unwrap();
+        // `_drafts` relocated by the owner to another directory of the repo.
         let repo2 = TempDir::new().unwrap();
         let docs = repo2.path().join(".codeexplorer").join("docs");
         std::fs::create_dir_all(&docs).unwrap();
-        std::os::unix::fs::symlink(other.path(), docs.join("_drafts")).unwrap();
+        let inside = repo2.path().join("notes").join("drafts");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::os::unix::fs::symlink(&inside, docs.join("_drafts")).unwrap();
         write_draft(repo2.path(), "a.md", "y").unwrap();
+        assert_eq!(std::fs::read_to_string(inside.join("a.md")).unwrap(), "y");
+    }
+
+    /// Review 2026-10-08: the trust root must be the repository, not the
+    /// (already resolved) drafts directory — a repository that is indexed can
+    /// ship `.codeexplorer`, `docs` or `_drafts` as a symlink to anywhere.
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_refuses_a_drafts_chain_that_resolves_outside_the_repo() {
+        for link_at in ["_drafts", "docs", ".codeexplorer"] {
+            let repo = TempDir::new().unwrap();
+            let outside = TempDir::new().unwrap();
+            let ce = repo.path().join(".codeexplorer");
+            let docs = ce.join("docs");
+            match link_at {
+                ".codeexplorer" => {
+                    std::fs::create_dir_all(outside.path().join("docs/_drafts")).unwrap();
+                    std::os::unix::fs::symlink(outside.path(), &ce).unwrap();
+                }
+                "docs" => {
+                    std::fs::create_dir_all(&ce).unwrap();
+                    std::fs::create_dir_all(outside.path().join("_drafts")).unwrap();
+                    std::os::unix::fs::symlink(outside.path(), &docs).unwrap();
+                }
+                _ => {
+                    std::fs::create_dir_all(&docs).unwrap();
+                    std::os::unix::fs::symlink(outside.path(), docs.join("_drafts")).unwrap();
+                }
+            }
+
+            let result = write_draft(repo.path(), "pwned.md", "PWNED");
+
+            assert!(result.is_err(), "{link_at}: écriture hors dépôt acceptée");
+            let mut written = Vec::new();
+            for e in walk_files(outside.path()) {
+                written.push(e);
+            }
+            assert!(written.is_empty(), "{link_at}: fichiers écrits dehors: {written:?}");
+        }
+    }
+
+    /// Nothing may be created outside the repo while the check is still
+    /// pending: a dangling `docs` link must not make `create_dir_all` build
+    /// directories at its target.
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_does_not_create_directories_through_a_dangling_link() {
+        let repo = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let target = outside.path().join("not-yet");
+        let ce = repo.path().join(".codeexplorer");
+        std::fs::create_dir_all(&ce).unwrap();
+        std::os::unix::fs::symlink(&target, ce.join("docs")).unwrap();
+
+        assert!(write_draft(repo.path(), "p.md", "x").is_err());
+        assert!(!target.exists(), "un répertoire a été créé hors du dépôt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_can_be_told_to_accept_a_drafts_dir_outside_the_repo() {
+        let repo = TempDir::new().unwrap();
+        let other = TempDir::new().unwrap();
+        let docs = repo.path().join(".codeexplorer").join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::os::unix::fs::symlink(other.path(), docs.join("_drafts")).unwrap();
+        write_draft_with(repo.path(), "a.md", "y", true).unwrap();
         assert_eq!(std::fs::read_to_string(other.path().join("a.md")).unwrap(), "y");
+        assert!(write_draft_with(repo.path(), "b.md", "y", false).is_err());
+    }
+
+    #[cfg(unix)]
+    fn walk_files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    out.extend(walk_files(&p));
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_and_list_do_not_read_a_docs_root_that_resolves_outside_the_repo() {
+        let repo = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        std::fs::write(outside.path().join("private.md"), "TODO: secret note\n").unwrap();
+        std::fs::create_dir_all(outside.path().join("modules")).unwrap();
+        std::fs::write(outside.path().join("modules/m.md"), "# m\n").unwrap();
+        let ce = repo.path().join(".codeexplorer");
+        std::fs::create_dir_all(&ce).unwrap();
+        std::os::unix::fs::symlink(outside.path(), ce.join("docs")).unwrap();
+
+        assert!(validate_draft(repo.path(), "").is_err());
+        let listed = list_pages(repo.path());
+        assert!(listed.pages.is_empty(), "{:?}", listed.pages);
     }
 
     /// The validator reports on `.md` files below `_drafts`; it must not walk
