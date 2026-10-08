@@ -369,6 +369,14 @@ describe('MCPClient HTTP token', () => {
     expect(new MCPClient('http://127.0.0.1:3010').token).toBe('stored-token');
   });
 
+  it('takes the token from the #token= fragment, stores it and clears the address bar', () => {
+    window.history.replaceState(null, '', '/#token=frag-token');
+    expect(new MCPClient('http://127.0.0.1:3010').token).toBe('frag-token');
+    expect(window.localStorage.getItem('code-explorer.httpToken')).toBe('frag-token');
+    expect(window.location.hash).toBe('');
+    expect(new MCPClient('http://127.0.0.1:3010').token).toBe('frag-token');
+  });
+
   it('prefers an explicit token and sends it as a Bearer header', async () => {
     window.localStorage.setItem('code-explorer.httpToken', 'stored-token');
     const fetchMock = vi.fn(async () => new Response('[]', { status: 200 }));
