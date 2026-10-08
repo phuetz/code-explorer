@@ -210,12 +210,21 @@ pub struct DeadItem {
     pub f: Finding,
     pub kind: String,
     pub module: String,
+    /// Times the symbol's name appears in the code outside its own
+    /// definitions (comments included). `Some(0)`: nothing else mentions it,
+    /// the most likely candidates. `None`: sources not scanned.
+    pub name_mentions: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeadCode {
     /// Candidates in production code (tests and third-party code left out).
     pub production_total: usize,
+    /// Candidates whose name appears nowhere else in the code: the likeliest.
+    pub name_not_cited: usize,
+    /// Candidates whose name is cited elsewhere (delegate, override, interface
+    /// call, reflection, or a call the index did not resolve): to check first.
+    pub name_cited: usize,
     pub in_test_paths: usize,
     pub by_module: Vec<(String, usize)>,
     /// Listed in the report.
@@ -321,6 +330,9 @@ pub struct AuditInputs<'a> {
     pub ownerships: Option<Vec<FileOwnership>>,
     pub meta: Meta,
     pub annotations: Option<&'a AnnotationFile>,
+    /// Occurrences of every identifier in the in-scope sources (see
+    /// [`count_identifiers`]); `None` when the sources were not scanned.
+    pub name_counts: Option<HashMap<String, u32>>,
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────
@@ -912,7 +924,28 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
             .then_with(|| a.properties.start_line.cmp(&b.properties.start_line))
             .then_with(|| a.id.cmp(&b.id))
     });
+    // Definitions per name, to tell "cited elsewhere" from "only defined here".
+    let mut defs: HashMap<&str, u32> = HashMap::new();
+    for n in graph.iter_nodes().filter(|n| {
+        matches!(
+            n.label,
+            NodeLabel::Method
+                | NodeLabel::Function
+                | NodeLabel::Constructor
+                | NodeLabel::Class
+                | NodeLabel::Interface
+                | NodeLabel::Struct
+                | NodeLabel::Enum
+        ) && in_scope(&n.properties.file_path)
+    }) {
+        *defs.entry(n.properties.name.as_str()).or_insert(0) += 1;
+    }
+    let name_counts = inputs.name_counts.as_ref();
     let to_item = |n: &GraphNode| DeadItem {
+        name_mentions: name_counts.map(|c| {
+            let seen = c.get(&n.properties.name).copied().unwrap_or(0);
+            seen.saturating_sub(defs.get(n.properties.name.as_str()).copied().unwrap_or(0))
+        }),
         f: finding(
             "DED",
             &n.id,
@@ -932,26 +965,40 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     }
     let mut by_module: Vec<(String, usize)> = by_module_map.into_iter().collect();
     by_module.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    // A few per module, biggest modules first, so the list is representative.
+    // The likeliest first (name cited nowhere else), then the rest; a few per
+    // module, biggest modules first, so the list is representative.
     let mut listed: Vec<DeadItem> = Vec::new();
-    let mut round = 0usize;
-    while listed.len() < opts.dead_top && listed.len() < all.len() {
-        let mut added = false;
-        for (module, _) in &by_module {
-            if listed.len() >= opts.dead_top {
+    for likely_pass in [true, false] {
+        let pool: Vec<&DeadItem> = all
+            .iter()
+            .filter(|i| (i.name_mentions == Some(0)) == likely_pass)
+            .collect();
+        let mut round = 0usize;
+        while listed.len() < opts.dead_top {
+            let mut added = false;
+            for (module, _) in &by_module {
+                if listed.len() >= opts.dead_top {
+                    break;
+                }
+                if let Some(item) = pool.iter().filter(|i| &i.module == module).nth(round) {
+                    listed.push((*item).clone());
+                    added = true;
+                }
+            }
+            if !added {
                 break;
             }
-            if let Some(item) = all.iter().filter(|i| &i.module == module).nth(round) {
-                listed.push(item.clone());
-                added = true;
-            }
+            round += 1;
         }
-        if !added {
-            break;
-        }
-        round += 1;
     }
+    let name_not_cited = all.iter().filter(|i| i.name_mentions == Some(0)).count();
+    let name_cited = all
+        .iter()
+        .filter(|i| i.name_mentions.is_some_and(|m| m > 0))
+        .count();
     let dead_code = DeadCode {
+        name_not_cited,
+        name_cited,
         production_total: all.len(),
         in_test_paths,
         by_module: by_module.into_iter().take(10).collect(),
@@ -1161,6 +1208,47 @@ fn index_commit(repo: &Path) -> Option<String> {
     v.get("lastCommit")?.as_str().map(str::to_string)
 }
 
+/// Occurrences of each identifier in the in-scope source files of the graph
+/// (comments and strings included: a mention is a mention). Files over 2 MB
+/// are skipped.
+pub fn count_identifiers(
+    repo_path: &Path,
+    graph: &KnowledgeGraph,
+    in_scope: &dyn Fn(&str) -> bool,
+) -> HashMap<String, u32> {
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for n in graph.iter_nodes().filter(|n| n.label == NodeLabel::File) {
+        let path = &n.properties.file_path;
+        if n.properties.language.is_none() || !in_scope(path) {
+            continue;
+        }
+        let full = repo_path.join(path);
+        let Ok(meta) = std::fs::metadata(&full) else {
+            continue;
+        };
+        if meta.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let mut word = String::new();
+        for c in text.chars().chain(std::iter::once(' ')) {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+            } else if !word.is_empty() {
+                if word.starts_with(|c: char| !c.is_ascii_digit()) {
+                    *counts.entry(std::mem::take(&mut word)).or_insert(0) += 1;
+                } else {
+                    word.clear();
+                }
+            }
+        }
+    }
+    counts
+}
+
 /// Load the index and the git analytics of `repo_path` and build the audit.
 pub fn collect(
     repo_path: &Path,
@@ -1197,6 +1285,10 @@ pub fn collect(
         opts.since_days,
         index_commit(repo_path).as_deref(),
     );
+    let index = ThirdPartyIndex::from_graph(&graph);
+    let name_counts = Some(count_identifiers(repo_path, &graph, &|p: &str| {
+        opts.include_third_party || !index.is_third_party(p)
+    }));
     Ok(build_audit(
         AuditInputs {
             graph: &graph,
@@ -1206,6 +1298,7 @@ pub fn collect(
             ownerships,
             meta,
             annotations,
+            name_counts,
         },
         opts,
     ))
@@ -1397,6 +1490,7 @@ mod tests {
                 ]),
                 meta: meta(),
                 annotations: None,
+                name_counts: None,
             },
             &AuditOptions {
                 include_third_party: include,
@@ -1504,6 +1598,7 @@ mod tests {
                 ownerships: None,
                 meta: meta(),
                 annotations: Some(&file),
+                name_counts: None,
             },
             &AuditOptions::default(),
         );
@@ -1540,6 +1635,44 @@ mod tests {
         ] {
             assert!(!is_test_path(p), "{p}");
         }
+    }
+
+    #[test]
+    fn dead_candidates_whose_name_is_cited_elsewhere_are_flagged() {
+        let mut g = sample_graph();
+        code_explorer_ingest::phases::dead_code::mark_dead_code(&mut g, false);
+        let tp = crate::commands::third_party::summarize(&g, false);
+        let counts: HashMap<String, u32> = [("Legacy".to_string(), 1), ("Compute".to_string(), 3)]
+            .into_iter()
+            .collect();
+        let a = build_audit(
+            AuditInputs {
+                graph: &g,
+                third_party: &tp,
+                hotspots: None,
+                couplings: None,
+                ownerships: None,
+                meta: meta(),
+                annotations: None,
+                name_counts: Some(counts),
+            },
+            &AuditOptions::default(),
+        );
+        let mentions = |name: &str| {
+            a.dead_code
+                .all
+                .iter()
+                .find(|d| d.f.label == name)
+                .unwrap()
+                .name_mentions
+        };
+        // Defined once, never seen again: the likeliest.
+        assert_eq!(mentions("Legacy"), Some(0));
+        // Defined once, seen three times: two other mentions.
+        assert_eq!(mentions("Compute"), Some(2));
+        assert_eq!((a.dead_code.name_not_cited, a.dead_code.name_cited), (1, 1));
+        // The likeliest candidate is listed first.
+        assert_eq!(a.dead_code.items[0].f.label, "Legacy");
     }
 
     #[test]

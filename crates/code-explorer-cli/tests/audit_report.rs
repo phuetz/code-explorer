@@ -140,6 +140,16 @@ const ORDERS_V1: &str = r#"namespace Shop
         {
             return x - 1;
         }
+
+        public System.Func<int, int> Factory()
+        {
+            return Wrapped;
+        }
+
+        private int Wrapped(int x)
+        {
+            return x + 5;
+        }
     }
 }
 "#;
@@ -388,6 +398,12 @@ fn annotations_file_is_written_once_and_read_back() {
             .unwrap()
             .to_string()
     };
+    // The name-mention indicator separates a method nothing else mentions from
+    // one passed around as a delegate (the graph sees no call to either).
+    let mentions =
+        |label: &str| all.iter().find(|d| d["label"] == label).unwrap()["name_mentions"].as_u64();
+    assert_eq!(mentions("LegacyDiscount"), Some(0));
+    assert_eq!(mentions("Wrapped"), Some(1));
     let legacy = id_of("LegacyDiscount");
     let edited = serde_json::json!({
         "version": 1,

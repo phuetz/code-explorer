@@ -393,6 +393,13 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         "{} candidats en code de production, hors fichiers tiers et hors chemins de tests ({} candidats dans des chemins de tests ont été écartés).\n",
         a.dead_code.production_total, a.dead_code.in_test_paths
     );
+    if a.dead_code.name_not_cited + a.dead_code.name_cited > 0 {
+        let _ = writeln!(
+            m,
+            "Indicateur de tri : le nom du symbole est-il cité ailleurs dans le code (commentaires compris) ? **{} candidats** n'ont leur nom cité nulle part ailleurs : ce sont les plus probables. **{} candidats** ont leur nom cité ailleurs (appel par délégué, surcharge, appel via une interface, réflexion, ou appel que l'index n'a pas résolu) : à vérifier en premier, beaucoup sont des faux positifs. Cet indicateur est un comptage de mots, pas une preuve.\n",
+            a.dead_code.name_not_cited, a.dead_code.name_cited
+        );
+    }
     if !a.dead_code.by_module.is_empty() {
         let _ = writeln!(m, "| Module | Candidats |");
         let _ = writeln!(m, "|---|---|");
@@ -402,18 +409,27 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m);
         let _ = writeln!(
             m,
-            "Extrait de {} candidats, répartis entre les modules (la liste complète est dans l'export JSON : `code-explorer report --audit --format json`) :\n",
+            "Extrait de {} candidats (les plus probables d'abord, répartis entre les modules ; la liste complète est dans l'export JSON : `code-explorer report --audit --format json`) :\n",
             a.dead_code.items.len()
         );
-        let _ = writeln!(m, "| Id | Symbole | Fichier:ligne | Statut |");
-        let _ = writeln!(m, "|---|---|---|---|");
+        let _ = writeln!(
+            m,
+            "| Id | Symbole | Fichier:ligne | Nom cité ailleurs | Statut |"
+        );
+        let _ = writeln!(m, "|---|---|---|---|---|");
         for d in &a.dead_code.items {
+            let mentions = match d.name_mentions {
+                Some(0) => "non".to_string(),
+                Some(n) => format!("**{n} fois**"),
+                None => "—".to_string(),
+            };
             let _ = writeln!(
                 m,
-                "| {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} |",
                 code(&d.f.id),
                 code(&cell(&d.f.label)),
                 code(&d.f.location),
+                mentions,
                 status_cell(&d.f)
             );
         }
