@@ -56,10 +56,13 @@ struct PersistedChatConfig {
     #[serde(alias = "base_url")]
     base_url: String,
     model: String,
-    #[serde(alias = "max_tokens")]
+    #[serde(default = "default_persisted_max_tokens", alias = "max_tokens")]
     max_tokens: u32,
     #[serde(default, alias = "reasoning_effort")]
     reasoning_effort: String,
+    /// Explicit sampling temperature (never defaulted: Claude 5.x refuses it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
     /// Optional API key persisted in the file (CLI compatibility).
     /// If absent, will be loaded from environment variables.
     #[serde(
@@ -71,6 +74,10 @@ struct PersistedChatConfig {
     api_key: String,
 }
 
+fn default_persisted_max_tokens() -> u32 {
+    4096
+}
+
 impl From<&ChatConfig> for PersistedChatConfig {
     fn from(config: &ChatConfig) -> Self {
         Self {
@@ -79,6 +86,7 @@ impl From<&ChatConfig> for PersistedChatConfig {
             model: config.model.clone(),
             max_tokens: config.max_tokens,
             reasoning_effort: config.reasoning_effort.clone(),
+            temperature: config.temperature,
             api_key: String::new(),
         }
     }
@@ -93,6 +101,7 @@ impl From<PersistedChatConfig> for ChatConfig {
             model: config.model,
             max_tokens: config.max_tokens,
             reasoning_effort: config.reasoning_effort,
+            temperature: config.temperature,
         }
     }
 }
@@ -364,41 +373,6 @@ pub fn is_local_llm_url(base_url: &str) -> bool {
     base_url.contains("localhost") || base_url.contains("127.0.0.1") || base_url.contains("[::1]")
 }
 
-/// Sanitize an LLM error response body before surfacing it in the UI.
-///
-/// LLM providers occasionally echo the request's Authorization header back
-/// in error responses (e.g. "Invalid api key sk-abc..."), and a few echo
-/// the full request payload. Truncate aggressively and scrub anything that
-/// looks like a bearer token or API key so the user (or application logs)
-/// can't accidentally leak credentials when displaying the error toast.
-pub(crate) fn sanitize_llm_error_body(body: &str) -> String {
-    const MAX_LEN: usize = 300;
-    let truncated: String = body.chars().take(MAX_LEN).collect();
-    // Replace anything that looks like an API key / bearer token.
-    let mut out = String::with_capacity(truncated.len());
-    for word in truncated.split_whitespace() {
-        let lower = word.to_ascii_lowercase();
-        let looks_secret = lower.starts_with("sk-")
-            || lower.starts_with("bearer")
-            || lower.starts_with("api_key")
-            || lower.starts_with("apikey")
-            || lower.starts_with("token=")
-            || (word.len() > 20 && word.chars().filter(|c| c.is_ascii_alphanumeric()).count() > 18);
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        if looks_secret {
-            out.push_str("[REDACTED]");
-        } else {
-            out.push_str(word);
-        }
-    }
-    if body.chars().count() > MAX_LEN {
-        out.push_str(" …");
-    }
-    out
-}
-
 fn dirs_fallback() -> PathBuf {
     std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -576,13 +550,16 @@ impl DesktopLlmProvider {
             return Ok(None);
         }
 
-        Ok(Some(Self::OpenAi(OpenAILlmProvider::new(
-            config.base_url,
-            config.api_key,
-            config.model,
-            config.max_tokens,
-            config.reasoning_effort,
-        )?)))
+        Ok(Some(Self::OpenAi(
+            OpenAILlmProvider::new(
+                config.base_url,
+                config.api_key,
+                config.model,
+                config.max_tokens,
+                config.reasoning_effort,
+            )?
+            .with_temperature(config.temperature),
+        )))
     }
 
     async fn stream_completion(
@@ -1562,6 +1539,11 @@ pub async fn chat_ask(
                 Ok(LlmResponseChunk::ToolCall(tc)) => {
                     tool_calls_received.push(tc);
                 }
+                Ok(LlmResponseChunk::Truncated(reason)) => {
+                    let note = format!("\n\n> ⚠ Réponse tronquée — {reason}");
+                    final_answer.push_str(&note);
+                    let _ = app.emit("chat-stream-chunk", note);
+                }
                 Err(e) => {
                     tracing::error!("Stream error: {}", e);
                 }
@@ -1813,15 +1795,28 @@ pub async fn chat_test_connection(config: ChatConfig) -> Result<ChatConnectionTe
     }
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let body = serde_json::json!({
+    // Claude spends part of the budget on adaptive thinking: tiny budgets come
+    // back empty, so it gets a floor.
+    let test_max_tokens = code_explorer_core::llm::compat::effective_max_tokens(
+        &config.base_url,
+        &config.model,
+        10,
+    );
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": [
             {"role": "system", "content": PROMPT_CONTEXT_SAFETY},
             {"role": "user", "content": "Say hello in one word."}
         ],
-        "max_tokens": 10,
-        "temperature": 0.0,
+        "max_tokens": test_max_tokens,
     });
+    code_explorer_core::llm::compat::apply_temperature(
+        &mut body,
+        &config.base_url,
+        &config.model,
+        config.temperature,
+        0.0,
+    );
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -1850,31 +1845,43 @@ pub async fn chat_test_connection(config: ChatConfig) -> Result<ChatConnectionTe
 
     let latency_ms = start.elapsed().as_millis() as u64;
     let status = response.status().as_u16();
-    let ok = response.status().is_success();
+    let mut ok = response.status().is_success();
+    let status_text = response
+        .status()
+        .canonical_reason()
+        .unwrap_or("")
+        .to_string();
 
     let message = if ok {
         match response.json::<serde_json::Value>().await {
-            Ok(json) => json
-                .get("choices")
-                .and_then(|c| c.get(0))
-                .and_then(|c| c.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(120)
-                .collect::<String>(),
-            Err(e) => format!("parse error: {e}"),
+            Ok(json) => match code_explorer_core::llm::compat::chat_completion_text(
+                &json,
+                &config.model,
+                Some(test_max_tokens),
+            ) {
+                Ok(text) => text.trim().chars().take(120).collect::<String>(),
+                // HTTP 200 without any text (e.g. adaptive thinking spent the
+                // whole budget) is not a working setup.
+                Err(message) => {
+                    ok = false;
+                    message
+                }
+            },
+            Err(e) => {
+                ok = false;
+                format!("parse error: {e}")
+            }
         }
     } else {
-        response
-            .text()
-            .await
-            .unwrap_or_default()
-            .chars()
-            .take(200)
-            .collect::<String>()
+        let error_text = response.text().await.unwrap_or_default();
+        code_explorer_core::llm::compat::format_api_error(
+            status,
+            &status_text,
+            &error_text,
+            &config.model,
+            &[&config.api_key],
+            300,
+        )
     };
 
     Ok(ChatConnectionTestResult {
@@ -4374,10 +4381,20 @@ fn build_llm_request(
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
-        "max_tokens": config.max_tokens,
-        "temperature": 0.3,
+        "max_tokens": code_explorer_core::llm::compat::effective_max_tokens(
+            &config.base_url,
+            &config.model,
+            config.max_tokens,
+        ),
         "stream": stream
     });
+    code_explorer_core::llm::compat::apply_temperature(
+        &mut body,
+        &config.base_url,
+        &config.model,
+        config.temperature,
+        0.3,
+    );
 
     // Add reasoning_effort for models that support thinking (e.g. Gemini)
     let effort = config.reasoning_effort.trim().to_lowercase();
@@ -4423,6 +4440,7 @@ async fn call_chatgpt_responses_text(
         match chunk? {
             LlmResponseChunk::Text(text) => out.push_str(&text),
             LlmResponseChunk::ToolCall(_) => {}
+            LlmResponseChunk::Truncated(reason) => tracing::warn!("LLM answer truncated: {reason}"),
         }
     }
     Ok(out)
@@ -4455,10 +4473,13 @@ async fn call_llm(config: &ChatConfig, messages: &[serde_json::Value]) -> Result
     let status = response.status();
     if !status.is_success() {
         let error_text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "LLM API error ({}): {}",
-            status,
-            sanitize_llm_error_body(&error_text)
+        return Err(code_explorer_core::llm::compat::format_api_error(
+            status.as_u16(),
+            status.canonical_reason().unwrap_or(""),
+            &error_text,
+            &config.model,
+            &[&config.api_key],
+            300,
         ));
     }
 
@@ -4467,12 +4488,12 @@ async fn call_llm(config: &ChatConfig, messages: &[serde_json::Value]) -> Result
         .await
         .map_err(|e| format!("Failed to parse LLM response: {}", e))?;
 
-    // Extract the assistant message content
-    let content = json["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| "No content in LLM response".to_string())?;
-
-    Ok(content.to_string())
+    // Visible text only; an answer without any is an error, never "".
+    code_explorer_core::llm::compat::chat_completion_text(
+        &json,
+        &config.model,
+        Some(config.max_tokens),
+    )
 }
 
 // ─── Graph-Only Response ─────────────────────────────────────────────
@@ -4643,6 +4664,7 @@ mod tests {
             model: "gpt-4o-mini".to_string(),
             max_tokens: 1234,
             reasoning_effort: "high".to_string(),
+            temperature: None,
         }
     }
 
