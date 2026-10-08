@@ -386,7 +386,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
     // ── 7. Code mort ─────────────────────────────────────────────────────
     let _ = writeln!(m, "## 7. Code mort — candidats à confirmer\n");
     let _ = writeln!(m, ":::warning Candidats, pas condamnés");
-    let _ = writeln!(m, "Un candidat est une méthode ou fonction sans appelant dans le graphe. Elle peut pourtant être appelée par réflexion, par un conteneur d'injection, par un framework (gestionnaires d'événements, sérialisation) ou être passée comme délégué (groupe de méthodes). **Ne rien supprimer sans vérification.**");
+    let _ = writeln!(m, "Un candidat est une méthode ou fonction sans appelant dans le graphe. Elle peut pourtant être appelée par réflexion, par un conteneur d'injection, par un framework (gestionnaires d'événements, sérialisation) ou être passée comme délégué (groupe de méthodes). Dans une bibliothèque, une méthode publique sans appelant interne est peut-être l'API offerte aux clients du paquet, et une implémentation d'interface ou une surcharge est appelée par le code qui utilise l'interface. **Ne rien supprimer sans vérification.**");
     let _ = writeln!(m, ":::\n");
     let _ = writeln!(
         m,

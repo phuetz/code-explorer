@@ -166,10 +166,12 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
 }
 
 fn third_party_line(a: &audit::Audit) -> String {
-    if a.scope.third_party_included {
-        format!("{} fichiers tiers inclus", a.scope.third_party_total)
-    } else {
-        format!("{} fichiers tiers exclus", a.scope.third_party_total)
+    let n = a.scope.third_party_total;
+    match (a.scope.third_party_included, n > 1) {
+        (true, true) => format!("{n} fichiers tiers inclus"),
+        (true, false) => format!("{n} fichier tiers inclus"),
+        (false, true) => format!("{n} fichiers tiers exclus"),
+        (false, false) => format!("{n} fichier tiers exclu"),
     }
 }
 
