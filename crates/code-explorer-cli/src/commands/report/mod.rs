@@ -71,7 +71,9 @@ pub fn run(args: ReportArgs) -> Result<()> {
 
 fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
     let repo_path = match &args.path {
-        Some(p) => PathBuf::from(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p)),
+        Some(p) => PathBuf::from(p)
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(p)),
         None => std::env::current_dir()?,
     };
     let opts = audit::AuditOptions {
@@ -109,7 +111,10 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
                 display_path(&ann_path, &repo_path)
             ),
             Ok(false) => {}
-            Err(e) => eprintln!("{} annotations non écrites : {e}", "Attention:".yellow().bold()),
+            Err(e) => eprintln!(
+                "{} annotations non écrites : {e}",
+                "Attention:".yellow().bold()
+            ),
         }
     }
 
@@ -247,7 +252,8 @@ fn run_summary(path: Option<&str>, json: bool, include_third_party: bool) -> Res
     let mut couplings =
         code_explorer_git::coupling::analyze_coupling(&repo_path, 3, Some(180)).unwrap_or_default();
     couplings.retain(|c| filter.keeps(&c.file_a) && filter.keeps(&c.file_b));
-    let mut ownerships = code_explorer_git::ownership::analyze_ownership(&repo_path).unwrap_or_default();
+    let mut ownerships =
+        code_explorer_git::ownership::analyze_ownership(&repo_path).unwrap_or_default();
     ownerships.retain(|o| filter.keeps(&o.path));
 
     // Compute score (0-100); healthy projects score ~85-95
@@ -358,7 +364,10 @@ fn run_summary(path: Option<&str>, json: bool, include_third_party: bool) -> Res
     if history_available {
         println!("  Score: {} ({:.0}/100)", grade_colored, score);
     } else {
-        println!("  Score: {} (pas d'historique git : non évalué)", grade_colored);
+        println!(
+            "  Score: {} (pas d'historique git : non évalué)",
+            grade_colored
+        );
     }
     println!("  {}", third_party.mention());
     println!();

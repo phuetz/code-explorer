@@ -107,10 +107,8 @@ pub(crate) fn print_html_to_pdf(html: &str, output_path: &Path) -> Result<()> {
     // diagrams sets it itself so the wait is not spent.
     let ready = "<script>window.__codeExplorerMermaidReady = true;</script>\n</body>";
     let printable = html.replacen("</body>", ready, 1);
-    let html_path = std::env::temp_dir().join(format!(
-        "code-explorer-audit-{}.html",
-        std::process::id()
-    ));
+    let html_path =
+        std::env::temp_dir().join(format!("code-explorer-audit-{}.html", std::process::id()));
     std::fs::write(&html_path, printable)
         .with_context(|| format!("Cannot write temp HTML to {}", html_path.display()))?;
     let result = run_playwright(&html_path, output_path);

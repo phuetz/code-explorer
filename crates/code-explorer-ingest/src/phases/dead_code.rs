@@ -243,11 +243,26 @@ mod tests {
     fn sample() -> KnowledgeGraph {
         let mut g = KnowledgeGraph::new();
         g.add_node(node(NodeLabel::File, "src/Orders.cs", "Orders.cs", None));
-        g.add_node(node(NodeLabel::File, "Scripts/jquery-1.10.2.js", "jquery-1.10.2.js", None));
-        g.add_node(node(NodeLabel::File, "src/Api.cs", "Api.cs", Some("generated")));
+        g.add_node(node(
+            NodeLabel::File,
+            "Scripts/jquery-1.10.2.js",
+            "jquery-1.10.2.js",
+            None,
+        ));
+        g.add_node(node(
+            NodeLabel::File,
+            "src/Api.cs",
+            "Api.cs",
+            Some("generated"),
+        ));
         g.add_node(node(NodeLabel::Method, "src/Orders.cs", "Unused", None));
         g.add_node(node(NodeLabel::Method, "src/Api.cs", "GenUnused", None));
-        g.add_node(node(NodeLabel::Function, "Scripts/jquery-1.10.2.js", "Callbacks", None));
+        g.add_node(node(
+            NodeLabel::Function,
+            "Scripts/jquery-1.10.2.js",
+            "Callbacks",
+            None,
+        ));
         g
     }
 

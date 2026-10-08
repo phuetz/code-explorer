@@ -1544,7 +1544,10 @@ mod tests {
 
     #[test]
     fn module_is_the_project_folder_under_src() {
-        assert_eq!(module_of("src/Abc.Zebus.Directory/A.cs"), "src/Abc.Zebus.Directory");
+        assert_eq!(
+            module_of("src/Abc.Zebus.Directory/A.cs"),
+            "src/Abc.Zebus.Directory"
+        );
         assert_eq!(module_of("Tests/Unit/A.cs"), "Tests/Unit");
         assert_eq!(module_of("MyApp/Controllers/Home.cs"), "MyApp");
         assert_eq!(module_of("Program.cs"), "(racine)");
