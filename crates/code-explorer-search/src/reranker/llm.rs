@@ -6,7 +6,8 @@
 //! model can handle it cheaply.
 
 use super::{Candidate, Reranker};
-use code_explorer_core::llm::{sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY};
+use code_explorer_core::llm::compat;
+use code_explorer_core::llm::PROMPT_CONTEXT_SAFETY;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -24,6 +25,9 @@ pub struct LlmReranker {
     api_key: Option<String>,
     timeout: Duration,
     max_candidates: usize,
+    /// Explicit sampling temperature; `None` = 0.0 for providers that accept
+    /// it, nothing at all for Claude (5.x refuses the parameter).
+    temperature: Option<f64>,
 }
 
 impl LlmReranker {
@@ -38,7 +42,14 @@ impl LlmReranker {
             api_key,
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             max_candidates: DEFAULT_MAX_CANDIDATES,
+            temperature: None,
         }
+    }
+
+    /// Temperature explicitly chosen by the user (never defaulted for Claude).
+    pub fn with_temperature(mut self, temperature: Option<f64>) -> Self {
+        self.temperature = temperature;
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -155,7 +166,10 @@ impl Reranker for LlmReranker {
         let prompt = self.build_prompt(query, subset);
 
         let url = format!("{}/chat/completions", self.endpoint.trim_end_matches('/'));
-        let body = json!({
+        // Claude spends part of the budget on adaptive thinking; a 512-token
+        // budget would come back empty, so it gets the floor.
+        let max_tokens = compat::effective_max_tokens(&self.endpoint, &self.model, 512);
+        let mut body = json!({
             "model": self.model,
             "messages": [
                 {
@@ -164,9 +178,9 @@ impl Reranker for LlmReranker {
                 },
                 { "role": "user", "content": prompt }
             ],
-            "temperature": 0.0,
-            "max_tokens": 512,
+            "max_tokens": max_tokens,
         });
+        compat::apply_temperature(&mut body, &self.endpoint, &self.model, self.temperature, 0.0);
 
         let client = reqwest::blocking::Client::builder()
             .timeout(self.timeout)
@@ -183,11 +197,7 @@ impl Reranker for LlmReranker {
             if status.is_success() {
                 break resp.json()?;
             }
-            let retryable = status.as_u16() == 429
-                || status.as_u16() == 500
-                || status.as_u16() == 502
-                || status.as_u16() == 503
-                || status.as_u16() == 504;
+            let retryable = compat::is_retryable_status(status.as_u16());
             let text = resp.text().unwrap_or_default();
             if retryable && attempt < MAX_RETRIES {
                 let backoff_ms = 1000u64 * (1 << attempt); // 1s, 2s, 4s
@@ -202,18 +212,21 @@ impl Reranker for LlmReranker {
                 continue;
             }
             let secrets: Vec<&str> = self.api_key.as_deref().into_iter().collect();
-            let text = sanitize_llm_error_body(&text, &secrets, 500);
-            anyhow::bail!("reranker HTTP {}: {}", status, text);
+            anyhow::bail!(
+                "reranker: {}",
+                compat::format_api_error(
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or(""),
+                    &text,
+                    &self.model,
+                    &secrets,
+                    500,
+                )
+            );
         };
-        let raw = v
-            .get("choices")
-            .and_then(|c| c.get(0))
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| {
-                anyhow::anyhow!("reranker response missing choices[0].message.content")
-            })?;
+        let raw = compat::chat_completion_text(&v, &self.model, Some(max_tokens))
+            .map_err(|e| anyhow::anyhow!("reranker: {e}"))?;
+        let raw = raw.as_str();
 
         let indices = Self::parse_indices(raw, subset.len()).ok_or_else(|| {
             anyhow::anyhow!("reranker: failed to parse indices from response: {}", raw)
