@@ -320,19 +320,67 @@ async fn auth_middleware(
     next.run(request).await
 }
 
-pub async fn run(port: u16, host: &str) -> anyhow::Result<()> {
-    let auth_token = http_auth_token();
-    if auth_token.is_none() {
-        if is_loopback_host(host) {
-            eprintln!(
-                "Warning: CODE_EXPLORER_HTTP_TOKEN is not set; HTTP APIs are only intended for this local machine."
-            );
-        } else {
-            anyhow::bail!(
-                "Refusing to start HTTP server on non-loopback host '{host}' without CODE_EXPLORER_HTTP_TOKEN. Set CODE_EXPLORER_HTTP_TOKEN or bind to 127.0.0.1."
-            );
-        }
+/// How `serve` authenticates callers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AuthPolicy {
+    /// Every protected route requires this token.
+    Token(Arc<String>),
+    /// No authentication (explicit opt-in, loopback only).
+    Disabled,
+}
+
+/// Decide how `serve` authenticates, before binding anything.
+///
+/// Binding to `127.0.0.1` does not isolate the server from other accounts of
+/// the same machine, and the API reads any file of an indexed repository
+/// (`.env` included) and drives the stored LLM key. A token is therefore
+/// required by default; running without one is an explicit, loopback-only
+/// opt-in (`--insecure-no-auth`).
+fn resolve_auth_policy(
+    host: &str,
+    token: Option<Arc<String>>,
+    insecure_no_auth: bool,
+) -> Result<AuthPolicy, String> {
+    if let Some(token) = token {
+        return Ok(AuthPolicy::Token(token));
     }
+    if !is_loopback_host(host) {
+        return Err(format!(
+            "Refusing to start HTTP server on non-loopback host '{host}' without CODE_EXPLORER_HTTP_TOKEN. Set CODE_EXPLORER_HTTP_TOKEN or bind to 127.0.0.1. (--insecure-no-auth is only accepted on a loopback host.)"
+        ));
+    }
+    if insecure_no_auth {
+        return Ok(AuthPolicy::Disabled);
+    }
+    Err(format!(
+        "Refusing to start HTTP server on '{host}' without authentication: any local account can read the indexed repositories (including .env files) and use the stored LLM key. Set CODE_EXPLORER_HTTP_TOKEN to a secret value (clients send it as 'Authorization: Bearer <token>'), or pass --insecure-no-auth to run without authentication on a single-user machine."
+    ))
+}
+
+/// Static fallback that serves the generated documentation of the repo `serve`
+/// was started in. The docs embed method bodies and author names, so when a
+/// token is set the fallback sits behind the same check as the API routes
+/// (`route_layer` does not cover fallbacks).
+fn docs_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
+    let router = Router::new().fallback_service(ServeDir::new(dir));
+    match token {
+        Some(token) => router.layer(middleware::from_fn_with_state(token, auth_middleware)),
+        None => router,
+    }
+}
+
+pub async fn run(port: u16, host: &str, insecure_no_auth: bool) -> anyhow::Result<()> {
+    let auth_token = match resolve_auth_policy(host, http_auth_token(), insecure_no_auth)
+        .map_err(anyhow::Error::msg)?
+    {
+        AuthPolicy::Token(token) => Some(token),
+        AuthPolicy::Disabled => {
+            eprintln!(
+                "WARNING: --insecure-no-auth: the HTTP API on {host} is NOT authenticated. Every local account can read the indexed repositories and use the stored LLM key."
+            );
+            None
+        }
+    };
 
     let mut backend = LocalBackend::new();
     if let Err(e) = backend.init() {
@@ -378,7 +426,7 @@ pub async fn run(port: u16, host: &str) -> anyhow::Result<()> {
             "/api/workdocs/state/:id",
             get(workdoc_get_state_handler).delete(workdoc_delete_state_handler),
         );
-    let chat_routes = if let Some(token) = auth_token {
+    let chat_routes = if let Some(token) = auth_token.clone() {
         chat_routes.route_layer(middleware::from_fn_with_state(token, auth_middleware))
     } else {
         chat_routes
@@ -406,7 +454,7 @@ pub async fn run(port: u16, host: &str) -> anyhow::Result<()> {
         app.fallback_service(ServeDir::new(web_dir))
     } else if cwd_docs_dir.exists() {
         println!("Serving documentation from {}", cwd_docs_dir.display());
-        app.fallback_service(ServeDir::new(cwd_docs_dir))
+        app.fallback_service(docs_fallback(cwd_docs_dir, auth_token))
     } else {
         app
     };
@@ -1468,6 +1516,7 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::{
+        docs_fallback, resolve_auth_policy, AuthPolicy,
         collect_workdoc_question_groups, delete_workdoc_state_at, extract_workdoc_questions,
         is_loopback_host, is_loopback_origin, list_workdoc_states_at, load_workdoc_state_at,
         parse_workdoc_question_line, sanitize_workdoc_export_filename, sanitize_workdoc_filename,
@@ -1944,5 +1993,86 @@ Contexte technique.
             sanitize_workdoc_export_filename(Some("   "), "docx"),
             "code-explorer-document-travail.docx"
         );
+    }
+
+    // --- B2 (audit Grok 2026-10-08): authentication by default -----------------
+
+    fn token(value: &str) -> Option<std::sync::Arc<String>> {
+        Some(std::sync::Arc::new(value.to_string()))
+    }
+
+    #[test]
+    fn serve_refuses_to_start_without_token_even_on_loopback() {
+        for host in ["127.0.0.1", "localhost", "::1", "[::1]"] {
+            let err = resolve_auth_policy(host, None, false)
+                .expect_err(&format!("{host} sans jeton doit être refusé"));
+            assert!(err.contains("CODE_EXPLORER_HTTP_TOKEN"), "{err}");
+            assert!(err.contains("--insecure-no-auth"), "{err}");
+        }
+    }
+
+    #[test]
+    fn insecure_no_auth_is_an_explicit_loopback_only_opt_in() {
+        assert_eq!(
+            resolve_auth_policy("127.0.0.1", None, true),
+            Ok(AuthPolicy::Disabled)
+        );
+        for host in ["0.0.0.0", "::", "192.168.1.10", "example.com"] {
+            assert!(
+                resolve_auth_policy(host, None, true).is_err(),
+                "--insecure-no-auth ne doit jamais ouvrir {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_always_wins_over_insecure_no_auth() {
+        for insecure in [false, true] {
+            assert_eq!(
+                resolve_auth_policy("127.0.0.1", token("t"), insecure),
+                Ok(AuthPolicy::Token(token("t").unwrap()))
+            );
+            assert_eq!(
+                resolve_auth_policy("0.0.0.0", token("t"), insecure),
+                Ok(AuthPolicy::Token(token("t").unwrap()))
+            );
+        }
+    }
+
+    /// Generated docs embed method bodies and author names: with a token set
+    /// they must not be served anonymously by the static fallback.
+    #[tokio::test]
+    async fn generated_docs_require_the_token_when_one_is_set() {
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-docs-fallback-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<p>SECRET-BODY</p>").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = docs_fallback(dir.clone(), token("s3cret"));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/index.html");
+
+        let anonymous = client.get(&url).send().await.unwrap();
+        assert_eq!(anonymous.status().as_u16(), 401);
+        assert!(!anonymous.text().await.unwrap().contains("SECRET-BODY"));
+
+        let wrong = client.get(&url).bearer_auth("nope").send().await.unwrap();
+        assert_eq!(wrong.status().as_u16(), 401);
+
+        let ok = client.get(&url).bearer_auth("s3cret").send().await.unwrap();
+        assert_eq!(ok.status().as_u16(), 200);
+        assert!(ok.text().await.unwrap().contains("SECRET-BODY"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
