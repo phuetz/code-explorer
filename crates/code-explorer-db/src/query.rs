@@ -89,24 +89,115 @@ fn strip_cypher_comments(query: &str) -> String {
 /// Comments are stripped before checking to prevent bypass via comment injection.
 pub fn is_write_query(query: &str) -> bool {
     let cleaned = strip_cypher_comments(query);
-    let code = blank_string_literals(&cleaned);
+    contains_write_keyword(&blank_string_literals(&cleaned))
+}
+
+/// Allow-list counterpart of [`is_write_query`]: `true` only for statements that
+/// can be shown to be read-only. Anything the scanner cannot fully account for
+/// is refused — an unterminated comment, string or quoted identifier (the rest
+/// of the text would be hidden from the checks), invisible or control
+/// characters in the code (`\u{200b}LOAD`, a BOM...), a statement that does not
+/// start with a read keyword, or any write / file keyword.
+///
+/// This is the guard every backend sits behind (`DbAdapter::execute_query`);
+/// [`is_write_query`] stays as the deny-list used for early error messages.
+pub fn is_read_only_query(query: &str) -> bool {
+    let Some(skeleton) = cypher_code_skeleton(query) else {
+        return false;
+    };
+    if contains_write_keyword(&skeleton) {
+        return false;
+    }
+    let mut statements = 0;
+    for statement in skeleton.split(';') {
+        let first = statement
+            .split_whitespace()
+            .next()
+            .map(str::to_ascii_uppercase);
+        match first.as_deref() {
+            None => continue, // empty segment (trailing ';')
+            Some("MATCH" | "OPTIONAL" | "WITH" | "RETURN" | "UNWIND" | "CALL" | "EXPLAIN"
+            | "PROFILE") => statements += 1,
+            Some(_) => return false,
+        }
+    }
+    statements > 0
+}
+
+/// The query with comments, string literals and quoted identifiers replaced by
+/// spaces, or `None` when it cannot be read unambiguously (see
+/// [`is_read_only_query`]).
+fn cypher_code_skeleton(query: &str) -> Option<String> {
+    fn invisible(c: char) -> bool {
+        (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+            || matches!(c, '\u{00ad}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    }
+    let chars: Vec<char> = query.chars().collect();
+    let mut out = String::with_capacity(query.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '/' if chars.get(i + 1) == Some(&'/') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                out.push(' ');
+            }
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                i += 2;
+                loop {
+                    match (chars.get(i), chars.get(i + 1)) {
+                        (Some('*'), Some('/')) => {
+                            i += 2;
+                            break;
+                        }
+                        (Some(_), _) => i += 1,
+                        (None, _) => return None, // unterminated comment
+                    }
+                }
+                out.push(' ');
+            }
+            '\'' | '"' | '`' => {
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        Some('\\') if c != '`' => i += 2,
+                        Some(&q) if q == c => {
+                            i += 1;
+                            break;
+                        }
+                        Some(_) => i += 1,
+                        None => return None, // unterminated literal / identifier
+                    }
+                }
+                out.push(' ');
+            }
+            c if invisible(c) => return None,
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether `code` (comments and literals already blanked) contains a write or
+/// file keyword as a whole word, after any Unicode whitespace.
+fn contains_write_keyword(code: &str) -> bool {
     let upper = code.to_uppercase();
-    // Check for write keywords as whole words.
     let write_patterns = [
         "CREATE", "DELETE", "SET", "MERGE", "DROP", "REMOVE", "DETACH", "ALTER", "COPY", "LOAD",
         "EXPORT", "IMPORT", "ATTACH", "INSTALL",
     ];
-
     for pattern in &write_patterns {
-        // Check ALL occurrences of the pattern, not just the first
         let mut search_start = 0;
         while let Some(offset) = upper[search_start..].find(pattern) {
             let pos = search_start + offset;
             search_start = pos + 1;
             let end_pos = pos + pattern.len();
-
-            // Left boundary: start of string, any Unicode whitespace (CR, VT,
-            // NBSP... included), or an opening/separating bracket.
             let left_ok = upper[..pos]
                 .chars()
                 .next_back()
@@ -114,8 +205,6 @@ pub fn is_write_query(query: &str) -> bool {
             if !left_ok {
                 continue;
             }
-
-            // Right boundary: end of string, whitespace, or a closing bracket.
             let right_ok = upper[end_pos..]
                 .chars()
                 .next()
@@ -125,7 +214,6 @@ pub fn is_write_query(query: &str) -> bool {
             }
         }
     }
-
     false
 }
 
@@ -329,5 +417,53 @@ mod tests {
     fn test_format_empty_result() {
         let rows: Vec<Value> = vec![];
         assert_eq!(format_query_result(&rows), "[]");
+    }
+
+    // --- Reprise 2: refuse by default (allow-list), not variant by variant ------
+
+    #[test]
+    fn read_only_accepts_the_statements_the_engine_serves() {
+        for q in [
+            "MATCH (n:Function) RETURN n LIMIT 5",
+            "  match (n) where n.name = 'load' return n",
+            "OPTIONAL MATCH (n)-[r]->(m) RETURN n, r, m",
+            "CALL QUERY_FTS_INDEX('fts_Function', 'load balancer copy import')",
+            "WITH 1 AS x RETURN x",
+            "UNWIND [1,2] AS x RETURN x",
+            "EXPLAIN MATCH (n) RETURN n",
+            "MATCH (n) RETURN n; MATCH (m) RETURN m",
+            "// commentaire\nMATCH (n) RETURN n /* fin */",
+            "MATCH (n:`Weird Label`) RETURN n",
+        ] {
+            assert!(is_read_only_query(q), "refusé à tort: {q:?}");
+        }
+    }
+
+    #[test]
+    fn read_only_refuses_everything_it_cannot_prove_harmless() {
+        for q in [
+            "",
+            "   ",
+            "LOAD FROM '/etc/passwd' RETURN *",
+            "COPY Secret TO '/tmp/out.csv'",
+            "MATCH (n) DETACH DELETE n",
+            "MATCH (n) RETURN n; LOAD FROM 'x' RETURN *",
+            // invisible characters glued to a keyword or a statement start
+            "\u{200b}LOAD FROM 'x' RETURN *",
+            "\u{feff}MATCH (n) RETURN n",
+            "MATCH (n)\u{200b}LOAD FROM 'x' RETURN *",
+            "MATCH (n) RETURN n;\u{2060}COPY U TO 'x'",
+            "MATCH (n)\u{0}DELETE n",
+            // unterminated block comment / string / identifier hide the rest
+            "MATCH (n) RETURN n /* LOAD FROM 'x'",
+            "MATCH (n) WHERE n.name = 'oops RETURN n",
+            "MATCH (n:`oops) RETURN n",
+            // not a read statement at all
+            "RETURN 1; USE other",
+            "FOO BAR",
+            "INSTALL json",
+        ] {
+            assert!(!is_read_only_query(q), "accepté à tort: {q:?}");
+        }
     }
 }

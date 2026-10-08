@@ -98,10 +98,10 @@ impl DbAdapter {
     /// `KuzuDbBackend::execute_query` passes the statement straight to the
     /// engine, so the guard must sit on the adapter every caller goes through.
     pub fn execute_query(&self, query: &str) -> Result<Vec<Value>> {
-        if crate::query::is_write_query(query) {
+        if !crate::query::is_read_only_query(query) {
             return Err(DbError::QueryError {
                 query: query.chars().take(100).collect(),
-                cause: "read-only adapter: write, COPY/LOAD and other file statements are refused"
+                cause: "read-only adapter: only provably read-only statements are accepted (write, COPY/LOAD, unreadable or non-read statements are refused)"
                     .into(),
             });
         }
