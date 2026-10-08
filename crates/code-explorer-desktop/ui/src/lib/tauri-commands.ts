@@ -231,6 +231,8 @@ export interface ChatConfig {
   model: string;
   maxTokens: number;
   reasoningEffort: string;
+  /** Sent only when set: Claude 5.x refuses the parameter. */
+  temperature?: number | null;
 }
 
 export interface ChatConnectionTestResult {
