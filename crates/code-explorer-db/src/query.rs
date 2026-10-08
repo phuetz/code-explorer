@@ -84,14 +84,14 @@ fn strip_cypher_comments(query: &str) -> String {
 /// that touch files or extensions on the database host: COPY, LOAD, EXPORT,
 /// IMPORT, ATTACH, INSTALL (e.g. `LOAD FROM '/etc/passwd'`,
 /// `COPY User FROM '<path>'`).
-/// Uses case-insensitive word-boundary matching to avoid false positives
-/// (e.g., matching "CREATE" inside a string literal is acceptable for
-/// safety since we err on the side of caution).
+/// Uses case-insensitive word-boundary matching; string literals are blanked
+/// first (their contents are data, e.g. a full-text search term).
 /// Comments are stripped before checking to prevent bypass via comment injection.
 pub fn is_write_query(query: &str) -> bool {
     let cleaned = strip_cypher_comments(query);
-    let upper = cleaned.to_uppercase();
-    // Check for write keywords as whole words (preceded by whitespace or start-of-string)
+    let code = blank_string_literals(&cleaned);
+    let upper = code.to_uppercase();
+    // Check for write keywords as whole words.
     let write_patterns = [
         "CREATE", "DELETE", "SET", "MERGE", "DROP", "REMOVE", "DETACH", "ALTER", "COPY", "LOAD",
         "EXPORT", "IMPORT", "ATTACH", "INSTALL",
@@ -99,27 +99,27 @@ pub fn is_write_query(query: &str) -> bool {
 
     for pattern in &write_patterns {
         // Check ALL occurrences of the pattern, not just the first
-        let pattern_len = pattern.len();
-        let bytes = upper.as_bytes();
         let mut search_start = 0;
         while let Some(offset) = upper[search_start..].find(pattern) {
             let pos = search_start + offset;
             search_start = pos + 1;
+            let end_pos = pos + pattern.len();
 
-            // Left boundary: start of string or preceded by whitespace/paren/brace/semicolon
-            let left_ok =
-                pos == 0 || matches!(bytes[pos - 1], b' ' | b'\n' | b'\t' | b'(' | b'{' | b';');
+            // Left boundary: start of string, any Unicode whitespace (CR, VT,
+            // NBSP... included), or an opening/separating bracket.
+            let left_ok = upper[..pos]
+                .chars()
+                .next_back()
+                .map_or(true, |c| c.is_whitespace() || matches!(c, '(' | '{' | ';'));
             if !left_ok {
                 continue;
             }
 
-            // Right boundary: end of string or followed by whitespace/paren/brace/semicolon
-            let end_pos = pos + pattern_len;
-            let right_ok = end_pos >= bytes.len()
-                || matches!(
-                    bytes[end_pos],
-                    b' ' | b'\n' | b'\t' | b'(' | b')' | b'{' | b'}' | b';'
-                );
+            // Right boundary: end of string, whitespace, or a closing bracket.
+            let right_ok = upper[end_pos..]
+                .chars()
+                .next()
+                .map_or(true, |c| c.is_whitespace() || matches!(c, '(' | ')' | '{' | '}' | ';'));
             if right_ok {
                 return true;
             }
@@ -127,6 +127,46 @@ pub fn is_write_query(query: &str) -> bool {
     }
 
     false
+}
+
+/// Replace the contents of quoted string literals with spaces so that words in
+/// *data* (`'load balancer'`, a full-text search term) are not read as
+/// statements. Backslash escapes are honoured. An unterminated literal is left
+/// as code, which errs on the side of refusing.
+fn blank_string_literals(query: &str) -> String {
+    let chars: Vec<char> = query.chars().collect();
+    let mut out = String::with_capacity(query.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '\'' && c != '"' {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut closed = false;
+        while j < chars.len() {
+            match chars[j] {
+                '\\' => j += 2,
+                q if q == c => {
+                    closed = true;
+                    break;
+                }
+                _ => j += 1,
+            }
+        }
+        if closed {
+            out.push(c);
+            out.extend(std::iter::repeat(' ').take(j - i - 1));
+            out.push(c);
+            i = j + 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Format query result rows as a JSON array string.
@@ -206,6 +246,45 @@ mod tests {
             "MATCH (c:Class) RETURN c.copyright, c.payload, c.exported",
         ] {
             assert!(!is_write_query(query), "faux positif: {query}");
+        }
+    }
+
+    /// Review 2026-10-08: the word boundary only knew a handful of ASCII
+    /// separators, so `LOAD` after a CR, VT or a Unicode space was not seen.
+    #[test]
+    fn test_is_write_query_sees_keywords_after_any_whitespace() {
+        for sep in ["\r", "\u{0b}", "\u{0c}", "\u{a0}", "\u{2003}", "\u{3000}"] {
+            for stmt in ["LOAD FROM 'x' RETURN *", "COPY U TO 'x'", "DELETE n", "SET n.a = 1"] {
+                let q = format!("MATCH (n){sep}{stmt}");
+                assert!(is_write_query(&q), "{q:?}");
+                let q = format!("MATCH (n) RETURN n;{sep}{stmt}");
+                assert!(is_write_query(&q), "{q:?}");
+            }
+        }
+        assert!(is_write_query("LOAD\rFROM 'x' RETURN *"));
+        assert!(is_write_query("MATCH (n)\nDELETE\u{a0}n"));
+    }
+
+    /// Words inside a string literal are data, not statements: the full-text
+    /// search interpolates what the user typed ("import", "load balancer"...).
+    #[test]
+    fn test_is_write_query_ignores_string_literal_contents_but_not_what_follows() {
+        for q in [
+            "CALL QUERY_FTS_INDEX('fts_Function', 'copy import export')",
+            "CALL QUERY_FTS_INDEX('fts_Function', 'load balancer install')",
+            "MATCH (n) WHERE n.name = 'set up' RETURN n",
+            "MATCH (n) WHERE n.name = \"delete me\" RETURN n",
+            "MATCH (n) WHERE n.name = 'it\\'s a drop in the bucket' RETURN n",
+        ] {
+            assert!(!is_write_query(q), "faux positif: {q}");
+        }
+        for q in [
+            "MATCH (n) WHERE n.name = 'x' DELETE n",
+            "MATCH (n) WHERE n.name = 'it\\'s' DETACH DELETE n",
+            "MATCH (n) WHERE n.name = 'a' RETURN n; LOAD FROM 'f' RETURN *",
+            "MATCH (n) WHERE n.name = 'unterminated DELETE n",
+        ] {
+            assert!(is_write_query(q), "à refuser: {q}");
         }
     }
 
