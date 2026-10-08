@@ -577,9 +577,9 @@ fn qualifier_of(line: &str, at: usize) -> Qualifier {
     Qualifier::Bare
 }
 
-/// The type a variable is declared with in this file (field, parameter, local),
-/// by its last path segment: `System.Random service` → `Random`. `None` when
-/// it is not declared, or declared with several different types.
+/// The type a variable is declared with in these lines (field, parameter,
+/// local), exactly as written (`System.Random`, `Calculator`). `None` when it
+/// is not declared, or declared with several different types.
 fn declared_type(lines: &[String], variable: &str) -> Option<String> {
     let var = regex::escape(variable);
     let typed = regex::Regex::new(&format!(
@@ -594,11 +594,10 @@ fn declared_type(lines: &[String], variable: &str) -> Option<String> {
             if NOT_A_TYPE.contains(&ty) || ty == "var" || ty == "let" || ty == "const" {
                 continue;
             }
-            found.push(ty.rsplit('.').next().unwrap_or(ty).to_string());
+            found.push(ty.to_string());
         }
         for c in created.captures_iter(line) {
-            let ty = &c[1];
-            found.push(ty.rsplit('.').next().unwrap_or(ty).to_string());
+            found.push(c[1].to_string());
         }
     }
     found.sort();
@@ -606,68 +605,169 @@ fn declared_type(lines: &[String], variable: &str) -> Option<String> {
     (found.len() == 1).then(|| found.remove(0))
 }
 
+/// Does these lines declare a local variable, a parameter or a lambda
+/// parameter called `name`? Such a name hides a method of the same name: a
+/// bare `Next(n)` then calls the delegate, not the method.
+fn declares_local(lines: &[String], name: &str) -> bool {
+    let var = regex::escape(name);
+    let decl = regex::Regex::new(&format!(
+        r"([A-Za-z_][\w.]*)(?:<[^;(){{}}]*>)?\??(?:\[\])*\s+{var}\s*(?:=|;|,|\))"
+    ));
+    let lambda = regex::Regex::new(&format!(r"(?:\(|,|\s){var}\s*=>"));
+    let (Ok(decl), Ok(lambda)) = (decl, lambda) else {
+        return false;
+    };
+    lines.iter().any(|line| {
+        decl.captures_iter(line)
+            .any(|c| !NOT_A_TYPE.contains(&&c[1]) || &c[1] == "var")
+            || lambda.is_match(line)
+    })
+}
+
+/// The first `namespace X` of a file (block or file-scoped); empty for the
+/// global namespace.
+fn namespace_of(lines: &[String]) -> String {
+    let re = regex::Regex::new(r"^\s*namespace\s+([A-Za-z_][\w.]*)").expect("static regex");
+    lines
+        .iter()
+        .find_map(|l| re.captures(l).map(|c| c[1].to_string()))
+        .unwrap_or_default()
+}
+
+fn imports(lines: &[String], namespace: &str) -> bool {
+    !namespace.is_empty()
+        && lines.iter().any(|l| {
+            let t = l.trim();
+            t.strip_prefix("using")
+                .map(|r| r.trim().trim_end_matches(';').trim() == namespace)
+                .unwrap_or(false)
+        })
+}
+
+/// Enclosing classes of an edge's two ends, and how many classes bear the
+/// callee's class name in the whole graph.
+#[derive(Debug, Clone, Copy)]
+pub struct ClassInfo<'a> {
+    pub caller: Option<&'a str>,
+    pub callee: Option<&'a str>,
+    pub callee_class_count: usize,
+}
+
+/// Where the two ends of an edge live, read from their files.
+struct Scopes<'a> {
+    /// Stripped lines of the caller's file.
+    caller_file: &'a [String],
+    /// Stripped lines of the caller's own body (signature included).
+    caller_body: &'a [String],
+    caller_ns: String,
+    callee_ns: String,
+    callee_imported_by_caller: bool,
+}
+
+impl Scopes<'_> {
+    /// Does a type written `ty` in the caller's file provably denote the
+    /// callee's class? A qualified name (`System.Random`) does only if it is
+    /// the callee's own qualified name; a bare one only if the two files share
+    /// a namespace (the nearer scope wins over imports), or the caller imports
+    /// the callee's namespace and nothing else bears that class name. The
+    /// last segment alone proves nothing: `System.Random` is not a local
+    /// `Random`.
+    fn names_callee_class(&self, ty: &str, info: &ClassInfo<'_>) -> bool {
+        let Some(class) = info.callee else {
+            return false;
+        };
+        if ty.contains('.') {
+            return !self.callee_ns.is_empty() && ty == format!("{}.{}", self.callee_ns, class);
+        }
+        ty == class
+            && (self.caller_ns == self.callee_ns
+                || (self.callee_imported_by_caller && info.callee_class_count == 1))
+    }
+}
+
 /// Does this call provably land on the callee?
 fn call_lands_on(
     q: &Qualifier,
-    lines: &[String],
-    caller_class: Option<&str>,
-    callee_class: Option<&str>,
+    callee_name: &str,
+    scopes: &Scopes<'_>,
+    info: &ClassInfo<'_>,
     callee_is_ctor: bool,
 ) -> bool {
+    let same_class = info.callee == info.caller && scopes.caller_ns == scopes.callee_ns;
     match q {
-        Qualifier::Bare | Qualifier::This => callee_class == caller_class,
+        // `Next(n)` where a local variable, parameter or delegate named
+        // `Next` is in scope calls that, not the method.
+        Qualifier::Bare => same_class && !declares_local(scopes.caller_body, callee_name),
+        Qualifier::This => same_class,
         Qualifier::Base | Qualifier::Expr => false,
-        Qualifier::New => callee_is_ctor,
+        Qualifier::New => callee_is_ctor && info.callee.is_some_and(|c| c == callee_name),
         Qualifier::Named(n) => {
             // `Calculator.Next(…)`: the class itself; `calc.Next(…)`: a
             // variable declared with the callee's class.
-            callee_class.is_some_and(|c| n == c || declared_type(lines, n).as_deref() == Some(c))
+            scopes.names_callee_class(n, info)
+                || declared_type(scopes.caller_file, n)
+                    .is_some_and(|ty| scopes.names_callee_class(&ty, info))
         }
     }
 }
 
 /// Verify one edge against the sources. `same_name` is how many nodes of the
-/// graph bear the callee's name (itself included); the classes are the
+/// graph bear the callee's name (itself included); `info` carries the
 /// enclosing classes of the two methods, when they have one.
 pub fn verify_edge(
     sources: &Sources,
     caller: &GraphNode,
     callee: &GraphNode,
     same_name: usize,
-    caller_class: Option<&str>,
-    callee_class: Option<&str>,
+    info: ClassInfo<'_>,
 ) -> EdgeProof {
     let callee_name = &callee.properties.name;
     let callee_is_ctor = callee.label == NodeLabel::Constructor;
     let mut call_found = false;
     let mut target_proven = false;
     let mut unproven: Vec<String> = Vec::new();
-    if let Some(lines) = caller
+    let caller_file = sources
+        .code_lines(&caller.properties.file_path)
+        .unwrap_or_default();
+    let callee_file = sources
+        .code_lines(&callee.properties.file_path)
+        .unwrap_or_default();
+    let callee_ns = namespace_of(&callee_file);
+    let caller_ns = namespace_of(&caller_file);
+    let callee_imported = imports(&caller_file, &callee_ns);
+    if let Some((from, to)) = caller
         .properties
         .start_line
         .zip(caller.properties.end_line)
         .and_then(|(s, e)| {
-            let lines = sources.code_lines(&caller.properties.file_path)?;
             let from = (s as usize).saturating_sub(1);
-            let to = (e as usize).min(lines.len());
-            (from < to).then_some((lines, from, to))
+            let to = (e as usize).min(caller_file.len());
+            (from < to).then_some((from, to))
         })
     {
-        let (all, from, to) = lines;
-        for line in &all[from..to] {
+        let body = &caller_file[from..to];
+        let scopes = Scopes {
+            caller_file: &caller_file,
+            caller_body: body,
+            caller_ns: caller_ns.clone(),
+            callee_ns: callee_ns.clone(),
+            callee_imported_by_caller: callee_imported,
+        };
+        for line in body {
             for at in call_sites(line, callee_name) {
                 call_found = true;
                 let q = qualifier_of(line, at);
-                if call_lands_on(&q, &all, caller_class, callee_class, callee_is_ctor) {
+                if call_lands_on(&q, callee_name, &scopes, &info, callee_is_ctor) {
                     target_proven = true;
                 } else {
                     let shown = match q {
                         Qualifier::Named(n) => n,
                         Qualifier::Base => "base".to_string(),
                         Qualifier::Expr => "expression".to_string(),
-                        Qualifier::Bare | Qualifier::This => {
-                            "appel non qualifié vers une autre classe".to_string()
-                        }
+                        Qualifier::Bare => format!(
+                            "appel non qualifié « {callee_name} » : autre classe, autre espace de noms ou variable locale du même nom"
+                        ),
+                        Qualifier::This => "this (autre classe ou autre espace de noms)".to_string(),
                         Qualifier::New => "new".to_string(),
                     };
                     if !unproven.contains(&shown) {
@@ -677,10 +777,7 @@ pub fn verify_edge(
             }
         }
     }
-    let declarations_in_file = sources
-        .code_lines(&callee.properties.file_path)
-        .map(|l| declaration_count(&l, callee_name))
-        .unwrap_or(0);
+    let declarations_in_file = declaration_count(&callee_file, callee_name);
     EdgeProof {
         caller: caller.properties.name.clone(),
         callee: callee_name.clone(),
@@ -706,6 +803,14 @@ pub fn verify_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ci(caller: &'static str, callee: &'static str) -> ClassInfo<'static> {
+        ClassInfo {
+            caller: Some(caller),
+            callee: Some(callee),
+            callee_class_count: 1,
+        }
+    }
 
     const CS: &str = "using System;\nclass A\n{\n    [Fact]\n    private void Tested() { }\n    private static string EnsureDot(string x) => x;\n    public override string ToString() => \"a\";\n    private int Helper() { return 1; }\n}\n";
 
@@ -772,24 +877,17 @@ mod tests {
         let s = Sources::from_map(&[("B.cs", src)]);
         let caller = node("A", "B.cs", 2, 4);
         let callee = node("Target", "B.cs", 5, 5);
-        let proof = verify_edge(&s, &caller, &callee, 1, Some("B"), Some("B"));
+        let proof = verify_edge(&s, &caller, &callee, 1, ci("B", "B"));
         assert!(proof.ok(), "{:?}", proof.problem());
         // Another method of the code base bears the name: ambiguous.
-        let ambiguous = verify_edge(&s, &caller, &callee, 3, Some("B"), Some("B"));
+        let ambiguous = verify_edge(&s, &caller, &callee, 3, ci("B", "B"));
         assert!(!ambiguous.ok());
         assert!(ambiguous
             .problem()
             .unwrap()
             .contains("2 autre(s) méthode(s)"));
         // The call is not in the body.
-        let elsewhere = verify_edge(
-            &s,
-            &node("A", "B.cs", 2, 2),
-            &callee,
-            1,
-            Some("B"),
-            Some("B"),
-        );
+        let elsewhere = verify_edge(&s, &node("A", "B.cs", 2, 2), &callee, 1, ci("B", "B"));
         assert!(elsewhere
             .problem()
             .unwrap()
@@ -805,8 +903,7 @@ mod tests {
             &node("Run", "X.cs", 3, 3),
             &node("Execute", "X.cs", 2, 2),
             1,
-            Some("R"),
-            Some("P"),
+            ci("R", "P"),
         );
         assert!(proof.call_found);
         assert_eq!(proof.declarations_in_file, 2);
@@ -849,8 +946,7 @@ mod tests {
             &node("A", "B.cs", 2, 6),
             &node("Target", "B.cs", 7, 7),
             1,
-            Some("B"),
-            Some("B"),
+            ci("B", "B"),
         );
         assert!(!proof.call_found, "un commentaire n'est pas un appel");
         assert!(proof.problem().unwrap().contains("hors commentaire"));
@@ -862,8 +958,7 @@ mod tests {
             &node("A", "B.cs", 2, 4),
             &node("Target", "B.cs", 5, 5),
             1,
-            Some("B"),
-            Some("B")
+            ci("B", "B")
         )
         .ok());
     }
@@ -881,8 +976,8 @@ mod tests {
         assert_eq!(stale.freshness("B.cs"), Freshness::Modified);
         assert_eq!(stale.freshness("Other.cs"), Freshness::Unknown);
         let (caller, callee) = (node("A", "B.cs", 2, 4), node("Target", "B.cs", 5, 5));
-        assert!(verify_edge(&fresh, &caller, &callee, 1, Some("B"), Some("B")).ok());
-        let proof = verify_edge(&stale, &caller, &callee, 1, Some("B"), Some("B"));
+        assert!(verify_edge(&fresh, &caller, &callee, 1, ci("B", "B")).ok());
+        let proof = verify_edge(&stale, &caller, &callee, 1, ci("B", "B"));
         assert!(!proof.ok());
         assert!(proof
             .problem()
@@ -904,8 +999,11 @@ mod tests {
             &node("Ping", "C.cs", 3, 6),
             &node("Next", "C.cs", 8, 11),
             1,
-            Some("Calculator"),
-            Some(callee_class),
+            ClassInfo {
+                caller: Some("Calculator"),
+                callee: Some(callee_class),
+                callee_class_count: 1,
+            },
         )
     }
 
@@ -961,8 +1059,7 @@ mod tests {
             &node("Ping", "C.cs", 4, 7),
             &node("Next", "C.cs", 11, 11),
             1,
-            Some("Calculator"),
-            Some("Impl"),
+            ci("Calculator", "Impl"),
         );
         assert!(!proof.target_proven, "{proof:?}");
         // A bare call from another class (inheritance, static import) is not proven either.
@@ -973,14 +1070,13 @@ mod tests {
             &node("Ping", "D.cs", 1, 1),
             &node("Next", "D.cs", 2, 2),
             1,
-            Some("A"),
-            Some("B"),
+            ci("A", "B"),
         );
         assert!(!proof.target_proven);
     }
 
     #[test]
-    fn declared_types_use_the_last_segment_and_refuse_ambiguity() {
+    fn declared_types_keep_their_qualification_and_refuse_ambiguity() {
         let lines: Vec<String> = [
             "private System.Random service = new System.Random();",
             "Calculator calc;",
@@ -991,10 +1087,156 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        assert_eq!(declared_type(&lines, "service").as_deref(), Some("Random"));
+        assert_eq!(
+            declared_type(&lines, "service").as_deref(),
+            Some("System.Random"),
+            "la qualification est conservée : System.Random n'est pas Random"
+        );
         assert_eq!(declared_type(&lines, "calc").as_deref(), Some("Calculator"));
         assert_eq!(declared_type(&lines, "made").as_deref(), Some("Calculator"));
         assert_eq!(declared_type(&lines, "twice"), None, "deux types : ambigu");
         assert_eq!(declared_type(&lines, "ghost"), None);
+    }
+
+    /// `Ping` (class `Calc`, file `Calc.cs`) calls `Next` of class `callee`
+    /// (file `Other.cs`).
+    fn cross_file(
+        caller_src: &str,
+        callee_src: &str,
+        callee: &'static str,
+        count: usize,
+    ) -> EdgeProof {
+        let s = Sources::from_map(&[("Calc.cs", caller_src), ("Other.cs", callee_src)]);
+        verify_edge(
+            &s,
+            &node("Ping", "Calc.cs", 1, 40),
+            &node("Next", "Other.cs", 1, 40),
+            1,
+            ClassInfo {
+                caller: Some("Calc"),
+                callee: Some(callee),
+                callee_class_count: count,
+            },
+        )
+    }
+
+    #[test]
+    fn a_namespace_qualified_type_is_not_a_local_class_of_the_same_name() {
+        // The reviewer's case: a local `Random` and a `System.Random` field.
+        let src = "class Random\n{\n    private System.Random service = new System.Random();\n    public int Ping(int n)\n    {\n        return service.Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
+        let s = Sources::from_map(&[("Random.cs", src)]);
+        let proof = verify_edge(
+            &s,
+            &node("Ping", "Random.cs", 4, 7),
+            &node("Next", "Random.cs", 8, 11),
+            1,
+            ClassInfo {
+                caller: Some("Random"),
+                callee: Some("Random"),
+                callee_class_count: 1,
+            },
+        );
+        assert!(proof.call_found && !proof.target_proven, "{proof:?}");
+        // The same field typed with the local class (no qualification) is proven.
+        let local = src.replace(
+            "System.Random service = new System.Random()",
+            "Random service = new Random()",
+        );
+        let s = Sources::from_map(&[("Random.cs", &local)]);
+        let proof = verify_edge(
+            &s,
+            &node("Ping", "Random.cs", 4, 7),
+            &node("Next", "Random.cs", 8, 11),
+            1,
+            ClassInfo {
+                caller: Some("Random"),
+                callee: Some("Random"),
+                callee_class_count: 1,
+            },
+        );
+        assert!(proof.target_proven, "{proof:?}");
+    }
+
+    #[test]
+    fn a_bare_type_name_is_resolved_through_namespaces() {
+        let callee = "namespace Shop.Core\n{\n    class Calculator { public int Next(int n) { return n; } }\n}\n";
+        let call = |ns: &str, using: &str| {
+            format!("{using}namespace {ns}\n{{\n    class Calc\n    {{\n        Calculator calc;\n        public int Ping(int n)\n        {{\n            return calc.Next(n);\n        }}\n    }}\n}}\n")
+        };
+        // Same namespace: the nearer scope wins.
+        assert!(cross_file(&call("Shop.Core", ""), callee, "Calculator", 2).target_proven);
+        // Another namespace, nothing imported: could be any `Calculator`.
+        assert!(!cross_file(&call("Shop.Web", ""), callee, "Calculator", 1).target_proven);
+        // Imported, and nothing else is called `Calculator`: proven.
+        assert!(
+            cross_file(
+                &call("Shop.Web", "using Shop.Core;\n"),
+                callee,
+                "Calculator",
+                1
+            )
+            .target_proven
+        );
+        // Imported, but another class answers to the same name: ambiguous.
+        assert!(
+            !cross_file(
+                &call("Shop.Web", "using Shop.Core;\n"),
+                callee,
+                "Calculator",
+                2
+            )
+            .target_proven
+        );
+        // The callee's fully qualified name is proof by itself.
+        let qualified =
+            call("Shop.Web", "").replace("Calculator calc;", "Shop.Core.Calculator calc;");
+        assert!(cross_file(&qualified, callee, "Calculator", 2).target_proven);
+    }
+
+    #[test]
+    fn a_local_delegate_hides_the_method_it_shares_a_name_with() {
+        // The reviewer's case: `Next` is a local `Func<int,int>` in `Ping`.
+        let hidden = "class Calculator\n{\n    public int Ping(int n)\n    {\n        System.Func<int, int> Next = x => x + 1;\n        return Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
+        let s = Sources::from_map(&[("C.cs", hidden)]);
+        let edge = |src_lines: (u32, u32)| {
+            verify_edge(
+                &s,
+                &node("Ping", "C.cs", src_lines.0, src_lines.1),
+                &node("Next", "C.cs", 8, 11),
+                1,
+                ci("Calculator", "Calculator"),
+            )
+        };
+        let proof = edge((3, 7));
+        assert!(proof.call_found && !proof.target_proven, "{proof:?}");
+        assert!(proof.problem().unwrap().contains("variable locale"));
+        // A parameter or a lambda parameter of that name hides it too.
+        for body in [
+            "public int Ping(int n, System.Func<int, int> Next)\n    {\n        return Next(n);\n    }",
+            "public int Ping(int n)\n    {\n        return Run(Next => Next(n));\n    }",
+            "public int Ping(int n)\n    {\n        var Next = Make();\n        return Next(n);\n    }",
+        ] {
+            let src = format!("class Calculator\n{{\n    {body}\n    public int Next(int n) {{ return 0; }}\n}}\n");
+            let s = Sources::from_map(&[("C.cs", &src)]);
+            let proof = verify_edge(
+                &s,
+                &node("Ping", "C.cs", 3, 6),
+                &node("Next", "C.cs", 7, 7),
+                1,
+                ci("Calculator", "Calculator"),
+            );
+            assert!(!proof.target_proven, "{body}\n{proof:?}");
+        }
+        // Without any such name the bare call is the method.
+        let plain = "class Calculator\n{\n    public int Ping(int n)\n    {\n        return Next(n);\n    }\n    public int Next(int n) { return 0; }\n}\n";
+        let s = Sources::from_map(&[("C.cs", plain)]);
+        let proof = verify_edge(
+            &s,
+            &node("Ping", "C.cs", 3, 6),
+            &node("Next", "C.cs", 7, 7),
+            1,
+            ci("Calculator", "Calculator"),
+        );
+        assert!(proof.target_proven, "{proof:?}");
     }
 }

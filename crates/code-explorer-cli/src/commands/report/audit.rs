@@ -924,6 +924,17 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
             classes.insert(rel.target_id.clone(), class.properties.name.clone());
         }
     }
+    // How many classes bear each name: a bare type name only denotes the
+    // callee's class when nothing else answers to it.
+    let mut class_counts: HashMap<String, usize> = HashMap::new();
+    for n in graph.iter_nodes().filter(|n| {
+        matches!(
+            n.label,
+            NodeLabel::Class | NodeLabel::Struct | NodeLabel::Interface
+        )
+    }) {
+        *class_counts.entry(n.properties.name.clone()).or_insert(0) += 1;
+    }
     let mut cycle_items: Vec<CycleItem> = Vec::new();
     for (scope_name, list) in [("calls", &call_cycles), ("imports", &import_cycles)] {
         for c in list.iter().filter(|c| c.length >= 2) {
@@ -950,6 +961,7 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
                 &c.nodes,
                 &same_name,
                 &classes,
+                &class_counts,
             );
             cycle_items.push(CycleItem {
                 f: finding(
@@ -1183,6 +1195,7 @@ fn verify_cycle(
     nodes: &[String],
     same_name: &HashMap<String, usize>,
     classes: &HashMap<String, String>,
+    class_counts: &HashMap<String, usize>,
 ) -> (bool, String) {
     let Some(sources) = sources else {
         return (false, "sources non lues : cycle non vérifié".to_string());
@@ -1218,8 +1231,13 @@ fn verify_cycle(
             caller,
             callee,
             same,
-            class_of(&rel.source_id),
-            class_of(&rel.target_id),
+            verify::ClassInfo {
+                caller: class_of(&rel.source_id),
+                callee: class_of(&rel.target_id),
+                callee_class_count: class_of(&rel.target_id)
+                    .and_then(|c| class_counts.get(c).copied())
+                    .unwrap_or(1),
+            },
         )
         .problem()
         {

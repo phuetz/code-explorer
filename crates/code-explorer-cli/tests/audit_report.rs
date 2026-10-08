@@ -1156,3 +1156,59 @@ fn redact_notes_leaves_no_address_in_the_final_document() {
         "plus rien à relire"
     );
 }
+
+// ─── Reprise 3: a mention is not a banner, a type name is not a type ─────
+
+#[test]
+fn a_sentence_naming_lodash_does_not_set_a_business_script_aside() {
+    // Reviewer, reprise 2: a remark that opens with a library's name.
+    let f = Fixture::new("lodash");
+    f.write(
+        "Scripts/customer-pricing.js",
+        "// Lodash is not used in this handwritten pricing module.\nfunction CalculateCustomerPrice(total) { if (total > 100) return total * 0.9; return total; }\n",
+    );
+    f.commit("lodash", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    assert_eq!(audit["scope"]["files_analyzed"], 1, "{}", audit["scope"]);
+    assert_eq!(audit["scope"]["third_party_total"], 0);
+    assert!(dead_labels(&audit).contains(&"CalculateCustomerPrice".to_string()));
+}
+
+fn cycle_fixture(name: &str, file: &str, code: &str) -> serde_json::Value {
+    let f = Fixture::new(name);
+    f.write(file, code);
+    f.commit(name, AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    dead_ids(&f)
+}
+
+#[test]
+fn a_system_type_is_not_the_local_class_with_the_same_short_name() {
+    // Reviewer, reprise 2: `System.Random service` and a local class `Random`.
+    let audit = cycle_fixture(
+        "namespace-collision",
+        "src/Random.cs",
+        "class Random\n{\n private System.Random service = new System.Random();\n public int Ping(int n)\n {\n  return service.Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n",
+    );
+    let items = audit["cycles"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["verified"], false, "{}", items[0]);
+    let why = items[0]["verification"].as_str().unwrap();
+    assert!(why.contains("type n'est pas prouvé (service)"), "{why}");
+}
+
+#[test]
+fn a_local_delegate_hides_the_method_it_is_named_after() {
+    // Reviewer, reprise 2: `Func<int,int> Next` in `Ping`; `Next(n)` calls it.
+    let audit = cycle_fixture(
+        "delegate-shadow",
+        "src/Calculator.cs",
+        "class Calculator\n{\n public int Ping(int n)\n {\n  System.Func<int, int> Next = x => x + 1;\n  return Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n",
+    );
+    let items = audit["cycles"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["verified"], false, "{}", items[0]);
+    let why = items[0]["verification"].as_str().unwrap();
+    assert!(why.contains("variable locale"), "{why}");
+}

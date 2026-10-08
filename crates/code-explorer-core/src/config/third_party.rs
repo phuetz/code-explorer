@@ -564,12 +564,54 @@ const KNOWN_LIBRARY_BANNERS: &[&str] = &[
     "font awesome",
 ];
 
-/// Does the head carry a library banner? A banner is a leading-comment line
-/// that **opens** with the library's own announcement (`jQuery v1.10.2 …`,
-/// `Bootstrap v3.0.0 …`) or the NuGet licence block. A comment that merely
-/// *mentions* a library, a company licence header, even a versioned
-/// `/*! Acme Customer Portal v1.2.3 | MIT License */`, is not one: an unknown
-/// banner proves nothing about where the file comes from, so the file is kept.
+/// A dotted version number (`1.10.2`, `3.0`) anywhere in `text`.
+fn has_version(text: &str) -> bool {
+    let b = text.as_bytes();
+    (1..b.len().saturating_sub(1))
+        .any(|i| b[i] == b'.' && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
+}
+
+/// Words that turn a library's name into a remark about it, not its banner
+/// (`Lodash is not used in this module`, `replaced by jQuery 3.1`).
+const MENTION_MARKERS: &[&str] = &[
+    " not ",
+    "n't",
+    " no ",
+    " never ",
+    " unused",
+    " instead of",
+    " replaced",
+    " removed",
+    " deprecated",
+    " without ",
+    " pas ",
+    " plus ",
+    " sans ",
+    " remplac",
+];
+
+/// A licence term in the leading block: a distributed library says under
+/// which licence it ships.
+fn has_licence_term(block: &[String]) -> bool {
+    block.iter().any(|l| {
+        l.to_ascii_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|t| {
+                matches!(
+                    t,
+                    "license" | "licence" | "licensed" | "mit" | "bsd" | "gpl" | "apache"
+                )
+            })
+    })
+}
+
+/// Does the head carry a library's distribution banner? One line of the
+/// leading comment **opens** with the library's own announcement *and* a
+/// version (`jQuery v1.10.2 | …`, `Bootstrap v3.0.0 (…)`), is not phrased as a
+/// remark (`Lodash is not used here`), and the block states a licence — or it
+/// is the NuGet licence block. A comment that merely names a library, a
+/// company licence header, even a versioned `/*! Acme Portal v1.2.3 | MIT */`,
+/// is not one: the file is kept.
 fn library_banner(block: &[String]) -> Option<String> {
     let lines: Vec<String> = block.iter().map(|l| l.to_ascii_lowercase()).collect();
     if lines
@@ -578,10 +620,20 @@ fn library_banner(block: &[String]) -> Option<String> {
     {
         return Some("bannière de licence NuGet (« NUGET: BEGIN LICENSE TEXT »)".to_string());
     }
-    KNOWN_LIBRARY_BANNERS
-        .iter()
-        .find(|k| lines.iter().any(|l| l.starts_with(**k)))
-        .map(|known| format!("bannière de bibliothèque connue (« {known}… »)"))
+    let licence = has_licence_term(block);
+    let known = KNOWN_LIBRARY_BANNERS.iter().find(|k| {
+        lines.iter().any(|l| {
+            if !l.starts_with(**k) || MENTION_MARKERS.iter().any(|m| l.contains(m)) {
+                return false;
+            }
+            if **k == "unobtrusive validation support library for jquery" {
+                // Microsoft's banner carries no version, but a copyright line.
+                return lines.iter().any(|x| x.starts_with("copyright"));
+            }
+            has_version(&l[k.len()..]) && licence
+        })
+    });
+    known.map(|k| format!("bannière de bibliothèque connue (« {k}… » avec version et licence)"))
 }
 
 // ─── Classification ─────────────────────────────────────────────────────
@@ -940,6 +992,38 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_that_starts_with_a_library_name_is_not_its_banner() {
+        // The reviewer's case: a negative remark in a business module.
+        let remark = "// Lodash is not used in this handwritten pricing module.\nfunction CalculateCustomerPrice(total) { if (total > 100) return total * 0.9; return total; }\n";
+        assert_eq!(kind("Scripts/customer-pricing.js", Some(remark)), None);
+        // Other remarks that open with the name: no version, or a negation.
+        for line in [
+            "// Lodash is a fine library but we wrote our own.",
+            "// Lodash 4.17 is not used here, MIT licensed code was removed.",
+            "// jQuery v3 replaced by plain DOM calls, see the MIT policy.",
+            "// Modernizr 2.6 plus our own checks, no licence concerns.",
+        ] {
+            let head = format!("{line}\nfunction f() {{}}\n");
+            assert_eq!(kind("Scripts/own.js", Some(&head)), None, "{line}");
+        }
+        // A versioned announcement without any licence statement is not enough.
+        let bare = "/*! Lodash 4.17.21 */\nfunction f() {}\n";
+        assert_eq!(kind("Scripts/lodash.js", Some(bare)), None);
+        // The real thing: announcement, version, licence.
+        let real = "/**\n * @license\n * Lodash 4.17.21 <https://lodash.com/>\n * Released under MIT license\n */\nfunction f() {}\n";
+        assert_eq!(
+            kind("Scripts/lodash.js", Some(real)),
+            Some(ThirdPartyKind::Vendored)
+        );
+        let jq =
+            "/*! jQuery v3.7.1 | (c) OpenJS Foundation | jquery.org/license */\nfunction f() {}\n";
+        assert_eq!(
+            kind("Scripts/jquery.js", Some(jq)),
+            Some(ThirdPartyKind::Vendored)
+        );
+    }
+
+    #[test]
     fn a_library_banner_outside_a_conventional_folder_proves_nothing() {
         assert_eq!(kind("src/Orders/jquery-clone.js", Some(NUGET_BANNER)), None);
     }
@@ -1054,7 +1138,10 @@ mod tests {
 
     #[test]
     fn the_minified_form_of_a_proven_library_is_minified() {
-        let head = format!("/*! jQuery Cookie Plugin v1.3.1 */\n{}", "a=1;".repeat(400));
+        let head = format!(
+            "/*! jQuery Cookie Plugin v1.3.1 | Released under the MIT license */\n{}",
+            "a=1;".repeat(400)
+        );
         let found = classify("static/js/jquery.cookie-1.3.1.min.js", Some(&head), &none()).unwrap();
         assert_eq!(found.kind, ThirdPartyKind::Minified);
         assert!(
@@ -1069,7 +1156,7 @@ mod tests {
             None
         );
         // The unminified file is plain vendored.
-        let plain = "/*! jQuery Cookie Plugin v1.3.1 */\nfunction f() {}\n";
+        let plain = "/*! jQuery Cookie Plugin v1.3.1 | Released under the MIT license */\nfunction f() {}\n";
         assert_eq!(
             kind("static/js/jquery.cookie-1.3.1.js", Some(plain)),
             Some(ThirdPartyKind::Vendored)
