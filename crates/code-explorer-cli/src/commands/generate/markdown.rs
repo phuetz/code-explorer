@@ -29,8 +29,14 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
         }
 
         // Handle HTML comments (pass through as invisible)
-        if line.trim().starts_with("<!--") && line.trim().ends_with("-->") {
-            html.push_str(line);
+        // Only a plain comment is passed through; anything else that starts like a
+        // comment (`<!-- --><iframe ...><!-- -->`) is shown as text.
+        if line.trim().starts_with("<!--") {
+            if is_plain_html_comment(line) {
+                html.push_str(line);
+            } else {
+                html.push_str(&html_escape(line));
+            }
             html.push('\n');
             continue;
         }
@@ -838,8 +844,14 @@ fn passthrough_markup_is_allowed(line: &str) -> bool {
             continue;
         }
         if chars[i..].starts_with(&['<', '!', '-', '-']) {
+            // A comment inside a line must be plain too: no markup in its body
+            // and a `-->` terminator (browsers also end it at `--!>`, `<!-->`).
             match find_seq(&chars, i + 4, &['-', '-', '>']) {
                 Some(end) => {
+                    let body: String = chars[i + 4..end].iter().collect();
+                    if body.contains(['<', '>']) || body.contains("--!") {
+                        return false;
+                    }
                     i = end + 3;
                     continue;
                 }
@@ -933,19 +945,129 @@ fn passthrough_attr_is_safe(tag: &str, attr: &str, value: &str) -> bool {
         return false;
     }
     match attr {
-        "style" => {
-            !(lower.contains("url(")
-                || lower.contains("@import")
-                || lower.contains("expression")
-                || lower.contains("javascript")
-                || lower.contains("behavior")
-                || lower.contains("binding")
-                || lower.contains('\\'))
-        }
-        "href" => tag == "a" && is_safe_link_url(value),
-        "src" => tag == "img" && is_safe_image_url(value),
+        "style" => passthrough_style_is_plain(value),
+        "href" => tag == "a" && passthrough_url_is_safe(value, false),
+        "src" => tag == "img" && passthrough_url_is_safe(value, true),
         _ => true,
     }
+}
+
+/// A plain HTML comment: `<!--` text `-->`, with no markup in the text and no
+/// early terminator (`-->`, `--!>`), so that nothing can follow it on the line.
+fn is_plain_html_comment(line: &str) -> bool {
+    let t = line.trim();
+    if t.len() < 7 || !t.starts_with("<!--") || !t.ends_with("-->") {
+        return false;
+    }
+    let body = &t[4..t.len() - 3];
+    !body.contains(['<', '>']) && !body.contains("--!")
+}
+
+const PASSTHROUGH_STYLE_PROPS: &[&str] = &[
+    "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding",
+    "padding-top", "padding-right", "padding-bottom", "padding-left", "text-align", "color",
+    "background", "background-color", "font-size", "font-weight", "font-style", "font-family",
+    "line-height", "width", "height", "max-width", "min-width", "max-height", "min-height",
+    "border", "border-top", "border-right", "border-bottom", "border-left", "border-color",
+    "border-width", "border-style", "border-radius", "display", "vertical-align", "white-space",
+    "text-decoration", "opacity", "overflow", "overflow-x", "overflow-y", "float", "clear", "gap",
+    "text-indent", "letter-spacing", "word-break",
+];
+
+/// `style` is accepted only as plain declarations: a property from an
+/// allow-list, and a value made of keywords, numbers, colours and the colour /
+/// math functions. Every function that can fetch something (`url`, `image-set`,
+/// `src`, `element`, `paint`, `var`, `attr`...) is refused because it is simply
+/// not on the list.
+fn passthrough_style_is_plain(style: &str) -> bool {
+    for declaration in style.split(';') {
+        let declaration = declaration.trim();
+        if declaration.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = declaration.split_once(':') else {
+            return false;
+        };
+        if !PASSTHROUGH_STYLE_PROPS.contains(&name.trim().to_ascii_lowercase().as_str()) {
+            return false;
+        }
+        let value = value.trim().to_ascii_lowercase();
+        let value = value.strip_suffix("!important").map(str::trim_end).unwrap_or(&value);
+        let chars: Vec<char> = value.chars().collect();
+        let mut depth = 0usize;
+        let mut ident = String::new();
+        for &c in &chars {
+            match c {
+                'a'..='z' | '0'..='9' | '#' | '%' | '.' | ',' | '-' | '+' | ' ' => {
+                    if c.is_ascii_lowercase() || c == '-' {
+                        ident.push(c);
+                    } else {
+                        ident.clear();
+                    }
+                }
+                '(' => {
+                    if !["rgb", "rgba", "hsl", "hsla", "calc", "min", "max"].contains(&ident.as_str()) {
+                        return false;
+                    }
+                    ident.clear();
+                    depth += 1;
+                }
+                ')' => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                    ident.clear();
+                }
+                '*' | '/' if depth > 0 => ident.clear(),
+                _ => return false,
+            }
+        }
+        if depth != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// URLs in raw HTML: a fragment, an absolute `http(s)` URL without user-info,
+/// `mailto:` (links), an inline `data:image/...;base64,` (images), or a relative
+/// path that neither starts with `/` nor climbs with `..`. Everything else —
+/// `file:`, other schemes, root-relative and `//host` forms — is refused: a page
+/// rendered from `file:` or opened locally resolves those against the disk.
+fn passthrough_url_is_safe(url: &str, image: bool) -> bool {
+    let url = url.trim();
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '\\' | '`'))
+    {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with('#') {
+        return !image;
+    }
+    if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return !authority.is_empty() && !authority.contains('@');
+    }
+    if lower.starts_with("mailto:") {
+        return !image;
+    }
+    if lower.starts_with("data:") {
+        return image
+            && ["png", "jpeg", "jpg", "gif", "webp"]
+                .iter()
+                .any(|kind| lower.starts_with(&format!("data:image/{kind};base64,")));
+    }
+    // Relative path: no scheme (a ':' before the first '/', '?' or '#'), no
+    // leading '/', no '..' segment.
+    let first_delim = url.find(['/', '?', '#']).unwrap_or(url.len());
+    if url[..first_delim].contains(':') || url.starts_with('/') {
+        return false;
+    }
+    !url.split(['/', '?', '#']).any(|segment| segment == "..")
 }
 
 fn contains_event_handler_attr(lowercase_html: &str) -> bool {
@@ -1231,5 +1353,65 @@ mod tests {
         assert!(html.contains("<a href=\"https://example.com/a?x=1&amp;y=2\">lien</a>"), "{html}");
         assert!(html.contains("<img src=\"img/a.png\" alt=\"a\" width=\"40\">"), "{html}");
         assert!(html.contains("<div align=\"center\"><b>gras</b> <code>code</code><br></div>"), "{html}");
+    }
+
+    // --- Reprise 2: refuse by default, not variant by variant -------------------
+
+    #[test]
+    fn html_comment_lines_cannot_smuggle_markup() {
+        for line in [
+            r#"<!-- --><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!-- --><script>fetch('http://127.0.0.1/x')</script><!-- -->"#,
+            r#"<!--><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!---><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!-- x --!><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!-- <img src="file:///etc/passwd"> -->"#,
+        ] {
+            let html = markdown_to_html(&format!("{line}\n"));
+            for active in ["<iframe", "<script", "<img"] {
+                assert!(!html.contains(active), "{line}\n=> {html}");
+            }
+        }
+        let ok = markdown_to_html("<!-- une note de rédaction -->\n");
+        assert!(ok.contains("<!-- une note de rédaction -->"), "{ok}");
+    }
+
+    #[test]
+    fn passthrough_style_is_limited_to_plain_declarations() {
+        for style in [
+            "background:image-set('file:///etc/passwd')",
+            "background:-webkit-image-set(\"file:///etc/passwd\" 1x)",
+            "background:cross-fade(url(x),y)",
+            "content:element(#x)",
+            "background:paint(foo)",
+            "width:var(--x)",
+            "behavior:something",
+            "margin:12px 0;position:fixed",
+            "color:red;;background:u/**/rl(x)",
+        ] {
+            let html = markdown_to_html(&format!("<div style=\"{style}\">x</div>\n"));
+            assert!(!html.contains("<div"), "{style} => {html}");
+        }
+        let ok = markdown_to_html("<div style=\"margin:12px 0;text-align:center;color:#334155;width:calc(100% - 4px);background-color:rgb(1,2,3)\">x</div>\n");
+        assert!(ok.contains("<div style="), "{ok}");
+    }
+
+    #[test]
+    fn passthrough_urls_cannot_leave_the_page_or_climb_directories() {
+        for line in [
+            r#"<div><img src="/etc/passwd"></div>"#,
+            r#"<div><img src="../../etc/passwd"></div>"#,
+            r#"<div><a href="/../../etc/passwd">x</a></div>"#,
+            r#"<div><a href="../../etc/passwd">x</a></div>"#,
+            r#"<div><img src="C:/Windows/win.ini"></div>"#,
+        ] {
+            let html = markdown_to_html(&format!("{line}\n"));
+            assert!(!html.contains("<img") && !html.contains("<a "), "{line}\n=> {html}");
+        }
+        let ok = markdown_to_html("<div><img src=\"img/a.png\" alt=\"a\"><a href=\"#section\">s</a><a href=\"https://example.com/x\">e</a><img src=\"data:image/png;base64,AAAA\"></div>\n");
+        assert!(ok.contains("<img src=\"img/a.png\""), "{ok}");
+        assert!(ok.contains("<a href=\"#section\">"), "{ok}");
+        assert!(ok.contains("<a href=\"https://example.com/x\">"), "{ok}");
+        assert!(ok.contains("data:image/png;base64,AAAA"), "{ok}");
     }
 }
