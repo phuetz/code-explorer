@@ -216,7 +216,10 @@ pub async fn run(
             };
 
             let storage_paths = repo_manager::get_storage_paths(&repo_path);
-            repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
+            // `meta.json` (commit, date) is what `status` reads to call an index
+            // up to date: it is written LAST, once the snapshot, the manifest,
+            // the CSVs and the registry are in place. Written first, a run that
+            // died on the way left a fresh date on top of an old graph.
             std::fs::write(storage_paths.storage_path.join("analyze.json"),
                 serde_json::to_vec_pretty(&serde_json::json!({
                     "parsed_files": result.parsed_files,
@@ -226,7 +229,6 @@ pub async fn run(
                     "resolution_scope": "repository",
                     "local_enrichments": result.local_enrichments
                 }))?)?;
-            repo_manager::register_repo(&repo_path, &meta)?;
 
             // Persist the detailed performance metrics (per-phase breakdown + throughput).
             {
@@ -297,6 +299,10 @@ pub async fn run(
                 db.close()?;
                 println!("  KuzuDB loaded successfully.");
             }
+
+            // Everything is saved: now the index may call itself current.
+            repo_manager::register_repo(&repo_path, &meta)?;
+            repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
 
             println!("  Done! Run 'code-explorer mcp' to start the MCP server.");
             Ok(())

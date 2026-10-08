@@ -1053,3 +1053,58 @@ fn a_file_added_after_indexing_suspends_every_proof() {
     assert_eq!(reindexed["index"]["added_total"], 0);
     assert_eq!(evidence(&reindexed), "weak");
 }
+
+#[test]
+fn a_failed_analyze_does_not_leave_a_current_looking_status() {
+    // Reviewer, reprise 2: `analyze --force` died on the (read-only) global
+    // state, yet `status` said "up-to-date" over the old graph.
+    use std::os::unix::fs::PermissionsExt;
+    let f = seeded("failed-analyze");
+    let status = |f: &Fixture| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+            .arg("status")
+            .current_dir(f.path())
+            .env("CODE_EXPLORER_HOME", &f.home)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(status(&f).contains("Index is up-to-date"), "{}", status(&f));
+    // A new commit, then the global state becomes read-only.
+    f.write(
+        "src/Added.cs",
+        "class Added { public int G(int x) { return x; } }\n",
+    );
+    f.commit("deuxième commit", AUTHOR_ONE);
+    let set_mode = |mode: u32| {
+        fn walk(p: &Path, mode: u32) {
+            if let Ok(rd) = fs::read_dir(p) {
+                for e in rd.flatten() {
+                    let path = e.path();
+                    if path.is_dir() {
+                        walk(&path, mode);
+                    }
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+                }
+            }
+        }
+        walk(&f.home, mode);
+        fs::set_permissions(&f.home, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    let out = f.explorer(&["analyze", &f.p(), "--force"]);
+    set_mode(0o755);
+    assert!(
+        !out.status.success(),
+        "l'indexation doit échouer sur un état en lecture seule"
+    );
+    let after = status(&f);
+    assert!(
+        !after.contains("Index is up-to-date"),
+        "un index dont la dernière analyse a échoué n'est pas à jour :\n{after}"
+    );
+    assert!(
+        after.contains("stale") || after.contains("INCOMPLETE"),
+        "{after}"
+    );
+}
