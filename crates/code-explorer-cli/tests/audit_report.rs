@@ -582,6 +582,19 @@ fn adversarial(name: &str) -> Fixture {
         "Scripts/modernizr-checkout.js",
         "function checkoutDetect() { return 2; }\n",
     );
+    // Reviewer, reprise 1: business data on one long line, then logic.
+    f.write(
+        "Scripts/tax-table.js",
+        &format!(
+            "var rates = [{}];\nfunction GetCustomerRate(id) {{ if (id < 0) {{ return 0; }} return rates[id]; }}\n",
+            "1.25,".repeat(300)
+        ),
+    );
+    // Reviewer, reprise 1: the client's own versioned, licensed `/*!` header.
+    f.write(
+        "Scripts/customer-license.js",
+        "/*! Acme Customer Portal v1.2.3 | MIT License */\nfunction CalculateCustomerDiscount(total) { if (total > 100) { return total * 0.9; } return total; }\n",
+    );
     f.commit("fixtures adverses", AUTHOR_ONE);
     f.explorer_ok(&["analyze", &f.p()]);
     f
@@ -610,6 +623,8 @@ fn handwritten_code_is_never_set_aside_on_a_name_or_a_comment() {
         "StartCustomerProcess",
         "IntentionallyEmpty",
         "checkoutDetect",
+        "GetCustomerRate",
+        "CalculateCustomerDiscount",
     ] {
         assert!(
             labels.contains(&own.to_string()),
