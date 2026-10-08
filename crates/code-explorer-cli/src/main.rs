@@ -386,6 +386,10 @@ enum Commands {
         /// there on the first run.
         #[arg(long, value_name = "FILE")]
         annotations: Option<String>,
+        /// Replace web and e-mail addresses written in annotation notes by
+        /// "(adresse retirée)" so the report carries none.
+        #[arg(long)]
+        redact_notes: bool,
         #[command(flatten)]
         third_party: commands::third_party::ThirdPartyArgs,
     },
@@ -751,6 +755,7 @@ async fn async_main() -> anyhow::Result<()> {
             output,
             since,
             annotations,
+            redact_notes,
             third_party,
         } => commands::report::run(commands::report::ReportArgs {
             path,
@@ -760,6 +765,7 @@ async fn async_main() -> anyhow::Result<()> {
             output,
             since,
             annotations,
+            redact_notes,
             third_party,
         }),
         Commands::Config { action } => match action.as_str() {

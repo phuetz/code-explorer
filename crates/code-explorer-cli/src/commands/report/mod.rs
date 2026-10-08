@@ -44,6 +44,8 @@ pub struct ReportArgs {
     pub annotations: Option<String>,
     /// `--include-third-party`, `--include-file`, `--exclude-file`.
     pub third_party: ThirdPartyArgs,
+    /// `--redact-notes`: no web or e-mail address from the notes in the report.
+    pub redact_notes: bool,
 }
 
 const AUDIT_CSS: &str = "
@@ -78,6 +80,7 @@ fn run_audit(args: &ReportArgs, format: &str) -> Result<()> {
     let opts = audit::AuditOptions {
         since_days: args.since.unwrap_or(365),
         policy: args.third_party.policy(&repo_path)?,
+        redact_notes: args.redact_notes,
         ..Default::default()
     };
 

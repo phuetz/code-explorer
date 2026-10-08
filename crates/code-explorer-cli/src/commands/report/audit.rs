@@ -45,6 +45,9 @@ pub struct AuditOptions {
     pub top: usize,
     /// Dead-code candidates listed in the report (the JSON has them all).
     pub dead_top: usize,
+    /// Replace web and e-mail addresses in the consultant's notes by
+    /// `(adresse retirée)` (`--redact-notes`).
+    pub redact_notes: bool,
 }
 
 impl Default for AuditOptions {
@@ -54,6 +57,7 @@ impl Default for AuditOptions {
             policy: ThirdPartyPolicy::default(),
             top: 15,
             dead_top: 30,
+            redact_notes: false,
         }
     }
 }
@@ -580,7 +584,12 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         commit: String::new(),
         annotations: Vec::new(),
     };
-    let ann = annotations::by_id(inputs.annotations.unwrap_or(&empty));
+    let mut ann = annotations::by_id(inputs.annotations.unwrap_or(&empty));
+    if opts.redact_notes {
+        for a in ann.values_mut() {
+            a.note = redact_addresses(&a.note);
+        }
+    }
 
     // Scope ---------------------------------------------------------------
     let mut languages: BTreeMap<String, usize> = BTreeMap::new();
@@ -1241,6 +1250,22 @@ fn verify_cycle(
 /// The plan, from findings the consultant has not rejected: an item
 /// annotated `false_positive` never appears in it, and an action left with no
 /// item disappears.
+/// The text of a note with every web and e-mail address replaced by
+/// `(adresse retirée)`. Names typed as plain words cannot be told apart from
+/// other words: they are not touched.
+pub fn redact_addresses(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            if has_url(word) || has_email(word) {
+                "(adresse retirée)"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A web address in free text.
 pub fn has_url(text: &str) -> bool {
     text.contains("://") || text.to_ascii_lowercase().contains("www.")
@@ -2073,6 +2098,18 @@ mod tests {
         // Without sources nothing can be proven.
         let blind = build_with(None);
         assert!(!blind.cycles.items[0].verified);
+    }
+
+    #[test]
+    fn redaction_removes_every_address_and_keeps_the_rest() {
+        let note = "voir [le schéma](https://example.org/a.png) puis écrire à jean.dupont@exemple.fr ou www.exemple.fr/x : ok";
+        let out = redact_addresses(note);
+        assert!(!has_url(&out) && !has_email(&out), "{out}");
+        assert!(out.starts_with(
+            "voir [le (adresse retirée) puis écrire à (adresse retirée) ou (adresse retirée)"
+        ));
+        assert!(out.ends_with(": ok"));
+        assert_eq!(redact_addresses("rien à retirer"), "rien à retirer");
     }
 
     #[test]

@@ -1108,3 +1108,51 @@ fn a_failed_analyze_does_not_leave_a_current_looking_status() {
         "{after}"
     );
 }
+
+#[test]
+fn redact_notes_leaves_no_address_in_the_final_document() {
+    // Reviewer, reprise 2: addresses typed in a note stay readable. With
+    // `--redact-notes` the document carries none.
+    let f = seeded("redact");
+    let audit = dead_ids(&f);
+    let id = audit["dead_code"]["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["label"] == "LegacyDiscount")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ann = f.path().join("ann.json");
+    fs::write(
+        &ann,
+        serde_json::json!({"annotations": [{
+            "id": id, "status": "confirmed",
+            "note": "validé avec jean.dupont@client.example, spécification sur https://wiki.client.example/remises"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let has_address =
+        |html: &str| html.contains("@client.example") || html.contains("wiki.client.example");
+    let plain = report_html(&f, &["--annotations", ann.to_str().unwrap()]);
+    assert!(
+        has_address(&plain),
+        "sans l'option, la note est reproduite telle quelle"
+    );
+    let redacted = report_html(
+        &f,
+        &["--annotations", ann.to_str().unwrap(), "--redact-notes"],
+    );
+    assert!(!has_address(&redacted), "adresse restante");
+    assert!(redacted.contains("(adresse retirée)"));
+    assert!(
+        redacted.contains("validé avec"),
+        "le reste de la note est conservé"
+    );
+    assert!(
+        !redacted.contains("Notes à relire avant remise"),
+        "plus rien à relire"
+    );
+}
