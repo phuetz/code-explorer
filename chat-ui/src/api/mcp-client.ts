@@ -329,13 +329,31 @@ export type ToolCallStreamEvent =
   | { phase: 'start'; id: string; name: string; args: string }
   | { phase: 'end'; id: string; name: string; success: boolean };
 
+/**
+ * `code-explorer serve` requires CODE_EXPLORER_HTTP_TOKEN by default. The
+ * bundled UI cannot know it at build time, so the operator stores it once in
+ * the browser (`localStorage.setItem('code-explorer.httpToken', '<token>')`) —
+ * the same key the generated documentation pages already read.
+ */
+function storedHttpToken(): string | undefined {
+  try {
+    return (
+      window.localStorage.getItem('code-explorer.httpToken') ||
+      window.localStorage.getItem('CODE_EXPLORER_HTTP_TOKEN') ||
+      undefined
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export class MCPClient {
   readonly baseUrl: string;
   readonly token?: string;
 
   constructor(baseUrl: string = MCP_BASE_URL, token?: string) {
     this.baseUrl = baseUrl;
-    this.token = token ?? import.meta.env.VITE_MCP_TOKEN;
+    this.token = token ?? storedHttpToken() ?? import.meta.env.VITE_MCP_TOKEN;
   }
 
   private headers(extra: Record<string, string> = {}): HeadersInit {
