@@ -1250,7 +1250,7 @@ fn verify_cycle(
     if problems.is_empty() {
         (
             true,
-            format!("{checked} arêtes retrouvées dans le code, noms uniques"),
+            format!("{checked} arêtes retrouvées dans le code, noms uniques, récepteurs résolus dans le fichier de l'appelant"),
         )
     } else {
         let shown: Vec<String> = problems.iter().take(2).cloned().collect();
@@ -1350,8 +1350,8 @@ fn build_actions(a: &Audit) -> Vec<Action> {
     if !verified.is_empty() {
         out.push(Action {
             priority: "P3".into(),
-            title: "Décider du sort des cycles d'appels dont l'existence est prouvée".into(),
-            why: "Chaque arête de ces cycles est retrouvée dans le code et porte un nom unique : le cycle existe. Ce n'est pas un défaut en soi (une récursion voulue est normale) : lire le code, rompre le cycle seulement s'il n'est pas voulu, et annoter « faux positif » les récursions voulues pour les sortir du plan.".into(),
+            title: "Décider du sort des cycles dont les appels sont retrouvés dans le code".into(),
+            why: "Chaque arête de ces cycles est retrouvée dans le corps de l'appelant, avec un nom de cible unique et un récepteur résolu dans le fichier de l'appelant (héritage, classes partielles et interfaces non résolus). Lire le code avant de conclure que le cycle existe : ce n'est pas un défaut en soi (une récursion voulue est normale) ; rompre le cycle seulement s'il n'est pas voulu, et annoter « faux positif » les récursions voulues pour les sortir du plan.".into(),
             refs: verified,
         });
     }
@@ -1438,7 +1438,7 @@ fn build_actions(a: &Audit) -> Vec<Action> {
             priority: "P3".into(),
             title: "Sortir les bibliothèques tierces et le code généré des contrôles qualité".into(),
             why: format!(
-                "{} fichiers tiers, minifiés ou générés ont été écartés de cette analyse ; les exclure de la même façon dans les autres outils (analyse statique, couverture) évite de les compter comme dette.",
+                "{} fichiers tiers, minifiés ou générés ont été écartés de cette analyse ; après avoir relu la liste de l'annexe B (un fichier maison peut y figurer à tort), les exclure de la même façon dans les autres outils (analyse statique, couverture) évite de les compter comme dette.",
                 a.scope.third_party_total
             ),
             refs: Vec::new(),
@@ -2112,7 +2112,7 @@ mod tests {
         assert!(!a
             .actions
             .iter()
-            .any(|x| x.title.contains("existence est prouvée")));
+            .any(|x| x.title.contains("appels sont retrouvés dans le code")));
         // Without sources nothing can be proven.
         let blind = build_with(None);
         assert!(!blind.cycles.items[0].verified);

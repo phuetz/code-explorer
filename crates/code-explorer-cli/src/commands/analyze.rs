@@ -19,7 +19,7 @@ pub struct WalkOptions {
     /// `--max-files`: refuse a repository bigger than this. 0 disables.
     pub max_files: usize,
     /// `--include-third-party` / `--include-file` / `--exclude-file`: what the
-    /// dead-code analysis does with proven third-party files.
+    /// dead-code analysis does with third-party files (those a lexical hint marks).
     pub third_party: super::third_party::ThirdPartyArgs,
 }
 

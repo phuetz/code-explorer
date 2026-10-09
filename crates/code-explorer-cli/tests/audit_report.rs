@@ -667,7 +667,7 @@ fn the_report_lists_every_excluded_file_with_its_proof() {
     assert!(html.contains("Scripts/jquery-1.10.2.js"));
     assert!(html.contains("Scripts/modernizr-2.6.2.js"));
     assert!(html.contains("packages.config"), "la preuve est affichée");
-    assert!(html.contains("Preuve"), "colonne des preuves");
+    assert!(html.contains("Indice constaté"), "colonne des indices");
     // …and not the files that were not proven.
     let annex = &html[html.find("Annexe B").expect("annexe B")..];
     assert!(!annex[..annex.find("Annexe C").unwrap()].contains("bootstrap-customer"));
@@ -814,7 +814,10 @@ fn a_cycle_the_code_proves_edge_by_edge_is_marked_verified() {
         .contains("arêtes retrouvées"));
     // The plan says the cycle exists, never that it is a defect…
     let actions = audit["actions"].to_string();
-    assert!(actions.contains("existence est prouvée"), "{actions}");
+    assert!(
+        actions.contains("appels sont retrouvés dans le code"),
+        "{actions}"
+    );
     assert!(!actions.contains("Casser"), "{actions}");
 
     // …and a consultant's `false_positive` takes it out of the plan.
@@ -842,7 +845,10 @@ fn a_cycle_the_code_proves_edge_by_edge_is_marked_verified() {
     let cycle = &annotated["cycles"]["items"][0];
     assert_eq!(cycle["status"], "false_positive");
     let actions = annotated["actions"].to_string();
-    assert!(!actions.contains("existence est prouvée"), "{actions}");
+    assert!(
+        !actions.contains("appels sont retrouvés dans le code"),
+        "{actions}"
+    );
     assert!(
         !actions.contains(id),
         "l'identifiant rejeté ne figure plus au plan"
@@ -880,7 +886,7 @@ fn a_file_edited_after_indexing_cannot_be_verified_by_a_comment() {
         html.contains("Index périmé"),
         "avertissement dans le rapport"
     );
-    assert!(!html.contains("existence prouvée"));
+    assert!(!html.contains("<strong>appels retrouvés dans le code</strong>"));
 
     // Re-indexed, the call is gone and so is the cycle.
     f.explorer_ok(&["analyze", &f.p(), "--force"]);
@@ -985,7 +991,10 @@ fn a_cycle_through_an_external_receiver_is_not_proven() {
     let why = cycle["verification"].as_str().unwrap();
     assert!(why.contains("type n'est pas prouvé (service)"), "{why}");
     let actions = audit["actions"].to_string();
-    assert!(!actions.contains("existence est prouvée"), "{actions}");
+    assert!(
+        !actions.contains("appels sont retrouvés dans le code"),
+        "{actions}"
+    );
 }
 
 #[test]
@@ -1245,4 +1254,39 @@ fn a_variable_named_like_the_class_does_not_prove_a_static_call() {
     assert_eq!(items[0]["verified"], false, "{}", items[0]);
     let why = items[0]["verification"].as_str().unwrap();
     assert!(why.contains("pas prouvé"), "{why}");
+}
+
+// ─── Reprise 5: the generated text promises only what the contract covers ─
+
+#[test]
+fn the_generated_report_states_its_conditions_and_its_uncovered_cases() {
+    let f = Fixture::new("wording");
+    f.write("Scripts/jquery-1.10.2.js", JQUERY);
+    f.write(
+        "src/Cyc.cs",
+        "class Cyc\n{\n    public int Ping(int n)\n    {\n        if (n > 0) { return Pong(n - 1); }\n        return 0;\n    }\n\n    public int Pong(int n)\n    {\n        return Ping(n);\n    }\n}\n",
+    );
+    f.commit("cycle", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let html = report_html(&f, &[]);
+    // A verified cycle and an excluded file are both in this report.
+    assert!(
+        html.contains("<strong>appels retrouvés dans le code</strong>"),
+        "cycle"
+    );
+    assert!(html.contains("Scripts/jquery-1.10.2.js"), "fichier écarté");
+    // No unconditional label.
+    for banned in [
+        "existence prouvée",
+        "existence est prouvée",
+        "Un fichier n&#x27;est écarté que sur preuve",
+        "n'est écarté que sur preuve",
+    ] {
+        assert!(!html.contains(banned), "formulation universelle : {banned}");
+    }
+    // The conditions and the cases the contract does not cover are in the report.
+    assert!(html.contains("Cas non couverts"), "annexe A");
+    assert!(html.contains("champ ou une propriété hérité"), "héritage");
+    assert!(html.contains("recopié"), "en-tête généré recopié");
+    assert!(html.contains("Indice constaté"), "colonne des indices");
 }

@@ -355,7 +355,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "Aucun cycle de 2 éléments ou plus à rapporter.\n");
     } else {
         let _ = writeln!(m, ":::warning À vérifier sur le code");
-        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…). Le rapport relit donc le code : un cycle n'est dit « vérifié » que si chaque arête est retrouvée dans le corps de l'appelant et porte un nom unique ; sinon la cellule dit ce qui n'est pas prouvé. Tout cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
+        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…). Le rapport relit donc le code : un cycle est marqué « appels retrouvés dans le code » lorsque, pour chaque arête, l'appel figure dans le corps de l'appelant (hors commentaires et chaînes), le nom de la cible est unique, les fichiers sont inchangés depuis l'indexation et le récepteur est résolu **dans le fichier de l'appelant** (appel non qualifié ou `this` dans la même classe, appel par nom de classe, variable déclarée du type de la cible) ; sinon la cellule dit ce qui n'est pas prouvé. Cette lecture ne résout ni l'héritage, ni les classes partielles réparties sur plusieurs fichiers, ni les interfaces, ni la réflexion : un champ ou une propriété hérité qui porte le nom de la classe peut faire marquer un cycle à tort. Tout cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
         let _ = writeln!(m, ":::\n");
         let _ = writeln!(
             m,
@@ -379,7 +379,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 members,
                 if c.verified {
                     format!(
-                        "**existence prouvée** : {} (un cycle n'est pas en soi un défaut)",
+                        "**appels retrouvés dans le code** : {} (portée résolue dans le fichier de l'appelant seulement ; un cycle n'est pas en soi un défaut)",
                         cell(&c.verification)
                     )
                 } else {
@@ -699,12 +699,13 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         "Le graphe est construit par analyse syntaxique (tree-sitter) : il ne résout pas la réflexion, l'injection de dépendances ni les appels dynamiques. Les appels vers des méthodes homonymes peuvent être rattachés au mauvais receveur, et les surcharges partagent un même identifiant.",
         "Les points chauds, le couplage et la propriété viennent de `git log` sur la fenêtre indiquée ; un clone superficiel ou une fenêtre trop courte les fausse.",
         "La complexité est calculée à l'analyse ; elle n'a pas été validée contre un autre outil.",
-        "Les fichiers tiers, minifiés ou générés sont écartés par des règles de nom et d'en-tête (annexe B). Une règle peut écarter à tort un fichier maison qui ressemble à une bibliothèque : `--include-third-party` relance l'analyse complète.",
+        "Les fichiers tiers, minifiés ou générés sont écartés lorsque l'un des indices de l'annexe B est constaté ; ces indices sont lexicaux. Un commentaire manuscrit qui reproduit exactement la bannière d'une bibliothèque connue (nom, version collée au nom, licence) dans un dossier conventionnel, ou un en-tête « généré » recopié sur du code écrit à la main, fait écarter le fichier à tort : `--include-file` le remet, `--include-third-party` remet tout.",
         "Ce rapport est un support de travail pour un consultant : il ne constitue ni une garantie ni une certification, et aucune suppression de code ne doit être décidée sur sa seule lecture.",
     ] {
         let _ = writeln!(m, "- {line}");
     }
     let _ = writeln!(m);
+    let _ = writeln!(m, "**Cas non couverts** : aucun test ne couvre les cas suivants, le rapport n'en dit rien de sûr. Un champ ou une propriété hérité (classe de base dans un autre fichier) qui porte le nom de la classe appelée ; une classe partielle répartie sur plusieurs fichiers ; un commentaire d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque (« Lodash 4.17.21 adapter for Acme checkout; MIT license. ») ; un en-tête « généré » sur un fichier écrit à la main ; les fichiers que l'indexeur ne lit pas ; le format PDF et le format Markdown, non testés de bout en bout. Liste tenue à jour dans `docs/AUDIT-REPORT.md`, section « Contrat ».\n");
 
     let _ = writeln!(m, "## Annexe B. Fichiers tiers, minifiés et générés\n");
     if a.scope.third_party_total == 0 {
@@ -717,8 +718,8 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
             (false, true) => "exclu de",
             (false, false) => "exclus de",
         };
-        let _ = writeln!(m, "{} {} l'analyse. **Un fichier n'est écarté que sur preuve** (bannière de bibliothèque, manifeste de dépendances, en-tête déclarant du code généré, contenu minifié, dossier d'un gestionnaire de paquets) ; un nom qui ressemble à une bibliothèque ou un commentaire dans le corps du fichier ne suffit jamais. La colonne « Preuve » dit ce qui a été constaté pour chaque fichier. Pour corriger une erreur : `--include-file <chemin>` remet un fichier dans l'analyse, `--exclude-file <chemin>` en écarte un (décision du consultant, signalée comme telle), ou le fichier `.codeexplorer/third-party.json` (`{{\"keep\": [], \"drop\": []}}`).\n", plural(n, "fichier", "fichiers"), verb);
-        let _ = writeln!(m, "| Fichier | Type | Preuve |");
+        let _ = writeln!(m, "{} {} l'analyse. **Un fichier n'est écarté que si l'un de ces indices est constaté** (bannière de bibliothèque, manifeste de dépendances, en-tête déclarant du code généré, forme minifiée d'une bibliothèque reconnue, dossier d'un gestionnaire de paquets) ; un nom qui ressemble à une bibliothèque ou un commentaire dans le corps du fichier ne suffit pas. Ce sont des indices lexicaux, pas une preuve de provenance : relire cette liste avant de la reprendre dans un autre outil. La colonne « Indice constaté » dit ce qui a été relevé pour chaque fichier. Pour corriger une erreur : `--include-file <chemin>` remet un fichier dans l'analyse, `--exclude-file <chemin>` en écarte un (décision du consultant, signalée comme telle), ou le fichier `.codeexplorer/third-party.json` (`{{\"keep\": [], \"drop\": []}}`).\n", plural(n, "fichier", "fichiers"), verb);
+        let _ = writeln!(m, "| Fichier | Type | Indice constaté |");
         let _ = writeln!(m, "|---|---|---|");
         const MAX_ROWS: usize = 400;
         for f in a.scope.third_party_files.iter().take(MAX_ROWS) {

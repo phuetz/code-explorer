@@ -169,14 +169,14 @@ pub fn load_index_digests(repo_path: &Path) -> Option<std::collections::HashMap<
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct ThirdPartyArgs {
     /// Keep vendored libraries, minified bundles and generated files in the
-    /// analysis (they are set aside by default, only when proven).
+    /// analysis (they are set aside by default when a lexical hint is found, listed in the report; see docs/AUDIT-REPORT.md, « Contrat »).
     #[arg(long)]
     pub include_third_party: bool,
     /// Put one file back although it was set aside: a path, a folder ending
     /// in `/`, or a pattern with `*`. Repeatable.
     #[arg(long = "include-file", value_name = "PATH")]
     pub include_file: Vec<String>,
-    /// Set one file aside although nothing proves it third-party (a decision,
+    /// Set one file aside although no hint marked it third-party (a decision,
     /// shown as such in the report). Repeatable. Also read from
     /// `.codeexplorer/third-party.json` (`{"keep": [], "drop": []}`).
     #[arg(long = "exclude-file", value_name = "PATH")]
