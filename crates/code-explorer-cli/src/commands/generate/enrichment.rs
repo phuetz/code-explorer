@@ -1,15 +1,16 @@
 //! LLM enrichment types, config loading, structured/freeform enrichment, review passes.
 
 #[allow(unused_imports)]
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use colored::Colorize;
 use serde_json::json;
 use tracing::{debug, warn};
 
+use code_explorer_core::documentation_dir::DocumentationDir;
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::llm::{
@@ -679,10 +680,21 @@ fn load_queue(queue_path: &Path) -> Vec<QueueEntry> {
     let Ok(text) = std::fs::read_to_string(queue_path) else {
         return Vec::new();
     };
-    serde_json::from_str(&text).unwrap_or_else(|e| {
+    let mut entries: Vec<QueueEntry> = serde_json::from_str(&text).unwrap_or_else(|e| {
         warn!("enrichment: could not parse queue.json: {e}");
         Vec::new()
-    })
+    });
+    entries.retain(|entry| {
+        let inside = queue_entry_is_inside(entry);
+        if !inside {
+            warn!(
+                "enrichment: dropping queue entry outside the docs tree: {}",
+                entry.page_path
+            );
+        }
+        inside
+    });
+    entries
 }
 
 fn save_queue(queue_path: &Path, entries: &[QueueEntry]) -> Result<()> {
@@ -863,6 +875,176 @@ fn atomic_write_page(page_path: &Path, content: &str) -> std::io::Result<()> {
     };
     std::fs::write(&tmp, content)?;
     std::fs::rename(&tmp, page_path)
+}
+
+// ─── Confined documentation workspace ─────────────────────────────────
+//
+// The documentation tree can come from an untrusted repository: a page, the
+// `modules/` directory or a `_meta` file can be a link to a file outside the
+// tree. Enrichment therefore never touches that tree by pathname. Pages and
+// `_meta` are copied through `DocumentationDir` (no link, no hard link, no
+// special file) into a fresh owner-only directory, the pipeline runs on that
+// copy, and changed files are published back beneath the retained root
+// descriptor — a rename that replaces a name and never writes through it.
+
+const STAGED_PAGE_DIRS: [&str; 3] = [".", "modules", "processes"];
+const STAGED_META_DEPTH: usize = 4;
+
+struct StagedDocs {
+    docs: DocumentationDir,
+    root: PathBuf,
+    staged: PathBuf,
+    originals: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+fn staged_rel(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    if dir == Path::new(".") {
+        PathBuf::from(name)
+    } else {
+        dir.join(name)
+    }
+}
+
+impl StagedDocs {
+    fn open(docs_dir: &Path) -> Result<Self> {
+        let docs = DocumentationDir::open(docs_dir).with_context(|| {
+            format!(
+                "Refusing to enrich {}: missing or linked documentation directory",
+                docs_dir.display()
+            )
+        })?;
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-enrich-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&root)
+            .with_context(|| format!("Cannot create private directory {}", root.display()))?;
+        let mut staged = Self {
+            docs,
+            staged: root.join("docs"),
+            root,
+            originals: BTreeMap::new(),
+        };
+        std::fs::create_dir(&staged.staged)?;
+        for dir in STAGED_PAGE_DIRS {
+            for name in staged.docs.names(Path::new(dir))? {
+                let rel = staged_rel(Path::new(dir), &name);
+                if rel.extension().is_some_and(|e| e == "md") {
+                    staged.copy(&rel)?;
+                }
+            }
+        }
+        staged.copy_tree(Path::new("_meta"), 0)?;
+        Ok(staged)
+    }
+
+    /// Copy one regular, singly-linked file. `false` for anything else.
+    fn copy(&mut self, rel: &Path) -> Result<bool> {
+        let Some(bytes) = self.docs.read_bytes(rel)? else {
+            return Ok(false);
+        };
+        let target = self.staged.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&target, &bytes)?;
+        self.originals.insert(rel.to_path_buf(), bytes);
+        Ok(true)
+    }
+
+    fn copy_tree(&mut self, rel: &Path, depth: usize) -> Result<()> {
+        if depth > STAGED_META_DEPTH {
+            return Ok(());
+        }
+        for name in self.docs.names(rel)? {
+            let child = rel.join(name);
+            if !self.copy(&child)? {
+                self.copy_tree(&child, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn path(&self) -> &Path {
+        &self.staged
+    }
+
+    /// Publish new and changed files, and drop the ones the run removed.
+    fn publish(&self) -> Result<()> {
+        let mut current = BTreeMap::new();
+        collect_staged_files(&self.staged, Path::new(""), &mut current)?;
+        let mut refused = Vec::new();
+        for (rel, bytes) in &current {
+            if self.originals.get(rel) != Some(bytes) {
+                if let Err(e) = self.docs.write_file(rel, bytes) {
+                    refused.push(format!("{}: {e}", rel.display()));
+                }
+            }
+        }
+        for rel in self.originals.keys() {
+            if !current.contains_key(rel) {
+                if let Err(e) = self.docs.remove_file(rel) {
+                    refused.push(format!("{}: {e}", rel.display()));
+                }
+            }
+        }
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!(
+                "enrichment results not written beneath the documentation directory: {}",
+                refused.join("; ")
+            )
+        }
+    }
+}
+
+impl Drop for StagedDocs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Walk the private copy. Only this process creates entries there.
+fn collect_staged_files(
+    base: &Path,
+    rel: &Path,
+    out: &mut BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(base.join(rel))? {
+        let entry = entry?;
+        let child = rel.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect_staged_files(base, &child, out)?;
+        } else if kind.is_file() {
+            out.insert(child, std::fs::read(entry.path())?);
+        }
+    }
+    Ok(())
+}
+
+/// A queue entry comes from `_meta/queue.json`, which the repository may
+/// supply: its page must be a relative path inside the documentation tree and
+/// its name a single component, or `join` would leave the tree.
+fn queue_entry_is_inside(entry: &QueueEntry) -> bool {
+    let page = Path::new(&entry.page_path);
+    let name = Path::new(&entry.page_name);
+    let normal = |p: &Path| {
+        !p.as_os_str().is_empty()
+            && p.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            && !p.to_string_lossy().contains(['\\', ':'])
+    };
+    normal(page) && normal(name) && name.components().count() == 1
 }
 
 /// Load LLM config from ~/.codeexplorer/chat-config.json
@@ -1608,28 +1790,21 @@ fn collect_evidence(
         }
     };
 
-    // Pre-canonicalize the repo root once so we can verify every excerpt path
-    // stays inside it. A graph node `file_path` is normally a sanitized
-    // workspace-relative path, but the snapshot is just a JSON file in
-    // `.codeexplorer/` and could contain `..` segments if it was hand-crafted or
-    // came from a malicious source. Without this guard, the excerpt would be
-    // read from arbitrary filesystem locations and forwarded to the LLM.
-    let repo_root_canonical = std::fs::canonicalize(repo_path).ok();
+    // Excerpts are forwarded to the LLM. A graph node `file_path` comes from
+    // the snapshot in `.codeexplorer/`, which the repository may supply, and a
+    // source file may itself be a link. Read beneath the retained repository
+    // root only: no absolute or `..` path, no link, no hard link, no
+    // canonicalize-then-open race.
+    let repo_root = DocumentationDir::open(repo_path).ok();
 
     for (idx, node) in relevant_nodes.iter().enumerate() {
         // Try to read source code snippet
+        let source = repo_root.as_ref().and_then(|root| {
+            let rel = node.properties.file_path.replace('\\', "/");
+            root.read_text(Path::new(&rel)).ok().flatten()
+        });
         let excerpt = if !node.properties.file_path.is_empty() {
-            let source_path = repo_path.join(&node.properties.file_path);
-            let safe = match (
-                std::fs::canonicalize(&source_path).ok(),
-                repo_root_canonical.as_ref(),
-            ) {
-                (Some(canonical), Some(root)) => canonical.starts_with(root),
-                _ => false,
-            };
-            if !safe {
-                String::new()
-            } else if let Ok(source) = std::fs::read_to_string(&source_path) {
+            if let Some(source) = source {
                 let lines: Vec<&str> = source.lines().collect();
                 let start = node
                     .properties
@@ -3470,6 +3645,30 @@ pub(super) fn run_enrichment_queue_only(
     docs_dir: &Path,
     retry_at: Option<&str>,
 ) -> Result<()> {
+    let staged = StagedDocs::open(docs_dir)?;
+    let result = retry_queue_in(
+        graph,
+        repo_path,
+        enrich_profile,
+        enrich_lang,
+        enrich_citations,
+        staged.path(),
+        retry_at,
+    );
+    let published = staged.publish();
+    result.and(published)
+}
+
+/// Queue-only enrichment on the private copy made by [`StagedDocs`].
+fn retry_queue_in(
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    enrich_profile: &str,
+    enrich_lang: &str,
+    enrich_citations: bool,
+    docs_dir: &Path,
+    retry_at: Option<&str>,
+) -> Result<()> {
     let meta_dir = docs_dir.join("_meta");
     let cache_dir = meta_dir.join("cache");
     let queue_path = meta_dir.join("queue.json");
@@ -3639,6 +3838,34 @@ pub(super) fn run_enrichment_if_enabled(
 /// call it directly with a local endpoint instead of the user's HOME config.
 #[allow(clippy::too_many_arguments)]
 fn run_enrichment_with_config(
+    config: &LlmConfig,
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    enrich_profile: &str,
+    enrich_lang: &str,
+    enrich_citations: bool,
+    docs_dir: &Path,
+    retry_at: Option<&str>,
+) -> Result<()> {
+    let staged = StagedDocs::open(docs_dir)?;
+    let result = enrich_docs_in(
+        config,
+        graph,
+        repo_path,
+        enrich_profile,
+        enrich_lang,
+        enrich_citations,
+        staged.path(),
+        retry_at,
+    );
+    // Publish what was enriched even if a later page failed, as before.
+    let published = staged.publish();
+    result.and(published)
+}
+
+/// Enrichment proper. `docs_dir` is the private copy made by [`StagedDocs`].
+#[allow(clippy::too_many_arguments)]
+fn enrich_docs_in(
     config: &LlmConfig,
     graph: &KnowledgeGraph,
     repo_path: &Path,
@@ -5069,9 +5296,12 @@ mod tests {
         let legit_enriched = std::fs::read_to_string(docs.join("legit.md"))
             .unwrap()
             .contains("Lead factice.");
+        // The foreign entry is dropped, so the emptied queue is removed.
+        let queue_removed = !docs.join("_meta/queue.json").exists();
         let _ = std::fs::remove_dir_all(&root);
 
         result.expect("enrichment run");
+        assert!(queue_removed, "emptied queue.json still published");
         let leaked = bodies.iter().filter(|b| b.contains(CANARY)).count();
         assert_eq!(
             leaked, 0,
@@ -5088,5 +5318,121 @@ mod tests {
             before, after,
             "a file outside the docs tree was replaced or modified"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enrichment_metadata_is_never_written_through_a_link() {
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-enrich-meta-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let docs = root.join("repo/.codeexplorer/docs");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(
+            docs.join("legit.md"),
+            format!(
+                "# Legit\n\n<!-- GNX:LEAD -->\n\n{}",
+                "Paragraphe légitime.\n".repeat(10)
+            ),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, docs.join("_meta")).unwrap();
+
+        let llm = FakeLlm::start();
+        let config = parse_llm_config(&format!(
+            r#"{{"provider": "openai", "api_key": "sk-test", "base_url": "{}",
+                "model": "fake", "max_tokens": 1024}}"#,
+            llm.base_url
+        ));
+        let result = run_enrichment_with_config(
+            &config,
+            &KnowledgeGraph::new(),
+            &root.join("repo"),
+            "quality",
+            "fr",
+            false,
+            &docs,
+            None,
+        );
+        drop(llm);
+        let written_outside: Vec<_> = std::fs::read_dir(&outside).unwrap().flatten().collect();
+        let meta_is_link = std::fs::symlink_metadata(docs.join("_meta"))
+            .unwrap()
+            .file_type()
+            .is_symlink();
+        let legit_enriched = std::fs::read_to_string(docs.join("legit.md"))
+            .unwrap()
+            .contains("Lead factice.");
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(
+            written_outside.is_empty(),
+            "metadata written through the _meta link"
+        );
+        assert!(meta_is_link);
+        assert!(legit_enriched, "the page itself is still published");
+        let err = result.expect_err("the refused metadata write must be reported");
+        assert!(err.to_string().contains("_meta/provenance.json"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn evidence_excerpts_are_read_beneath_the_repository_only() {
+        const CANARY: &str = "CANARY-EVIDENCE-OUTSIDE";
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-evidence-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let body = format!("fn secret() {{ \"{CANARY}\" }}\n").repeat(5);
+        for name in ["linked.rs", "hard.rs", "climb.rs", "abs.rs"] {
+            std::fs::write(outside.join(name), &body).unwrap();
+        }
+        std::fs::write(
+            repo.join("src/legit.rs"),
+            "fn legit_marker() {}\n".repeat(5),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.join("linked.rs"), repo.join("src/linked.rs")).unwrap();
+        std::fs::hard_link(outside.join("hard.rs"), repo.join("src/hard.rs")).unwrap();
+        let abs = outside.join("abs.rs").to_string_lossy().into_owned();
+        let sources = [
+            ("LegitHelper", "src/legit.rs"),
+            ("LinkedHelper", "src/linked.rs"),
+            ("HardHelper", "src/hard.rs"),
+            ("ClimbHelper", "../outside/climb.rs"),
+            ("AbsHelper", abs.as_str()),
+        ];
+        let mut graph = KnowledgeGraph::new();
+        for (name, path) in sources {
+            graph.add_node(GraphNode {
+                id: format!("Method:{name}"),
+                label: NodeLabel::Method,
+                properties: NodeProperties {
+                    name: name.to_string(),
+                    file_path: path.to_string(),
+                    start_line: Some(1),
+                    end_line: Some(5),
+                    ..Default::default()
+                },
+            });
+        }
+        let page = sources.map(|(name, _)| name).join(" ");
+        let evidence = collect_evidence(&graph, Path::new("helpers.md"), &repo, 8, &page);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(evidence.iter().any(|e| e.excerpt.contains("legit_marker")));
+        for e in &evidence {
+            assert!(
+                !e.excerpt.contains(CANARY),
+                "{} leaked {}",
+                e.title,
+                e.file_path
+            );
+        }
     }
 }

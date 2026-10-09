@@ -119,6 +119,41 @@ impl DocumentationDir {
         })?;
         self.child_directory(parent, true)?.write_asset(name, bytes)
     }
+
+    /// Remove one name below the root. A link is removed, never followed.
+    pub fn remove_file(&self, path: &Path) -> io::Result<()> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid path"));
+        };
+        if !relative(path) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid path"));
+        }
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let dir = self.child_directory(parent, false)?;
+        #[cfg(unix)]
+        {
+            use std::{
+                ffi::CString,
+                os::{fd::AsRawFd, unix::ffi::OsStrExt},
+            };
+            let name = CString::new(name.as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL"))?;
+            // SAFETY: the descriptor and the C string outlive the call.
+            if unsafe { libc::unlinkat(dir.root.as_raw_fd(), name.as_ptr(), 0) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::remove_file(dir.root.join(name))
+        }
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         {
