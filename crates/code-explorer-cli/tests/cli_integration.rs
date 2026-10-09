@@ -1095,3 +1095,58 @@ fn linked_index_directory_is_refused_before_anything_is_written() {
             .is_symlink());
     }
 }
+
+/// `generate context`, `agent-skill`, `wiki` and `skills` write into the
+/// working tree. A repository can plant those names as links (`.codex` to
+/// the user's own `~/.codex`, `AGENTS.md` to a dotfile): the generated files
+/// must replace a linked file or refuse a linked directory, never follow it.
+#[cfg(unix)]
+#[test]
+fn generated_repository_files_never_follow_planted_links() {
+    let repo = TestRepo::new("planted-output-links");
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "pub fn alpha() { beta(); }\npub fn beta() {}\n",
+    )
+    .unwrap();
+    let repo_arg = repo.path().display().to_string();
+    assert_success(
+        &repo.explorer(&["analyze", &repo_arg, "--skip-git", "--no-docs"]),
+        "analyze",
+    );
+    let outside = repo.path().join("outside");
+    for dir in ["codex-home", "agents-home", "wiki", "skills"] {
+        fs::create_dir_all(outside.join(dir)).unwrap();
+    }
+    fs::write(outside.join("dotfile"), "VICTIM-DOTFILE\n").unwrap();
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(outside.join(target), repo.path().join(name)).unwrap()
+    };
+    link("dotfile", "AGENTS.md");
+    link("codex-home", ".codex");
+    link("agents-home", ".agents");
+    link("wiki", "wiki");
+    link("skills", "skills");
+
+    for target in ["context", "agent-skill", "wiki", "skills", "all"] {
+        let _ = repo.explorer(&["generate", target, "--path", &repo_arg]);
+    }
+
+    assert_eq!(
+        fs::read_to_string(outside.join("dotfile")).unwrap(),
+        "VICTIM-DOTFILE\n",
+        "AGENTS.md was written through the link"
+    );
+    for dir in ["codex-home", "agents-home", "wiki", "skills"] {
+        let written: Vec<_> = fs::read_dir(outside.join(dir)).unwrap().collect();
+        assert!(
+            written.is_empty(),
+            "{dir}: generated files written through the link"
+        );
+    }
+    let agents = fs::symlink_metadata(repo.path().join("AGENTS.md")).unwrap();
+    assert!(
+        agents.is_file(),
+        "AGENTS.md should be a regular file of the repository"
+    );
+}

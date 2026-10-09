@@ -13,8 +13,13 @@ use code_explorer_core::graph::KnowledgeGraph;
 
 use super::utils::*;
 
-pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<()> {
-    let wiki_dir = repo_path.join("wiki");
+/// Writes `wiki/` under `out_root`; the caller publishes it into the repository.
+pub(super) fn generate_wiki(
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    out_root: &Path,
+) -> Result<()> {
+    let wiki_dir = out_root.join("wiki");
     std::fs::create_dir_all(&wiki_dir)?;
 
     let communities = collect_communities(graph);
@@ -151,7 +156,7 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
         "{} Generated {} wiki pages in {}",
         "OK".green(),
         communities.len(),
-        wiki_dir.display()
+        repo_path.join("wiki").display()
     );
     Ok(())
 }

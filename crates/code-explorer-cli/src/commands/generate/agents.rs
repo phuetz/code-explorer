@@ -13,7 +13,12 @@ use code_explorer_core::graph::KnowledgeGraph;
 
 use super::utils::*;
 
-pub(super) fn generate_agents_md(graph: &KnowledgeGraph, repo_path: &Path) -> Result<()> {
+/// Writes `AGENTS.md` under `out_root`; the caller publishes it into the repository.
+pub(super) fn generate_agents_md(
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    out_root: &Path,
+) -> Result<()> {
     let repo_name = repo_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -23,7 +28,7 @@ pub(super) fn generate_agents_md(graph: &KnowledgeGraph, repo_path: &Path) -> Re
     let lang_stats = collect_language_stats(graph);
     let communities = collect_communities(graph);
 
-    let out_path = repo_path.join("AGENTS.md");
+    let out_path = out_root.join("AGENTS.md");
     let mut f = std::fs::File::create(&out_path)?;
 
     debug!("Processing {} communities for AGENTS.md", communities.len());
@@ -174,6 +179,10 @@ pub(super) fn generate_agents_md(graph: &KnowledgeGraph, repo_path: &Path) -> Re
     }
 
     info!("Documentation generated: 1 page");
-    println!("{} Generated {}", "OK".green(), out_path.display());
+    println!(
+        "{} Generated {}",
+        "OK".green(),
+        repo_path.join("AGENTS.md").display()
+    );
     Ok(())
 }

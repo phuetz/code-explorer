@@ -108,6 +108,41 @@ pub struct StoragePaths {
     pub metrics_path: PathBuf,
 }
 
+/// `.codeexplorer` is created, written and cleaned by path throughout the
+/// tools. A repository can ship it as a link, absolute or relative, to any
+/// directory of the user: every index write and documentation cleanup would
+/// then land there. Refuse a path whose `.codeexplorer` component is a link
+/// or not a directory; a missing component is fine (it is created later).
+///
+/// This checks a pathname: a process of the same account that swaps the
+/// directory for a link after the check is not stopped here. The
+/// documentation tree, which is cleaned recursively, is instead replaced
+/// beneath a retained descriptor (`DocumentationDir::replace_tree`).
+pub fn ensure_storage_not_linked(path: &Path) -> std::io::Result<()> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if component.as_os_str() != CODE_EXPLORER_DIR {
+            continue;
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing to use {}: the index directory is a link or not a directory",
+                        current.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub fn get_storage_paths(repo_path: &Path) -> StoragePaths {
     let storage_path = get_storage_path(repo_path);
     StoragePaths {
@@ -313,6 +348,7 @@ pub fn load_meta(storage_path: &Path) -> Result<Option<RepoMeta>> {
 /// guarantees readers either see the previous contents or the complete new
 /// contents.
 pub fn save_meta(storage_path: &Path, meta: &RepoMeta) -> Result<()> {
+    ensure_storage_not_linked(storage_path)?;
     std::fs::create_dir_all(storage_path)?;
     let meta_path = storage_path.join("meta.json");
     // The writer is always the current build, so stamp the current layout
@@ -357,6 +393,7 @@ pub fn save_metrics(
     storage_path: &Path,
     metrics: &crate::pipeline::types::IndexMetrics,
 ) -> Result<()> {
+    ensure_storage_not_linked(storage_path)?;
     std::fs::create_dir_all(storage_path)?;
     let metrics_path = storage_path.join("metrics.json");
     let json = serde_json::to_string_pretty(metrics)?;
@@ -514,5 +551,38 @@ mod tests {
         assert_eq!(loaded.nodes, 100);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn storage_directory_that_is_a_link_is_refused() {
+        let root = std::env::temp_dir().join(format!("ce-storage-link-{}", uuid::Uuid::new_v4()));
+        let outside = root.join("outside");
+        std::fs::create_dir_all(root.join("real/.codeexplorer")).unwrap();
+        std::fs::create_dir_all(root.join("absent")).unwrap();
+        std::fs::create_dir_all(root.join("file")).unwrap();
+        std::fs::create_dir_all(root.join("linked")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("file/.codeexplorer"), "x").unwrap();
+        std::os::unix::fs::symlink("../outside", root.join("linked/.codeexplorer")).unwrap();
+        let check = |repo: &str| {
+            ensure_storage_not_linked(&root.join(repo).join(".codeexplorer/graph.bin"))
+        };
+
+        assert!(check("real").is_ok());
+        assert!(check("absent").is_ok());
+        assert!(check("file").is_err());
+        assert!(check("linked").is_err());
+        let meta = RepoMeta {
+            repo_path: "x".to_string(),
+            last_commit: "c".to_string(),
+            indexed_at: "t".to_string(),
+            stats: None,
+            schema_version: None,
+        };
+        assert!(save_meta(&root.join("linked/.codeexplorer"), &meta).is_err());
+        let written: Vec<_> = std::fs::read_dir(&outside).unwrap().flatten().collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.is_empty(), "save_meta wrote through the link");
     }
 }

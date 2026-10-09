@@ -65,6 +65,26 @@ pub fn validate(docs_dir: &Path, repo_label: &str) -> Result<ValidationReport> {
     validate_contents(docs_dir, repo_label, contents)
 }
 
+/// [`validate`] for a documentation tree the repository may supply: pages are
+/// read beneath the retained directory, never through a link or a hard link.
+pub fn validate_confined(docs_dir: &Path, repo_label: &str) -> Result<ValidationReport> {
+    #[cfg(unix)]
+    {
+        let dir = code_explorer_core::confined_fs::open_directory(docs_dir).with_context(|| {
+            format!(
+                "No documentation found at {}, or a component of that path is a link. \
+                 Run `code-explorer generate docs` first (or point at an explicit docs directory).",
+                docs_dir.display()
+            )
+        })?;
+        validate_open_directory(&dir, docs_dir, repo_label)
+    }
+    #[cfg(not(unix))]
+    {
+        validate(docs_dir, repo_label)
+    }
+}
+
 /// Validate only files read through retained descriptors, never reopen names.
 #[cfg(unix)]
 pub(crate) fn validate_open_directory(dir: &std::fs::File, shown: &Path, repo_label: &str) -> Result<ValidationReport> {
@@ -368,5 +388,32 @@ fn check_methodo_sample_section_4(page_path: &Path, content: &str, issues: &mut 
             detail: "Sample v1.1 méthodo requires §4 Algorithmes on service / controller pages"
                 .to_string(),
         });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod confined_tests {
+    use super::*;
+
+    #[test]
+    fn confined_validation_never_reads_linked_pages() {
+        let root = tempfile::tempdir().unwrap();
+        let docs = root.path().join("docs");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(docs.join("modules")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(docs.join("legit.md"), "# Legit\n\nClean page.\n").unwrap();
+        std::fs::write(outside.join("secret.md"), "# Secret\n\nTODO outside\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.md"), docs.join("leak.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, docs.join("modules/linked")).unwrap();
+        std::fs::hard_link(outside.join("secret.md"), docs.join("hard.md")).unwrap();
+
+        let confined = validate_confined(&docs, "repo").unwrap();
+        // Control: the path-based reader follows the same links.
+        let by_path = validate(&docs, "repo").unwrap();
+
+        assert!(by_path.red_count > 0, "the fixture must exercise the links");
+        assert_eq!(confined.total_pages, 1, "{:?}", confined.pages);
+        assert_eq!(confined.red_count, 0);
     }
 }

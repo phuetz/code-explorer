@@ -13,8 +13,13 @@ use code_explorer_core::graph::KnowledgeGraph;
 
 use super::utils::*;
 
-pub(super) fn generate_skills(graph: &KnowledgeGraph, repo_path: &Path) -> Result<()> {
-    let skills_dir = repo_path.join("skills");
+/// Writes `skills/` under `out_root`; the caller publishes it into the repository.
+pub(super) fn generate_skills(
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    out_root: &Path,
+) -> Result<()> {
+    let skills_dir = out_root.join("skills");
     std::fs::create_dir_all(&skills_dir)?;
 
     let communities = collect_communities(graph);
@@ -212,7 +217,7 @@ pub(super) fn generate_skills(graph: &KnowledgeGraph, repo_path: &Path) -> Resul
         "{} Generated {} skill files in {}",
         "OK".green(),
         communities.len(),
-        skills_dir.display()
+        repo_path.join("skills").display()
     );
     Ok(())
 }

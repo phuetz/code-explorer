@@ -12,7 +12,13 @@ use code_explorer_core::graph::KnowledgeGraph;
 
 use super::utils::{collect_communities, collect_language_stats, count_files};
 
-pub(super) fn generate_agent_skill(graph: &KnowledgeGraph, repo_path: &Path) -> Result<()> {
+/// Writes the skill files under `out_root`; the caller publishes them into
+/// the repository.
+pub(super) fn generate_agent_skill(
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    out_root: &Path,
+) -> Result<()> {
     let repo_name = repo_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -20,12 +26,12 @@ pub(super) fn generate_agent_skill(graph: &KnowledgeGraph, repo_path: &Path) -> 
     let markdown = render_code_explorer_agent_skill(repo_name, repo_path, graph);
 
     let targets = [
-        repo_path
+        out_root
             .join(".codex")
             .join("skills")
             .join("code-explorer")
             .join("SKILL.md"),
-        repo_path
+        out_root
             .join(".agents")
             .join("skills")
             .join("code-explorer")
@@ -38,7 +44,8 @@ pub(super) fn generate_agent_skill(graph: &KnowledgeGraph, repo_path: &Path) -> 
         }
         let mut file = std::fs::File::create(&target)?;
         file.write_all(markdown.as_bytes())?;
-        println!("  {} {}", "OK".green(), target.display());
+        let shown = repo_path.join(target.strip_prefix(out_root).unwrap_or(&target));
+        println!("  {} {}", "OK".green(), shown.display());
     }
 
     info!("Generated Code Explorer agent skill for {}", repo_path.display());

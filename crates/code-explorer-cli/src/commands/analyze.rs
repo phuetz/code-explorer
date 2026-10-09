@@ -52,6 +52,9 @@ pub async fn run(
         .unwrap_or_else(|_| Path::new(path).to_path_buf());
 
     println!("Indexing repository: {}", repo_path.display());
+    // Refuse a `.codeexplorer` that is a link before the pipeline reads the
+    // manifest or writes anything next to it.
+    repo_manager::ensure_storage_not_linked(&repo_manager::get_storage_path(&repo_path))?;
 
     let exclusions = walk.resolve(&repo_path);
     if exclusions.is_empty() {
