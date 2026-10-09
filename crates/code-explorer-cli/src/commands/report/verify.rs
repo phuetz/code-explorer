@@ -12,9 +12,11 @@
 //!   by name is counted); it is *medium* if nothing mentions its name but it is
 //!   public or overridden (API, interface implementation); it is *weak* if the
 //!   name is cited elsewhere;
-//! * a **cycle** is *verified* only if, for every edge, the caller's body
-//!   really contains a call to that name and no other method of the code base
-//!   (or of the same file) bears the same name.
+//! * a **cycle** is *verified* only if every edge is a direct call `Name(…)`
+//!   between two methods of one C# class, in one file, whose class hierarchy
+//!   is read in the code base, and no other method of the code base (or
+//!   declaration of the same file) bears the same name. A call through a
+//!   receiver never proves its target: its type is not resolved here.
 //!
 //! Nothing here quotes source code: only names, lines and counts.
 
@@ -109,6 +111,7 @@ impl Sources {
 
     /// Every file of the audited code base, sorted: the files of the indexing
     /// run, or the in-memory files of a test.
+    #[cfg(test)]
     pub fn known_files(&self) -> Vec<String> {
         let mut files: Vec<String> = match &self.indexed {
             Some(indexed) => indexed.keys().cloned().collect(),
@@ -398,66 +401,477 @@ pub fn dead_evidence(mentions: Option<u32>, decl: Option<Declaration>) -> DeadEv
     }
 }
 
-const NOT_A_TYPE: &[&str] = &[
-    "return", "new", "await", "else", "throw", "yield", "in", "is", "as", "not", "and", "or",
-    "case", "when", "if", "while", "for", "foreach", "using", "lock", "typeof", "nameof", "sizeof",
-    "default", "out", "ref", "do", "switch", "catch", "base", "this",
-];
-
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Positions (byte offsets) where `name` appears as a whole word followed by
-/// `(` (or `<` for generic calls), ignoring spaces.
-fn call_sites(line: &str, name: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(pos) = line[from..].find(name) {
-        let at = from + pos;
-        let before_ok = line[..at]
-            .chars()
-            .next_back()
-            .map_or(true, |c| !is_ident_char(c));
-        let rest = &line[at + name.len()..];
-        let after = rest.trim_start().chars().next();
-        if before_ok && matches!(after, Some('(') | Some('<')) && !rest.starts_with(is_ident_char) {
-            out.push(at);
+// ── Reading a name in stripped code ──────────────────────────────────────
+//
+// Nothing here resolves a type. A name is classified by the syntax right
+// around it, read over the whole text: a declaration split across lines is
+// still a declaration.
+
+/// How a name is used at one place of the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// `Name(…)` with only an operator, a punctuation or a keyword such as
+    /// `return` before it: a direct call.
+    DirectCall,
+    /// `x.Name`, `x?.Name`, `X::Name`, `p->Name`: a member of something else.
+    Member { call: bool },
+    /// `int Name(…) {`, `Task<int>⏎ Name(…) =>`: a method or a local function.
+    Declaration,
+    /// A variable, a parameter, a delegate, a type, `new Name(…)`…
+    Other,
+}
+
+/// Keywords after which `Name(` is a call, not a declaration.
+const CALL_WORDS: &[&str] = &[
+    "return", "await", "else", "throw", "in", "do", "when", "yield", "case", "select", "where",
+    "orderby", "by", "on", "equals", "group",
+];
+const OPERATOR_CHARS: &str = "=<>!+-*/%&|^~?:.";
+
+/// What comes right before a position, spaces and line breaks skipped.
+#[derive(Debug, PartialEq, Eq)]
+enum Before {
+    Start,
+    Word(String),
+    Operator(String),
+    Punctuation(char),
+}
+
+/// The token before `at`, and where that token starts.
+fn before(text: &[char], at: usize) -> (Before, usize) {
+    let mut i = at;
+    // A verbatim identifier `@Next` is `Next`.
+    if i > 0 && text[i - 1] == '@' {
+        i -= 1;
+    }
+    while i > 0 && text[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    if i == 0 {
+        return (Before::Start, 0);
+    }
+    let end = i;
+    let c = text[i - 1];
+    if is_ident_char(c) {
+        while i > 0 && is_ident_char(text[i - 1]) {
+            i -= 1;
         }
-        from = at + name.len();
+        return (Before::Word(text[i..end].iter().collect()), i);
+    }
+    if OPERATOR_CHARS.contains(c) {
+        while i > 0 && OPERATOR_CHARS.contains(text[i - 1]) {
+            i -= 1;
+        }
+        return (Before::Operator(text[i..end].iter().collect()), i);
+    }
+    (Before::Punctuation(c), i - 1)
+}
+
+fn is_member_access(op: &str) -> bool {
+    op.ends_with('.') || op.ends_with("::") || op.ends_with("->")
+}
+
+fn skip_spaces(text: &[char], mut i: usize) -> usize {
+    while text.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    i
+}
+
+/// Index just past the bracket that closes the one at `open`.
+fn past_closing(text: &[char], open: usize, (o, c): (char, char)) -> Option<usize> {
+    let mut depth = 0usize;
+    for (k, &ch) in text.iter().enumerate().skip(open) {
+        if ch == o {
+            depth += 1;
+        } else if ch == c {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(k + 1);
+            }
+        }
+    }
+    None
+}
+
+/// The `(` that opens the argument (or parameter) list right after a name,
+/// type arguments `<…>` skipped.
+fn open_paren_after(text: &[char], end: usize) -> Option<usize> {
+    let mut i = skip_spaces(text, end);
+    if text.get(i) == Some(&'<') {
+        let mut depth = 0usize;
+        loop {
+            match *text.get(i)? {
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                c if is_ident_char(c)
+                    || c.is_whitespace()
+                    || matches!(c, ',' | '.' | '[' | ']' | '?') => {}
+                _ => return None,
+            }
+            i += 1;
+        }
+        i = skip_spaces(text, i + 1);
+    }
+    (text.get(i) == Some(&'(')).then_some(i)
+}
+
+/// What follows a closed argument or parameter list.
+#[derive(Debug, PartialEq, Eq)]
+enum Follow {
+    /// `{`, `=>` or `where`: the list was a declaration's.
+    Body,
+    Semicolon,
+    Other,
+}
+
+fn follow(text: &[char], past: usize) -> Follow {
+    let i = skip_spaces(text, past);
+    match text.get(i) {
+        Some('{') => Follow::Body,
+        Some('=') if text.get(i + 1) == Some(&'>') => Follow::Body,
+        Some(';') => Follow::Semicolon,
+        Some(c) if is_ident_char(*c) => {
+            let word: String = text[i..]
+                .iter()
+                .take_while(|c| is_ident_char(**c))
+                .collect();
+            if word == "where" {
+                Follow::Body
+            } else {
+                Follow::Other
+            }
+        }
+        _ => Follow::Other,
+    }
+}
+
+/// The words of the statement that ends at `at`, back to the previous `;`,
+/// `{` or `}`.
+fn statement_words_before(text: &[char], at: usize) -> Vec<String> {
+    let start = text[..at]
+        .iter()
+        .rposition(|c| matches!(c, ';' | '{' | '}'))
+        .map_or(0, |p| p + 1);
+    text[start..at]
+        .iter()
+        .collect::<String>()
+        .split(|c: char| !is_ident_char(c))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn classify(text: &[char], at: usize, len: usize) -> Use {
+    let open = open_paren_after(text, at + len);
+    let (b, _) = before(text, at);
+    if let Before::Operator(op) = &b {
+        if is_member_access(op) {
+            return Use::Member {
+                call: open.is_some(),
+            };
+        }
+    }
+    let Some(open) = open else {
+        return Use::Other;
+    };
+    if let Before::Word(w) = &b {
+        if w == "new" {
+            return Use::Other;
+        }
+        // `int Next(`, `static Next(`: a type or a modifier before the name.
+        if !CALL_WORDS.contains(&w.as_str()) {
+            return Use::Declaration;
+        }
+    }
+    // `(int, int) Next(…) {`, `int? Next(…) =>`: what follows the list
+    // tells a declaration from a call.
+    match past_closing(text, open, ('(', ')')).map(|p| follow(text, p)) {
+        None | Some(Follow::Body) => Use::Declaration,
+        Some(Follow::Semicolon)
+            if statement_words_before(text, at)
+                .iter()
+                .any(|w| matches!(w.as_str(), "abstract" | "extern" | "partial" | "delegate")) =>
+        {
+            Use::Declaration
+        }
+        _ => Use::DirectCall,
+    }
+}
+
+/// Every place where `name` appears as a whole word, with its use.
+fn uses_of(text: &[char], name: &str) -> Vec<(usize, Use)> {
+    let needle: Vec<char> = name.chars().collect();
+    let n = needle.len();
+    let mut out = Vec::new();
+    if n == 0 || text.len() < n {
+        return out;
+    }
+    for at in 0..=text.len() - n {
+        if text[at..at + n] == needle[..]
+            && (at == 0 || !is_ident_char(text[at - 1]))
+            && text.get(at + n).map_or(true, |c| !is_ident_char(*c))
+        {
+            out.push((at, classify(text, at, n)));
+        }
     }
     out
 }
 
-/// How many lines of `lines` *declare* something called `name`
-/// (`<type> name(`), as opposed to calling it.
+fn joined(lines: &[String]) -> Vec<char> {
+    lines.join("\n").chars().collect()
+}
+
+/// How many times `name` is *declared* in these lines (method, local
+/// function; every overload counts), as opposed to called, whatever the
+/// layout.
 pub fn declaration_count(lines: &[String], name: &str) -> usize {
-    lines
+    uses_of(&joined(lines), name)
         .iter()
-        .filter(|line| {
-            call_sites(line, name).into_iter().any(|at| {
-                let before = line[..at].trim_end();
-                let word: String = before
-                    .chars()
-                    .rev()
-                    .take_while(|c| {
-                        is_ident_char(*c) || matches!(c, '<' | '>' | '[' | ']' | ',' | '.' | '?')
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                // A declaration has a type (or `function`/`def`) right before
-                // the name, separated by a space; `.name(` and `new name(` do
-                // not.
-                before.len() < line[..at].len()
-                    && !word.is_empty()
-                    && !NOT_A_TYPE.contains(&word.as_str())
-                    && !word.ends_with('.')
-            })
-        })
+        .filter(|(_, u)| *u == Use::Declaration)
         .count()
 }
+
+/// The receiver written before the member access at `at`: an identifier,
+/// or `expression` for a chain or a call.
+fn receiver_before(text: &[char], at: usize) -> String {
+    let (_, op_start) = before(text, at);
+    match before(text, op_start) {
+        (Before::Word(w), start) => match before(text, start).0 {
+            Before::Operator(op) if is_member_access(&op) => "expression".to_string(),
+            _ => w,
+        },
+        _ => "expression".to_string(),
+    }
+}
+
+// ── Types of the code base ──────────────────────────────────────────────
+
+/// Where the graph places the declaration of a type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeDecl {
+    pub file: String,
+    /// 1-based line.
+    pub line: u32,
+    pub interface: bool,
+}
+
+/// Every type of the code base (classes, structs, records, interfaces,
+/// enums, delegates) by simple name. A name borne by several types, or by
+/// none, resolves to nothing.
+#[derive(Debug, Clone, Default)]
+pub struct TypeIndex {
+    by_name: HashMap<String, Vec<TypeDecl>>,
+}
+
+impl TypeIndex {
+    pub fn add(&mut self, name: &str, decl: TypeDecl) {
+        self.by_name.entry(name.to_string()).or_default().push(decl);
+    }
+
+    fn unique(&self, name: &str) -> Option<&TypeDecl> {
+        match self.by_name.get(name).map(Vec::as_slice) {
+            Some([one]) => Some(one),
+            _ => None,
+        }
+    }
+}
+
+/// What the declaration line(s) of a type say: `partial`, interface or not,
+/// its bases (generic arguments and record arguments removed), its words.
+struct Header {
+    partial: bool,
+    interface: bool,
+    bases: Vec<String>,
+    words: Vec<String>,
+}
+
+/// Read the declaration of `name` from its line up to its `{` (or the `;` of
+/// a record without body).
+fn type_header(sources: &Sources, decl: &TypeDecl, name: &str) -> Option<Header> {
+    let lines = sources.code_lines(&decl.file)?;
+    let from = (decl.line as usize).checked_sub(1)?;
+    let mut text: Vec<char> = Vec::new();
+    let mut depth = 0i32;
+    'read: for line in lines.iter().skip(from).take(60) {
+        for c in line.chars() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                '{' | ';' if depth <= 0 => break 'read,
+                _ => {}
+            }
+            text.push(c);
+        }
+        text.push('\n');
+    }
+    // The name right after `class`, `struct`, `record` or `interface`.
+    let found = uses_of(&text, name)
+        .into_iter()
+        .find_map(|(at, _)| match before(&text, at).0 {
+            Before::Word(k)
+                if matches!(k.as_str(), "class" | "struct" | "record" | "interface") =>
+            {
+                Some((at, k == "interface"))
+            }
+            _ => None,
+        });
+    let (at, interface) = found?;
+    let words_of = |chars: &[char]| -> Vec<String> {
+        chars
+            .iter()
+            .collect::<String>()
+            .split(|c: char| !is_ident_char(c))
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let partial = words_of(&text[..at]).iter().any(|w| w == "partial");
+    let mut i = skip_spaces(&text, at + name.chars().count());
+    if text.get(i) == Some(&'<') {
+        i = skip_spaces(&text, past_closing(&text, i, ('<', '>'))?);
+    }
+    if text.get(i) == Some(&'(') {
+        i = skip_spaces(&text, past_closing(&text, i, ('(', ')'))?);
+    }
+    let mut bases = Vec::new();
+    if text.get(i) == Some(&':') {
+        let list = &text[i + 1..];
+        let mut piece = String::new();
+        let mut depth = 0i32;
+        let mut k = 0;
+        while k < list.len() {
+            let c = list[k];
+            if depth == 0 && c.is_alphabetic() && (k == 0 || !is_ident_char(list[k - 1])) {
+                let word: String = list[k..]
+                    .iter()
+                    .take_while(|c| is_ident_char(**c))
+                    .collect();
+                if word == "where" {
+                    break;
+                }
+            }
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    bases.push(std::mem::take(&mut piece));
+                    k += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            piece.push(c);
+            k += 1;
+        }
+        bases.push(piece);
+        bases = bases
+            .into_iter()
+            .map(|b| {
+                // `Base<T>(a, b)` -> `Base`; `global::X` -> `X`.
+                let cut = b.find(['<', '(']).unwrap_or(b.len());
+                let b = b[..cut].trim();
+                b.strip_prefix("global::").unwrap_or(b).trim().to_string()
+            })
+            .filter(|b| !b.is_empty())
+            .collect();
+    }
+    Some(Header {
+        partial,
+        interface,
+        bases,
+        words: words_of(&text[at..]),
+    })
+}
+
+/// Why the members that a direct call made in `class` can reach are not all
+/// declared in the code base, or `None` when they are: the class is the only
+/// type of its name, declared in `file` (when given), not `partial`, and each
+/// of its bases is an interface or a class of the code base whose own
+/// hierarchy obeys the same rule. A base outside the code base
+/// (`System.Random`) may declare an overload the call lands on.
+fn hierarchy_problem(
+    sources: &Sources,
+    types: &TypeIndex,
+    class: &str,
+    file: Option<&str>,
+    callee_name: &str,
+    seen: &mut Vec<String>,
+) -> Option<String> {
+    if seen.len() > 16 || seen.iter().any(|s| s == class) {
+        return Some(format!("hiérarchie de {class} trop profonde ou circulaire"));
+    }
+    seen.push(class.to_string());
+    let Some(decl) = types.unique(class) else {
+        return Some(format!(
+            "{class} : aucun ou plusieurs types de ce nom dans le dépôt"
+        ));
+    };
+    if let Some(f) = file {
+        if path_key(f) != path_key(&decl.file) {
+            return Some(format!(
+                "{class} n'est pas déclarée dans le fichier de l'appelant"
+            ));
+        }
+    }
+    // The caller's own file is checked with the call itself.
+    if file.is_none()
+        && sources
+            .code_lines(&decl.file)
+            .is_some_and(|lines| has_conditional_compilation(&lines))
+    {
+        return Some(format!(
+            "compilation conditionnelle (#if) dans le fichier de {class} : sa déclaration compilée n'est pas lue"
+        ));
+    }
+    let Some(h) = type_header(sources, decl, class) else {
+        return Some(format!("déclaration de {class} illisible"));
+    };
+    if h.partial {
+        return Some(format!(
+            "{class} est partielle : ses autres parties ne sont pas lues"
+        ));
+    }
+    if file.is_some() && h.words.iter().any(|w| w == callee_name) {
+        return Some(format!(
+            "« {callee_name} » figure dans la déclaration de {class} (paramètre de constructeur principal ?)"
+        ));
+    }
+    for base in &h.bases {
+        let resolved = if base.contains('.') {
+            None
+        } else {
+            types.unique(base)
+        };
+        match resolved {
+            None => {
+                return Some(format!(
+                    "{class} hérite de {base}, type hors du dépôt ou non résolu"
+                ))
+            }
+            // A class does not reach the members of its interfaces by a
+            // direct call; an interface reaches those of its bases.
+            Some(d) if d.interface && !h.interface => {}
+            Some(_) => {
+                if let Some(p) = hierarchy_problem(sources, types, base, None, callee_name, seen) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ── Verifying a call-graph edge ─────────────────────────────────────────
 
 /// The check of one call-graph edge `caller -> callee`.
 #[derive(Debug, Clone)]
@@ -466,15 +880,15 @@ pub struct EdgeProof {
     pub callee: String,
     /// The caller's body contains a call to the callee's name.
     pub call_found: bool,
-    /// …and at least one of those calls provably lands on the callee: not
-    /// through a receiver whose type is another class (`System.Random.Next`),
-    /// an interface, or an expression.
+    /// …and one of those calls provably lands on the callee: a direct call
+    /// between two methods of one C# class whose hierarchy is read.
     pub target_proven: bool,
-    /// The receivers of the calls that could not be tied to the callee.
-    pub unproven_receivers: Vec<String>,
+    /// Why the target is not proven.
+    pub unproven: Vec<String>,
     /// Other code-base methods bearing the callee's name.
     pub homonyms: usize,
-    /// Declarations of that name in the callee's own file.
+    /// Declarations of that name in the callee's own file, overloads
+    /// included (overloads share one graph node).
     pub declarations_in_file: usize,
     /// Files whose content differs from what was indexed (or whose digest is
     /// unknown): the graph's edge cannot be trusted against them.
@@ -486,7 +900,7 @@ impl EdgeProof {
         self.call_found
             && self.target_proven
             && self.homonyms == 0
-            && self.declarations_in_file <= 1
+            && self.declarations_in_file == 1
             && self.unfresh_files.is_empty()
     }
 
@@ -501,17 +915,14 @@ impl EdgeProof {
                 self.unfresh_files.join(", ")
             ));
         }
-        if self.call_found && !self.target_proven {
-            why.push(format!(
-                "appel(s) via un récepteur dont le type n'est pas prouvé ({}) : la cible peut être une autre classe",
-                self.unproven_receivers.join(", ")
-            ));
-        }
         if !self.call_found {
             why.push(
                 "appel (hors commentaire et chaîne) non retrouvé dans le corps de l'appelant"
                     .to_string(),
             );
+        }
+        if !self.target_proven && !self.unproven.is_empty() {
+            why.push(format!("cible non prouvée : {}", self.unproven.join(" ; ")));
         }
         if self.homonyms > 0 {
             why.push(format!(
@@ -521,9 +932,11 @@ impl EdgeProof {
         }
         if self.declarations_in_file > 1 {
             why.push(format!(
-                "{} déclarations du même nom dans le fichier de la cible",
+                "{} déclarations du même nom dans le fichier de la cible (surcharges comprises)",
                 self.declarations_in_file
             ));
+        } else if self.declarations_in_file == 0 {
+            why.push("déclaration de la cible non retrouvée dans son fichier".to_string());
         }
         Some(format!(
             "{} → {} : {}",
@@ -534,235 +947,153 @@ impl EdgeProof {
     }
 }
 
-/// How a call site names its receiver.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Qualifier {
-    /// `Name(…)`: a call in the caller's own scope.
-    Bare,
-    This,
-    Base,
-    /// `new Name(…)`.
-    New,
-    /// `receiver.Name(…)` / `Type::Name(…)` with a plain identifier.
-    Named(String),
-    /// A chain or an expression: `a.b.Name(…)`, `f().Name(…)`.
-    Expr,
-}
-
-fn qualifier_of(line: &str, at: usize) -> Qualifier {
-    let before = line[..at].trim_end();
-    let qualified = before
-        .strip_suffix("?.")
-        .or_else(|| before.strip_suffix('.'))
-        .or_else(|| before.strip_suffix("::"));
-    if let Some(rest) = qualified {
-        let rest = rest.trim_end();
-        let token: String = rest
-            .chars()
-            .rev()
-            .take_while(|c| is_ident_char(*c))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        if token.is_empty() || rest[..rest.len() - token.len()].ends_with(['.', ':']) {
-            return Qualifier::Expr;
-        }
-        return match token.as_str() {
-            "this" | "self" => Qualifier::This,
-            "base" | "super" => Qualifier::Base,
-            _ => Qualifier::Named(token),
-        };
-    }
-    let word: String = before
-        .chars()
-        .rev()
-        .take_while(|c| is_ident_char(*c))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    if word == "new" {
-        return Qualifier::New;
-    }
-    Qualifier::Bare
-}
-
-/// The type a variable is declared with in these lines (field, parameter,
-/// local), exactly as written (`System.Random`, `Calculator`). `None` when it
-/// is not declared, or declared with several different types.
-fn declared_type(lines: &[String], variable: &str) -> Option<String> {
-    let var = regex::escape(variable);
-    let typed = regex::Regex::new(&format!(
-        r"([A-Za-z_][\w.]*)(?:<[^;(){{}}]*>)?\??(?:\[\])*\s+{var}\s*(?:=|;|,|\)|\{{|=>)"
-    ))
-    .ok()?;
-    let created = regex::Regex::new(&format!(r"\b{var}\s*=\s*new\s+([A-Za-z_][\w.]*)")).ok()?;
-    let mut found: Vec<String> = Vec::new();
-    for line in lines {
-        for c in typed.captures_iter(line) {
-            let ty = &c[1];
-            if NOT_A_TYPE.contains(&ty) || ty == "var" || ty == "let" || ty == "const" {
-                continue;
-            }
-            found.push(ty.to_string());
-        }
-        for c in created.captures_iter(line) {
-            found.push(c[1].to_string());
-        }
-    }
-    found.sort();
-    found.dedup();
-    (found.len() == 1).then(|| found.remove(0))
-}
-
-/// Does these lines declare a local variable, a parameter or a lambda
-/// parameter called `name`? Such a name hides a method of the same name: a
-/// bare `Next(n)` then calls the delegate, not the method.
-fn declares_local(lines: &[String], name: &str) -> bool {
-    let var = regex::escape(name);
-    let decl = regex::Regex::new(&format!(
-        r"([A-Za-z_][\w.]*)(?:<[^;(){{}}]*>)?\??(?:\[\])*\s+{var}\s*(?:=|;|,|\))"
-    ));
-    let lambda = regex::Regex::new(&format!(r"(?:\(|,|\s){var}\s*=>"));
-    let (Ok(decl), Ok(lambda)) = (decl, lambda) else {
-        return false;
-    };
-    lines.iter().any(|line| {
-        decl.captures_iter(line)
-            .any(|c| !NOT_A_TYPE.contains(&&c[1]) || &c[1] == "var")
-            || lambda.is_match(line)
-    })
-}
-
-/// The first `namespace X` of a file (block or file-scoped); empty for the
-/// global namespace.
-fn namespace_of(lines: &[String]) -> String {
-    let re = regex::Regex::new(r"^\s*namespace\s+([A-Za-z_][\w.]*)").expect("static regex");
-    lines
-        .iter()
-        .find_map(|l| re.captures(l).map(|c| c[1].to_string()))
-        .unwrap_or_default()
-}
-
-fn imports(lines: &[String], namespace: &str) -> bool {
-    !namespace.is_empty()
-        && lines.iter().any(|l| {
-            let t = l.trim();
-            t.strip_prefix("using")
-                .map(|r| r.trim().trim_end_matches(';').trim() == namespace)
-                .unwrap_or(false)
-        })
-}
-
-/// Enclosing classes of an edge's two ends, and how many classes bear the
-/// callee's class name in the whole graph.
+/// The enclosing classes of an edge's two ends, and the types of the code
+/// base to read the caller's class hierarchy.
 #[derive(Debug, Clone, Copy)]
 pub struct ClassInfo<'a> {
     pub caller: Option<&'a str>,
     pub callee: Option<&'a str>,
-    pub callee_class_count: usize,
+    pub types: &'a TypeIndex,
 }
 
-/// Where the two ends of an edge live, read from their files.
-struct Scopes<'a> {
-    sources: &'a Sources,
-    /// Path of the caller's file.
-    caller_path: &'a str,
-    /// Stripped lines of the caller's file.
-    caller_file: &'a [String],
-    /// Stripped lines of the caller's own body (signature included).
-    caller_body: &'a [String],
-    caller_ns: String,
-    callee_ns: String,
-    callee_imported_by_caller: bool,
+/// Members every C# type inherits from `object` (or a record synthesizes): a
+/// direct call may land on them whatever the class declares.
+const OBJECT_MEMBERS: &[&str] = &[
+    "Equals",
+    "GetHashCode",
+    "GetType",
+    "ToString",
+    "MemberwiseClone",
+    "ReferenceEquals",
+    "Finalize",
+    "Deconstruct",
+    "PrintMembers",
+];
+
+fn extension(path: &str) -> String {
+    path.rsplit_once('.')
+        .map_or("", |(_, e)| e)
+        .to_ascii_lowercase()
 }
 
-impl Scopes<'_> {
-    /// Does a type written `ty` in the caller's file provably denote the
-    /// callee's class? A qualified name (`System.Random`) does only if it is
-    /// the callee's own qualified name; a bare one only if the two files share
-    /// a namespace (the nearer scope wins over imports), or the caller imports
-    /// the callee's namespace and nothing else bears that class name. The
-    /// last segment alone proves nothing: `System.Random` is not a local
-    /// `Random`.
-    fn names_callee_class(&self, ty: &str, info: &ClassInfo<'_>) -> bool {
-        let Some(class) = info.callee else {
-            return false;
-        };
-        if ty.contains('.') {
-            return !self.callee_ns.is_empty() && ty == format!("{}.{}", self.callee_ns, class);
-        }
-        ty == class
-            && (self.caller_ns == self.callee_ns
-                || (self.callee_imported_by_caller && info.callee_class_count == 1))
+/// `#if` / `#elif` / `#else`: the code read is not necessarily the code
+/// compiled.
+fn has_conditional_compilation(lines: &[String]) -> bool {
+    lines.iter().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("#if") || t.starts_with("#elif") || t.starts_with("#else")
+    })
+}
+
+/// `[Conditional("…")]` on the callee: its calls may be compiled out.
+fn conditional_attribute(lines: &[String], callee: &GraphNode) -> bool {
+    let Some(start) = callee
+        .properties
+        .start_line
+        .and_then(|s| (s as usize).checked_sub(1))
+    else {
+        return false;
+    };
+    let start = start.min(lines.len());
+    let mut from = start;
+    while from > 0 && {
+        let t = lines[from - 1].trim();
+        t.is_empty() || t.starts_with('[')
+    } {
+        from -= 1;
     }
-}
-
-impl Scopes<'_> {
-    /// Is `name` declared in **another** file of the code base (a field or a
-    /// property of a base class, of a partial class…) as something else than
-    /// the callee's class, or in a way that cannot be read? Then `name.Next()`
-    /// is a call through that member, not through the class of the same name:
-    /// an external type (`System.Random`) or an unresolved one never proves
-    /// the callee.
-    fn declared_elsewhere_as_another_type(&self, name: &str, info: &ClassInfo<'_>) -> bool {
-        let here = path_key(self.caller_path);
-        self.sources.known_files().iter().any(|path| {
-            if path_key(path) == here {
-                return false;
-            }
-            let Some(lines) = self.sources.code_lines(path) else {
-                return false;
-            };
-            if !lines.iter().any(|l| l.contains(name)) {
-                return false;
-            }
-            match declared_type(&lines, name) {
-                Some(ty) => !self.names_callee_class(&ty, info),
-                None => declares_local(&lines, name),
-            }
-        })
+    let mut to = start;
+    while to < lines.len() && to < start + 5 && !has_token(&lines[to], &callee.properties.name) {
+        to += 1;
     }
+    lines[from..(to + 1).min(lines.len())]
+        .iter()
+        .any(|l| has_token(l, "Conditional") || has_token(l, "ConditionalAttribute"))
 }
 
-/// Does this call provably land on the callee?
-fn call_lands_on(
-    q: &Qualifier,
-    callee_name: &str,
-    scopes: &Scopes<'_>,
-    info: &ClassInfo<'_>,
-    callee_is_ctor: bool,
-) -> bool {
-    let same_class = info.callee == info.caller && scopes.caller_ns == scopes.callee_ns;
-    match q {
-        // `Next(n)` where a local variable, parameter or delegate named
-        // `Next` is in scope calls that, not the method.
-        Qualifier::Bare => same_class && !declares_local(scopes.caller_body, callee_name),
-        Qualifier::This => same_class,
-        Qualifier::Base | Qualifier::Expr => false,
-        Qualifier::New => callee_is_ctor && info.callee.is_some_and(|c| c == callee_name),
-        Qualifier::Named(n) => {
-            // `Calculator.Next(…)`: the class itself; `calc.Next(…)`: a
-            // variable declared with the callee's class.
-            // A name declared in the caller's file is a variable, whatever
-            // else it spells (`System.Random Calculator; Calculator.Next(n)`):
-            // its declared type decides, and an undecidable one proves nothing.
-            match declared_type(scopes.caller_file, n) {
-                Some(ty) => scopes.names_callee_class(&ty, info),
-                None => {
-                    !declares_local(scopes.caller_file, n)
-                        && scopes.names_callee_class(n, info)
-                        && !scopes.declared_elsewhere_as_another_type(n, info)
-                }
-            }
+/// What keeps a direct call `Name(…)` from proving that it lands on the
+/// callee. Empty when the call is between two methods of one C# class, in
+/// one file, whose hierarchy is read in the code base.
+fn direct_call_problems(
+    sources: &Sources,
+    caller: &GraphNode,
+    callee: &GraphNode,
+    callee_file: &[String],
+    info: ClassInfo<'_>,
+) -> Vec<String> {
+    let name = &callee.properties.name;
+    let (from, to) = (&caller.properties.file_path, &callee.properties.file_path);
+    for path in [from, to] {
+        let ext = extension(path);
+        if ext != "cs" {
+            return vec![format!(
+                "vérification des appels limitée au C# (fichier .{ext})"
+            )];
         }
+    }
+    if path_key(from) != path_key(to) || info.caller.is_none() || info.caller != info.callee {
+        return vec![
+            "appel non qualifié vers une méthode qui n'est pas dans la même classe du même fichier (classe de base, autre classe ou import possibles)"
+                .to_string(),
+        ];
+    }
+    let mut why = Vec::new();
+    if callee.label == NodeLabel::Constructor {
+        why.push("la cible est un constructeur".to_string());
+    }
+    if OBJECT_MEMBERS.contains(&name.as_str()) {
+        why.push(format!(
+            "« {name} » est aussi un membre hérité d'object : l'appel peut viser celui-ci"
+        ));
+    }
+    if has_conditional_compilation(callee_file) {
+        why.push(
+            "compilation conditionnelle (#if) dans le fichier : le code compilé n'est pas lu"
+                .to_string(),
+        );
+    }
+    if conditional_attribute(callee_file, callee) {
+        why.push(
+            "la cible porte [Conditional] : l'appel peut être retiré à la compilation".to_string(),
+        );
+    }
+    if let Some(class) = info.caller {
+        if let Some(p) = hierarchy_problem(
+            sources,
+            info.types,
+            class,
+            Some(from),
+            name,
+            &mut Vec::new(),
+        ) {
+            why.push(p);
+        }
+    }
+    why
+}
+
+/// Why a call through a receiver proves nothing.
+fn receiver_problem(receiver: &str) -> String {
+    match receiver {
+        "this" => "appel via this : une méthode d'extension hors du dépôt peut recevoir l'appel".to_string(),
+        "base" => "appel via base : la cible est une méthode d'une classe de base".to_string(),
+        "expression" => "appel sur une expression : type du récepteur non résolu".to_string(),
+        r => format!(
+            "appel via un récepteur dont le type n'est pas prouvé ({r}) : variable, champ, propriété ou nom de classe, d'un type externe ou non résolu possible"
+        ),
     }
 }
 
 /// Verify one edge against the sources. `same_name` is how many nodes of the
 /// graph bear the callee's name (itself included); `info` carries the
 /// enclosing classes of the two methods, when they have one.
+///
+/// Only one kind of call is ever proven: a direct call `Name(…)` from a
+/// method to a method of the same C# class, in the same file, when the class
+/// hierarchy is read in the code base and the caller's body uses the name in
+/// no other way. A call through a receiver (`this.`, a variable, a field, a
+/// property, a class name, an expression) proves nothing: its target depends
+/// on a type this reading does not resolve.
 pub fn verify_edge(
     sources: &Sources,
     caller: &GraphNode,
@@ -771,19 +1102,14 @@ pub fn verify_edge(
     info: ClassInfo<'_>,
 ) -> EdgeProof {
     let callee_name = &callee.properties.name;
-    let callee_is_ctor = callee.label == NodeLabel::Constructor;
-    let mut call_found = false;
-    let mut target_proven = false;
-    let mut unproven: Vec<String> = Vec::new();
     let caller_file = sources
         .code_lines(&caller.properties.file_path)
         .unwrap_or_default();
     let callee_file = sources
         .code_lines(&callee.properties.file_path)
         .unwrap_or_default();
-    let callee_ns = namespace_of(&callee_file);
-    let caller_ns = namespace_of(&caller_file);
-    let callee_imported = imports(&caller_file, &callee_ns);
+    let (mut call_found, mut direct, mut hidden) = (false, false, false);
+    let mut receivers: Vec<String> = Vec::new();
     if let Some((from, to)) = caller
         .properties
         .start_line
@@ -794,55 +1120,51 @@ pub fn verify_edge(
             (from < to).then_some((from, to))
         })
     {
-        let body = &caller_file[from..to];
-        let scopes = Scopes {
-            sources,
-            caller_path: &caller.properties.file_path,
-            caller_file: &caller_file,
-            caller_body: body,
-            caller_ns: caller_ns.clone(),
-            callee_ns: callee_ns.clone(),
-            callee_imported_by_caller: callee_imported,
-        };
-        for line in body {
-            for at in call_sites(line, callee_name) {
-                call_found = true;
-                let q = qualifier_of(line, at);
-                if call_lands_on(&q, callee_name, &scopes, &info, callee_is_ctor) {
-                    target_proven = true;
-                } else {
-                    let shown = match q {
-                        Qualifier::Named(n) => {
-                            if scopes.declared_elsewhere_as_another_type(&n, &info) {
-                                format!(
-                                    "{n}, déclaré dans un autre fichier avec un autre type (type externe ou non résolu)"
-                                )
-                            } else {
-                                n
-                            }
-                        }
-                        Qualifier::Base => "base".to_string(),
-                        Qualifier::Expr => "expression".to_string(),
-                        Qualifier::Bare => format!(
-                            "appel non qualifié « {callee_name} » : autre classe, autre espace de noms ou variable locale du même nom"
-                        ),
-                        Qualifier::This => "this (autre classe ou autre espace de noms)".to_string(),
-                        Qualifier::New => "new".to_string(),
-                    };
-                    if !unproven.contains(&shown) {
-                        unproven.push(shown);
+        let body = joined(&caller_file[from..to]);
+        for (at, u) in uses_of(&body, callee_name) {
+            match u {
+                Use::DirectCall => {
+                    call_found = true;
+                    direct = true;
+                }
+                Use::Member { call: true } => {
+                    call_found = true;
+                    let r = receiver_before(&body, at);
+                    if !receivers.contains(&r) {
+                        receivers.push(r);
                     }
                 }
+                Use::Member { call: false } => {}
+                // A local, a parameter, a delegate or a local function of
+                // that name hides the method from a direct call.
+                Use::Declaration | Use::Other => hidden = true,
             }
         }
+    }
+    let mut unproven: Vec<String> = Vec::new();
+    if hidden {
+        unproven.push(format!(
+            "le nom « {callee_name} » est aussi déclaré ou employé autrement que comme appel direct dans le corps de l'appelant (variable locale, paramètre, délégué ou fonction locale)"
+        ));
+    }
+    if direct {
+        unproven.extend(direct_call_problems(
+            sources,
+            caller,
+            callee,
+            &callee_file,
+            info,
+        ));
+    } else {
+        unproven.extend(receivers.iter().map(|r| receiver_problem(r)));
     }
     let declarations_in_file = declaration_count(&callee_file, callee_name);
     EdgeProof {
         caller: caller.properties.name.clone(),
         callee: callee_name.clone(),
         call_found,
-        target_proven,
-        unproven_receivers: unproven,
+        target_proven: direct && unproven.is_empty(),
+        unproven,
         homonyms: same_name.saturating_sub(1),
         declarations_in_file,
         unfresh_files: {
@@ -863,11 +1185,44 @@ pub fn verify_edge(
 mod tests {
     use super::*;
 
-    fn ci(caller: &'static str, callee: &'static str) -> ClassInfo<'static> {
+    /// The types declared in in-memory sources, as the graph lists them
+    /// (name, file, line of the declaration).
+    fn types_of(s: &Sources) -> &'static TypeIndex {
+        let mut t = TypeIndex::default();
+        for path in s.known_files() {
+            let lines = s.code_lines(&path).unwrap_or_default();
+            for (i, line) in lines.iter().enumerate() {
+                let words: Vec<&str> = line
+                    .split(|c: char| !is_ident_char(c))
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                for w in words.windows(2) {
+                    // One node per name and file, as the graph's identifiers.
+                    let known = t
+                        .by_name
+                        .get(w[1])
+                        .is_some_and(|d| d.iter().any(|d| d.file == path));
+                    if matches!(w[0], "class" | "struct" | "record" | "interface") && !known {
+                        t.add(
+                            w[1],
+                            TypeDecl {
+                                file: path.clone(),
+                                line: i as u32 + 1,
+                                interface: w[0] == "interface",
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Box::leak(Box::new(t))
+    }
+
+    fn ci(s: &Sources, caller: &'static str, callee: &'static str) -> ClassInfo<'static> {
         ClassInfo {
             caller: Some(caller),
             callee: Some(callee),
-            callee_class_count: 1,
+            types: types_of(s),
         }
     }
 
@@ -898,21 +1253,44 @@ mod tests {
         assert_eq!(dead_evidence(None, d(8)), DeadEvidence::Unchecked);
     }
 
+    fn lines_of(text: &str) -> Vec<String> {
+        text.lines().map(str::to_string).collect()
+    }
+
     #[test]
     fn declarations_are_told_from_calls() {
-        let lines: Vec<String> = [
-            "public bool Execute(string[] a) { return true; }",
-            "    if (!preProcessor.Execute(args)) { return 1; }",
-            "    var ok = new Execute(1);",
-            "    return Execute(a);",
-            "private int Execute(int x) => x;",
-            "    await Execute(a);",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        let lines = lines_of(
+            "public bool Execute(string[] a) { return true; }\n    if (!preProcessor.Execute(args)) { return 1; }\n    var ok = new Execute(1);\n    return Execute(a);\nprivate int Execute(int x) => x;\n    await Execute(a);\n",
+        );
         assert_eq!(declaration_count(&lines, "Execute"), 2);
         assert_eq!(declaration_count(&lines, "Missing"), 0);
+    }
+
+    #[test]
+    fn overloads_are_counted_whatever_the_layout() {
+        // Overloads share one graph node: only their count in the file tells
+        // that a direct call may land on another one.
+        let count = |src: &str| declaration_count(&lines_of(src), "Next");
+        assert_eq!(
+            count("public int\n    Next(int n)\n{ return n; }\npublic int Next(string s) { return 1; }"),
+            2,
+            "signature sur deux lignes"
+        );
+        assert_eq!(count("Task<int>\n  Next(int x)\n{ return x; }"), 1);
+        assert_eq!(
+            count("(int, int) Next(int x) { return (x, x); }"),
+            1,
+            "tuple"
+        );
+        assert_eq!(count("int? Next(int x) => x;"), 1, "nullable");
+        assert_eq!(count("T Next<T>(T x) where T : class { return x; }"), 1);
+        assert_eq!(count("static extern int? Next(int x);"), 1, "extern");
+        // Calls, whatever comes before them, are not declarations.
+        assert_eq!(count("if (x) Next(1);"), 0);
+        assert_eq!(count("return n * Next(n - 1);"), 0);
+        assert_eq!(count("var r = cond ? Next(1) : 0;"), 0);
+        assert_eq!(count("var r = new Next(1);"), 0);
+        assert_eq!(count("x => Next(x)"), 0);
     }
 
     fn node(name: &str, path: &str, start: u32, end: u32) -> GraphNode {
@@ -936,17 +1314,17 @@ mod tests {
         let s = Sources::from_map(&[("B.cs", src)]);
         let caller = node("A", "B.cs", 2, 4);
         let callee = node("Target", "B.cs", 5, 5);
-        let proof = verify_edge(&s, &caller, &callee, 1, ci("B", "B"));
+        let proof = verify_edge(&s, &caller, &callee, 1, ci(&s, "B", "B"));
         assert!(proof.ok(), "{:?}", proof.problem());
         // Another method of the code base bears the name: ambiguous.
-        let ambiguous = verify_edge(&s, &caller, &callee, 3, ci("B", "B"));
+        let ambiguous = verify_edge(&s, &caller, &callee, 3, ci(&s, "B", "B"));
         assert!(!ambiguous.ok());
         assert!(ambiguous
             .problem()
             .unwrap()
             .contains("2 autre(s) méthode(s)"));
         // The call is not in the body.
-        let elsewhere = verify_edge(&s, &node("A", "B.cs", 2, 2), &callee, 1, ci("B", "B"));
+        let elsewhere = verify_edge(&s, &node("A", "B.cs", 2, 2), &callee, 1, ci(&s, "B", "B"));
         assert!(elsewhere
             .problem()
             .unwrap()
@@ -962,7 +1340,7 @@ mod tests {
             &node("Run", "X.cs", 3, 3),
             &node("Execute", "X.cs", 2, 2),
             1,
-            ci("R", "P"),
+            ci(&s, "R", "P"),
         );
         assert!(proof.call_found);
         assert_eq!(proof.declarations_in_file, 2);
@@ -1005,7 +1383,7 @@ mod tests {
             &node("A", "B.cs", 2, 6),
             &node("Target", "B.cs", 7, 7),
             1,
-            ci("B", "B"),
+            ci(&s, "B", "B"),
         );
         assert!(!proof.call_found, "un commentaire n'est pas un appel");
         assert!(proof.problem().unwrap().contains("hors commentaire"));
@@ -1017,7 +1395,7 @@ mod tests {
             &node("A", "B.cs", 2, 4),
             &node("Target", "B.cs", 5, 5),
             1,
-            ci("B", "B")
+            ci(&s, "B", "B")
         )
         .ok());
     }
@@ -1035,8 +1413,8 @@ mod tests {
         assert_eq!(stale.freshness("B.cs"), Freshness::Modified);
         assert_eq!(stale.freshness("Other.cs"), Freshness::Unknown);
         let (caller, callee) = (node("A", "B.cs", 2, 4), node("Target", "B.cs", 5, 5));
-        assert!(verify_edge(&fresh, &caller, &callee, 1, ci("B", "B")).ok());
-        let proof = verify_edge(&stale, &caller, &callee, 1, ci("B", "B"));
+        assert!(verify_edge(&fresh, &caller, &callee, 1, ci(&fresh, "B", "B")).ok());
+        let proof = verify_edge(&stale, &caller, &callee, 1, ci(&stale, "B", "B"));
         assert!(!proof.ok());
         assert!(proof
             .problem()
@@ -1050,20 +1428,39 @@ mod tests {
         );
     }
 
-    /// One caller in `Calculator`, one callee in `callee_class`.
-    fn proof_for(src: &str, callee_class: &str) -> EdgeProof {
-        let s = Sources::from_map(&[("C.cs", src)]);
+    /// The edge `Ping -> Next` of class `Calculator` (file `Calculator.cs`):
+    /// each method runs from its `public` signature to the `}` at the
+    /// signature's indentation. `files` are the other files of the code base.
+    fn ping_next(src: &str, files: &[(&str, &str)]) -> EdgeProof {
+        let lines: Vec<&str> = src.lines().collect();
+        let indent = |l: &str| l.len() - l.trim_start().len();
+        let method = |needle: &str| -> (u32, u32) {
+            let start = lines
+                .iter()
+                .rposition(|l| l.contains(needle) && l.contains("public"))
+                .unwrap_or_else(|| panic!("{needle} absent de\n{src}"));
+            let end = (start + 1..lines.len())
+                .find(|&i| lines[i].trim() == "}" && indent(lines[i]) == indent(lines[start]))
+                .unwrap_or_else(|| panic!("fin de {needle} absente\n{src}"));
+            (start as u32 + 1, end as u32 + 1)
+        };
+        let (ping, next) = (method("Ping("), method(" Next("));
+        let mut all: Vec<(&str, &str)> = vec![("Calculator.cs", src)];
+        all.extend_from_slice(files);
+        let s = Sources::from_map(&all);
         verify_edge(
             &s,
-            &node("Ping", "C.cs", 3, 6),
-            &node("Next", "C.cs", 8, 11),
+            &node("Ping", "Calculator.cs", ping.0, ping.1),
+            &node("Next", "Calculator.cs", next.0, next.1),
             1,
-            ClassInfo {
-                caller: Some("Calculator"),
-                callee: Some(callee_class),
-                callee_class_count: 1,
-            },
+            ci(&s, "Calculator", "Calculator"),
         )
+    }
+
+    /// `class Calculator` whose `Ping` body is `body`, plus a field `other`
+    /// typed with the class itself.
+    fn calc(decl: &str, body: &str) -> String {
+        format!("{decl}\n{{\n    public int Ping(int n)\n    {{\n        {body}\n    }}\n    Calculator other;\n    public int Next(int n)\n    {{\n        return Ping(n);\n    }}\n}}\n")
     }
 
     const EXTERNAL: &str = "class Calculator\n{\n    public int Ping(int n)\n    {\n        return service.Next(n);\n    }\n    private System.Random service = new System.Random();\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
@@ -1071,42 +1468,44 @@ mod tests {
     #[test]
     fn a_call_through_an_external_receiver_does_not_prove_the_internal_target() {
         // The reviewer's case: `service` is a System.Random, `Next` is Random's.
-        let proof = proof_for(EXTERNAL, "Calculator");
+        let proof = ping_next(EXTERNAL, &[]);
         assert!(proof.call_found && !proof.target_proven, "{proof:?}");
         assert!(!proof.ok());
         let why = proof.problem().unwrap();
         assert!(why.contains("type n'est pas prouvé (service)"), "{why}");
+        assert!(why.contains("externe ou non résolu"), "{why}");
     }
 
     #[test]
-    fn calls_that_name_their_target_are_proven() {
-        let call = |body: &str| {
-            let src = format!("class Calculator\n{{\n    public int Ping(int n)\n    {{\n        {body}\n    }}\n    Calculator other;\n    public int Next(int n)\n    {{\n        return 0;\n    }}\n}}\n");
-            proof_for(&src, "Calculator")
-        };
-        assert!(
-            call("return Next(n);").target_proven,
-            "appel non qualifié, même classe"
-        );
-        assert!(call("return this.Next(n);").target_proven);
-        assert!(
-            call("return other.Next(n);").target_proven,
-            "variable déclarée Calculator"
-        );
-        assert!(
-            call("return Calculator.Next(n);").target_proven,
-            "appel statique"
-        );
-        assert!(!call("return base.Next(n);").target_proven);
-        assert!(!call("return Make().Next(n);").target_proven, "expression");
-        assert!(
-            !call("return a.b.Next(n);").target_proven,
-            "chaîne de membres"
-        );
-        assert!(
-            !call("return stranger.Next(n);").target_proven,
-            "variable non déclarée"
-        );
+    fn only_a_direct_call_in_the_same_class_proves_its_target() {
+        let call = |body: &str| ping_next(&calc("class Calculator", body), &[]);
+        assert!(call("return Next(n);").ok(), "appel direct, même classe");
+        assert!(call("return Next (n);").ok(), "espace avant la parenthèse");
+        assert!(call("if (n > 0) Next(n - 1);\n        return n * Next(n);").ok());
+        assert!(call("return n > 0 ? Next(n - 1) : 0;").ok());
+        // Reprise 7 narrows the proof: every receiver depends on a type this
+        // reading does not resolve, so none proves the target any more, not
+        // even a variable or a field typed with the class itself.
+        for (body, shown) in [
+            ("return this.Next(n);", "this"),
+            ("return other.Next(n);", "(other)"),
+            ("return Calculator.Next(n);", "(Calculator)"),
+            ("return base.Next(n);", "base"),
+            ("return Make().Next(n);", "expression"),
+            ("return a.b.Next(n);", "expression"),
+            ("return stranger.Next(n);", "(stranger)"),
+            ("return other?.Next(n) ?? 0;", "(other)"),
+        ] {
+            let proof = call(body);
+            assert!(
+                proof.call_found && !proof.target_proven,
+                "{body}\n{proof:?}"
+            );
+            let why = proof.problem().unwrap();
+            assert!(why.contains(shown), "{body}\n{why}");
+        }
+        // A receiver call beside a direct one does not spoil the direct one.
+        assert!(call("return other.Next(n) + Next(n);").ok());
     }
 
     #[test]
@@ -1118,7 +1517,7 @@ mod tests {
             &node("Ping", "C.cs", 4, 7),
             &node("Next", "C.cs", 11, 11),
             1,
-            ci("Calculator", "Impl"),
+            ci(&s, "Calculator", "Impl"),
         );
         assert!(!proof.target_proven, "{proof:?}");
         // A bare call from another class (inheritance, static import) is not proven either.
@@ -1129,241 +1528,279 @@ mod tests {
             &node("Ping", "D.cs", 1, 1),
             &node("Next", "D.cs", 2, 2),
             1,
-            ci("A", "B"),
+            ci(&s, "A", "B"),
         );
         assert!(!proof.target_proven);
-    }
-
-    #[test]
-    fn declared_types_keep_their_qualification_and_refuse_ambiguity() {
-        let lines: Vec<String> = [
-            "private System.Random service = new System.Random();",
-            "Calculator calc;",
-            "var made = new Calculator();",
-            "Foo twice; Bar twice;",
-            "return service;",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        assert_eq!(
-            declared_type(&lines, "service").as_deref(),
-            Some("System.Random"),
-            "la qualification est conservée : System.Random n'est pas Random"
-        );
-        assert_eq!(declared_type(&lines, "calc").as_deref(), Some("Calculator"));
-        assert_eq!(declared_type(&lines, "made").as_deref(), Some("Calculator"));
-        assert_eq!(declared_type(&lines, "twice"), None, "deux types : ambigu");
-        assert_eq!(declared_type(&lines, "ghost"), None);
-    }
-
-    /// `Ping` (class `Calc`, file `Calc.cs`) calls `Next` of class `callee`
-    /// (file `Other.cs`).
-    fn cross_file(
-        caller_src: &str,
-        callee_src: &str,
-        callee: &'static str,
-        count: usize,
-    ) -> EdgeProof {
-        let s = Sources::from_map(&[("Calc.cs", caller_src), ("Other.cs", callee_src)]);
-        verify_edge(
-            &s,
-            &node("Ping", "Calc.cs", 1, 40),
-            &node("Next", "Other.cs", 1, 40),
-            1,
-            ClassInfo {
-                caller: Some("Calc"),
-                callee: Some(callee),
-                callee_class_count: count,
-            },
-        )
+        assert!(proof.problem().unwrap().contains("pas dans la même classe"));
     }
 
     #[test]
     fn a_namespace_qualified_type_is_not_a_local_class_of_the_same_name() {
         // The reviewer's case: a local `Random` and a `System.Random` field.
         let src = "class Random\n{\n    private System.Random service = new System.Random();\n    public int Ping(int n)\n    {\n        return service.Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
-        let s = Sources::from_map(&[("Random.cs", src)]);
-        let proof = verify_edge(
-            &s,
-            &node("Ping", "Random.cs", 4, 7),
-            &node("Next", "Random.cs", 8, 11),
-            1,
-            ClassInfo {
-                caller: Some("Random"),
-                callee: Some("Random"),
-                callee_class_count: 1,
-            },
-        );
+        let edge = |src: &str| {
+            let s = Sources::from_map(&[("Random.cs", src)]);
+            verify_edge(
+                &s,
+                &node("Ping", "Random.cs", 4, 7),
+                &node("Next", "Random.cs", 8, 11),
+                1,
+                ci(&s, "Random", "Random"),
+            )
+        };
+        let proof = edge(src);
         assert!(proof.call_found && !proof.target_proven, "{proof:?}");
-        // The same field typed with the local class (no qualification) is proven.
+        // Reprise 7: the same field typed with the local class proves nothing
+        // either (a receiver is never resolved).
         let local = src.replace(
             "System.Random service = new System.Random()",
             "Random service = new Random()",
         );
-        let s = Sources::from_map(&[("Random.cs", &local)]);
-        let proof = verify_edge(
-            &s,
-            &node("Ping", "Random.cs", 4, 7),
-            &node("Next", "Random.cs", 8, 11),
-            1,
-            ClassInfo {
-                caller: Some("Random"),
-                callee: Some("Random"),
-                callee_class_count: 1,
-            },
-        );
-        assert!(proof.target_proven, "{proof:?}");
+        let proof = edge(&local);
+        assert!(!proof.target_proven, "{proof:?}");
+        assert!(proof.problem().unwrap().contains("(service)"));
     }
 
     #[test]
     fn a_variable_named_like_the_class_does_not_make_a_static_call() {
-        let edge = |src: &str| {
-            let s = Sources::from_map(&[("Calculator.cs", src)]);
-            verify_edge(
-                &s,
-                &node("Ping", "Calculator.cs", 3, 7),
-                &node("Next", "Calculator.cs", 8, 11),
-                1,
-                ClassInfo {
-                    caller: Some("Calculator"),
-                    callee: Some("Calculator"),
-                    callee_class_count: 1,
-                },
-            )
-        };
         let body = |decl: &str| {
             format!("class Calculator\n{{\n    public int Ping(int n)\n    {{\n        {decl}\n        return Calculator.Next(n);\n    }}\n    public int Next(int n)\n    {{\n        return Ping(n);\n    }}\n}}\n")
         };
-        // The reviewer's case: the local `Calculator` is a `System.Random`.
-        let proof = edge(&body("System.Random Calculator = new System.Random();"));
-        assert!(proof.call_found && !proof.target_proven, "{proof:?}");
-        // An untyped local of that name: undecidable, so nothing is proven.
-        let proof = edge(&body("var Calculator = Make();"));
-        assert!(!proof.target_proven, "{proof:?}");
-        // A parameter-less static call with no such variable stays proven…
-        assert!(edge(&body("")).target_proven);
-        // …and a variable of the class's own type (`Color Color`) too.
-        assert!(edge(&body("Calculator Calculator = new Calculator();")).target_proven);
+        // The reviewer's case: the local `Calculator` is a `System.Random`;
+        // an untyped local; and, since reprise 7, a call through the class
+        // name with no such variable, or `Color Color`: a member inherited
+        // from anywhere may bear that name, so none of them proves the target.
+        for decl in [
+            "System.Random Calculator = new System.Random();",
+            "var Calculator = Make();",
+            "",
+            "Calculator Calculator = new Calculator();",
+        ] {
+            let proof = ping_next(&body(decl), &[]);
+            assert!(
+                proof.call_found && !proof.target_proven,
+                "{decl}\n{proof:?}"
+            );
+        }
     }
+
+    const CALLS_THROUGH_THE_CLASS_NAME: &str = "class Calculator : Base\n{\n    public int Ping(int n)\n    {\n        return Calculator.Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
 
     #[test]
     fn a_member_declared_in_another_file_with_an_external_type_proves_nothing() {
-        // The reviewer's case: `Base.Calculator` is a `System.Random`, and
-        // `Calculator : Base` calls `Calculator.Next(n)`.
-        let base =
-            "class Base\n{\n    protected System.Random Calculator = new System.Random(42);\n}\n";
-        let calc = "class Calculator : Base\n{\n    public int Ping(int n)\n    {\n        return Calculator.Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
-        let edge = |files: &[(&str, &str)]| {
-            let s = Sources::from_map(files);
-            verify_edge(
-                &s,
-                &node("Ping", "Calculator.cs", 3, 6),
-                &node("Next", "Calculator.cs", 7, 10),
-                1,
-                ci("Calculator", "Calculator"),
-            )
-        };
-        let proof = edge(&[("Base.cs", base), ("Calculator.cs", calc)]);
-        assert!(proof.call_found && !proof.target_proven, "{proof:?}");
-        let why = proof.problem().unwrap();
-        assert!(why.contains("externe ou non résolu"), "{why}");
-        // The same member typed with the class itself, or no such member
-        // anywhere: the static call is the class's.
-        let own = base.replace(
-            "System.Random Calculator = new System.Random(42)",
-            "Calculator Calculator = null",
-        );
-        assert!(edge(&[("Base.cs", &own), ("Calculator.cs", calc)]).target_proven);
-        assert!(edge(&[("Calculator.cs", calc)]).target_proven);
-        // An untyped declaration elsewhere cannot be read: nothing is proven.
-        let var = base.replace(
-            "System.Random Calculator = new System.Random(42)",
-            "var Calculator = Make()",
-        );
-        assert!(!edge(&[("Base.cs", &var), ("Calculator.cs", calc)]).target_proven);
-    }
-
-    #[test]
-    fn a_bare_type_name_is_resolved_through_namespaces() {
-        let callee = "namespace Shop.Core\n{\n    class Calculator { public int Next(int n) { return n; } }\n}\n";
-        let call = |ns: &str, using: &str| {
-            format!("{using}namespace {ns}\n{{\n    class Calc\n    {{\n        Calculator calc;\n        public int Ping(int n)\n        {{\n            return calc.Next(n);\n        }}\n    }}\n}}\n")
-        };
-        // Same namespace: the nearer scope wins.
-        assert!(cross_file(&call("Shop.Core", ""), callee, "Calculator", 2).target_proven);
-        // Another namespace, nothing imported: could be any `Calculator`.
-        assert!(!cross_file(&call("Shop.Web", ""), callee, "Calculator", 1).target_proven);
-        // Imported, and nothing else is called `Calculator`: proven.
-        assert!(
-            cross_file(
-                &call("Shop.Web", "using Shop.Core;\n"),
-                callee,
-                "Calculator",
-                1
-            )
-            .target_proven
-        );
-        // Imported, but another class answers to the same name: ambiguous.
-        assert!(
-            !cross_file(
-                &call("Shop.Web", "using Shop.Core;\n"),
-                callee,
-                "Calculator",
-                2
-            )
-            .target_proven
-        );
-        // The callee's fully qualified name is proof by itself.
-        let qualified =
-            call("Shop.Web", "").replace("Calculator calc;", "Shop.Core.Calculator calc;");
-        assert!(cross_file(&qualified, callee, "Calculator", 2).target_proven);
+        // `Base.Calculator` is a `System.Random` (reprises 4 and 6), however
+        // it is laid out; `Calculator : Base` calls `Calculator.Next(n)`.
+        for base in [
+            "class Base\n{\n    protected System.Random Calculator = new System.Random(42);\n}\n",
+            "class Base\n{\n    protected System.Random Calculator\n    { get; } = new System.Random(42);\n}\n",
+            "class Base\n{\n    protected System.Random Calculator { get; } = new System.Random(42);\n}\n",
+            "class Base\n{\n    protected System.Random Other = null, Calculator = new System.Random(42);\n}\n",
+            "class Base\n{\n    protected System.Random\n        Calculator\n        => new System.Random(42);\n}\n",
+            // Reprise 7: a member typed with the class itself, or no member at
+            // all, proves nothing either.
+            "class Base\n{\n    protected Calculator Calculator = null;\n}\n",
+            "class Base\n{\n}\n",
+        ] {
+            let proof = ping_next(CALLS_THROUGH_THE_CLASS_NAME, &[("Base.cs", base)]);
+            assert!(proof.call_found && !proof.target_proven, "{base}\n{proof:?}");
+            let why = proof.problem().unwrap();
+            assert!(why.contains("externe ou non résolu"), "{why}");
+        }
     }
 
     #[test]
     fn a_local_delegate_hides_the_method_it_shares_a_name_with() {
         // The reviewer's case: `Next` is a local `Func<int,int>` in `Ping`.
         let hidden = "class Calculator\n{\n    public int Ping(int n)\n    {\n        System.Func<int, int> Next = x => x + 1;\n        return Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
-        let s = Sources::from_map(&[("C.cs", hidden)]);
-        let edge = |src_lines: (u32, u32)| {
-            verify_edge(
-                &s,
-                &node("Ping", "C.cs", src_lines.0, src_lines.1),
-                &node("Next", "C.cs", 8, 11),
-                1,
-                ci("Calculator", "Calculator"),
-            )
-        };
-        let proof = edge((3, 7));
+        let proof = ping_next(hidden, &[]);
         assert!(proof.call_found && !proof.target_proven, "{proof:?}");
         assert!(proof.problem().unwrap().contains("variable locale"));
-        // A parameter or a lambda parameter of that name hides it too.
-        for body in [
-            "public int Ping(int n, System.Func<int, int> Next)\n    {\n        return Next(n);\n    }",
-            "public int Ping(int n)\n    {\n        return Run(Next => Next(n));\n    }",
-            "public int Ping(int n)\n    {\n        var Next = Make();\n        return Next(n);\n    }",
+        // A parameter, a lambda parameter, an untyped local, a local
+        // function, a pattern or a deconstruction of that name hide it too,
+        // on one line or several.
+        for (signature, body) in [
+            ("int n, System.Func<int, int> Next", "return Next(n);"),
+            ("int n", "return Run(Next => Next(n));"),
+            ("int n", "var Next = Make();\n        return Next(n);"),
+            (
+                "int n",
+                "return Next(n);\n        static int\n            Next(int x) => x + 1;",
+            ),
+            (
+                "int n",
+                "System.Func<int, int>\n            Next = x => x;\n        return Next(n);",
+            ),
+            (
+                "int n",
+                "if (o is System.Func<int, int> Next) { return Next(n); }\n        return 0;",
+            ),
+            (
+                "int n",
+                "var (Next, _) = (Make(), 0);\n        return Next(n);",
+            ),
+            ("int n", "Use(out var Next);\n        return Next(n);"),
         ] {
-            let src = format!("class Calculator\n{{\n    {body}\n    public int Next(int n) {{ return 0; }}\n}}\n");
-            let s = Sources::from_map(&[("C.cs", &src)]);
-            let proof = verify_edge(
-                &s,
-                &node("Ping", "C.cs", 3, 6),
-                &node("Next", "C.cs", 7, 7),
-                1,
-                ci("Calculator", "Calculator"),
-            );
+            let src = format!("class Calculator\n{{\n    public int Ping({signature})\n    {{\n        {body}\n    }}\n    public int Next(int n)\n    {{\n        return Ping(n);\n    }}\n}}\n");
+            let proof = ping_next(&src, &[]);
             assert!(!proof.target_proven, "{body}\n{proof:?}");
+            assert!(
+                proof.problem().unwrap().contains("variable locale"),
+                "{body}"
+            );
         }
-        // Without any such name the bare call is the method.
-        let plain = "class Calculator\n{\n    public int Ping(int n)\n    {\n        return Next(n);\n    }\n    public int Next(int n) { return 0; }\n}\n";
-        let s = Sources::from_map(&[("C.cs", plain)]);
+    }
+
+    #[test]
+    fn a_class_whose_hierarchy_leaves_the_code_base_proves_no_direct_call() {
+        // Reprise 7: `Next(n)` with an int lands on `System.Random.Next(int)`
+        // when the class only declares `Next(string)` (compiled and run).
+        let src = |decl: &str| {
+            format!("{decl}\n{{\n    public int Ping(int n)\n    {{\n        return Next(n);\n    }}\n    public int Next(string s)\n    {{\n        return Ping(s.Length);\n    }}\n}}\n")
+        };
+        let refused = |decl: &str, files: &[(&str, &str)], why: &str| {
+            let proof = ping_next(&src(decl), files);
+            assert!(
+                proof.call_found && !proof.target_proven,
+                "{decl}\n{proof:?}"
+            );
+            let text = proof.problem().unwrap();
+            assert!(text.contains(why), "{decl}\n{text}");
+        };
+        refused(
+            "public class Calculator : System.Random",
+            &[],
+            "hérite de System.Random, type hors du dépôt ou non résolu",
+        );
+        refused("public class Calculator : Random", &[], "hérite de Random");
+        refused(
+            "public class Calculator : System.IDisposable",
+            &[],
+            "hérite de System.IDisposable",
+        );
+        // Two levels up: a base of the code base that inherits an external type.
+        refused(
+            "public class Calculator : Base",
+            &[("Base.cs", "public class Base : System.Random\n{\n}\n")],
+            "Base hérite de System.Random",
+        );
+        // The base's file compiles one of two declarations.
+        refused(
+            "public class Calculator : Base",
+            &[(
+                "Base.cs",
+                "#if NEVER\npublic class Base\n#else\npublic class Base : System.Random\n#endif\n{\n}\n",
+            )],
+            "compilation conditionnelle (#if) dans le fichier de Base",
+        );
+        // Another part of a partial class may add a base or a member.
+        refused("public partial class Calculator", &[], "partielle");
+        // A primary-constructor parameter of that name.
+        refused(
+            "public class Calculator(System.Func<int, int> Next)",
+            &[],
+            "figure dans la déclaration",
+        );
+        // Two types answer to the class name.
+        refused(
+            "public class Calculator",
+            &[("Other.cs", "namespace Other { class Calculator { } }\n")],
+            "plusieurs types",
+        );
+        // Bases of the code base: an interface, a class with no base.
+        for (decl, files) in [
+            (
+                "public class Calculator : IWalker",
+                vec![(
+                    "IWalker.cs",
+                    "public interface IWalker\n{\n    int Run(int n);\n}\n",
+                )],
+            ),
+            (
+                "public class Calculator : IWalker",
+                vec![(
+                    "IWalker.cs",
+                    "public interface IWalker : System.IDisposable\n{\n}\n",
+                )],
+            ),
+            (
+                "public class Calculator : Base<int>",
+                vec![("Base.cs", "public abstract class Base<T>\n{\n}\n")],
+            ),
+            ("public sealed class Calculator", vec![]),
+        ] {
+            let proof = ping_next(&src(decl), &files);
+            assert!(proof.target_proven, "{decl}\n{proof:?}");
+        }
+    }
+
+    #[test]
+    fn code_the_compiler_may_drop_proves_nothing() {
+        let inactive = "class Calculator\n{\n    public int Ping(int n)\n    {\n#if NEVER\n        return Next(n);\n#else\n        return n;\n#endif\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
+        let proof = ping_next(inactive, &[]);
+        assert!(!proof.target_proven, "{proof:?}");
+        assert!(proof.problem().unwrap().contains("#if"));
+        let conditional = "class Calculator\n{\n    public int Ping(int n)\n    {\n        Next(n);\n        return n;\n    }\n    [System.Diagnostics.Conditional(\"NEVER\")]\n    public void Next(int n)\n    {\n        Ping(n);\n    }\n}\n";
+        let s = Sources::from_map(&[("Calculator.cs", conditional)]);
         let proof = verify_edge(
             &s,
-            &node("Ping", "C.cs", 3, 6),
-            &node("Next", "C.cs", 7, 7),
+            &node("Ping", "Calculator.cs", 3, 7),
+            &node("Next", "Calculator.cs", 8, 12),
             1,
-            ci("Calculator", "Calculator"),
+            ci(&s, "Calculator", "Calculator"),
         );
-        assert!(proof.target_proven, "{proof:?}");
+        assert!(!proof.target_proven, "{proof:?}");
+        assert!(proof.problem().unwrap().contains("Conditional"));
+        // A member every type inherits from `object`.
+        let object = "class Calculator\n{\n    public int Ping(int n)\n    {\n        return ToString(\"x\").Length;\n    }\n    public string ToString(string f)\n    {\n        return f + Ping(1);\n    }\n}\n";
+        let s = Sources::from_map(&[("Calculator.cs", object)]);
+        let proof = verify_edge(
+            &s,
+            &node("Ping", "Calculator.cs", 3, 6),
+            &node("ToString", "Calculator.cs", 7, 10),
+            1,
+            ci(&s, "Calculator", "Calculator"),
+        );
+        assert!(!proof.target_proven, "{proof:?}");
+        assert!(proof.problem().unwrap().contains("object"));
+    }
+
+    #[test]
+    fn overloads_in_the_target_file_keep_the_edge_unproven() {
+        // Reprise 7: `Ping` calls `Next(int)`, which does not call back; the
+        // graph's single `Next` node is the `Next(string)` overload.
+        let src = "public class Calculator\n{\n    public int Ping(int n)\n    {\n        return Next(n);\n    }\n    public int\n        Next(int n)\n    {\n        return n;\n    }\n    public int Next(string s)\n    {\n        return Ping(s.Length);\n    }\n}\n";
+        let proof = ping_next(src, &[]);
+        assert_eq!(proof.declarations_in_file, 2, "{proof:?}");
+        assert!(!proof.ok());
+        assert!(proof.problem().unwrap().contains("surcharges comprises"));
+    }
+
+    #[test]
+    fn only_csharp_calls_are_verified() {
+        for (path, src, caller, callee) in [
+            (
+                "a.py",
+                "class A:\n    def ping(self, n):\n        return nxt(n)\n    def nxt(self, n):\n        return 0\n",
+                (2, 3),
+                (4, 5),
+            ),
+            (
+                "A.java",
+                "class A {\n  int ping(int n) {\n    return nxt(n);\n  }\n  int nxt(int n) { return 0; }\n}\n",
+                (2, 4),
+                (5, 5),
+            ),
+        ] {
+            let s = Sources::from_map(&[(path, src)]);
+            let proof = verify_edge(
+                &s,
+                &node("ping", path, caller.0, caller.1),
+                &node("nxt", path, callee.0, callee.1),
+                1,
+                ci(&s, "A", "A"),
+            );
+            assert!(proof.call_found && !proof.target_proven, "{path}\n{proof:?}");
+            assert!(proof.problem().unwrap().contains("limitée au C#"), "{path}");
+        }
     }
 }

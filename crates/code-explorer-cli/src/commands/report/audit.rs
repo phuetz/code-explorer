@@ -964,16 +964,29 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
             classes.insert(rel.target_id.clone(), class.properties.name.clone());
         }
     }
-    // How many classes bear each name: a bare type name only denotes the
-    // callee's class when nothing else answers to it.
-    let mut class_counts: HashMap<String, usize> = HashMap::new();
+    // Every type of the code base: a direct call only proves its target when
+    // the caller's class and all its bases are types of the code base.
+    let mut types = verify::TypeIndex::default();
     for n in graph.iter_nodes().filter(|n| {
         matches!(
             n.label,
-            NodeLabel::Class | NodeLabel::Struct | NodeLabel::Interface
+            NodeLabel::Class
+                | NodeLabel::Struct
+                | NodeLabel::Interface
+                | NodeLabel::Record
+                | NodeLabel::Enum
+                | NodeLabel::Delegate
+                | NodeLabel::Trait
         )
     }) {
-        *class_counts.entry(n.properties.name.clone()).or_insert(0) += 1;
+        types.add(
+            &n.properties.name,
+            verify::TypeDecl {
+                file: n.properties.file_path.clone(),
+                line: n.properties.start_line.unwrap_or(0),
+                interface: n.label == NodeLabel::Interface,
+            },
+        );
     }
     let mut cycle_items: Vec<CycleItem> = Vec::new();
     for (scope_name, list) in [("calls", &call_cycles), ("imports", &import_cycles)] {
@@ -1001,7 +1014,7 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
                 &c.nodes,
                 &same_name,
                 &classes,
-                &class_counts,
+                &types,
             );
             cycle_items.push(CycleItem {
                 f: finding(
@@ -1227,15 +1240,16 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
 }
 
 /// Check every edge of a call cycle against the sources. A cycle is
-/// "verified" only if each edge's call is found in the caller's body and the
-/// callee's name is unique; otherwise the text says what could not be proven.
+/// "verified" only if each edge is a direct call between two methods of one
+/// C# class whose hierarchy is read, with a unique callee name (see
+/// `verify::verify_edge`); otherwise the text says what could not be proven.
 fn verify_cycle(
     graph: &KnowledgeGraph,
     sources: Option<&Sources>,
     nodes: &[String],
     same_name: &HashMap<String, usize>,
     classes: &HashMap<String, String>,
-    class_counts: &HashMap<String, usize>,
+    types: &verify::TypeIndex,
 ) -> (bool, String) {
     let Some(sources) = sources else {
         return (false, "sources non lues : cycle non vérifié".to_string());
@@ -1274,9 +1288,7 @@ fn verify_cycle(
             verify::ClassInfo {
                 caller: class_of(&rel.source_id),
                 callee: class_of(&rel.target_id),
-                callee_class_count: class_of(&rel.target_id)
-                    .and_then(|c| class_counts.get(c).copied())
-                    .unwrap_or(1),
+                types,
             },
         )
         .problem()
@@ -1290,7 +1302,7 @@ fn verify_cycle(
     if problems.is_empty() {
         (
             true,
-            format!("{checked} arêtes retrouvées dans le code, noms uniques, récepteurs résolus dans le dépôt"),
+            format!("{checked} arêtes retrouvées dans le code : appels directs entre méthodes d'une même classe C#, hiérarchie lue dans le dépôt, noms uniques"),
         )
     } else {
         let shown: Vec<String> = problems.iter().take(2).cloned().collect();
@@ -1391,7 +1403,7 @@ fn build_actions(a: &Audit) -> Vec<Action> {
         out.push(Action {
             priority: "P3".into(),
             title: "Décider du sort des cycles dont les appels sont retrouvés dans le code".into(),
-            why: "Chaque arête de ces cycles est retrouvée dans le corps de l'appelant, avec un nom de cible unique et un récepteur résolu dans le dépôt (interfaces, réflexion et classes de base hors dépôt non résolues). Lire le code avant de conclure que le cycle existe : ce n'est pas un défaut en soi (une récursion voulue est normale) ; rompre le cycle seulement s'il n'est pas voulu, et annoter « faux positif » les récursions voulues pour les sortir du plan.".into(),
+            why: "Chaque arête de ces cycles est un appel direct (sans récepteur) entre deux méthodes d'une même classe C#, dans un même fichier, dont la classe et toutes les classes de base sont lues dans le dépôt, avec un nom de cible unique. Aucun appel par variable, champ, propriété, `this`, nom de classe ou vers une autre classe n'est compté ici. Lire le code avant de conclure que le cycle existe : ce n'est pas un défaut en soi (une récursion voulue est normale) ; rompre le cycle seulement s'il n'est pas voulu, et annoter « faux positif » les récursions voulues pour les sortir du plan.".into(),
             refs: verified,
         });
     }

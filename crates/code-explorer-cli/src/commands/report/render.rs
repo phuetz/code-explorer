@@ -403,7 +403,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "Aucun cycle de 2 éléments ou plus à rapporter.\n");
     } else {
         let _ = writeln!(m, ":::warning À vérifier sur le code");
-        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…). Le rapport relit donc le code : un cycle est marqué « appels retrouvés dans le code » lorsque, pour chaque arête, l'appel figure dans le corps de l'appelant (hors commentaires et chaînes), le nom de la cible est unique, les fichiers sont inchangés depuis l'indexation et le récepteur est résolu dans le dépôt (appel non qualifié ou `this` dans la même classe, appel par nom de classe tant qu'aucun fichier du dépôt ne déclare ce nom comme variable, champ ou propriété d'un autre type, variable déclarée du type de la cible) ; sinon la cellule dit ce qui n'est pas prouvé, par exemple un récepteur déclaré dans un autre fichier avec un type externe ou non résolu. Cette lecture ne résout ni les interfaces, ni la réflexion, ni un membre hérité d'une classe située hors du dépôt : un tel membre qui porte le nom de la classe peut faire marquer un cycle à tort. Tout cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
+        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…) ou lorsque la cible d'un appel dépend d'un type que le rapport ne résout pas. Le rapport relit donc le code et ne marque un cycle « appels retrouvés dans le code » que si chaque arête est un appel direct `Nom(…)`, sans récepteur, entre deux méthodes d'une même classe C# d'un même fichier, dont la classe et toutes les classes de base sont lues dans le dépôt (une classe partielle, ou qui hérite d'un type hors du dépôt comme `System.Random`, ne compte pas), avec un nom de cible unique, déclaré une seule fois dans son fichier, sans `#if` ni `[Conditional]`, et des fichiers inchangés depuis l'indexation. Un appel par `this`, une variable, un champ, une propriété, un nom de classe ou une expression n'est jamais compté comme retrouvé, même quand il atteint bien la cible : la cellule dit alors ce qui n'est pas prouvé. Les autres langages que le C# ne sont pas vérifiés. Tout cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
         let _ = writeln!(m, ":::\n");
         let _ = writeln!(
             m,
@@ -427,7 +427,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 members,
                 if c.verified {
                     format!(
-                        "**appels retrouvés dans le code** : {} (récepteurs résolus dans le dépôt, classes de base hors dépôt non résolues ; un cycle n'est pas en soi un défaut)",
+                        "**appels retrouvés dans le code** : {} (appels directs dans une même classe C#, hiérarchie lue dans le dépôt ; un cycle n'est pas en soi un défaut)",
                         cell(&c.verification)
                     )
                 } else {
@@ -753,7 +753,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "- {line}");
     }
     let _ = writeln!(m);
-    let _ = writeln!(m, "**Cas non couverts** : aucun test ne couvre les cas suivants, le rapport n'en dit rien de sûr. Un membre hérité d'une classe de base située hors du dépôt qui porte le nom de la classe appelée ; `using static` et alias `using X = …` ; un commentaire d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque (« Lodash 4.17.21 adapter for Acme checkout; MIT license. ») ; un en-tête « généré » sur un fichier écrit à la main ; les fichiers que l'indexeur ne lit pas ; le format PDF et le format Markdown, non testés de bout en bout. Liste tenue à jour dans `docs/AUDIT-REPORT.md`, section « Contrat ».\n");
+    let _ = writeln!(m, "**Cas non couverts** : aucun test ne couvre les cas suivants, le rapport n'en dit rien de sûr. Un appel redirigé par un générateur de source, un intercepteur ou un tissage d'IL ; du code écrit dans une chaîne interpolée ; `using static` et alias `using X = …` ; un commentaire d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque (« Lodash 4.17.21 adapter for Acme checkout; MIT license. ») ; un en-tête « généré » sur un fichier écrit à la main ; les fichiers que l'indexeur ne lit pas ; le format PDF et le format Markdown, non testés de bout en bout. Liste tenue à jour dans `docs/AUDIT-REPORT.md`, section « Contrat ».\n");
 
     let _ = writeln!(m, "## Annexe B. Fichiers tiers, minifiés et générés\n");
     if a.scope.third_party_total == 0 {

@@ -16,9 +16,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Un fichier écarté automatiquement du périmètre n'« évapore » plus ses symboles : il porte le statut « exclu, à valider »
   (JSON `scope.excluded_to_validate_total` / `_symbols`, statut et nombre de symboles par fichier), avec son nombre et sa
-  liste dans la synthèse, le périmètre et l'annexe B, et une action de plan pour les valider. Un cycle dont le récepteur
-  est un membre déclaré dans un autre fichier du dépôt avec un type externe ou non résolu (`Base.Calculator` de type
-  `System.Random`) n'est plus marqué « appels retrouvés dans le code » ni repris au plan.
+  liste dans la synthèse, le périmètre et l'annexe B, et une action de plan pour les valider.
+- Cycles : la mention « appels retrouvés dans le code » est **restreinte aux appels directs** `Nom(…)` entre deux
+  méthodes d'une même classe C#, dans un même fichier, dont la classe et toutes les classes de base sont lues dans le
+  dépôt. Un appel par récepteur (`this`, variable, champ, propriété, nom de classe comme `Base.Calculator`, expression),
+  une classe qui hérite d'un type hors du dépôt (`System.Random`), une classe partielle, une surcharge de la cible, un
+  `#if` ou `[Conditional]`, ou un autre langage que le C# laissent le cycle « suspect », hors de l'action de décision
+  du plan. La lecture reste lexicale : elle ne résout aucun type, elle refuse ce qui en dépend.
 - Le contrat du rapport d'audit est **restreint à ce qu'un test nommé exécute** : `docs/AUDIT-REPORT.md`, § Contrat (garanties `G`, cas non couverts `N`), vérifié par `tests/audit_contract.rs`. « Existence prouvée » devient « appels retrouvés dans le code », et la colonne « Preuve » de l'annexe B « Indice constaté ».
 - Les bibliothèques embarquées, le code minifié et le code généré sont écartés par défaut des analyses de code mort,
   de points chauds, de couplage, de propriété et de complexité lorsqu'un **indice lexical** est constaté (bannière de
@@ -30,13 +34,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   exécutés listés dans `docs/AUDIT-REPORT.md`, § Contrat, G6) ; **cas connus non couverts** : un commentaire
   d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque est écarté par défaut, mais listé « exclu, à valider » (N1).
 - LibMan : seuls les fichiers que `libman.json` déclare (`files`) sont reconnus, pas leurs voisins d'une destination
-  partagée. Une arête de cycle n'est retrouvée que si le récepteur est résolu dans le fichier de l'appelant (pas `service.Next()` d'un `System.Random`) ;
-  un fichier ajouté depuis l'indexation suspend les indices forts et les cycles « retrouvés » ; `report --redact-notes` retire les adresses des notes.
+  partagée. Un fichier ajouté depuis l'indexation suspend les indices forts et les cycles « retrouvés » ; `report --redact-notes` retire les adresses des notes.
 - Bannière de bibliothèque : annonce du nom + version + licence, jamais une phrase de remarque, et la version doit suivre
   **immédiatement** le nom (`Lodash 4.17.21`, `jQuery v3.7.1`) : « Lodash compatibility layer for Acme release 1.2.3 »
-  porte la version d'Acme. Cycles : un type qualifié (`System.Random`) n'est pas la classe locale du même nom
-  court ; un délégué ou un paramètre masque la méthode du même nom ; un nom déclaré dans le fichier de l'appelant est une
-  variable, dont le type déclaré décide (`System.Random Calculator; Calculator.Next(n)` n'est pas un appel à la classe).
+  porte la version d'Acme.
 - Le plan d'action respecte les annotations (`false_positive` retire le constat), ne présente plus un cycle « retrouvé »
   comme un défaut, et ne s'appuie que sur des fichiers à jour : l'index est comparé aux empreintes de l'indexation et
   les appels sont cherchés hors commentaires et chaînes.

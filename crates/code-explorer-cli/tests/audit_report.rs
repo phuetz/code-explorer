@@ -1373,3 +1373,150 @@ fn a_member_of_a_base_class_typed_externally_never_proves_a_cycle() {
         "le cycle ne doit pas entrer au plan de décision : {plan}"
     );
 }
+
+// ─── Reprise 7: only a direct call inside one C# class whose hierarchy is read proves an edge ─
+//
+// Every program below compiles and runs with .NET 8 and never enters the local
+// `Next` that the graph links to (the call lands on `System.Random`, on another
+// overload, or is not compiled). Each one was marked « appels retrouvés dans le
+// code » and entered the plan before this reprise.
+
+/// The cycles of a repository made of `files`, and the plan's text.
+fn cycles_of(name: &str, files: &[(&str, &str)]) -> (Vec<serde_json::Value>, String) {
+    let f = Fixture::new(name);
+    for (path, code) in files {
+        f.write(path, code);
+    }
+    f.commit(name, AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    (
+        audit["cycles"]["items"].as_array().unwrap().clone(),
+        audit["actions"].to_string(),
+    )
+}
+
+/// The single cycle is not marked retrieved, says why, and stays out of the
+/// plan's decision on retrieved cycles.
+fn assert_not_retrieved(name: &str, files: &[(&str, &str)], why_contains: &str) {
+    let (items, plan) = cycles_of(name, files);
+    assert_eq!(items.len(), 1, "{name} : {items:?}");
+    assert_eq!(items[0]["verified"], false, "{name} : {}", items[0]);
+    let why = items[0]["verification"].as_str().unwrap();
+    assert!(why.contains(why_contains), "{name} : {why}");
+    assert!(
+        !plan.contains("appels sont retrouvés dans le code"),
+        "{name} : le cycle ne doit pas entrer au plan de décision : {plan}"
+    );
+}
+
+const CALLS_A_BASE_PROPERTY: &str = "class Calculator : Base\n{\n public int Ping(int n)\n {\n  return Calculator.Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n";
+
+#[test]
+fn a_base_class_property_never_proves_a_cycle_whatever_its_layout() {
+    // Reviewer, reprise 6 (N2): the property's accessors on the next line.
+    for (name, base) in [
+        (
+            "property-next-line",
+            "class Base\n{\n protected System.Random Calculator\n { get; } = new System.Random(42);\n}\n",
+        ),
+        (
+            "property-one-line",
+            "class Base\n{\n protected System.Random Calculator { get; } = new System.Random(42);\n}\n",
+        ),
+        (
+            "property-multiple-declarators",
+            "class Base\n{\n protected System.Random Other = null, Calculator = new System.Random(42);\n}\n",
+        ),
+    ] {
+        assert_not_retrieved(
+            name,
+            &[("src/Base.cs", base), ("src/Calculator.cs", CALLS_A_BASE_PROPERTY)],
+            "externe ou non résolu",
+        );
+    }
+}
+
+#[test]
+fn a_direct_call_in_a_class_that_inherits_an_external_type_proves_nothing() {
+    // `Next(n)` with an int lands on `System.Random.Next(int)`: the class only
+    // declares `Next(string)`.
+    let calc = |base: &str| {
+        format!("public class Calculator : {base}\n{{\n    public int Ping(int n)\n    {{\n        return Next(n);\n    }}\n    public int Next(string s)\n    {{\n        return Ping(s.Length);\n    }}\n}}\n")
+    };
+    assert_not_retrieved(
+        "external-base",
+        &[("src/Calculator.cs", &calc("System.Random"))],
+        "hérite de System.Random",
+    );
+    // The same, two levels up: `Base` of the code base inherits `System.Random`.
+    assert_not_retrieved(
+        "external-base-2",
+        &[
+            ("src/Base.cs", "public class Base : System.Random\n{\n}\n"),
+            ("src/Calculator.cs", &calc("Base")),
+        ],
+        "hérite de System.Random",
+    );
+}
+
+#[test]
+fn a_variable_declared_in_another_method_does_not_type_the_receiver() {
+    // `calc` in `Ping` is the inherited `System.Random` field; the local
+    // `Calculator calc` lives in `Other` only.
+    assert_not_retrieved(
+        "other-scope",
+        &[
+            ("src/Base.cs", "public class Base\n{\n    protected System.Random calc = new System.Random(42);\n}\n"),
+            ("src/Calculator.cs", "public class Calculator : Base\n{\n    public int Other()\n    {\n        Calculator calc = new Calculator();\n        return calc.GetHashCode();\n    }\n    public int Ping(int n)\n    {\n        return calc.Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n"),
+        ],
+        "type n'est pas prouvé (calc)",
+    );
+}
+
+#[test]
+fn overloads_split_across_lines_are_not_a_unique_target() {
+    // The overloads share one graph node; `Ping` calls `Next(int)`, which
+    // does not call back.
+    assert_not_retrieved(
+        "overload-layout",
+        &[("src/Calculator.cs", "public class Calculator\n{\n    public int Ping(int n)\n    {\n        return Next(n);\n    }\n    public int\n        Next(int n)\n    {\n        return n;\n    }\n    public int Next(string s)\n    {\n        return Ping(s.Length);\n    }\n}\n")],
+        "déclarations du même nom",
+    );
+}
+
+#[test]
+fn a_call_removed_by_conditional_compilation_proves_nothing() {
+    assert_not_retrieved(
+        "inactive-if",
+        &[("src/Calculator.cs", "public class Calculator\n{\n    public int Ping(int n)\n    {\n#if NEVER\n        return Next(n);\n#else\n        return n;\n#endif\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n")],
+        "#if",
+    );
+    assert_not_retrieved(
+        "conditional-attribute",
+        &[("src/Calculator.cs", "public class Calculator\n{\n    public int Ping(int n)\n    {\n        Next(n);\n        return n;\n    }\n    [System.Diagnostics.Conditional(\"NEVER\")]\n    public void Next(int n)\n    {\n        Ping(n);\n    }\n}\n")],
+        "Conditional",
+    );
+}
+
+#[test]
+fn a_direct_call_in_a_class_implementing_an_interface_of_the_code_base_is_retrieved() {
+    // The shape of the real recursion of managedcode/Storage: private methods
+    // calling each other in a class that implements an interface of the repo.
+    let (items, plan) = cycles_of(
+        "repo-interface",
+        &[
+            ("src/IWalker.cs", "public interface IWalker\n{\n    int Run(int n);\n}\n"),
+            ("src/Walker.cs", "public class Walker : IWalker\n{\n    public int Run(int n) { return Ping(n); }\n    private int Ping(int n)\n    {\n        if (n > 0) { return Next(n - 1); }\n        return 0;\n    }\n    private int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n"),
+        ],
+    );
+    let cycle = items
+        .iter()
+        .find(|c| c["members"].to_string().contains("Next"))
+        .unwrap_or_else(|| panic!("{items:?}"));
+    assert_eq!(cycle["verified"], true, "{cycle}");
+    assert!(
+        plan.contains("appels sont retrouvés dans le code"),
+        "{plan}"
+    );
+}
