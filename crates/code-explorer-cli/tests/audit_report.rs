@@ -1286,7 +1286,90 @@ fn the_generated_report_states_its_conditions_and_its_uncovered_cases() {
     }
     // The conditions and the cases the contract does not cover are in the report.
     assert!(html.contains("Cas non couverts"), "annexe A");
-    assert!(html.contains("champ ou une propriété hérité"), "héritage");
+    assert!(html.contains("hors du dépôt"), "classe de base hors dépôt");
     assert!(html.contains("recopié"), "en-tête généré recopié");
     assert!(html.contains("Indice constaté"), "colonne des indices");
+}
+
+// ─── Reprise 6: an ambiguous exclusion stays visible, an external target is never proven ─
+
+#[test]
+fn a_file_set_aside_automatically_is_listed_as_excluded_to_validate() {
+    // Reviewer, reprise 4 (N1): a hand-written adapter whose header looks like
+    // Lodash's. The exclusion may be wrong: it must not make the code vanish
+    // silently from the metrics.
+    let f = Fixture::new("to-validate");
+    f.write(
+        "Scripts/customer-pricing.js",
+        "// Lodash 4.17.21 adapter for Acme checkout; MIT license.\nfunction CalculateCustomerPrice(total) { if(total>100) return total*0.9; return total; }\n",
+    );
+    f.write("src/Orders.cs", ORDERS_V1);
+    f.commit("adapter", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    let scope = &audit["scope"];
+    assert_eq!(scope["excluded_to_validate_total"], 1, "{scope}");
+    assert_eq!(scope["excluded_to_validate_symbols"], 1, "{scope}");
+    let file = &scope["third_party_files"][0];
+    assert_eq!(file["path"], "Scripts/customer-pricing.js");
+    assert_eq!(file["status"], "excluded_to_validate");
+    assert_eq!(file["symbols"], 1);
+    let html = report_html(&f, &[]);
+    assert!(html.contains("exclu, à valider"), "statut dans le rapport");
+    assert!(
+        html.contains("Exclus, à valider"),
+        "ligne de la synthèse et encadré du périmètre"
+    );
+    let plan = audit["actions"].to_string();
+    assert!(
+        plan.contains("Valider les fichiers exclus automatiquement"),
+        "{plan}"
+    );
+    // A decision of the consultant is not an exclusion waiting for validation.
+    let decided = f.explorer_ok(&[
+        "report",
+        "--path",
+        &f.p(),
+        "--audit",
+        "--format",
+        "json",
+        "--include-file",
+        "Scripts/customer-pricing.js",
+        "--exclude-file",
+        "src/Orders.cs",
+    ]);
+    let decided: serde_json::Value = serde_json::from_str(&decided).unwrap();
+    assert_eq!(decided["scope"]["excluded_to_validate_total"], 0);
+    assert_eq!(
+        decided["scope"]["third_party_files"][0]["status"],
+        "consultant_decision"
+    );
+}
+
+#[test]
+fn a_member_of_a_base_class_typed_externally_never_proves_a_cycle() {
+    // Reviewer, reprise 4 (N2): `Base.Calculator` is a `System.Random`; the
+    // call `Calculator.Next(n)` in `Calculator : Base` is `Random.Next`.
+    let f = Fixture::new("inherited-member");
+    f.write(
+        "src/Base.cs",
+        "class Base\n{\n protected System.Random Calculator = new System.Random(42);\n}\n",
+    );
+    f.write(
+        "src/Calculator.cs",
+        "class Calculator : Base\n{\n public int Ping(int n)\n {\n  return Calculator.Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n",
+    );
+    f.commit("inherited", AUTHOR_ONE);
+    f.explorer_ok(&["analyze", &f.p()]);
+    let audit = dead_ids(&f);
+    let items = audit["cycles"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["verified"], false, "{}", items[0]);
+    let why = items[0]["verification"].as_str().unwrap();
+    assert!(why.contains("externe ou non résolu"), "{why}");
+    let plan = audit["actions"].to_string();
+    assert!(
+        !plan.contains("appels sont retrouvés dans le code"),
+        "le cycle ne doit pas entrer au plan de décision : {plan}"
+    );
 }

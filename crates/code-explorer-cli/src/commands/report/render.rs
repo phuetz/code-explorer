@@ -30,6 +30,15 @@ fn severity_fr(s: &str) -> &str {
     }
 }
 
+fn status_fr(s: &str) -> &str {
+    match s {
+        "excluded_to_validate" => "exclu, à valider",
+        "consultant_decision" => "décision du consultant",
+        "included" => "inclus",
+        other => other,
+    }
+}
+
 fn scope_fr(s: &str) -> &str {
     match s {
         "calls" => "appels",
@@ -165,6 +174,18 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
             },
             cell(&detail)
         );
+        if a.scope.excluded_to_validate_total > 0 {
+            let _ = writeln!(
+                m,
+                "| Exclus, à valider | **{}**, soit {} absents des métriques : aucune personne n'a confirmé ces exclusions |",
+                plural(
+                    a.scope.excluded_to_validate_total,
+                    "fichier exclu automatiquement",
+                    "fichiers exclus automatiquement"
+                ),
+                plural(a.scope.excluded_to_validate_symbols, "symbole", "symboles")
+            );
+        }
     }
     let hist = &meta.history;
     if hist.available {
@@ -177,6 +198,33 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "| Historique git | **indisponible** : points chauds, couplage et propriété ne sont pas évalués |");
     }
     let _ = writeln!(m);
+    if a.scope.excluded_to_validate_total > 0 {
+        let _ = writeln!(m, ":::warning Exclus, à valider");
+        let _ = writeln!(
+            m,
+            "Ces fichiers ont été écartés automatiquement ; ils ne comptent dans aucune métrique tant que l'exclusion n'est pas confirmée (ou corrigée par `--include-file`) :"
+        );
+        let _ = writeln!(m);
+        let pending: Vec<_> = a
+            .scope
+            .third_party_files
+            .iter()
+            .filter(|f| f.status == "excluded_to_validate")
+            .collect();
+        for f in pending.iter().take(15) {
+            let _ = writeln!(
+                m,
+                "- {} ({}, {})",
+                code(&f.path),
+                kind_fr(&f.kind),
+                plural(f.symbols, "symbole", "symboles")
+            );
+        }
+        if pending.len() > 15 {
+            let _ = writeln!(m, "- … et {} autres (annexe B)", pending.len() - 15);
+        }
+        let _ = writeln!(m, ":::\n");
+    }
     if a.scope.files_analyzed == 0 && a.scope.third_party_total > 0 && !a.scope.third_party_included
     {
         let _ = writeln!(m, ":::warning Rien à analyser");
@@ -355,7 +403,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "Aucun cycle de 2 éléments ou plus à rapporter.\n");
     } else {
         let _ = writeln!(m, ":::warning À vérifier sur le code");
-        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…). Le rapport relit donc le code : un cycle est marqué « appels retrouvés dans le code » lorsque, pour chaque arête, l'appel figure dans le corps de l'appelant (hors commentaires et chaînes), le nom de la cible est unique, les fichiers sont inchangés depuis l'indexation et le récepteur est résolu **dans le fichier de l'appelant** (appel non qualifié ou `this` dans la même classe, appel par nom de classe, variable déclarée du type de la cible) ; sinon la cellule dit ce qui n'est pas prouvé. Cette lecture ne résout ni l'héritage, ni les classes partielles réparties sur plusieurs fichiers, ni les interfaces, ni la réflexion : un champ ou une propriété hérité qui porte le nom de la classe peut faire marquer un cycle à tort. Tout cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
+        let _ = writeln!(m, "Des cycles d'appels peuvent être fictifs lorsque deux méthodes portent le même nom (`ToString`, `Dispose`, `Add`…). Le rapport relit donc le code : un cycle est marqué « appels retrouvés dans le code » lorsque, pour chaque arête, l'appel figure dans le corps de l'appelant (hors commentaires et chaînes), le nom de la cible est unique, les fichiers sont inchangés depuis l'indexation et le récepteur est résolu dans le dépôt (appel non qualifié ou `this` dans la même classe, appel par nom de classe tant qu'aucun fichier du dépôt ne déclare ce nom comme variable, champ ou propriété d'un autre type, variable déclarée du type de la cible) ; sinon la cellule dit ce qui n'est pas prouvé, par exemple un récepteur déclaré dans un autre fichier avec un type externe ou non résolu. Cette lecture ne résout ni les interfaces, ni la réflexion, ni un membre hérité d'une classe située hors du dépôt : un tel membre qui porte le nom de la classe peut faire marquer un cycle à tort. Tout cycle reste **à confirmer** tant que le consultant n'a pas relu les lignes indiquées.");
         let _ = writeln!(m, ":::\n");
         let _ = writeln!(
             m,
@@ -379,7 +427,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
                 members,
                 if c.verified {
                     format!(
-                        "**appels retrouvés dans le code** : {} (portée résolue dans le fichier de l'appelant seulement ; un cycle n'est pas en soi un défaut)",
+                        "**appels retrouvés dans le code** : {} (récepteurs résolus dans le dépôt, classes de base hors dépôt non résolues ; un cycle n'est pas en soi un défaut)",
                         cell(&c.verification)
                     )
                 } else {
@@ -705,7 +753,7 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
         let _ = writeln!(m, "- {line}");
     }
     let _ = writeln!(m);
-    let _ = writeln!(m, "**Cas non couverts** : aucun test ne couvre les cas suivants, le rapport n'en dit rien de sûr. Un champ ou une propriété hérité (classe de base dans un autre fichier) qui porte le nom de la classe appelée ; une classe partielle répartie sur plusieurs fichiers ; un commentaire d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque (« Lodash 4.17.21 adapter for Acme checkout; MIT license. ») ; un en-tête « généré » sur un fichier écrit à la main ; les fichiers que l'indexeur ne lit pas ; le format PDF et le format Markdown, non testés de bout en bout. Liste tenue à jour dans `docs/AUDIT-REPORT.md`, section « Contrat ».\n");
+    let _ = writeln!(m, "**Cas non couverts** : aucun test ne couvre les cas suivants, le rapport n'en dit rien de sûr. Un membre hérité d'une classe de base située hors du dépôt qui porte le nom de la classe appelée ; `using static` et alias `using X = …` ; un commentaire d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque (« Lodash 4.17.21 adapter for Acme checkout; MIT license. ») ; un en-tête « généré » sur un fichier écrit à la main ; les fichiers que l'indexeur ne lit pas ; le format PDF et le format Markdown, non testés de bout en bout. Liste tenue à jour dans `docs/AUDIT-REPORT.md`, section « Contrat ».\n");
 
     let _ = writeln!(m, "## Annexe B. Fichiers tiers, minifiés et générés\n");
     if a.scope.third_party_total == 0 {
@@ -719,15 +767,20 @@ pub fn to_markdown(a: &Audit, skeleton: Option<&AnnotationFile>) -> String {
             (false, false) => "exclus de",
         };
         let _ = writeln!(m, "{} {} l'analyse. **Un fichier n'est écarté que si l'un de ces indices est constaté** (bannière de bibliothèque, manifeste de dépendances, en-tête déclarant du code généré, forme minifiée d'une bibliothèque reconnue, dossier d'un gestionnaire de paquets) ; un nom qui ressemble à une bibliothèque ou un commentaire dans le corps du fichier ne suffit pas. Ce sont des indices lexicaux, pas une preuve de provenance : relire cette liste avant de la reprendre dans un autre outil. La colonne « Indice constaté » dit ce qui a été relevé pour chaque fichier. Pour corriger une erreur : `--include-file <chemin>` remet un fichier dans l'analyse, `--exclude-file <chemin>` en écarte un (décision du consultant, signalée comme telle), ou le fichier `.codeexplorer/third-party.json` (`{{\"keep\": [], \"drop\": []}}`).\n", plural(n, "fichier", "fichiers"), verb);
-        let _ = writeln!(m, "| Fichier | Type | Indice constaté |");
-        let _ = writeln!(m, "|---|---|---|");
+        let _ = writeln!(
+            m,
+            "| Fichier | Type | Statut | Symboles | Indice constaté |"
+        );
+        let _ = writeln!(m, "|---|---|---|---|---|");
         const MAX_ROWS: usize = 400;
         for f in a.scope.third_party_files.iter().take(MAX_ROWS) {
             let _ = writeln!(
                 m,
-                "| {} | {} | {} |",
+                "| {} | {} | {} | {} | {} |",
                 code(&f.path),
                 kind_fr(&f.kind),
+                status_fr(&f.status),
+                f.symbols,
                 cell(&f.reason)
             );
         }

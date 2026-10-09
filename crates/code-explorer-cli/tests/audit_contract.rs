@@ -128,9 +128,17 @@ fn the_contract_lists_the_cases_no_test_covers() {
         .flat_map(|(_, c)| c.iter().cloned())
         .collect::<Vec<_>>()
         .join(" ");
-    // The two variants of the last review are named, with their behaviour.
+    // The two variants of the last review are named: the adapter as a case
+    // no test covers (it is set aside, but shown « exclu, à valider »), the
+    // inherited member as a guarantee a test now covers.
     assert!(text.contains("Lodash 4.17.21 adapter for Acme checkout"));
-    assert!(text.contains("Base.Calculator"));
+    let guarantees = rows(&doc, 'G')
+        .iter()
+        .flat_map(|(_, c)| c.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(guarantees.contains("Base.Calculator"));
+    assert!(guarantees.contains("exclu, à valider"));
     // A case with no test cannot cite one.
     for (id, cells) in &uncovered {
         let known = test_names();

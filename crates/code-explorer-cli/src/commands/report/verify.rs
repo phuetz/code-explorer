@@ -107,6 +107,17 @@ impl Sources {
         self
     }
 
+    /// Every file of the audited code base, sorted: the files of the indexing
+    /// run, or the in-memory files of a test.
+    pub fn known_files(&self) -> Vec<String> {
+        let mut files: Vec<String> = match &self.indexed {
+            Some(indexed) => indexed.keys().cloned().collect(),
+            None => self.memory.keys().cloned().collect(),
+        };
+        files.sort();
+        files
+    }
+
     /// Files added since the indexing run: the index misses them, so nothing
     /// it says about "who calls what" or "who mentions a name" is complete.
     pub fn added_files(&self) -> &[String] {
@@ -655,6 +666,9 @@ pub struct ClassInfo<'a> {
 
 /// Where the two ends of an edge live, read from their files.
 struct Scopes<'a> {
+    sources: &'a Sources,
+    /// Path of the caller's file.
+    caller_path: &'a str,
     /// Stripped lines of the caller's file.
     caller_file: &'a [String],
     /// Stripped lines of the caller's own body (signature included).
@@ -685,6 +699,33 @@ impl Scopes<'_> {
     }
 }
 
+impl Scopes<'_> {
+    /// Is `name` declared in **another** file of the code base (a field or a
+    /// property of a base class, of a partial class…) as something else than
+    /// the callee's class, or in a way that cannot be read? Then `name.Next()`
+    /// is a call through that member, not through the class of the same name:
+    /// an external type (`System.Random`) or an unresolved one never proves
+    /// the callee.
+    fn declared_elsewhere_as_another_type(&self, name: &str, info: &ClassInfo<'_>) -> bool {
+        let here = path_key(self.caller_path);
+        self.sources.known_files().iter().any(|path| {
+            if path_key(path) == here {
+                return false;
+            }
+            let Some(lines) = self.sources.code_lines(path) else {
+                return false;
+            };
+            if !lines.iter().any(|l| l.contains(name)) {
+                return false;
+            }
+            match declared_type(&lines, name) {
+                Some(ty) => !self.names_callee_class(&ty, info),
+                None => declares_local(&lines, name),
+            }
+        })
+    }
+}
+
 /// Does this call provably land on the callee?
 fn call_lands_on(
     q: &Qualifier,
@@ -710,7 +751,9 @@ fn call_lands_on(
             match declared_type(scopes.caller_file, n) {
                 Some(ty) => scopes.names_callee_class(&ty, info),
                 None => {
-                    !declares_local(scopes.caller_file, n) && scopes.names_callee_class(n, info)
+                    !declares_local(scopes.caller_file, n)
+                        && scopes.names_callee_class(n, info)
+                        && !scopes.declared_elsewhere_as_another_type(n, info)
                 }
             }
         }
@@ -753,6 +796,8 @@ pub fn verify_edge(
     {
         let body = &caller_file[from..to];
         let scopes = Scopes {
+            sources,
+            caller_path: &caller.properties.file_path,
             caller_file: &caller_file,
             caller_body: body,
             caller_ns: caller_ns.clone(),
@@ -767,7 +812,15 @@ pub fn verify_edge(
                     target_proven = true;
                 } else {
                     let shown = match q {
-                        Qualifier::Named(n) => n,
+                        Qualifier::Named(n) => {
+                            if scopes.declared_elsewhere_as_another_type(&n, &info) {
+                                format!(
+                                    "{n}, déclaré dans un autre fichier avec un autre type (type externe ou non résolu)"
+                                )
+                            } else {
+                                n
+                            }
+                        }
                         Qualifier::Base => "base".to_string(),
                         Qualifier::Expr => "expression".to_string(),
                         Qualifier::Bare => format!(
@@ -1192,6 +1245,43 @@ mod tests {
         assert!(edge(&body("")).target_proven);
         // …and a variable of the class's own type (`Color Color`) too.
         assert!(edge(&body("Calculator Calculator = new Calculator();")).target_proven);
+    }
+
+    #[test]
+    fn a_member_declared_in_another_file_with_an_external_type_proves_nothing() {
+        // The reviewer's case: `Base.Calculator` is a `System.Random`, and
+        // `Calculator : Base` calls `Calculator.Next(n)`.
+        let base =
+            "class Base\n{\n    protected System.Random Calculator = new System.Random(42);\n}\n";
+        let calc = "class Calculator : Base\n{\n    public int Ping(int n)\n    {\n        return Calculator.Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
+        let edge = |files: &[(&str, &str)]| {
+            let s = Sources::from_map(files);
+            verify_edge(
+                &s,
+                &node("Ping", "Calculator.cs", 3, 6),
+                &node("Next", "Calculator.cs", 7, 10),
+                1,
+                ci("Calculator", "Calculator"),
+            )
+        };
+        let proof = edge(&[("Base.cs", base), ("Calculator.cs", calc)]);
+        assert!(proof.call_found && !proof.target_proven, "{proof:?}");
+        let why = proof.problem().unwrap();
+        assert!(why.contains("externe ou non résolu"), "{why}");
+        // The same member typed with the class itself, or no such member
+        // anywhere: the static call is the class's.
+        let own = base.replace(
+            "System.Random Calculator = new System.Random(42)",
+            "Calculator Calculator = null",
+        );
+        assert!(edge(&[("Base.cs", &own), ("Calculator.cs", calc)]).target_proven);
+        assert!(edge(&[("Calculator.cs", calc)]).target_proven);
+        // An untyped declaration elsewhere cannot be read: nothing is proven.
+        let var = base.replace(
+            "System.Random Calculator = new System.Random(42)",
+            "var Calculator = Make()",
+        );
+        assert!(!edge(&[("Base.cs", &var), ("Calculator.cs", calc)]).target_proven);
     }
 
     #[test]

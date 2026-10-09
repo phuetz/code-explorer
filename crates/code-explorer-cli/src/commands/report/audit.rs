@@ -131,6 +131,12 @@ pub struct Scope {
     pub third_party_by_kind: BTreeMap<String, usize>,
     /// Every file left out, with its proof, so a reader can check each one.
     pub third_party_files: Vec<TaggedFile2>,
+    /// Files set aside **automatically**, not yet validated by a person: they
+    /// are out of every metric until someone confirms the exclusion.
+    pub excluded_to_validate_total: usize,
+    /// Symbols (classes, methods, functions) those files hold, absent from
+    /// the metrics.
+    pub excluded_to_validate_symbols: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +144,12 @@ pub struct TaggedFile2 {
     pub path: String,
     pub kind: String,
     pub reason: String,
+    /// `excluded_to_validate` (set aside by a hint, nobody confirmed it),
+    /// `consultant_decision` (`--exclude-file`), or `included`
+    /// (`--include-third-party`).
+    pub status: String,
+    /// Symbols the file holds, which the metrics do not count.
+    pub symbols: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -622,6 +634,40 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         .filter(|n| in_scope(&n.properties.file_path))
         .count();
     let tp = inputs.third_party;
+    let mut symbols_by_file: HashMap<&str, usize> = HashMap::new();
+    for n in graph.iter_nodes().filter(|n| {
+        matches!(
+            n.label,
+            NodeLabel::Method | NodeLabel::Function | NodeLabel::Constructor | NodeLabel::Class
+        )
+    }) {
+        *symbols_by_file
+            .entry(n.properties.file_path.as_str())
+            .or_insert(0) += 1;
+    }
+    let third_party_files: Vec<TaggedFile2> = tp
+        .files
+        .iter()
+        .map(|f| TaggedFile2 {
+            path: f.path.clone(),
+            kind: f.kind.as_str().to_string(),
+            reason: f.reason.clone(),
+            status: if tp.included {
+                "included"
+            } else if f.kind.as_str() == "declared" {
+                "consultant_decision"
+            } else {
+                "excluded_to_validate"
+            }
+            .to_string(),
+            symbols: symbols_by_file.get(f.path.as_str()).copied().unwrap_or(0),
+        })
+        .collect();
+    let to_validate = third_party_files
+        .iter()
+        .filter(|f| f.status == "excluded_to_validate");
+    let excluded_to_validate_total = to_validate.clone().count();
+    let excluded_to_validate_symbols = to_validate.map(|f| f.symbols).sum();
     let scope = Scope {
         files_analyzed,
         test_files,
@@ -634,15 +680,9 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect(),
-        third_party_files: tp
-            .files
-            .iter()
-            .map(|f| TaggedFile2 {
-                path: f.path.clone(),
-                kind: f.kind.as_str().to_string(),
-                reason: f.reason.clone(),
-            })
-            .collect(),
+        third_party_files,
+        excluded_to_validate_total,
+        excluded_to_validate_symbols,
     };
 
     // Complexity (production code only) ------------------------------------
@@ -1250,7 +1290,7 @@ fn verify_cycle(
     if problems.is_empty() {
         (
             true,
-            format!("{checked} arêtes retrouvées dans le code, noms uniques, récepteurs résolus dans le fichier de l'appelant"),
+            format!("{checked} arêtes retrouvées dans le code, noms uniques, récepteurs résolus dans le dépôt"),
         )
     } else {
         let shown: Vec<String> = problems.iter().take(2).cloned().collect();
@@ -1351,7 +1391,7 @@ fn build_actions(a: &Audit) -> Vec<Action> {
         out.push(Action {
             priority: "P3".into(),
             title: "Décider du sort des cycles dont les appels sont retrouvés dans le code".into(),
-            why: "Chaque arête de ces cycles est retrouvée dans le corps de l'appelant, avec un nom de cible unique et un récepteur résolu dans le fichier de l'appelant (héritage, classes partielles et interfaces non résolus). Lire le code avant de conclure que le cycle existe : ce n'est pas un défaut en soi (une récursion voulue est normale) ; rompre le cycle seulement s'il n'est pas voulu, et annoter « faux positif » les récursions voulues pour les sortir du plan.".into(),
+            why: "Chaque arête de ces cycles est retrouvée dans le corps de l'appelant, avec un nom de cible unique et un récepteur résolu dans le dépôt (interfaces, réflexion et classes de base hors dépôt non résolues). Lire le code avant de conclure que le cycle existe : ce n'est pas un défaut en soi (une récursion voulue est normale) ; rompre le cycle seulement s'il n'est pas voulu, et annoter « faux positif » les récursions voulues pour les sortir du plan.".into(),
             refs: verified,
         });
     }
@@ -1433,13 +1473,13 @@ fn build_actions(a: &Audit) -> Vec<Action> {
             refs: exposed,
         });
     }
-    if a.scope.third_party_total > 0 && !a.scope.third_party_included {
+    if a.scope.excluded_to_validate_total > 0 {
         out.push(Action {
-            priority: "P3".into(),
-            title: "Sortir les bibliothèques tierces et le code généré des contrôles qualité".into(),
+            priority: "P2".into(),
+            title: "Valider les fichiers exclus automatiquement du périmètre".into(),
             why: format!(
-                "{} fichiers tiers, minifiés ou générés ont été écartés de cette analyse ; après avoir relu la liste de l'annexe B (un fichier maison peut y figurer à tort), les exclure de la même façon dans les autres outils (analyse statique, couverture) évite de les compter comme dette.",
-                a.scope.third_party_total
+                "{} fichier(s), {} symbole(s), sont absents de toutes les métriques parce qu'un indice lexical les a fait écarter (annexe B). Aucune personne ne l'a confirmé : relire la liste avec le client, remettre un fichier maison par `--include-file`, confirmer le reste par `--exclude-file`. Les exclure de la même façon dans les autres outils (analyse statique, couverture) n'a de sens qu'après cette validation.",
+                a.scope.excluded_to_validate_total, a.scope.excluded_to_validate_symbols
             ),
             refs: Vec::new(),
         });
