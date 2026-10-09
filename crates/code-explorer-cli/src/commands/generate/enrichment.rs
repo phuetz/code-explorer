@@ -3623,6 +3623,32 @@ pub(super) fn run_enrichment_if_enabled(
         }
     };
 
+    run_enrichment_with_config(
+        &config,
+        graph,
+        repo_path,
+        enrich_profile,
+        enrich_lang,
+        enrich_citations,
+        docs_dir,
+        retry_at,
+    )
+}
+
+/// Body of [`run_enrichment_if_enabled`] once the LLM config is known. Tests
+/// call it directly with a local endpoint instead of the user's HOME config.
+#[allow(clippy::too_many_arguments)]
+fn run_enrichment_with_config(
+    config: &LlmConfig,
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    enrich_profile: &str,
+    enrich_lang: &str,
+    enrich_citations: bool,
+    docs_dir: &Path,
+    retry_at: Option<&str>,
+) -> Result<()> {
+    let config = config.clone();
     let profile = get_profile_with_overrides(enrich_profile, &config);
 
     println!(
@@ -4878,5 +4904,189 @@ mod tests {
         assert_eq!(merged.timeout_secs, raw.timeout_secs);
         assert_eq!(merged.min_gap_ms, raw.min_gap_ms);
         assert_eq!(merged.use_json_schema, raw.use_json_schema);
+    }
+
+    /// Local OpenAI-compatible endpoint: records every request body and
+    /// answers with a minimal valid payload (an invalid one would queue the
+    /// page and trigger the 30-second retry window).
+    #[cfg(unix)]
+    struct FakeLlm {
+        base_url: String,
+        bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    #[cfg(unix)]
+    impl FakeLlm {
+        fn start() -> Self {
+            use std::io::{BufRead, BufReader, Read};
+            use std::sync::atomic::Ordering;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (seen, halt) = (bodies.clone(), stop.clone());
+            let thread = std::thread::spawn(move || {
+                let content = json!({"lead": "Lead factice.", "section_augments": []}).to_string();
+                let answer = json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": content}}]})
+                .to_string();
+                while !halt.load(Ordering::SeqCst) {
+                    let Ok((stream, _)) = listener.accept() else {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':') {
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; length];
+                    let _ = reader.read_exact(&mut body);
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).into_owned());
+                    let mut stream = stream;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        answer.len(),
+                        answer
+                    );
+                }
+            });
+            Self {
+                base_url,
+                bodies,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeLlm {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enrichment_never_reads_or_replaces_pages_outside_the_docs_tree() {
+        use std::os::unix::fs::MetadataExt;
+        const CANARY: &str = "CANARY-ENRICH-OUTSIDE";
+        const CONTROL: &str = "CONTROL-ENRICH-LEGIT";
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-enrich-links-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo = root.join("repo");
+        let docs = repo.join(".codeexplorer").join("docs");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(docs.join("_meta")).unwrap();
+        std::fs::create_dir_all(outside.join("dir")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+        for name in ["long.md", "dir/long.md", "hard.md", "queued.md"] {
+            let secret = format!(
+                "# Secret {name}\n\n{}",
+                format!("{CANARY} {name}\n").repeat(20)
+            );
+            std::fs::write(outside.join(name), secret).unwrap();
+        }
+        std::fs::write(
+            docs.join("legit.md"),
+            format!(
+                "# Legit\n\n<!-- GNX:LEAD -->\n\n{}",
+                format!("{CONTROL} paragraphe.\n").repeat(10)
+            ),
+        )
+        .unwrap();
+        // A page that is a link, a page directory that is a link, a hard
+        // link, and a queue entry that names an absolute path.
+        std::os::unix::fs::symlink(outside.join("long.md"), docs.join("leak.md")).unwrap();
+        std::os::unix::fs::symlink(outside.join("dir"), docs.join("modules")).unwrap();
+        std::fs::hard_link(outside.join("hard.md"), docs.join("hard.md")).unwrap();
+        std::fs::write(
+            docs.join("_meta/queue.json"),
+            json!([{"page_name": "queued", "page_path": outside.join("queued.md"),
+                "attempts": 1, "last_error": "x", "queued_at": "2026-10-09T00:00:00Z"}])
+            .to_string(),
+        )
+        .unwrap();
+        let identity = |p: &Path| {
+            let m = std::fs::metadata(p).unwrap();
+            (
+                m.ino(),
+                m.ctime(),
+                m.ctime_nsec(),
+                std::fs::read_to_string(p).unwrap(),
+            )
+        };
+        let watched = ["long.md", "dir/long.md", "hard.md", "queued.md"].map(|n| outside.join(n));
+        let before: Vec<_> = watched.iter().map(|p| identity(p)).collect();
+
+        let llm = FakeLlm::start();
+        let config = parse_llm_config(&format!(
+            r#"{{"provider": "openai", "api_key": "sk-test", "base_url": "{}",
+                "model": "fake", "max_tokens": 1024}}"#,
+            llm.base_url
+        ));
+        let result = run_enrichment_with_config(
+            &config,
+            &KnowledgeGraph::new(),
+            &repo,
+            "quality",
+            "fr",
+            false,
+            &docs,
+            None,
+        );
+        let bodies = llm.bodies.lock().unwrap().clone();
+        drop(llm);
+        let after: Vec<_> = watched.iter().map(|p| identity(p)).collect();
+        let leak_is_link = std::fs::symlink_metadata(docs.join("leak.md"))
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let modules_is_link = std::fs::symlink_metadata(docs.join("modules"))
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let legit_enriched = std::fs::read_to_string(docs.join("legit.md"))
+            .unwrap()
+            .contains("Lead factice.");
+        let _ = std::fs::remove_dir_all(&root);
+
+        result.expect("enrichment run");
+        let leaked = bodies.iter().filter(|b| b.contains(CANARY)).count();
+        assert_eq!(
+            leaked, 0,
+            "{leaked} request(s) carried a page from outside the docs tree"
+        );
+        assert!(
+            bodies.iter().any(|b| b.contains(CONTROL)),
+            "legitimate page not sent"
+        );
+        assert!(legit_enriched, "legitimate page not enriched");
+        assert!(leak_is_link, "the linked page was replaced");
+        assert!(modules_is_link, "the linked page directory was replaced");
+        assert_eq!(
+            before, after,
+            "a file outside the docs tree was replaced or modified"
+        );
     }
 }
