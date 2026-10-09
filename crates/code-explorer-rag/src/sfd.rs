@@ -50,8 +50,7 @@ pub struct DraftWritten {
 /// Every component is opened *relative to the directory handle of its parent*
 /// with `O_NOFOLLOW`, so there is no window between "check the path" and "use
 /// the path": a component swapped for a link at any moment is refused instead
-/// of followed. (Only the repository root itself — the path the registry hands
-/// us — is opened by path.)
+/// of followed. The repository root and its ancestors use the same rule.
 #[cfg(unix)]
 mod nofollow {
     use std::ffi::CString;
@@ -76,10 +75,7 @@ mod nofollow {
     }
 
     pub fn open_root(path: &Path) -> io::Result<OwnedFd> {
-        use std::os::unix::ffi::OsStrExt;
-        let c = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
-        owned(unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })
+        code_explorer_core::confined_fs::open_directory(path).map(OwnedFd::from)
     }
 
     /// Open `name` below `parent`. A symbolic link (dangling or not) is an error.
@@ -143,33 +139,17 @@ mod nofollow {
 
     /// Names of the regular `*.md` files directly in `dir`.
     pub fn list_md(dir: &OwnedFd) -> Vec<String> {
-        use std::ffi::CStr;
-        let dup = unsafe { libc::dup(dir.as_raw_fd()) };
-        if dup < 0 {
-            return Vec::new();
-        }
-        let handle = unsafe { libc::fdopendir(dup) };
-        if handle.is_null() {
-            unsafe { libc::close(dup) };
-            return Vec::new();
-        }
-        let mut names = Vec::new();
-        loop {
-            let entry = unsafe { libc::readdir(handle) };
-            if entry.is_null() {
-                break;
-            }
-            let entry = unsafe { &*entry };
-            if entry.d_type != libc::DT_REG && entry.d_type != libc::DT_UNKNOWN {
-                continue; // links, directories, devices: not pages
-            }
-            let name = unsafe { CStr::from_ptr(entry.d_name.as_ptr()) }.to_string_lossy().into_owned();
-            if name.ends_with(".md") {
-                names.push(name);
-            }
-        }
-        unsafe { libc::closedir(handle) };
-        names
+        use code_explorer_core::confined_fs::{directory_names, open_beneath};
+        use std::os::unix::fs::MetadataExt;
+        let Ok(clone) = dir.try_clone() else { return Vec::new(); };
+        let dir = std::fs::File::from(clone);
+        directory_names(&dir).unwrap_or_default().into_iter().filter_map(|name| {
+            if !Path::new(&name).extension().is_some_and(|e| e == "md") { return None; }
+            let file = open_beneath(&dir, Path::new(&name)).ok()?;
+            let metadata = file.metadata().ok()?;
+            if !metadata.is_file() || metadata.nlink() > 1 { return None; }
+            name.into_string().ok()
+        }).collect()
     }
 }
 
@@ -401,11 +381,10 @@ fn write_draft_nofollow(repo_path: &Path, page: &str, trimmed: &str, content: &s
             anyhow::Error::new(err).context(format!("open '{component}'"))
         }
     };
-    let canonical_repo = repo_path
-        .canonicalize()
-        .with_context(|| format!("resolve repository: {}", repo_path.display()))?;
-    let mut dir = nofollow::open_root(&canonical_repo).with_context(|| "open repository root")?;
-    let mut shown = canonical_repo.clone();
+    let mut dir = nofollow::open_root(repo_path).with_context(|| "open repository root without links")?;
+    let mut shown = if repo_path.is_absolute() { repo_path.to_path_buf() } else {
+        std::env::current_dir()?.join(repo_path)
+    };
     for name in [".codeexplorer", "docs", "_drafts"] {
         dir = nofollow::open_dir(&dir, name, true).map_err(|e| refuse(name, e))?;
         shown.push(name);
@@ -446,25 +425,15 @@ pub fn validate_draft(repo_path: &Path, sub_path: &str) -> Result<ValidationRepo
     };
     #[cfg(unix)]
     if !allow_external_docs_root() {
-        // No link anywhere on the chain (a missing directory is the validator's
-        // own "no documentation" error). The walk itself never follows links.
-        let mut dir = nofollow::open_root(repo_path).ok();
-        let components = [".codeexplorer", "docs"]
-            .into_iter()
+        let mut dir = nofollow::open_root(repo_path).with_context(|| "refusing to validate repository root")?;
+        let components = [".codeexplorer", "docs"].into_iter()
             .chain(sub_path.split('/').filter(|p| !p.is_empty() && *p != "."));
         for name in components {
-            let Some(parent) = dir.as_ref() else { break };
-            match nofollow::open_dir(parent, name, false) {
-                Ok(next) => dir = Some(next),
-                Err(e) if nofollow::is_link_refusal(&e) => {
-                    return Err(anyhow!(
-                        "refusing to validate '{}': '{name}' is a symbolic link or not a directory",
-                        docs_dir.display()
-                    ));
-                }
-                Err(_) => dir = None,
-            }
+            dir = nofollow::open_dir(&dir, name, false)
+                .with_context(|| format!("refusing to validate '{name}' without following links"))?;
         }
+        let dir = std::fs::File::from(dir);
+        return validator::validate_open_directory(&dir, &docs_dir, &repo_path.display().to_string());
     }
     #[cfg(not(unix))]
     if !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root()) {
@@ -506,6 +475,70 @@ mod tests {
         assert!(!result.missing);
         assert_eq!(result.pages, vec!["a.md", "z.md"]);
         assert_eq!(result.drafts, vec!["b.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_refuses_swapped_repository_root() {
+        use std::os::unix::fs::symlink;
+        let parent = TempDir::new().unwrap();
+        let repo = parent.path().join("repo");
+        let real = parent.path().join("real");
+        let outside = parent.path().join("outside");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        // The registry still names repo; an attacker swaps it for a link.
+        std::fs::rename(&repo, &real).unwrap();
+        symlink(&outside, &repo).unwrap();
+        assert!(write_draft_with(&repo, "race.md", "RACE-ROOT", false).is_err());
+        assert!(!outside.join(".codeexplorer/docs/_drafts/race.md").exists());
+        assert!(list_pages(&repo).missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_draft_refuses_repository_link_without_path_fallback() {
+        let parent = TempDir::new().unwrap();
+        let repo = parent.path().join("repo");
+        let outside = parent.path().join("outside");
+        std::fs::create_dir_all(outside.join(".codeexplorer/docs")).unwrap();
+        std::fs::write(outside.join(".codeexplorer/docs/secret.md"), "TODO OUTSIDE-DIAGNOSTIC").unwrap();
+        std::os::unix::fs::symlink(&outside, &repo).unwrap();
+        assert!(validate_draft(&repo, "").is_err(), "validator followed repository root link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_draft_repository_root_race_never_writes_outside() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let parent = TempDir::new().unwrap();
+        let repo = parent.path().join("repo");
+        let stash = parent.path().join("repo.real");
+        let outside = parent.path().join("outside");
+        std::fs::create_dir_all(repo.join(".codeexplorer/docs/_drafts")).unwrap();
+        std::fs::create_dir_all(outside.join(".codeexplorer/docs/_drafts")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stop2, repo2, stash2, out2) = (stop.clone(), repo.clone(), stash, outside.clone());
+        let attacker = std::thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if std::fs::rename(&repo2, &stash2).is_err() { continue; }
+                let _ = std::os::unix::fs::symlink(&out2, &repo2);
+                std::thread::yield_now();
+                let _ = std::fs::remove_file(&repo2);
+                let _ = std::fs::rename(&stash2, &repo2);
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        let mut attempts = 0;
+        while std::time::Instant::now() < deadline {
+            let _ = write_draft_with(&repo, "race.md", "RACE-ROOT", false);
+            attempts += 1;
+        }
+        stop.store(true, Ordering::Relaxed);
+        attacker.join().unwrap();
+        let leaked = outside.join(".codeexplorer/docs/_drafts/race.md").exists();
+        eprintln!("ROOT-RACE attempts={attempts} outside={leaked}");
+        assert!(!leaked, "RACE-ROOT written outside after {attempts} attempts");
     }
 
     #[test]

@@ -92,7 +92,7 @@ export function ChatSettings({ onClose }: ChatSettingsProps) {
   const [prevConfig, setPrevConfig] = useState(config);
   if (config !== prevConfig) {
     setPrevConfig(config);
-    if (config) setForm(config);
+    if (config) setForm({ ...config, apiKey: "" });
   }
 
   const saveMutation = useMutation({

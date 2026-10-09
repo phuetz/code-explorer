@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
+use code_explorer_core::documentation_dir::DocumentationDir;
 use colored::Colorize;
 use tracing::info;
 
@@ -45,8 +46,18 @@ pub(super) fn generate_pdf_from_input(input_path: &Path, output_path: &Path) -> 
     let md_files = if input_path.is_dir() {
         collect_md_from_directory(input_path)?
     } else {
-        let content = std::fs::read_to_string(input_path)
-            .with_context(|| format!("Cannot read {}", input_path.display()))?;
+        let parent = input_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let docs = DocumentationDir::open(parent)?;
+        let filename = input_path.file_name().context("Missing input filename")?;
+        let content = docs.read_text(Path::new(filename))?.with_context(|| {
+            format!(
+                "Refusing missing, linked or non-regular input {}",
+                input_path.display()
+            )
+        })?;
         let name = input_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -148,65 +159,69 @@ fn generate_pdf(
 
 /// Collect .md files from a directory, sorted by filename.
 fn collect_md_from_directory(dir: &Path) -> Result<Vec<(String, String, String)>> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "md"))
-        .collect();
-    entries.sort();
+    collect_directory(&DocumentationDir::open(dir)?, dir)
+}
 
+fn collect_directory(
+    docs: &DocumentationDir,
+    display: &Path,
+) -> Result<Vec<(String, String, String)>> {
     let mut files = Vec::new();
-    for path in entries {
-        let content = std::fs::read_to_string(&path)?;
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("doc")
-            .to_string();
-        files.push((name, path.display().to_string(), content));
+    for filename in docs.names(Path::new("."))? {
+        let path = Path::new(&filename);
+        if path.extension().is_some_and(|ext| ext == "md") {
+            if let Some(content) = docs.read_text(path)? {
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("doc")
+                    .to_string();
+                files.push((name, display.join(path).display().to_string(), content));
+            }
+        }
     }
     Ok(files)
 }
 
-/// Collect .md files from a .codeexplorer/docs directory using _index.json if present.
+/// One retained root for both the index and every page it names. An untrusted
+/// index never gets to replace the root with an absolute or parent path.
 fn collect_md_from_docs_dir(docs_dir: &Path) -> Result<Vec<(String, String, String)>> {
-    let index_path = docs_dir.join("_index.json");
-    if index_path.exists() {
-        // Use index for ordering
-        let index_content = std::fs::read_to_string(&index_path)?;
+    let docs = DocumentationDir::open(docs_dir)?;
+    if let Some(index_content) = docs.read_text(Path::new("_index.json"))? {
         let index: serde_json::Value = serde_json::from_str(&index_content)?;
         let mut files = Vec::new();
         if let Some(pages) = index.get("pages").and_then(|p| p.as_array()) {
-            collect_pages_recursive(docs_dir, pages, &mut files)?;
+            collect_pages_recursive(&docs, docs_dir, pages, &mut files)?;
         }
         if !files.is_empty() {
             return Ok(files);
         }
     }
-    // Fallback: alphabetical
-    collect_md_from_directory(docs_dir)
+    collect_directory(&docs, docs_dir)
 }
 
 fn collect_pages_recursive(
-    docs_dir: &Path,
+    docs: &DocumentationDir,
+    display: &Path,
     pages: &[serde_json::Value],
     out: &mut Vec<(String, String, String)>,
 ) -> Result<()> {
     for page in pages {
         if let Some(path_str) = page.get("path").and_then(|p| p.as_str()) {
-            let md_path = docs_dir.join(path_str);
-            if md_path.exists() {
-                let content = std::fs::read_to_string(&md_path)?;
-                let id = page
-                    .get("id")
-                    .and_then(|i| i.as_str())
-                    .unwrap_or(path_str)
-                    .to_string();
-                out.push((id, md_path.display().to_string(), content));
+            let path = Path::new(path_str);
+            if path.extension().is_some_and(|ext| ext == "md") {
+                if let Some(content) = docs.read_text(path)? {
+                    let id = page
+                        .get("id")
+                        .and_then(|i| i.as_str())
+                        .unwrap_or(path_str)
+                        .to_string();
+                    out.push((id, display.join(path).display().to_string(), content));
+                }
             }
         }
         if let Some(children) = page.get("children").and_then(|c| c.as_array()) {
-            collect_pages_recursive(docs_dir, children, out)?;
+            collect_pages_recursive(docs, display, children, out)?;
         }
     }
     Ok(())
@@ -280,8 +295,7 @@ fn extract_table_value(row: &str) -> String {
 }
 
 fn sanitize_pdf_markdown(content: &str) -> String {
-    content
-        .replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FE0F}'], "")
+    content.replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FE0F}'], "")
 }
 
 fn chrono_date() -> String {
@@ -986,10 +1000,8 @@ fn private_work_dir() -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let dir = std::env::temp_dir().join(format!(
-        "code-explorer-pdf-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("code-explorer-pdf-{}-{nanos}", std::process::id()));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -1116,6 +1128,84 @@ fn find_global_node_modules() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn assert_collection_is_confined(case: &str) {
+        use std::{fs, os::unix::fs::symlink};
+        let root = private_work_dir().unwrap();
+        let docs = root.join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("legit.md"), "# Legitimate\nCONTROL-IN-DOCS").unwrap();
+        let outside = root.join("outside.md");
+        fs::write(&outside, "# Secret\nCANARY-SYMLINK-BODY").unwrap();
+        let path = match case {
+            "absolute" => outside.to_string_lossy().into_owned(),
+            "parent" => "../outside.md".into(),
+            "hardlink" => {
+                fs::hard_link(&outside, docs.join("leak.md")).unwrap();
+                "leak.md".into()
+            }
+            _ => {
+                symlink(&outside, docs.join("leak.md")).unwrap();
+                "leak.md".into()
+            }
+        };
+        if case != "directory" {
+            let index = serde_json::json!({"pages": [
+                {"id":"leak", "path":path},
+                {"id":"legit", "path":"legit.md"}
+            ]});
+            if case == "index-link" {
+                fs::write(root.join("outside-index.json"), index.to_string()).unwrap();
+                symlink(root.join("outside-index.json"), docs.join("_index.json")).unwrap();
+            } else {
+                fs::write(docs.join("_index.json"), index.to_string()).unwrap();
+            }
+        }
+        let result = if case == "directory" {
+            collect_md_from_directory(&docs)
+        } else {
+            collect_md_from_docs_dir(&docs)
+        };
+        fs::remove_dir_all(root).unwrap();
+        let files = result.unwrap();
+        assert!(files.iter().any(|f| f.2.contains("CONTROL-IN-DOCS")));
+        assert!(
+            files.iter().all(|f| !f.2.contains("CANARY-SYMLINK-BODY")),
+            "{case}: copied a file outside docs: {files:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pdf_directory_never_reads_symlink_body() {
+        assert_collection_is_confined("directory");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_absolute_path() {
+        assert_collection_is_confined("absolute");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_parent_path() {
+        assert_collection_is_confined("parent");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_symlink_body() {
+        assert_collection_is_confined("symlink");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_hardlink_body() {
+        assert_collection_is_confined("hardlink");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_follows_index_link() {
+        assert_collection_is_confined("index-link");
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1265,7 +1355,9 @@ mod tests {
         use std::sync::Arc;
 
         let Some(node_path) = std::env::var_os("CODE_EXPLORER_TEST_NODE_PATH") else {
-            eprintln!("skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright");
+            eprintln!(
+                "skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright"
+            );
             return;
         };
         let nanos = std::time::SystemTime::now()
@@ -1334,7 +1426,11 @@ mod tests {
             output.status.success() && pdf.starts_with(b"%PDF"),
             "le rendu légitime doit réussir: {stdout} {stderr}"
         );
-        assert_eq!(hits.load(Ordering::SeqCst), 0, "le rendu a émis des requêtes réseau");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "le rendu a émis des requêtes réseau"
+        );
         if let Ok(mut child) = Command::new("pdftotext")
             .args(["-", "-"])
             .stdin(std::process::Stdio::piped())
@@ -1344,9 +1440,16 @@ mod tests {
         {
             use std::io::Write;
             child.stdin.take().unwrap().write_all(&pdf).unwrap();
-            let text = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).to_string();
-            assert!(!text.contains("CANARY-SECRET"), "fichier local dans le PDF: {text}");
-            assert!(text.contains("Rapport"), "le rapport doit être rendu: {text}");
+            let text =
+                String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).to_string();
+            assert!(
+                !text.contains("CANARY-SECRET"),
+                "fichier local dans le PDF: {text}"
+            );
+            assert!(
+                text.contains("Rapport"),
+                "le rapport doit être rendu: {text}"
+            );
         }
     }
 }

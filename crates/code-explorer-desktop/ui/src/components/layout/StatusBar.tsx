@@ -69,7 +69,7 @@ export const StatusBar = memo(function StatusBar() {
   const llmConnected = useMemo(() => {
     if (!chatConfig) return false;
     if (chatConfig.provider === "ollama") return true;
-    return chatConfig.apiKey.length > 0;
+    return !!chatConfig.hasApiKey;
   }, [chatConfig]);
 
   const llmModelName = chatConfig?.model || null;

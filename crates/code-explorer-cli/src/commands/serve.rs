@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+#[cfg(not(unix))]
 use tower_http::services::ServeDir;
 
 use code_explorer_core::storage::repo_manager::{registry_entry_id, RegistryEntry};
@@ -379,6 +380,7 @@ fn percent_decode_path(path: &str) -> Option<String> {
 
 /// Whether the file a request path maps to stays inside `root` once symlinks
 /// are resolved. A path that does not exist is left to the file service (404).
+#[cfg(not(unix))]
 fn static_request_stays_inside(root: &Path, request_path: &str, allow_hard_links: bool) -> bool {
     let Some(decoded) = percent_decode_path(request_path) else {
         return false;
@@ -414,6 +416,7 @@ fn static_request_stays_inside(root: &Path, request_path: &str, allow_hard_links
 /// than one name are therefore not served, unless the operator opts in with
 /// `CODE_EXPLORER_ALLOW_HARDLINKED_STATIC=1` (trees built with `cp -l`,
 /// `rsync --link-dest`, pnpm-style stores...).
+#[cfg(not(unix))]
 fn is_servable_file_or_dir(path: &Path, allow_hard_links: bool) -> bool {
     #[cfg(unix)]
     {
@@ -434,33 +437,142 @@ fn allow_hardlinked_static() -> bool {
     std::env::var("CODE_EXPLORER_ALLOW_HARDLINKED_STATIC").is_ok_and(|v| v == "1")
 }
 
-async fn contain_static_middleware(
-    State(root): State<Arc<PathBuf>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if static_request_stays_inside(&root, request.uri().path(), allow_hardlinked_static()) {
-        next.run(request).await
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
+/// The public shell and generated documentation retain their root descriptor.
+/// Path resolution may help preserve an internal symlink alias, but only the
+/// file opened below this descriptor is inspected and read.
+#[cfg(unix)]
+struct StaticRoot {
+    dir: Option<std::fs::File>,
+    path: PathBuf,
 }
 
-/// Static file fallback for a directory (`<binary>/web` or the generated docs).
-///
-/// - Links that resolve outside the directory are answered 404: `ServeDir`
-///   follows symlinks, the API's source reader does not, and a link planted in
-///   `web/` or in a repository's `.codeexplorer/docs` would hand any file of
-///   the user to whoever can reach the server.
-/// - When a token is set, the fallback sits behind the same check as the API
-///   routes (`route_layer` does not cover fallbacks). `<binary>/web` is passed
-///   `None` on purpose: it is the public JavaScript shell, which a browser must
-///   load before it can send a token.
+#[cfg(unix)]
+fn open_static_file(root: &StaticRoot, request_path: &str, allow_hard_links: bool) -> std::io::Result<std::fs::File> {
+    use code_explorer_core::confined_fs::open_beneath;
+    use std::os::unix::fs::MetadataExt;
+    let invalid = || std::io::Error::new(std::io::ErrorKind::NotFound, "static file unavailable");
+    let dir = root.dir.as_ref().ok_or_else(invalid)?;
+    let decoded = percent_decode_path(request_path).ok_or_else(invalid)?;
+    if decoded.contains('\\') { return Err(invalid()); }
+    let mut relative = PathBuf::new();
+    for part in decoded.split('/') {
+        match part { "" | "." => {}, ".." => return Err(invalid()), name => relative.push(name) }
+    }
+    let mut file = open_beneath(dir, &relative).or_else(|_| {
+        // Preserve aliases into this tree. The canonical name is translated
+        // to a relative path, then opened again with nofollow *below the FD*.
+        // Never hand the original or canonical pathname to a file service.
+        let resolved = root.path.join(&relative).canonicalize()?;
+        let inside = resolved.strip_prefix(&root.path).map_err(|_| invalid())?;
+        open_beneath(dir, inside)
+    })?;
+    if file.metadata()?.is_dir() {
+        file = open_beneath(&file, Path::new("index.html"))?;
+    }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || (!allow_hard_links && metadata.nlink() > 1) { return Err(invalid()); }
+    Ok(file)
+}
+
+#[cfg(unix)]
+async fn static_from_descriptor(State(root): State<Arc<StaticRoot>>, request: Request) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let Ok(file) = open_static_file(&root, request.uri().path(), allow_hardlinked_static()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(metadata) = file.metadata() else { return StatusCode::NOT_FOUND.into_response(); };
+    let decoded = percent_decode_path(request.uri().path()).unwrap_or_default();
+    let mime = match Path::new(&decoded).extension().and_then(|e| e.to_str()) {
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("txt" | "md" | "csv") => "text/plain; charset=utf-8",
+        Some("json" | "map") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("wasm") => "application/wasm",
+        Some("pdf") => "application/pdf",
+        Some("html") | None => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    let size = metadata.len();
+    let mut selection = None;
+    if request.method() == Method::GET {
+        if let Some(range) = request.headers().get(header::RANGE).and_then(|h| h.to_str().ok()).and_then(|r| r.strip_prefix("bytes=")) {
+            // Multiple ranges may be ignored per HTTP semantics: return the full
+            // representation. Single ranges cover browser PDF/media readers.
+            if !range.contains(',') {
+                let bounds = range.split_once('-').and_then(|(start, end)| {
+                    if start.is_empty() {
+                        let count = end.parse::<u64>().ok()?.min(size);
+                        (count > 0).then(|| (size - count, size - 1))
+                    } else {
+                        let start = start.parse::<u64>().ok()?;
+                        let end = if end.is_empty() { size.checked_sub(1)? } else { end.parse::<u64>().ok()?.min(size.checked_sub(1)?) };
+                        (start < size && start <= end).then_some((start, end))
+                    }
+                });
+                let Some(bounds) = bounds else {
+                    return Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                        .body(Body::empty()).unwrap();
+                };
+                selection = Some(bounds);
+            }
+        }
+    }
+    let (offset, length) = selection.map(|(start, end)| (start, end - start + 1)).unwrap_or((0, size));
+    let body = if request.method() == Method::HEAD { Body::empty() } else {
+        let mut file = tokio::fs::File::from_std(file);
+        if file.seek(std::io::SeekFrom::Start(offset)).await.is_err() { return StatusCode::NOT_FOUND.into_response(); }
+        let stream = futures_util::stream::try_unfold(file.take(length), |mut file| async move {
+            let mut buffer = vec![0; 64 * 1024];
+            let count = file.read(&mut buffer).await?;
+            if count == 0 { Ok::<_, std::io::Error>(None) } else {
+                buffer.truncate(count);
+                Ok(Some((Bytes::from(buffer), file)))
+            }
+        });
+        Body::from_stream(stream)
+    };
+    let mut response = Response::builder().status(if selection.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, length)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header("x-content-type-options", "nosniff");
+    if let Some((start, end)) = selection { response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")); }
+    response.body(body).unwrap()
+}
+
+#[cfg(not(unix))]
+async fn contain_static_middleware(State(root): State<Arc<PathBuf>>, request: Request, next: Next) -> Response {
+    if static_request_stays_inside(&root, request.uri().path(), allow_hardlinked_static()) {
+        next.run(request).await
+    } else { StatusCode::NOT_FOUND.into_response() }
+}
+
+/// Generated docs require the API token; the bundled web shell is public.
 fn static_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
-    let root = Arc::new(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
-    let router = Router::new()
-        .fallback_service(ServeDir::new(dir))
-        .layer(middleware::from_fn_with_state(root, contain_static_middleware));
+    #[cfg(unix)]
+    let router = {
+        let opened = code_explorer_core::confined_fs::open_directory(&dir).ok();
+        let root = Arc::new(StaticRoot { dir: opened, path: dir.canonicalize().unwrap_or(dir) });
+        Router::new().fallback(static_from_descriptor).with_state(root)
+    };
+    #[cfg(not(unix))]
+    let router = {
+        let root = Arc::new(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+        Router::new().fallback_service(ServeDir::new(dir))
+            .layer(middleware::from_fn_with_state(root, contain_static_middleware))
+    };
     match token {
         Some(token) => router.layer(middleware::from_fn_with_state(token, auth_middleware)),
         None => router,
@@ -2193,7 +2305,8 @@ Contexte technique.
             .nth(1)
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        (status, text)
+        let body = text.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or("").to_string();
+        (status, body)
     }
 
     #[cfg(unix)]
@@ -2260,9 +2373,10 @@ Contexte technique.
         assert!(!body.contains("CANARY-OUTSIDE-FILE"));
         // The explicit opt-in (function level: the environment is process-wide).
         let root = web.canonicalize().unwrap();
-        assert!(!super::static_request_stays_inside(&root, "/hard.txt", false));
-        assert!(super::static_request_stays_inside(&root, "/hard.txt", true));
-        assert!(super::static_request_stays_inside(&root, "/app.js", false));
+        let opened = super::StaticRoot { dir: Some(code_explorer_core::confined_fs::open_directory(&root).unwrap()), path: root };
+        assert!(super::open_static_file(&opened, "/hard.txt", false).is_err());
+        assert!(super::open_static_file(&opened, "/hard.txt", true).is_ok());
+        assert!(super::open_static_file(&opened, "/app.js", false).is_ok());
         let _ = std::fs::remove_dir_all(web.parent().unwrap());
     }
 
@@ -2298,4 +2412,74 @@ Contexte technique.
         assert!(!body.contains("CANARY-OUTSIDE-FILE"));
         let _ = std::fs::remove_dir_all(web.parent().unwrap());
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_server_keeps_open_root_when_name_is_swapped() {
+        let (web, outside) = temp_tree("root-race");
+        let app = static_fallback(web.clone(), None);
+        let real = web.with_file_name("web.real");
+        std::fs::rename(&web, &real).unwrap();
+        std::os::unix::fs::symlink(&outside, &web).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (status, body) = raw_get(addr, "/secret.txt", None).await;
+        task.abort();
+        let _ = task.await;
+        std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
+        assert_eq!(status, 404, "{body}");
+        assert!(!body.contains("CANARY-OUTSIDE-FILE"), "{body}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_file_race_never_serves_outside_canary() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (web, outside) = temp_tree("file-race");
+        let addr = serve_static(web.clone(), None).await;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let name = web.join("race.txt");
+        let secret = outside.join("secret.txt");
+        let attacker = std::thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                let _ = std::os::unix::fs::symlink(&secret, &name);
+                std::thread::yield_now();
+                let _ = std::fs::remove_file(&name);
+            }
+        });
+        let mut leaked = false;
+        for _ in 0..1000 {
+            let (_, body) = raw_get(addr, "/race.txt", None).await;
+            if body.contains("CANARY-OUTSIDE-FILE") { leaked = true; break; }
+        }
+        stop.store(true, Ordering::Relaxed);
+        attacker.join().unwrap();
+        std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
+        assert!(!leaked, "CANARY-OUTSIDE-FILE served anonymously during swap");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn descriptor_static_keeps_head_and_range_downloads() {
+        let (web, _) = temp_tree("range");
+        let addr = serve_static(web.clone(), None).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/app.js");
+        let head = client.head(&url).send().await.unwrap();
+        assert_eq!(head.status(), 200);
+        assert_eq!(head.headers()["content-length"], "17");
+        assert!(head.bytes().await.unwrap().is_empty());
+        let response = client.get(&url).header("Range", "bytes=0-6").send().await.unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["content-range"], "bytes 0-6/17");
+        assert_eq!(response.text().await.unwrap(), "console");
+        let suffix = client.get(&url).header("Range", "bytes=-3").send().await.unwrap();
+        assert_eq!(suffix.status(), 206);
+        assert_eq!(suffix.text().await.unwrap(), "k')");
+        let invalid = client.get(&url).header("Range", "bytes=99-").send().await.unwrap();
+        assert_eq!(invalid.status(), 416);
+        std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
+    }
+
 }

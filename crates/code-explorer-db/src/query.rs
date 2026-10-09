@@ -90,6 +90,7 @@ fn strip_cypher_comments(query: &str) -> String {
 pub fn is_write_query(query: &str) -> bool {
     let cleaned = strip_cypher_comments(query);
     contains_write_keyword(&blank_string_literals(&cleaned))
+        || cypher_code_skeleton(query).is_some_and(|code| has_unapproved_call(&code))
 }
 
 /// Allow-list counterpart of [`is_write_query`]: `true` only for statements that
@@ -105,7 +106,7 @@ pub fn is_read_only_query(query: &str) -> bool {
     let Some(skeleton) = cypher_code_skeleton(query) else {
         return false;
     };
-    if contains_write_keyword(&skeleton) {
+    if contains_write_keyword(&skeleton) || has_unapproved_call(&skeleton) {
         return false;
     }
     let mut statements = 0;
@@ -116,12 +117,47 @@ pub fn is_read_only_query(query: &str) -> bool {
             .map(str::to_ascii_uppercase);
         match first.as_deref() {
             None => continue, // empty segment (trailing ';')
-            Some("MATCH" | "OPTIONAL" | "WITH" | "RETURN" | "UNWIND" | "CALL" | "EXPLAIN"
-            | "PROFILE") => statements += 1,
+            Some(
+                "MATCH" | "OPTIONAL" | "WITH" | "RETURN" | "UNWIND" | "CALL" | "EXPLAIN"
+                | "PROFILE",
+            ) => statements += 1,
             Some(_) => return false,
         }
     }
     statements > 0
+}
+
+/// Only the full-text query procedure is part of the public read API. A
+/// backend extension must not silently grant filesystem access through CALL.
+fn has_unapproved_call(code: &str) -> bool {
+    let upper = code.to_ascii_uppercase();
+    for (start, _) in upper.match_indices("CALL") {
+        let end = start + 4;
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if code[..start].chars().next_back().is_some_and(word)
+            || code[end..].chars().next().is_some_and(word)
+        {
+            continue;
+        }
+        let rest = code[end..].trim_start();
+        let name_end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
+        // A property/label may be named `call`, but must not conceal a
+        // procedure name or a call expression after it (including comments).
+        if matches!(
+            code[..start].trim_end().chars().next_back(),
+            Some('.' | ':')
+        ) && name_end == 0
+            && !rest.starts_with('(')
+        {
+            continue;
+        }
+        if !rest[..name_end].eq_ignore_ascii_case("QUERY_FTS_INDEX")
+            || !rest[name_end..].trim_start().starts_with('(')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The query with comments, string literals and quoted identifiers replaced by
@@ -205,10 +241,9 @@ fn contains_write_keyword(code: &str) -> bool {
             if !left_ok {
                 continue;
             }
-            let right_ok = upper[end_pos..]
-                .chars()
-                .next()
-                .map_or(true, |c| c.is_whitespace() || matches!(c, '(' | ')' | '{' | '}' | ';'));
+            let right_ok = upper[end_pos..].chars().next().map_or(true, |c| {
+                c.is_whitespace() || matches!(c, '(' | ')' | '{' | '}' | ';')
+            });
             if right_ok {
                 return true;
             }
@@ -342,7 +377,12 @@ mod tests {
     #[test]
     fn test_is_write_query_sees_keywords_after_any_whitespace() {
         for sep in ["\r", "\u{0b}", "\u{0c}", "\u{a0}", "\u{2003}", "\u{3000}"] {
-            for stmt in ["LOAD FROM 'x' RETURN *", "COPY U TO 'x'", "DELETE n", "SET n.a = 1"] {
+            for stmt in [
+                "LOAD FROM 'x' RETURN *",
+                "COPY U TO 'x'",
+                "DELETE n",
+                "SET n.a = 1",
+            ] {
                 let q = format!("MATCH (n){sep}{stmt}");
                 assert!(is_write_query(&q), "{q:?}");
                 let q = format!("MATCH (n) RETURN n;{sep}{stmt}");
@@ -465,5 +505,35 @@ mod tests {
         ] {
             assert!(!is_read_only_query(q), "accepté à tort: {q:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod review_procedures {
+    use super::*;
+    #[test]
+    fn read_only_refuses_unknown_procedures_in_every_entrypoint() {
+        for query in [
+            "CALL file_scan('/etc/passwd')",
+            "EXPLAIN CALL read_file('/etc/passwd')",
+            "MATCH (n) CALL file_scan('/etc/passwd') RETURN n",
+            "CALL `file_scan`('/etc/passwd')",
+            "CALL QUERY_FTS_INDEX('x','y'); CALL file_scan('/tmp/x')",
+            "MATCH (n) RETURN n .CALL file_scan('/etc/passwd')",
+            "MATCH (n) RETURN n:CALL file_scan('/etc/passwd')",
+            "MATCH (n) RETURN n .CALL /* hidden */ file_scan('/etc/passwd')",
+        ] {
+            assert!(!is_read_only_query(query), "allowed {query}");
+            assert!(is_write_query(query), "CLI guard allowed {query}");
+        }
+        assert!(is_read_only_query(
+            "CALL QUERY_FTS_INDEX('fts_Function', 'file_scan')"
+        ));
+        assert!(is_read_only_query("MATCH (n) WHERE n.call = 'x' RETURN n"));
+        assert!(!is_write_query("MATCH (n) WHERE n.call = 'x' RETURN n"));
+        assert!(is_read_only_query("MATCH (n:CALL) RETURN n.call"));
+        assert!(!is_write_query(
+            "CALL QUERY_FTS_INDEX('fts_Function', 'file_scan')"
+        ));
     }
 }

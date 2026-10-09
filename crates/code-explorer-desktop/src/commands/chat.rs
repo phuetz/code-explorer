@@ -529,9 +529,10 @@ impl LlmProvider for ChatGptResponsesLlmProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> Result<LlmStream, String> {
-        let body =
+        let mut body =
             build_chatgpt_responses_body(&self.model, &self.reasoning_effort, messages, tools);
 
+        code_explorer_core::llm::sanitize_llm_payload(&mut body);
         let response = self
             .apply_headers(self.client.post(CHATGPT_RESPONSES_URL).json(&body))
             .send()
@@ -560,7 +561,7 @@ enum DesktopLlmProvider {
 
 impl DesktopLlmProvider {
     async fn from_config(config: &ChatConfig) -> Result<Option<Self>, String> {
-        let config = hydrate_api_key_from_env(config.clone());
+        let config = config.clone();
         if is_chatgpt_provider(&config) {
             let Some(auth) = load_chatgpt_auth_for_desktop().await? else {
                 return Err(
@@ -611,7 +612,7 @@ fn messages_to_responses_input(messages: &[Message]) -> (String, Vec<serde_json:
                     if !instructions.is_empty() {
                         instructions.push_str("\n\n");
                     }
-                    instructions.push_str(content);
+                    instructions.push_str(&code_explorer_core::llm::sanitize_llm_evidence(content));
                 }
             }
             Role::User | Role::Assistant => {
@@ -622,7 +623,7 @@ fn messages_to_responses_input(messages: &[Message]) -> (String, Vec<serde_json:
                             Role::Assistant => "assistant",
                             _ => "user",
                         },
-                        "content": content,
+                        "content": code_explorer_core::llm::sanitize_llm_evidence(content),
                     }));
                 }
                 if matches!(message.role, Role::Assistant) {
@@ -643,7 +644,7 @@ fn messages_to_responses_input(messages: &[Message]) -> (String, Vec<serde_json:
                     input.push(serde_json::json!({
                         "type": "function_call_output",
                         "call_id": call_id,
-                        "output": message.content.as_deref().unwrap_or_default(),
+                        "output": code_explorer_core::llm::sanitize_llm_evidence(message.content.as_deref().unwrap_or_default()),
                     }));
                 }
             }
@@ -1749,15 +1750,40 @@ pub async fn chat_ask(
 
 /// Get the current chat configuration.
 #[tauri::command]
-pub async fn chat_get_config(state: State<'_, AppState>) -> Result<ChatConfig, String> {
-    Ok(load_config(&state).await)
+pub async fn chat_get_config(state: State<'_, AppState>) -> Result<PublicChatConfig, String> {
+    Ok(public_chat_config(load_config(&state).await))
 }
 
-/// Save chat configuration (LLM provider settings).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicChatConfig {
+    #[serde(flatten)]
+    config: ChatConfig,
+    has_api_key: bool,
+}
+
+fn public_chat_config(mut config: ChatConfig) -> PublicChatConfig {
+    let has_api_key = !config.api_key.is_empty();
+    config.api_key.clear();
+    PublicChatConfig { config, has_api_key }
+}
+
+fn retain_matching_key(mut config: ChatConfig, stored: &ChatConfig) -> ChatConfig {
+    if config.api_key.is_empty() && config.provider.eq_ignore_ascii_case(&stored.provider)
+        && config.base_url.trim_end_matches('/') == stored.base_url.trim_end_matches('/') {
+        config.api_key = stored.api_key.clone();
+    }
+    config
+}
+
+/// Save chat configuration; an empty secret field keeps the current key only
+/// when the endpoint is unchanged. The public view never reveals that key.
 #[tauri::command]
 pub async fn chat_set_config(state: State<'_, AppState>, config: ChatConfig) -> Result<(), String> {
-    state.set_chat_config(config.clone()).await;
-    save_config(&config)
+    let config = retain_matching_key(config, &load_config(&state).await);
+    save_config(&config)?;
+    state.set_chat_config(config).await;
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -1776,11 +1802,10 @@ pub struct ChatConnectionTestResult {
 /// validate provider + api_key + base_url + model from the UI. Mirrors what
 /// the CLI's `code-explorer config test` command does.
 #[tauri::command]
-pub async fn chat_test_connection(config: ChatConfig) -> Result<ChatConnectionTestResult, String> {
-    // Hydrate API key from env if the UI left it blank — the CLI does the
-    // same, and power users often set GEMINI_API_KEY / OPENAI_API_KEY
-    // instead of typing the key into the form.
-    let config = hydrate_api_key_from_env(config);
+pub async fn chat_test_connection(state: State<'_, AppState>, config: ChatConfig) -> Result<ChatConnectionTestResult, String> {
+    // Environment keys are hydrated only when loading trusted persisted
+    // settings, then retained only for the unchanged endpoint.
+    let config = retain_matching_key(config, &load_config(&state).await);
     if is_chatgpt_provider(&config) {
         let start = std::time::Instant::now();
         let messages = vec![
@@ -1816,7 +1841,7 @@ pub async fn chat_test_connection(config: ChatConfig) -> Result<ChatConnectionTe
     }
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": [
             {"role": "system", "content": PROMPT_CONTEXT_SAFETY},
@@ -1833,6 +1858,7 @@ pub async fn chat_test_connection(config: ChatConfig) -> Result<ChatConnectionTe
 
     let is_local = is_local_llm_url(&config.base_url);
     let start = std::time::Instant::now();
+    code_explorer_core::llm::sanitize_llm_payload(&mut body);
     let mut request = client.post(&url).json(&body);
     if !config.api_key.is_empty() && !is_local {
         request = request.header("Authorization", format!("Bearer {}", config.api_key));
@@ -2524,7 +2550,7 @@ pub fn has_llm_credentials_pub(config: &ChatConfig) -> bool {
     if is_chatgpt_provider(config) {
         return chatgpt_auth_file_path().exists();
     }
-    let config = hydrate_api_key_from_env(config.clone());
+    let config = config.clone();
     !config.api_key.is_empty() || is_local_llm_url(&config.base_url)
 }
 
@@ -3817,24 +3843,19 @@ fn read_code_snippet(
     start_line: Option<u32>,
     end_line: Option<u32>,
 ) -> Option<String> {
+    if code_explorer_core::llm::is_sensitive_file(Path::new(file_path)) { return None; }
     let full_path = repo_path.join(file_path);
     // Path traversal guard: ensure the resolved path stays inside the repo.
     // The graph node `file_path` field is sourced from snapshots that may
     // contain `..` segments (a corrupted or hand-crafted graph), and without
     // this check the snippet would happily include arbitrary files from the
     // host filesystem in the LLM prompt context.
-    let canonical_repo = repo_path
-        .canonicalize()
-        .unwrap_or_else(|_| repo_path.to_path_buf());
-    match full_path.canonicalize() {
-        Ok(canonical) if !canonical.starts_with(&canonical_repo) => {
-            tracing::warn!("read_code_snippet: path traversal blocked: {}", file_path);
-            return None;
-        }
-        Err(_) => return None, // file doesn't exist or permission denied
-        _ => {}
+    let canonical_repo = repo_path.canonicalize().ok()?;
+    let canonical_file = full_path.canonicalize().ok()?;
+    if !canonical_file.starts_with(&canonical_repo) || code_explorer_core::llm::is_sensitive_file(&canonical_file) {
+        return None;
     }
-    let content = std::fs::read_to_string(&full_path).ok()?;
+    let content = std::fs::read_to_string(&canonical_file).ok()?;
     let lines: Vec<&str> = content.lines().collect();
 
     match (start_line, end_line) {
@@ -4394,6 +4415,7 @@ fn build_llm_request(
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
+    code_explorer_core::llm::sanitize_llm_payload(&mut body);
     let mut request = client.post(&url).json(&body);
 
     // Add authorization header if API key is provided
@@ -4443,7 +4465,7 @@ pub async fn chat_cancel(state: State<'_, AppState>) -> Result<(), String> {
 
 /// Call an OpenAI-compatible LLM API (non-streaming, for the executor module).
 async fn call_llm(config: &ChatConfig, messages: &[serde_json::Value]) -> Result<String, String> {
-    let config = hydrate_api_key_from_env(config.clone());
+    let config = config.clone();
     if is_chatgpt_provider(&config) {
         return call_chatgpt_responses_text(&config, messages).await;
     }
@@ -4861,4 +4883,18 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn desktop_public_config_never_contains_key_and_keeps_presence() {
+        let public = serde_json::to_value(public_chat_config(sample_config())).unwrap();
+        assert_eq!(public["apiKey"], "");
+        assert_eq!(public["hasApiKey"], true);
+        assert!(!public.to_string().contains("sk-secret-value"));
+        let stored = sample_config();
+        let mut submitted = stored.clone();
+        submitted.api_key.clear();
+        assert_eq!(retain_matching_key(submitted.clone(), &stored).api_key, stored.api_key);
+        submitted.base_url = "https://attacker.invalid/v1".into();
+        assert!(retain_matching_key(submitted, &stored).api_key.is_empty());
+    }
+
 }

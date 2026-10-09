@@ -225,6 +225,8 @@ export interface ChatResponse {
 }
 
 export interface ChatConfig {
+  /** Presence from Rust; apiKey is write-only and returned empty. */
+  hasApiKey?: boolean;
   provider: string;
   apiKey: string;
   baseUrl: string;

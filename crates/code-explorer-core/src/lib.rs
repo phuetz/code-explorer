@@ -1,3 +1,5 @@
+pub mod confined_fs;
+pub mod documentation_dir;
 pub mod config;
 pub mod error;
 pub mod graph;

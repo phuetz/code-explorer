@@ -1,0 +1,420 @@
+//! Read documentation from a retained root, including untrusted index paths.
+//! Unix accesses are descriptor-relative: no canonicalize-then-open race.
+
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::{self, Read},
+    path::{Component, Path},
+};
+
+pub struct DocumentationDir {
+    #[cfg(unix)]
+    root: File,
+    #[cfg(not(unix))]
+    root: std::path::PathBuf,
+}
+
+fn relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        && !path.to_string_lossy().contains(['\\', ':'])
+}
+
+fn absent_or_unsafe(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+        return true;
+    }
+    false
+}
+
+impl DocumentationDir {
+    fn child_directory(&self, path: &Path, create: bool) -> io::Result<Self> {
+        if !relative(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid directory",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::{
+                ffi::CString,
+                os::{fd::AsRawFd, unix::ffi::OsStrExt},
+            };
+            let mut dir = self.root.try_clone()?;
+            for part in path.components() {
+                let Component::Normal(name) = part else {
+                    continue;
+                };
+                if create {
+                    let name = CString::new(name.as_bytes())
+                        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL"))?;
+                    if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) } < 0 {
+                        let err = io::Error::last_os_error();
+                        if err.kind() != io::ErrorKind::AlreadyExists {
+                            return Err(err);
+                        }
+                    }
+                }
+                dir = crate::confined_fs::open_beneath(&dir, Path::new(name))?;
+                if !dir.metadata()?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "not a directory",
+                    ));
+                }
+            }
+            Ok(Self { root: dir })
+        }
+        #[cfg(not(unix))]
+        {
+            let mut root = self.root.clone();
+            for part in path.components() {
+                let Component::Normal(name) = part else {
+                    continue;
+                };
+                root.push(name);
+                if create {
+                    match std::fs::create_dir(&root) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+                let metadata = std::fs::symlink_metadata(&root)?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "linked or invalid directory",
+                    ));
+                }
+            }
+            Ok(Self { root })
+        }
+    }
+
+    pub fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if !relative(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid output path",
+            ));
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid output filename")
+        })?;
+        self.child_directory(parent, true)?.write_asset(name, bytes)
+    }
+    pub fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            Ok(Self {
+                root: crate::confined_fs::open_directory(path)?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            // Portable fallback rejects stable links and traversal. It cannot
+            // provide Unix's descriptor-relative protection against swaps.
+            if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "linked documentation root",
+                ));
+            }
+            Ok(Self {
+                root: path.canonicalize()?,
+            })
+        }
+    }
+
+    fn open_member(&self, path: &Path) -> io::Result<Option<File>> {
+        if !relative(path) {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        let result = crate::confined_fs::open_beneath(&self.root, path);
+        #[cfg(not(unix))]
+        let result = (|| {
+            let mut full = self.root.clone();
+            for part in path.components() {
+                if let Component::Normal(name) = part {
+                    full.push(name);
+                    if std::fs::symlink_metadata(&full)?.file_type().is_symlink() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "linked documentation path",
+                        ));
+                    }
+                }
+            }
+            File::open(full)
+        })();
+        match result {
+            Ok(file) => Ok(Some(file)),
+            Err(err) if absent_or_unsafe(&err) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Refuse links, devices, FIFOs, directories and multiply-linked files.
+    /// Check and read the same open inode; a later pathname swap is harmless.
+    pub fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let Some(mut file) = self.open_member(path)? else {
+            return Ok(None);
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 {
+                return Ok(None);
+            }
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
+    pub fn read_text(&self, path: &Path) -> io::Result<Option<String>> {
+        self.read_bytes(path)?
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+            })
+            .transpose()
+    }
+
+    /// Sorted directory names, never recursively following a directory link.
+    pub fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        #[cfg(unix)]
+        let result = if path == Path::new(".") {
+            crate::confined_fs::directory_names(&self.root)
+        } else {
+            let Some(dir) = self.open_member(path)? else {
+                return Ok(Vec::new());
+            };
+            if !dir.metadata()?.is_dir() {
+                return Ok(Vec::new());
+            }
+            crate::confined_fs::directory_names(&dir)
+        };
+        #[cfg(not(unix))]
+        let result = {
+            let dir = match self.child_directory(path, false) {
+                Ok(dir) => dir,
+                Err(err) if absent_or_unsafe(&err) => return Ok(Vec::new()),
+                Err(err) => return Err(err),
+            };
+            std::fs::read_dir(&dir.root)
+                .and_then(|entries| entries.map(|entry| entry.map(|e| e.file_name())).collect())
+        };
+        let mut names = match result {
+            Ok(names) => names,
+            Err(err) if absent_or_unsafe(&err) => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        names.sort();
+        Ok(names)
+    }
+
+    /// Replace a top-level generated asset atomically, without opening any
+    /// existing destination (which could be a link to an unrelated file).
+    pub fn write_asset(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if Path::new(name).components().count() != 1 || !relative(Path::new(name)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid asset name",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::{
+                ffi::CString,
+                io::Write,
+                os::fd::{AsRawFd, FromRawFd},
+            };
+            let temp = CString::new(format!(".asset-{}", uuid::Uuid::new_v4())).unwrap();
+            let target = CString::new(name)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL"))?;
+            let root = self.root.as_raw_fd();
+            // SAFETY: root and the two C strings remain valid throughout.
+            let fd = unsafe {
+                libc::openat(
+                    root,
+                    temp.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o666,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut file = unsafe { File::from_raw_fd(fd) };
+            let result = file.write_all(bytes).and_then(|_| {
+                if unsafe { libc::renameat(root, temp.as_ptr(), root, target.as_ptr()) } < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+            if result.is_err() {
+                unsafe {
+                    libc::unlinkat(root, temp.as_ptr(), 0);
+                }
+            }
+            result
+        }
+        #[cfg(not(unix))]
+        {
+            let target = self.root.join(name);
+            if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "linked asset"));
+            }
+            std::fs::write(target, bytes)
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    struct Fixture(std::path::PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("ce-doc-reader-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(root.join("docs/modules")).unwrap();
+            fs::create_dir(root.join("outside")).unwrap();
+            fs::write(root.join("docs/control.md"), "CONTROL").unwrap();
+            fs::write(root.join("docs/modules/control.md"), "MODULE-CONTROL").unwrap();
+            fs::write(root.join("outside/control.md"), "OUTSIDE-CANARY").unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn retained_docs_root_survives_root_and_module_swaps() {
+        let fixture = Fixture::new();
+        let docs = fixture.0.join("docs");
+        let opened = DocumentationDir::open(&docs).unwrap();
+        fs::rename(&docs, fixture.0.join("retained")).unwrap();
+        symlink(fixture.0.join("outside"), &docs).unwrap();
+        assert_eq!(
+            opened
+                .read_text(Path::new("control.md"))
+                .unwrap()
+                .as_deref(),
+            Some("CONTROL")
+        );
+        assert!(DocumentationDir::open(&docs).is_err());
+        let retained = fixture.0.join("retained");
+        fs::rename(retained.join("modules"), retained.join("old-modules")).unwrap();
+        symlink(fixture.0.join("outside"), retained.join("modules")).unwrap();
+        assert!(opened
+            .read_text(Path::new("modules/control.md"))
+            .unwrap()
+            .is_none());
+        assert!(opened.names(Path::new("modules")).unwrap().is_empty());
+        opened
+            .write_asset("index.html", b"GENERATED-CONTROL")
+            .unwrap();
+        assert!(!fixture.0.join("outside/index.html").exists());
+        assert_eq!(
+            fs::read(retained.join("index.html")).unwrap(),
+            b"GENERATED-CONTROL"
+        );
+    }
+
+    #[test]
+    fn docs_reader_file_swap_never_reads_outside_body() {
+        use std::{
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                Arc,
+            },
+            time::{Duration, Instant},
+        };
+        let fixture = Fixture::new();
+        let root = fixture.0.join("docs");
+        let docs = DocumentationDir::open(&root).unwrap();
+        let race = root.join("race.md");
+        let outside = fixture.0.join("outside/control.md");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let worker = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                let _ = fs::remove_file(&race);
+                let _ = symlink(&outside, &race);
+                let _ = fs::remove_file(&race);
+                let _ = fs::write(&race, "CONTROL");
+            }
+        });
+        let until = Instant::now() + Duration::from_millis(400);
+        let mut attempts = 0;
+        let mut outside = false;
+        while Instant::now() < until {
+            if let Some(text) = docs.read_text(Path::new("race.md")).unwrap() {
+                outside |= text.contains("OUTSIDE-CANARY");
+            }
+            attempts += 1;
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        eprintln!("DOC-READ-RACE attempts={attempts} outside={outside}");
+        assert!(attempts > 0);
+        assert!(!outside);
+    }
+
+    #[test]
+    fn docs_reader_refuses_special_files_and_foreign_paths() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let fixture = Fixture::new();
+        let root = fixture.0.join("docs");
+        let docs = DocumentationDir::open(&root).unwrap();
+        let fifo = CString::new(root.join("pipe.md").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        fs::hard_link(fixture.0.join("outside/control.md"), root.join("hard.md")).unwrap();
+        for path in [
+            "../outside/control.md",
+            "/etc/passwd",
+            "modules/../../outside/control.md",
+            "C:\\secret.md",
+            "pipe.md",
+            "hard.md",
+            "modules",
+        ] {
+            assert!(
+                docs.read_text(Path::new(path)).unwrap().is_none(),
+                "allowed {path}"
+            );
+        }
+    }
+}

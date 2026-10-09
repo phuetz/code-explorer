@@ -572,8 +572,9 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
 
     // Links: [text](url) - after HTML escaping, parens are still literal
     // We need to match the pattern carefully
+    let mut link_cursor = 0;
     loop {
-        if let Some(bracket_start) = s.find('[') {
+        if let Some(bracket_start) = s[link_cursor..].find('[').map(|i| i + link_cursor) {
             if let Some(bracket_end) = s[bracket_start..].find("](") {
                 let abs_bracket_end = bracket_start + bracket_end;
                 let link_text = &s[bracket_start + 1..abs_bracket_end];
@@ -610,13 +611,14 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
                             )
                         }
                     } else if is_safe_link_url(url) {
-                        // Only allow http(s)://, mailto:, anchor (#…), or
-                        // root-relative (/…) URLs into href. Anything else
+                        // Apply the same safe URL policy as images and raw HTML.
+                        // Local absolute paths and directory climbing
                         // (e.g. javascript:) renders as plain text instead.
                         format!("<a href=\"{}\">{}</a>", html_escape(url), link_text)
                     } else {
                         format!("[{}]({})", link_text, html_escape(url))
                     };
+                    link_cursor = bracket_start + replacement.len();
                     s = format!(
                         "{}{}{}",
                         &s[..bracket_start],
@@ -635,7 +637,7 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
 
 fn is_internal_markdown_link(url: &str) -> bool {
     let trimmed = url.trim();
-    if !trimmed.contains(".md") || trimmed.starts_with("//") {
+    if !trimmed.contains(".md") || trimmed.starts_with('/') || trimmed.contains(':') {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -1044,6 +1046,21 @@ fn passthrough_url_is_safe(url: &str, image: bool) -> bool {
     {
         return false;
     }
+    // Browsers decode escapes while resolving paths. Reject escaped syntax
+    // (including nested encodings) before applying the same policy to raw HTML
+    // and Markdown URLs. Escaped UTF-8 and ordinary spaces remain usable.
+    let bytes = url.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(hex) = bytes.get(i + 1..i + 3).and_then(|v| std::str::from_utf8(v).ok()) else { return false; };
+            let Ok(byte) = u8::from_str_radix(hex, 16) else { return false; };
+            if matches!(byte, b'.' | b'/' | b'\\' | b':' | b'%' | 0..=31 | 127) { return false; }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
     let lower = url.to_ascii_lowercase();
     if lower.starts_with('#') {
         return !image;
@@ -1128,43 +1145,11 @@ pub(super) fn sanitize_id(text: &str) -> String {
 
 /// Allow only safe URL schemes for direct `href` injection.
 pub(super) fn is_safe_link_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed.starts_with('#') || trimmed.starts_with('/') {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-    {
-        // Reject control chars and angle brackets even in allowed schemes.
-        return !trimmed
-            .chars()
-            .any(|c| c.is_control() || c == '<' || c == '>' || c == '"');
-    }
-    false
+    passthrough_url_is_safe(url, false)
 }
 
 fn is_safe_image_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || c == '<' || c == '>' || c == '"')
-    {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    // `//host/x` is scheme-relative: rendered from a `file:` page it names a
-    // network share, so it is not accepted.
-    if trimmed.starts_with("//") || trimmed.contains('\\') {
-        return false;
-    }
-    if lower.starts_with("http://") || lower.starts_with("https://") || trimmed.starts_with('/') {
-        return true;
-    }
-    !trimmed.contains(':')
+    passthrough_url_is_safe(url, true)
 }
 
 /// Extract the first `# Title` from Markdown content.
@@ -1413,5 +1398,22 @@ mod tests {
         assert!(ok.contains("<a href=\"#section\">"), "{ok}");
         assert!(ok.contains("<a href=\"https://example.com/x\">"), "{ok}");
         assert!(ok.contains("data:image/png;base64,AAAA"), "{ok}");
+    }
+}
+
+#[cfg(test)]
+mod review_local_urls {
+    use super::*;
+    #[test]
+    fn markdown_images_and_links_cannot_read_local_paths() {
+        for url in ["/tmp/pixel.gif", "../../tmp/pixel.gif", "../secret", "//host/x", "%2e%2e/secret", "images/%2e%2e/%2e%2e/secret", "%2ftmp/pixel.gif", "images/%252e%252e/secret", "file:///tmp/x", "C:/secret"] {
+            let html = markdown_to_html(&format!("![alt]({url})\n\n[link]({url})"));
+            assert!(!html.contains("<img "), "image accepted: {url}: {html}");
+            assert!(!html.contains("<a href="), "link accepted: {url}: {html}");
+        }
+        for url in ["images/pixel.png", "https://example.invalid/pixel.png", "data:image/png;base64,AAAA"] {
+            assert!(markdown_to_html(&format!("![alt]({url})")).contains("<img "), "legitimate {url}");
+        }
+        assert!(markdown_to_html("[section](#section)").contains("<a href="));
     }
 }

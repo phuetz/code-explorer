@@ -9,7 +9,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
-use code_explorer_core::graph::KnowledgeGraph;
+use code_explorer_core::{documentation_dir::DocumentationDir, graph::KnowledgeGraph};
 
 use super::markdown::{extract_title_from_md, html_escape, markdown_to_html_for_page};
 
@@ -32,52 +32,32 @@ pub(super) fn generate_html_site(
     // closes every downstream vector.
     let mut pages: BTreeMap<String, (String, String)> = BTreeMap::new(); // id -> (escaped title, html_content)
 
-    for entry in std::fs::read_dir(docs_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "md") {
-            let content = redact_llm_api_keys(&std::fs::read_to_string(&path)?);
+    let docs = DocumentationDir::open(docs_dir)?;
+    for category in ["", "modules", "processes"] {
+        let relative_dir = if category.is_empty() {
+            Path::new(".")
+        } else {
+            Path::new(category)
+        };
+        for name in docs.names(relative_dir)? {
+            let path = relative_dir.join(&name);
+            if !path.extension().is_some_and(|e| e == "md") {
+                continue;
+            }
+            let Some(content) = docs.read_text(&path)? else {
+                continue;
+            };
+            let content = redact_llm_api_keys(&content);
             let filename = path.file_stem().unwrap().to_string_lossy().to_string();
-            let raw_title = extract_title_from_md(&content).unwrap_or_else(|| filename.clone());
+            let page_id = if category.is_empty() {
+                filename.clone()
+            } else {
+                format!("{category}/{filename}")
+            };
+            let raw_title = extract_title_from_md(&content).unwrap_or(filename);
             let title = html_escape(&raw_title);
-            let html = markdown_to_html_for_page(&content, &filename);
-            pages.insert(filename, (title, html));
-        }
-    }
-
-    // Also read modules/ subdirectory
-    let modules_dir = docs_dir.join("modules");
-    if modules_dir.exists() {
-        for entry in std::fs::read_dir(&modules_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "md") {
-                let content = redact_llm_api_keys(&std::fs::read_to_string(&path)?);
-                let filename = path.file_stem().unwrap().to_string_lossy().to_string();
-                let raw_title = extract_title_from_md(&content).unwrap_or_else(|| filename.clone());
-                let title = html_escape(&raw_title);
-                let page_id = format!("modules/{}", filename);
-                let html = markdown_to_html_for_page(&content, &page_id);
-                pages.insert(page_id, (title, html));
-            }
-        }
-    }
-
-    // Also read processes/ subdirectory
-    let processes_dir = docs_dir.join("processes");
-    if processes_dir.exists() {
-        for entry in std::fs::read_dir(&processes_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "md") {
-                let content = redact_llm_api_keys(&std::fs::read_to_string(&path)?);
-                let filename = path.file_stem().unwrap().to_string_lossy().to_string();
-                let raw_title = extract_title_from_md(&content).unwrap_or_else(|| filename.clone());
-                let title = html_escape(&raw_title);
-                let page_id = format!("processes/{}", filename);
-                let html = markdown_to_html_for_page(&content, &page_id);
-                pages.insert(page_id, (title, html));
-            }
+            let html = markdown_to_html_for_page(&content, &page_id);
+            pages.insert(page_id, (title, html));
         }
     }
 
@@ -88,11 +68,10 @@ pub(super) fn generate_html_site(
         ));
     }
 
-    let index_json_path = docs_dir.join("_index.json");
-    let mut index_value = load_json_file(&index_json_path, json!({ "pages": [] }))?;
+    let mut index_value = load_json_file(&docs, Path::new("_index.json"), json!({ "pages": [] }))?;
 
-    let prompt_audit_path = docs_dir.join("_meta").join("prompt-audit.json");
-    let prompt_audit_value = load_json_file(&prompt_audit_path, Value::Null)?;
+    let prompt_audit_value =
+        load_json_file(&docs, Path::new("_meta/prompt-audit.json"), Value::Null)?;
     insert_prompt_audit_page(&mut pages, &mut index_value, &prompt_audit_value);
     let repaired_links = repair_embedded_internal_links(&mut pages);
     if repaired_links > 0 {
@@ -247,12 +226,10 @@ pub(super) fn generate_html_site(
         }
     }
 
-    let provenance_path = docs_dir.join("_meta").join("provenance.json");
-    let provenance_value = load_json_file(&provenance_path, json!([]))?;
+    let provenance_value = load_json_file(&docs, Path::new("_meta/provenance.json"), json!([]))?;
     let provenance_ids = provenance_ids_from_value(&provenance_value);
 
-    let backlinks_path = docs_dir.join("_meta").join("backlinks.json");
-    let backlinks_value = load_json_file(&backlinks_path, json!({}))?;
+    let backlinks_value = load_json_file(&docs, Path::new("_meta/backlinks.json"), json!({}))?;
 
     // 3. Build pages JSON
     let pages_json: BTreeMap<String, serde_json::Value> = pages
@@ -342,11 +319,11 @@ pub(super) fn generate_html_site(
         &backlinks_json,
     );
 
-    ensure_local_mermaid_asset(docs_dir)?;
+    ensure_local_mermaid_asset(&docs, docs_dir)?;
 
     // 8. Write output
     let out_path = docs_dir.join("index.html");
-    std::fs::write(&out_path, &final_html)?;
+    docs.write_asset("index.html", final_html.as_bytes())?;
     info!("Generated HTML documentation at {}", out_path.display());
     println!(
         "{} Generated HTML documentation: {}",
@@ -413,14 +390,13 @@ fn redact_token_prefix(input: &str, prefix: &str, min_len: usize) -> String {
     out
 }
 
-fn ensure_local_mermaid_asset(docs_dir: &Path) -> Result<()> {
-    let target = docs_dir.join("mermaid.min.js");
-    if target.exists() {
+fn ensure_local_mermaid_asset(docs: &DocumentationDir, docs_dir: &Path) -> Result<()> {
+    if docs.read_bytes(Path::new("mermaid.min.js"))?.is_some() {
         return Ok(());
     }
 
     if let Some(source) = find_local_mermaid_asset() {
-        std::fs::copy(source, &target)?;
+        docs.write_asset("mermaid.min.js", &std::fs::read(source)?)?;
         println!("  {} mermaid.min.js (offline diagrams)", "OK".green());
         return Ok(());
     }
@@ -466,12 +442,10 @@ fn mermaid_asset_candidates(root: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
-fn load_json_file(path: &Path, fallback: Value) -> Result<Value> {
-    if !path.exists() {
+fn load_json_file(docs: &DocumentationDir, path: &Path, fallback: Value) -> Result<Value> {
+    let Some(raw) = docs.read_text(path)? else {
         return Ok(fallback);
-    }
-
-    let raw = std::fs::read_to_string(path)?;
+    };
     match serde_json::from_str::<Value>(&raw) {
         Ok(value) => Ok(value),
         Err(err) => {
@@ -3141,12 +3115,109 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(unix)]
+    #[test]
+    fn html_output_does_not_follow_existing_link() {
+        use std::os::unix::fs::symlink;
+        let root = unique_test_dir("html-output-link");
+        let docs = root.join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("overview.md"), "# Control").unwrap();
+        let victim = root.join("victim.html");
+        fs::write(&victim, "VICTIM-UNCHANGED").unwrap();
+        symlink(&victim, docs.join("index.html")).unwrap();
+        let result = generate_html_site(&KnowledgeGraph::new(), &root, &docs);
+        let after = fs::read_to_string(&victim).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(after, "VICTIM-UNCHANGED");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn html_collection_never_copies_external_markdown_or_metadata() {
+        use std::os::unix::fs::symlink;
+        let mut leaked = Vec::new();
+        for case in [
+            "file",
+            "modules",
+            "processes",
+            "index",
+            "audit",
+            "provenance",
+            "backlinks",
+            "hardlink",
+        ] {
+            let root = unique_test_dir("html-confined");
+            let docs = root.join("docs");
+            let outside = root.join("outside");
+            fs::create_dir_all(docs.join("_meta")).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(docs.join("overview.md"), "# Legitimate\nCONTROL-IN-DOCS").unwrap();
+            fs::write(outside.join("leak.md"), "# Secret\nCANARY-SYMLINK-BODY").unwrap();
+            let (target, link, content) = match case {
+                "modules" | "processes" => (outside.clone(), docs.join(case), None),
+                "index" => (
+                    outside.join("data.json"),
+                    docs.join("_index.json"),
+                    Some(
+                        r#"{"pages":[{"id":"overview","path":"overview.md","title":"CANARY-SYMLINK-BODY"}]}"#,
+                    ),
+                ),
+                "audit" => (
+                    outside.join("data.json"),
+                    docs.join("_meta/prompt-audit.json"),
+                    Some(r#"{"project":{"name":"CANARY-SYMLINK-BODY"}}"#),
+                ),
+                "provenance" => (
+                    outside.join("data.json"),
+                    docs.join("_meta/provenance.json"),
+                    Some(r#"[{"page_id":"overview","model":"CANARY-SYMLINK-BODY"}]"#),
+                ),
+                "backlinks" => (
+                    outside.join("data.json"),
+                    docs.join("_meta/backlinks.json"),
+                    Some(r#"{"CANARY-SYMLINK-BODY":["overview"]}"#),
+                ),
+                _ => (outside.join("leak.md"), docs.join("leak.md"), None),
+            };
+            if let Some(content) = content {
+                fs::write(&target, content).unwrap();
+            }
+            if case == "hardlink" {
+                fs::hard_link(target, link).unwrap();
+            } else {
+                symlink(target, link).unwrap();
+            }
+            let result = generate_html_site(&KnowledgeGraph::new(), &root, &docs);
+            let html = fs::read_to_string(docs.join("index.html")).unwrap_or_default();
+            fs::remove_dir_all(&root).unwrap();
+            result.unwrap();
+            assert!(
+                html.contains("CONTROL-IN-DOCS"),
+                "lost legitimate content: {case}"
+            );
+            let canary = html.contains("CANARY-SYMLINK-BODY");
+            eprintln!("HTML-COLLECT case={case} canary={canary}");
+            if canary {
+                leaked.push(case);
+            }
+        }
+        assert!(
+            leaked.is_empty(),
+            "copied outside body/metadata: {leaked:?}"
+        );
+    }
+
     fn unique_test_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock should be after unix epoch")
             .as_nanos();
-        std::env::temp_dir().join(format!("code-explorer-{name}-{}-{nanos}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "code-explorer-{name}-{}-{nanos}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -3554,8 +3625,9 @@ mod tests {
         assert!(candidates
             .iter()
             .any(|path| path.ends_with("chat-ui/node_modules/mermaid/dist/mermaid.min.js")));
-        assert!(candidates.iter().any(|path| path
-            .ends_with("crates/code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js")));
+        assert!(candidates.iter().any(|path| path.ends_with(
+            "crates/code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js"
+        )));
     }
 
     #[test]

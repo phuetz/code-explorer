@@ -34,7 +34,7 @@ async function printPDF(htmlPath, pdfPath) {
     process.env.CODE_EXPLORER_PDF_NO_SANDBOX === "1"
       ? ["--no-sandbox", "--disable-setuid-sandbox"]
       : [];
-  const browser = await chromium.launch({ headless: true, args }).catch((err) => {
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: process.env.CODE_EXPLORER_PDF_NO_SANDBOX !== "1", args }).catch((err) => {
     throw new Error(
       `${err && err.message ? err.message : err}\n` +
         "If Chromium cannot start its sandbox on this host, set CODE_EXPLORER_PDF_NO_SANDBOX=1."

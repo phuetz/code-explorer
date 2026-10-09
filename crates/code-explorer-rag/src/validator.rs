@@ -61,6 +61,40 @@ pub fn validate(docs_dir: &Path, repo_label: &str) -> Result<ValidationReport> {
     }
 
     let md_files = collect_md_files(docs_dir)?;
+    let contents = md_files.iter().map(|path| (path.clone(), std::fs::read_to_string(path).unwrap_or_default())).collect();
+    validate_contents(docs_dir, repo_label, contents)
+}
+
+/// Validate only files read through retained descriptors, never reopen names.
+#[cfg(unix)]
+pub(crate) fn validate_open_directory(dir: &std::fs::File, shown: &Path, repo_label: &str) -> Result<ValidationReport> {
+    use code_explorer_core::confined_fs::{directory_names, open_beneath};
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    fn collect(dir: &std::fs::File, shown: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
+        for name in directory_names(dir)? {
+            if name == "_meta" { continue; }
+            let Ok(mut file) = open_beneath(dir, Path::new(&name)) else { continue; };
+            let meta = file.metadata()?;
+            let path = shown.join(name);
+            if meta.is_dir() {
+                collect(&file, &path, out)?;
+            } else if meta.is_file() && meta.nlink() == 1 && path.extension().is_some_and(|e| e == "md") {
+                let mut content = String::new();
+                file.read_to_string(&mut content)?;
+                out.push((path, content));
+            }
+        }
+        Ok(())
+    }
+    let mut contents = Vec::new();
+    collect(dir, shown, &mut contents)?;
+    contents.sort_by(|a,b| a.0.cmp(&b.0));
+    validate_contents(shown, repo_label, contents)
+}
+
+fn validate_contents(docs_dir: &Path, repo_label: &str, contents: Vec<(PathBuf, String)>) -> Result<ValidationReport> {
+    let md_files: Vec<_> = contents.iter().map(|(path, _)| path.clone()).collect();
     let mut pages: Vec<PageReport> = Vec::new();
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     let mut red_count = 0usize;
@@ -68,8 +102,7 @@ pub fn validate(docs_dir: &Path, repo_label: &str) -> Result<ValidationReport> {
 
     let known_files: Vec<PathBuf> = md_files.clone();
 
-    for path in &md_files {
-        let content = std::fs::read_to_string(path).unwrap_or_default();
+    for (path, content) in &contents {
         let mut report = PageReport {
             path: relativize(docs_dir, path),
             issues: Vec::new(),
@@ -280,14 +313,21 @@ fn check_broken_internal_links(
                         && clean.ends_with(".md")
                     {
                         let target = parent.join(clean);
-                        let canonical = target.canonicalize().ok();
-                        let resolves = canonical
-                            .map(|c| {
-                                known_files
-                                    .iter()
-                                    .any(|k| k.canonicalize().ok() == Some(c.clone()))
-                            })
-                            .unwrap_or(false);
+                        // Compare lexical paths from the already-opened tree;
+                        // canonicalize here would consult a possibly swapped name.
+                        let normalize = |path: &Path| {
+                            let mut out = PathBuf::new();
+                            for component in path.components() {
+                                match component {
+                                    std::path::Component::CurDir => {},
+                                    std::path::Component::ParentDir => { out.pop(); },
+                                    component => out.push(component.as_os_str()),
+                                }
+                            }
+                            out
+                        };
+                        let target = normalize(&target);
+                        let resolves = known_files.iter().any(|k| normalize(k) == target);
                         if !resolves {
                             issues.push(Issue {
                                 severity: Severity::Red,

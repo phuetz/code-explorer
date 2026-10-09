@@ -803,6 +803,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "code-explorer-core",
  "libc",
  "pulldown-cmark",
  "quick-xml",

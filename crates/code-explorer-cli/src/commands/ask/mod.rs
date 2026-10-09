@@ -248,6 +248,7 @@ pub fn ask_question(
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
 
+    code_explorer_core::llm::sanitize_llm_payload(&mut body);
     let mut request = client.post(&url).json(&body);
     if !config.api_key.is_empty() {
         request = request.header("Authorization", format!("Bearer {}", config.api_key));
@@ -664,7 +665,8 @@ pub async fn ask_question_with_tools(
                     body["reasoning_effort"] = Value::String(effort);
                 }
 
-                let mut request = client.post(&url).json(&body);
+                code_explorer_core::llm::sanitize_llm_payload(&mut body);
+    let mut request = client.post(&url).json(&body);
                 if !key.is_empty() {
                     request = request.header("Authorization", format!("Bearer {}", key));
                 }

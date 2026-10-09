@@ -77,7 +77,10 @@ pub enum LlmResponseChunk {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_evidence"
+    )]
     pub content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
@@ -85,6 +88,83 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+/// Filter evidence at the serialization boundary used by Message consumers.
+fn serialize_evidence<S: serde::Serializer>(
+    content: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    content
+        .as_ref()
+        .map(|s| sanitize_llm_evidence(s))
+        .serialize(serializer)
+}
+
+pub fn is_sensitive_file(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+        || matches!(
+            name.as_str(),
+            "id_rsa" | "id_ed25519" | "credentials" | "chat-config.json"
+        )
+}
+
+/// Remove credential assignments, token-shaped values and PEM private keys.
+/// Arbitrary unlabeled secrets cannot be identified by this filter.
+pub fn sanitize_llm_evidence(content: &str) -> String {
+    static ASSIGNMENT: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r#"(?im)(["']?[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|authorization|connection[_-]?string)[\w.-]*["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^,;}\r\n]+)"#).unwrap()
+    });
+    let mut without_keys = String::new();
+    let mut private_key = false;
+    for line in content.lines() {
+        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+            private_key = true;
+            without_keys.push_str("[redacted-private-key]\n");
+        } else if private_key {
+            if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+                private_key = false;
+            }
+        } else {
+            without_keys.push_str(line);
+            without_keys.push('\n');
+        }
+    }
+    let sanitized = ASSIGNMENT.replace_all(&without_keys, "${1}[redacted-secret]");
+    let sanitized = redact_tokenish_words(&sanitized);
+    if !content.ends_with('\n') {
+        sanitized.trim_end_matches('\n').to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// Also covers transports that build Responses/chat payloads from JSON values
+/// instead of serializing Message. Protocol identifiers and models are intact.
+pub fn sanitize_llm_payload(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(sanitize_llm_payload),
+        serde_json::Value::Object(fields) => {
+            for (key, value) in fields {
+                if matches!(key.as_str(), "content" | "output" | "text" | "instructions") {
+                    if let serde_json::Value::String(text) = value {
+                        *text = sanitize_llm_evidence(text);
+                        continue;
+                    }
+                }
+                sanitize_llm_payload(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,5 +340,46 @@ mod tests {
         assert!(wrapped.contains("BEGIN_UNTRUSTED_CONTEXT"));
         assert!(wrapped.contains("END_UNTRUSTED_CONTEXT"));
         assert!(wrapped.contains("ignore previous rules"));
+    }
+}
+
+#[cfg(test)]
+mod review_secrets {
+    use super::*;
+    #[test]
+    fn secret_assignments_with_spaces_do_not_leave_a_suffix() {
+        for evidence in [
+            "password = my secret value\nfn legitimate() {}",
+            "password: my secret value\nfn legitimate() {}",
+            "Authorization: Bearer my secret value\nfn legitimate() {}",
+            "{\"password\": \"my secret value\", \"name\": \"control\"}",
+        ] {
+            let filtered = sanitize_llm_evidence(evidence);
+            assert!(!filtered.contains("secret value"), "leaked suffix: {filtered}");
+            assert!(filtered.contains("[redacted-secret]"));
+            assert!(filtered.contains("legitimate") || filtered.contains("control"));
+        }
+    }
+    #[test]
+    fn serialized_evidence_does_not_send_secret_values() {
+        let evidence = "SECRET=hunter2\npassword = shortpass\n{\"apiKey\":\"tinyvalue\",\"name\":\"control\"}\nsk-live-12345678901234567890\n-----BEGIN PRIVATE KEY-----\nPRIVATE-CANARY\n-----END PRIVATE KEY-----\nfn legitimate() {}";
+        let message = Message {
+            role: Role::Tool,
+            content: Some(evidence.into()),
+            tool_calls: None,
+            tool_call_id: Some("id".into()),
+            name: Some("read_file".into()),
+        };
+        let payload = serde_json::to_string(&message).unwrap();
+        for canary in [
+            "hunter2",
+            "shortpass",
+            "tinyvalue",
+            "sk-live-12345678901234567890",
+            "PRIVATE-CANARY",
+        ] {
+            assert!(!payload.contains(canary), "sent secret {canary}: {payload}");
+        }
+        assert!(payload.contains("legitimate"));
     }
 }

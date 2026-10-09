@@ -32,6 +32,7 @@ function isInlineResource(url) {
 async function printPdf(htmlPath, pdfPath) {
   const browser = await chromium.launch({
     headless: true,
+    chromiumSandbox: process.env.CODE_EXPLORER_PDF_NO_SANDBOX !== "1",
     args: launchArgs(),
   }).catch((err) => {
     throw new Error(
