@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--include-third-party` sur `analyze`, `report`, `coverage`, `hotspots`, `coupling`, `ownership` ; `coupling --since`.
 
 ### Changed
+- Un fichier écarté automatiquement du périmètre n'« évapore » plus ses symboles : il porte le statut « exclu, à valider »
+  (JSON `scope.excluded_to_validate_total` / `_symbols`, statut et nombre de symboles par fichier), avec son nombre et sa
+  liste dans la synthèse, le périmètre et l'annexe B, et une action de plan pour les valider. Un cycle dont le récepteur
+  est un membre déclaré dans un autre fichier du dépôt avec un type externe ou non résolu (`Base.Calculator` de type
+  `System.Random`) n'est plus marqué « appels retrouvés dans le code » ni repris au plan.
 - Le contrat du rapport d'audit est **restreint à ce qu'un test nommé exécute** : `docs/AUDIT-REPORT.md`, § Contrat (garanties `G`, cas non couverts `N`), vérifié par `tests/audit_contract.rs`. « Existence prouvée » devient « appels retrouvés dans le code », et la colonne « Preuve » de l'annexe B « Indice constaté ».
 - Les bibliothèques embarquées, le code minifié et le code généré sont écartés par défaut des analyses de code mort,
   de points chauds, de couplage, de propriété et de complexité lorsqu'un **indice lexical** est constaté (bannière de
@@ -23,8 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   corrigent le périmètre. Sur ContosoUniversity (MVC 5), 548 des 573 candidats au code mort étaient du jQuery embarqué.
 - Un nom, une longue ligne, un en-tête de licence maison ou un commentaire du corps n'écartent pas un fichier (exemples
   exécutés listés dans `docs/AUDIT-REPORT.md`, § Contrat, G6) ; **cas connus non couverts** : un commentaire
-  d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque est écarté à tort (N1) ; un champ hérité
-  du même nom que la classe fait marquer un cycle à tort (N2).
+  d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque est écarté par défaut, mais listé « exclu, à valider » (N1).
 - LibMan : seuls les fichiers que `libman.json` déclare (`files`) sont reconnus, pas leurs voisins d'une destination
   partagée. Une arête de cycle n'est retrouvée que si le récepteur est résolu dans le fichier de l'appelant (pas `service.Next()` d'un `System.Random`) ;
   un fichier ajouté depuis l'indexation suspend les indices forts et les cycles « retrouvés » ; `report --redact-notes` retire les adresses des notes.
