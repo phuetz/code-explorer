@@ -20,9 +20,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Cycles : la mention « appels retrouvés dans le code » est **restreinte aux appels directs** `Nom(…)` entre deux
   méthodes d'une même classe C#, dans un même fichier, dont la classe et toutes les classes de base sont lues dans le
   dépôt. Un appel par récepteur (`this`, variable, champ, propriété, nom de classe comme `Base.Calculator`, expression),
-  une classe qui hérite d'un type hors du dépôt (`System.Random`), une classe partielle, une surcharge de la cible, un
-  `#if` ou `[Conditional]`, ou un autre langage que le C# laissent le cycle « suspect », hors de l'action de décision
-  du plan. La lecture reste lexicale : elle ne résout aucun type, elle refuse ce qui en dépend.
+  une classe qui hérite d'un type hors du dépôt (`System.Random`) ou d'un type du dépôt déclaré dans un autre espace de
+  noms, une classe partielle, une surcharge de la cible, un `#if`, `[Conditional]`, un identifiant écrit avec un
+  échappement Unicode, ou un autre langage que le C# laissent le cycle « suspect », hors de l'action de décision du
+  plan. Les chaînes C# interpolées dont les trous contiennent des chaînes, et les chaînes brutes, ne masquent plus le
+  code qui les suit. La lecture reste lexicale : elle ne résout aucun type, elle refuse ce qui en dépend.
 - Le contrat du rapport d'audit est **restreint à ce qu'un test nommé exécute** : `docs/AUDIT-REPORT.md`, § Contrat (garanties `G`, cas non couverts `N`), vérifié par `tests/audit_contract.rs`. « Existence prouvée » devient « appels retrouvés dans le code », et la colonne « Preuve » de l'annexe B « Indice constaté ».
 - Les bibliothèques embarquées, le code minifié et le code généré sont écartés par défaut des analyses de code mort,
   de points chauds, de couplage, de propriété et de complexité lorsqu'un **indice lexical** est constaté (bannière de

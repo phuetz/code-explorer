@@ -210,6 +210,88 @@ pub struct IndexReport {
     pub added: Vec<String>,
 }
 
+/// End (exclusive) of the C# string literal whose opening quote is at `i`:
+/// regular, verbatim (`@"…"`), interpolated (`$"…{expr}…"`, whose holes may
+/// hold strings and chars of their own) or raw (`"""…"""`). `None` when it
+/// does not close.
+fn cs_string_end(chars: &[char], i: usize) -> Option<usize> {
+    let n = chars.len();
+    let quotes = chars[i..].iter().take_while(|c| **c == '"').count();
+    if quotes >= 3 {
+        // A raw string ends with as many quotes as it starts with.
+        let mut j = i + quotes;
+        while j < n {
+            if chars[j] == '"' {
+                let run = chars[j..].iter().take_while(|c| **c == '"').count();
+                if run >= quotes {
+                    return Some(j + run);
+                }
+                j += run;
+            } else {
+                j += 1;
+            }
+        }
+        return None;
+    }
+    let prefix: Vec<char> = chars[..i]
+        .iter()
+        .rev()
+        .take_while(|c| matches!(c, '$' | '@'))
+        .copied()
+        .collect();
+    let verbatim = prefix.contains(&'@');
+    let interpolated = prefix.contains(&'$');
+    let mut depth = 0usize;
+    let mut j = i + 1;
+    while j < n {
+        let d = chars[j];
+        if depth > 0 {
+            match d {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                '"' => {
+                    j = cs_string_end(chars, j)?;
+                    continue;
+                }
+                '\'' => {
+                    let mut k = j + 1;
+                    while k < n && chars[k] != '\'' && chars[k] != '\n' {
+                        k += if chars[k] == '\\' { 2 } else { 1 };
+                    }
+                    if chars.get(k) != Some(&'\'') {
+                        return None;
+                    }
+                    j = k + 1;
+                    continue;
+                }
+                _ => {}
+            }
+            j += 1;
+            continue;
+        }
+        match d {
+            '{' if interpolated && chars.get(j + 1) == Some(&'{') => {
+                j += 2;
+                continue;
+            }
+            '{' if interpolated => depth = 1,
+            '"' if verbatim && chars.get(j + 1) == Some(&'"') => {
+                j += 2;
+                continue;
+            }
+            '"' => return Some(j + 1),
+            '\\' if !verbatim => {
+                j += 2;
+                continue;
+            }
+            '\n' if !verbatim => return None,
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
 /// Blank out comments and string / char literals, keeping every newline and
 /// column. C-like languages (`//`, `/* */`), hash-comment languages (`#`),
 /// verbatim and triple-quoted strings are handled; this is a scanner, not a
@@ -256,6 +338,23 @@ pub fn strip_comments_and_strings(text: &str, ext: &str) -> String {
             while i < n && chars[i] != '\n' {
                 out.push(' ');
                 i += 1;
+            }
+            continue;
+        }
+        // C#: verbatim, interpolated (holes may hold strings of their own)
+        // and raw string literals.
+        if c == '"' && ext == "cs" {
+            match cs_string_end(&chars, i) {
+                Some(e) => {
+                    for &d in &chars[i..e] {
+                        blank(&mut out, d);
+                    }
+                    i = e;
+                }
+                None => {
+                    out.push(c);
+                    i += 1;
+                }
             }
             continue;
         }
@@ -793,12 +892,37 @@ fn type_header(sources: &Sources, decl: &TypeDecl, name: &str) -> Option<Header>
     })
 }
 
+/// The namespace a file declares: empty for the global namespace, `None`
+/// when it declares several (the nearest one is then unknown).
+fn namespace_of_file(lines: &[String]) -> Option<String> {
+    let mut found: Vec<String> = lines
+        .iter()
+        .filter_map(|l| {
+            let rest = l.trim_start().strip_prefix("namespace")?;
+            rest.starts_with(char::is_whitespace).then(|| {
+                rest.trim_start()
+                    .chars()
+                    .take_while(|c| is_ident_char(*c) || *c == '.')
+                    .collect::<String>()
+            })
+        })
+        .collect();
+    match found.len() {
+        0 => Some(String::new()),
+        1 => found.pop(),
+        _ => None,
+    }
+}
+
 /// Why the members that a direct call made in `class` can reach are not all
 /// declared in the code base, or `None` when they are: the class is the only
 /// type of its name, declared in `file` (when given), not `partial`, and each
-/// of its bases is an interface or a class of the code base whose own
-/// hierarchy obeys the same rule. A base outside the code base
-/// (`System.Random`) may declare an overload the call lands on.
+/// of its bases is an interface or a class of the code base, declared in the
+/// same namespace as the file that names it, whose own hierarchy obeys the
+/// same rule. A base outside the code base (`System.Random`) may declare an
+/// overload the call lands on; a base of the code base declared in another
+/// namespace may not be the one the name denotes (`using System;` makes
+/// `Random` the external one).
 fn hierarchy_problem(
     sources: &Sources,
     types: &TypeIndex,
@@ -827,6 +951,15 @@ fn hierarchy_problem(
     if file.is_none()
         && sources
             .code_lines(&decl.file)
+            .is_some_and(|lines| has_unicode_escape(&lines))
+    {
+        return Some(format!(
+            "échappement Unicode (\\u…) dans le fichier de {class} : un identifiant peut s'y écrire autrement"
+        ));
+    }
+    if file.is_none()
+        && sources
+            .code_lines(&decl.file)
             .is_some_and(|lines| has_conditional_compilation(&lines))
     {
         return Some(format!(
@@ -846,6 +979,9 @@ fn hierarchy_problem(
             "« {callee_name} » figure dans la déclaration de {class} (paramètre de constructeur principal ?)"
         ));
     }
+    let namespace = sources
+        .code_lines(&decl.file)
+        .and_then(|lines| namespace_of_file(&lines));
     for base in &h.bases {
         let resolved = if base.contains('.') {
             None
@@ -856,6 +992,17 @@ fn hierarchy_problem(
             None => {
                 return Some(format!(
                     "{class} hérite de {base}, type hors du dépôt ou non résolu"
+                ))
+            }
+            Some(d)
+                if namespace.is_none()
+                    || sources
+                        .code_lines(&d.file)
+                        .and_then(|lines| namespace_of_file(&lines))
+                        != namespace =>
+            {
+                return Some(format!(
+                    "{class} hérite de {base} : le type du dépôt de ce nom n'est pas déclaré dans le même espace de noms, le nom peut désigner un type externe"
                 ))
             }
             // A class does not reach the members of its interfaces by a
@@ -976,6 +1123,13 @@ fn extension(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// `\u0065`: C# lets an identifier be written with Unicode escapes
+/// (`N\u0065xt` is `Next`), which a reading by text does not match. In
+/// stripped code, strings and chars are blank: what is left is an identifier.
+fn has_unicode_escape(lines: &[String]) -> bool {
+    lines.iter().any(|l| l.contains("\\u") || l.contains("\\U"))
+}
+
 /// `#if` / `#elif` / `#else`: the code read is not necessarily the code
 /// compiled.
 fn has_conditional_compilation(lines: &[String]) -> bool {
@@ -1045,6 +1199,12 @@ fn direct_call_problems(
         why.push(format!(
             "« {name} » est aussi un membre hérité d'object : l'appel peut viser celui-ci"
         ));
+    }
+    if has_unicode_escape(callee_file) {
+        why.push(
+            "échappement Unicode (\\u…) dans le code du fichier : un identifiant peut s'y écrire autrement"
+                .to_string(),
+        );
     }
     if has_conditional_compilation(callee_file) {
         why.push(
@@ -1369,6 +1529,21 @@ mod tests {
         );
         assert!(!py.contains("g()"), "{py}");
         assert!(py.contains("h()"), "{py}");
+        // C#: an interpolated string whose hole holds strings does not
+        // swallow the code after it; a raw string spans lines.
+        let cs = strip_comments_and_strings(
+            "var s = $\"{(a ? \"XX1\" : \"YY2\")}\"; Func<int, int> Next = Make(\"ZZ3\");\nvar r = \"\"\"\n  Next(1) \" \n  \"\"\";\nGo($@\"{{{w}}}\n\"\"QQ4\"\"\");\n",
+            "cs",
+        );
+        assert!(cs.contains("Func<int, int> Next = Make("), "{cs}");
+        assert!(!cs.contains("Next(1)"), "{cs}");
+        assert!(
+            !["XX1", "YY2", "ZZ3", "QQ4", "w"]
+                .iter()
+                .any(|t| cs.contains(t)),
+            "{cs}"
+        );
+        assert!(cs.contains("Go("), "{cs}");
         // A Rust lifetime is not a literal.
         let rs = strip_comments_and_strings("fn f<'a>(x: &'a str) { call(x); }\n", "rs");
         assert!(rs.contains("call(x)"), "{rs}");
@@ -1692,6 +1867,19 @@ mod tests {
             )],
             "compilation conditionnelle (#if) dans le fichier de Base",
         );
+        // Reprise 7, H13: `using System;` makes `Random` System.Random in
+        // namespace `Other`, although the code base has an `App.Random`.
+        let other_ns = "using System;\nnamespace Other\n{\n    public class Calculator : Random\n    {\n        public int Ping(int n)\n        {\n            return Next(n);\n        }\n        public int Next(string s)\n        {\n            return Ping(s.Length);\n        }\n    }\n}\n";
+        let app_random = (
+            "Random.cs",
+            "namespace App\n{\n    public class Random\n    {\n    }\n}\n",
+        );
+        let proof = ping_next(other_ns, &[app_random]);
+        assert!(!proof.target_proven, "{proof:?}");
+        assert!(proof.problem().unwrap().contains("même espace de noms"));
+        // The same base declared in the caller's namespace is the one named.
+        let same_ns = other_ns.replace("namespace Other", "namespace App");
+        assert!(ping_next(&same_ns, &[app_random]).target_proven);
         // Another part of a partial class may add a base or a member.
         refused("public partial class Calculator", &[], "partielle");
         // A primary-constructor parameter of that name.
@@ -1750,6 +1938,12 @@ mod tests {
         );
         assert!(!proof.target_proven, "{proof:?}");
         assert!(proof.problem().unwrap().contains("Conditional"));
+        // An identifier written with a Unicode escape (`N\u0065xt` is `Next`)
+        // can hide the method from a reading by text.
+        let escaped = "class Calculator\n{\n    public int Ping(int n)\n    {\n        System.Func<int, int> N\\u0065xt = x => x;\n        return Next(n);\n    }\n    public int Next(int n)\n    {\n        return Ping(n);\n    }\n}\n";
+        let proof = ping_next(escaped, &[]);
+        assert!(!proof.target_proven, "{proof:?}");
+        assert!(proof.problem().unwrap().contains("Unicode"));
         // A member every type inherits from `object`.
         let object = "class Calculator\n{\n    public int Ping(int n)\n    {\n        return ToString(\"x\").Length;\n    }\n    public string ToString(string f)\n    {\n        return f + Ping(1);\n    }\n}\n";
         let s = Sources::from_map(&[("Calculator.cs", object)]);

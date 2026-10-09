@@ -1520,3 +1520,18 @@ fn a_direct_call_in_a_class_implementing_an_interface_of_the_code_base_is_retrie
         "{plan}"
     );
 }
+
+#[test]
+fn a_base_named_like_a_type_of_another_namespace_proves_nothing() {
+    // `using System;` makes `Random` System.Random in namespace `Other`; the
+    // code base's `App.Random` is not in scope. Compiles and runs: `Next(n)`
+    // lands on `System.Random.Next(int)`.
+    assert_not_retrieved(
+        "other-namespace-base",
+        &[
+            ("src/Random.cs", "namespace App\n{\n    public class Random\n    {\n    }\n}\n"),
+            ("src/Calculator.cs", "using System;\nnamespace Other\n{\n    public class Calculator : Random\n    {\n        public int Ping(int n)\n        {\n            return Next(n);\n        }\n        public int Next(string s)\n        {\n            return Ping(s.Length);\n        }\n    }\n}\n"),
+        ],
+        "même espace de noms",
+    );
+}
