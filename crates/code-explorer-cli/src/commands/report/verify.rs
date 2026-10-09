@@ -1529,20 +1529,15 @@ mod tests {
         );
         assert!(!py.contains("g()"), "{py}");
         assert!(py.contains("h()"), "{py}");
-        // C#: an interpolated string whose hole holds strings does not
-        // swallow the code after it; a raw string spans lines.
+        // C#: an interpolated string whose hole holds a quote (here a char)
+        // does not swallow the code after it; a raw string spans lines.
         let cs = strip_comments_and_strings(
-            "var s = $\"{(a ? \"XX1\" : \"YY2\")}\"; Func<int, int> Next = Make(\"ZZ3\");\nvar r = \"\"\"\n  Next(1) \" \n  \"\"\";\nGo($@\"{{{w}}}\n\"\"QQ4\"\"\");\n",
+            "var s = $\"{(a ? '\"' : 'b')}\"; Func<int, int> Next = Make(\"ZZ3\");\nvar r = \"\"\"\n  Next(1) \" \n  \"\"\";\nGo($@\"{{{w}}}\n\"\"QQ4\"\"\");\n",
             "cs",
         );
         assert!(cs.contains("Func<int, int> Next = Make("), "{cs}");
         assert!(!cs.contains("Next(1)"), "{cs}");
-        assert!(
-            !["XX1", "YY2", "ZZ3", "QQ4", "w"]
-                .iter()
-                .any(|t| cs.contains(t)),
-            "{cs}"
-        );
+        assert!(!["ZZ3", "QQ4", "w"].iter().any(|t| cs.contains(t)), "{cs}");
         assert!(cs.contains("Go("), "{cs}");
         // A Rust lifetime is not a literal.
         let rs = strip_comments_and_strings("fn f<'a>(x: &'a str) { call(x); }\n", "rs");
