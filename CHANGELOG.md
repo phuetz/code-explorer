@@ -14,27 +14,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--include-third-party` sur `analyze`, `report`, `coverage`, `hotspots`, `coupling`, `ownership` ; `coupling --since`.
 
 ### Changed
+- Le contrat du rapport d'audit est **restreint à ce qu'un test nommé exécute** : `docs/AUDIT-REPORT.md`, § Contrat (garanties `G`, cas non couverts `N`), vérifié par `tests/audit_contract.rs`. « Existence prouvée » devient « appels retrouvés dans le code », et la colonne « Preuve » de l'annexe B « Indice constaté ».
 - Les bibliothèques embarquées, le code minifié et le code généré sont écartés par défaut des analyses de code mort,
-  de points chauds, de couplage, de propriété et de complexité, **sur preuve seulement** (bannière de bibliothèque,
-  manifeste `packages.config` / `libman.json` / `package.json`, déclaration en tête de fichier, contenu minifié,
-  dossier d'un gestionnaire de paquets) : un nom ou un commentaire du corps du fichier ne suffit jamais. La liste des
-  fichiers écartés et la preuve de chacun sont dans le rapport ; `--include-file` / `--exclude-file` /
-  `.codeexplorer/third-party.json` corrigent le périmètre. Sur un MVC 5 réel, 548 des 573 candidats au code mort
-  étaient du jQuery embarqué.
-- Les cas ambigus sont conservés : une longue ligne, un en-tête de licence maison ou un nom de bibliothèque
-  n'écartent plus un fichier ; le minifié n'est que la forme minifiée d'une bibliothèque prouvée.
+  de points chauds, de couplage, de propriété et de complexité lorsqu'un **indice lexical** est constaté (bannière de
+  bibliothèque, manifeste `packages.config` / `libman.json` / `package.json`, déclaration en tête de fichier, forme
+  minifiée d'une bibliothèque reconnue, dossier d'un gestionnaire de paquets). La liste des fichiers écartés et
+  l'indice de chacun sont dans le rapport ; `--include-file` / `--exclude-file` / `.codeexplorer/third-party.json`
+  corrigent le périmètre. Sur ContosoUniversity (MVC 5), 548 des 573 candidats au code mort étaient du jQuery embarqué.
+- Un nom, une longue ligne, un en-tête de licence maison ou un commentaire du corps n'écartent pas un fichier (exemples
+  exécutés listés dans `docs/AUDIT-REPORT.md`, § Contrat, G6) ; **cas connus non couverts** : un commentaire
+  d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque est écarté à tort (N1) ; un champ hérité
+  du même nom que la classe fait marquer un cycle à tort (N2).
 - LibMan : seuls les fichiers que `libman.json` déclare (`files`) sont reconnus, pas leurs voisins d'une destination
-  partagée. Une arête de cycle n'est prouvée que si le récepteur l'est (pas `service.Next()` d'un `System.Random`) ;
-  un fichier ajouté depuis l'indexation suspend toute preuve ; `report --redact-notes` retire les adresses des notes.
+  partagée. Une arête de cycle n'est retrouvée que si le récepteur est résolu dans le fichier de l'appelant (pas `service.Next()` d'un `System.Random`) ;
+  un fichier ajouté depuis l'indexation suspend les indices forts et les cycles « retrouvés » ; `report --redact-notes` retire les adresses des notes.
 - Bannière de bibliothèque : annonce du nom + version + licence, jamais une phrase de remarque, et la version doit suivre
   **immédiatement** le nom (`Lodash 4.17.21`, `jQuery v3.7.1`) : « Lodash compatibility layer for Acme release 1.2.3 »
-  porte la version d'Acme. Preuve de cycle : un type qualifié (`System.Random`) n'est pas la classe locale du même nom
+  porte la version d'Acme. Cycles : un type qualifié (`System.Random`) n'est pas la classe locale du même nom
   court ; un délégué ou un paramètre masque la méthode du même nom ; un nom déclaré dans le fichier de l'appelant est une
   variable, dont le type déclaré décide (`System.Random Calculator; Calculator.Next(n)` n'est pas un appel à la classe).
-- Le plan d'action respecte les annotations (`false_positive` retire le constat), ne présente plus un cycle prouvé
+- Le plan d'action respecte les annotations (`false_positive` retire le constat), ne présente plus un cycle « retrouvé »
   comme un défaut, et ne s'appuie que sur des fichiers à jour : l'index est comparé aux empreintes de l'indexation et
   les appels sont cherchés hors commentaires et chaînes.
-- Le rapport d'audit classe les candidats au code mort par preuve (privé et nom cité nulle part ailleurs : fort) et ne
+- Le rapport d'audit classe les candidats au code mort par indice (privé et nom cité nulle part ailleurs : fort) et ne
   recommande que les cycles dont chaque arête est retrouvée dans le code.
 
 ### Fixed
