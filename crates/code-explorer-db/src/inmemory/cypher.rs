@@ -236,7 +236,10 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                         format!("Invalid numeric literal '{num_str}' at position {start}")
                     })?;
                     tokens.push(Token::Float(f));
-                } else if let Ok(n) = num_str.parse::<i64>() {
+                } else {
+                    let n = num_str.parse::<i64>().map_err(|_| {
+                        format!("Invalid integer literal '{num_str}' at position {start}")
+                    })?;
                     tokens.push(Token::Int(n));
                 }
             }
