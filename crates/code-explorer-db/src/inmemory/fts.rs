@@ -405,11 +405,14 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Extract a table/label filter from FTS table names like `"fts_Function"`.
+/// Extract an indexed label from FTS table names like `"fts_Function"`.
+/// Unknown labels and labels without an FTS index are rejected.
 pub fn parse_fts_table_filter(table_name: &str) -> Option<String> {
     table_name
         .strip_prefix("fts_")
-        .map(|stripped| stripped.to_string())
+        .and_then(NodeLabel::from_str_label)
+        .filter(|label| FTS_LABELS.contains(label))
+        .map(|label| label.as_str().to_string())
 }
 
 /// Convert an `FtsResult` to a `serde_json::Value` row.

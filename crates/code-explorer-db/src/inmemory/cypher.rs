@@ -9,7 +9,7 @@
 //! - Aggregation: `RETURN count(n)`
 //! - `ORDER BY n.field` / `ORDER BY n.field DESC`
 //! - `LIMIT N`
-//! - `CALL QUERY_FTS_INDEX('table', 'query')` for full-text search
+//! - `CALL QUERY_FTS_INDEX('fts_Label', 'query'[, limit])` for full-text search
 
 use std::collections::HashMap;
 
@@ -339,6 +339,15 @@ impl CypherParser {
                 }
                 Token::Ident(s) => {
                     args.push(s);
+                    self.advance();
+                    if matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                    }
+                }
+                Token::Int(n)
+                    if func_name.eq_ignore_ascii_case("QUERY_FTS_INDEX") && args.len() == 2 =>
+                {
+                    args.push(n.to_string());
                     self.advance();
                     if matches!(self.peek(), Token::Comma) {
                         self.advance();
@@ -788,18 +797,31 @@ fn execute_call(
     fts_index: &super::fts::FtsIndex,
 ) -> Result<Vec<Value>, DbError> {
     if cq.function_name.eq_ignore_ascii_case("QUERY_FTS_INDEX") {
-        if cq.args.len() < 2 {
+        if !(2..=3).contains(&cq.args.len()) {
             return Err(DbError::QueryError {
                 query: format!("CALL {}(...)", cq.function_name),
-                cause: "QUERY_FTS_INDEX requires 2 arguments: table_name, query".to_string(),
+                cause:
+                    "QUERY_FTS_INDEX requires 2 or 3 arguments: index_name, query, optional limit"
+                        .to_string(),
             });
         }
 
         let table_name = &cq.args[0];
         let query_text = &cq.args[1];
-        let table_filter = super::fts::parse_fts_table_filter(table_name);
+        let table_filter =
+            super::fts::parse_fts_table_filter(table_name).ok_or_else(|| DbError::QueryError {
+                query: format!("CALL {}(...)", cq.function_name),
+                cause: format!("Unknown FTS index: {table_name}"),
+            })?;
+        let limit = match cq.args.get(2) {
+            Some(argument) => argument.parse::<usize>().map_err(|_| DbError::QueryError {
+                query: format!("CALL {}(...)", cq.function_name),
+                cause: format!("Invalid FTS limit '{argument}': expected a non-negative integer"),
+            })?,
+            None => 100,
+        };
 
-        let results = fts_index.search(graph, query_text, table_filter.as_deref(), 100);
+        let results = fts_index.search(graph, query_text, Some(&table_filter), limit);
 
         Ok(results.iter().map(super::fts::fts_result_to_json).collect())
     } else {
