@@ -841,6 +841,11 @@ fn execute_match(
                 let rel_type_filter = rel_type
                     .as_deref()
                     .and_then(RelationshipType::from_str_type);
+                // An unknown requested type has no edges, just like an
+                // unknown node label. Only an absent type means no filter.
+                if rel_type.is_some() && rel_type_filter.is_none() {
+                    continue;
+                }
 
                 for src_id in &src_candidates {
                     let neighbors = match direction {
