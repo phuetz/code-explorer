@@ -1017,11 +1017,11 @@ fn execute_match(
         //   cmp(b,c) = Less    (lexical: '0' < 'a')
         //   cmp(a,c) = Greater (lexical: '9' > '1')
         // Transitivity requires a < c, but we got a > c. Rust's sort_by
-        // considers this UB and may panic in newer versions.
+        // requires a total order and may panic for an invalid comparator.
         //
         // Fix: put every value into one of two classes (numeric, string)
         // and compare classes first. Within a class the comparison is
-        // always homogeneous and therefore transitive. Numeric values
+        // homogeneous; total_cmp also orders NaN and signed zero. Numeric values
         // sort together numerically; non-numeric values sort together
         // lexicographically; numerics come first so `ORDER BY` on a
         // column of mostly-numbers keeps numeric semantics.
@@ -1039,7 +1039,7 @@ fn execute_match(
             let a_num = a_str.parse::<f64>().ok();
             let b_num = b_str.parse::<f64>().ok();
             let cmp = match (a_num, b_num) {
-                (Some(na), Some(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
+                (Some(na), Some(nb)) => na.total_cmp(&nb),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => a_str.cmp(b_str),
