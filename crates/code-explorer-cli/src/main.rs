@@ -1,4 +1,5 @@
 mod auth;
+mod closed_pipe;
 mod commands;
 
 use clap::{Parser, Subcommand};
@@ -496,6 +497,8 @@ fn main() -> anyhow::Result<()> {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    // Windows (et tout cas où SIGPIPE ne tue pas le processus) : voir `closed_pipe`.
+    closed_pipe::install_panic_hook();
 
     let worker = std::thread::Builder::new()
         .name("code-explorer-main".to_string())
@@ -507,6 +510,9 @@ fn main() -> anyhow::Result<()> {
             runtime.block_on(Box::pin(async_main()))
         })?;
     match worker.join() {
+        Ok(Err(err)) if closed_pipe::is_closed_pipe_anyhow(&err) => {
+            std::process::exit(closed_pipe::EXIT_CODE)
+        }
         Ok(result) => result,
         Err(payload) => std::panic::resume_unwind(payload),
     }

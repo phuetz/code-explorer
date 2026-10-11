@@ -40,6 +40,15 @@ fn run_test(cmd: &str, args: &[&str]) {
             assert!(code != 101, "Expected not to exit with 101 (panic), got {}", code);
         }
     }
+
+    #[cfg(not(unix))]
+    {
+        // Pas de SIGPIPE ici : `closed_pipe` quitte avec le code 0 sur tube
+        // fermé. Si le programme a fini d'écrire avant la fermeture, son code
+        // normal est admis ; seule la panique (101) est exclue.
+        let code = status.code().unwrap_or(-1);
+        assert!(code != 101, "Expected not to exit with 101 (panic), got {}", code);
+    }
 }
 
 #[test]
