@@ -4516,6 +4516,8 @@ fn generate_docs_modules(
         let ext_files: Vec<String> = ext_services
             .iter()
             .map(|s| s.properties.file_path.clone())
+            // ExternalService nodes are not declared in a file of their own.
+            .filter(|path| !path.is_empty())
             .collect::<BTreeSet<String>>()
             .into_iter()
             .collect();
@@ -5434,6 +5436,30 @@ mod tests {
             page.contains("> Aucune violation de couche détectée."),
             "{page}"
         );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// ExternalService nodes have no file of their own; their empty path was
+    /// listed as a source file ("- ``") at the top of external-services.md.
+    #[test]
+    fn external_services_page_lists_no_empty_source_file() {
+        let root = std::env::temp_dir().join(format!("code-explorer-ext-{}", uuid::Uuid::new_v4()));
+        let modules_dir = root.join("modules");
+        std::fs::create_dir_all(&modules_dir).expect("modules dir");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(external_service("DropboxClient", "WebAPI"));
+
+        generate_docs_modules(
+            &modules_dir,
+            &BTreeMap::new(),
+            &graph,
+            &HashMap::new(),
+            &root,
+        )
+        .expect("modules");
+
+        let page = std::fs::read_to_string(modules_dir.join("external-services.md")).expect("page");
+        assert!(!page.contains("- ``"), "empty source file listed:\n{page}");
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
