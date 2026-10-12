@@ -15,9 +15,9 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::Result;
-use colored::Colorize;
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
+use colored::Colorize;
 
 /// Check if the graph contains any ASP.NET-specific nodes.
 pub fn has_aspnet_content(graph: &KnowledgeGraph) -> bool {
@@ -196,8 +196,19 @@ fn generate_external_services_doc(
     writeln!(f)?;
     writeln!(
         f,
-        "> Documentation des {} services externes (WebAPI, WCF, REST) appelés par l'application.",
-        ext_services.len()
+        "> Documentation des {} services externes ({}) appelés par l'application.",
+        ext_services.len(),
+        ext_services
+            .iter()
+            .map(|s| s
+                .properties
+                .service_type
+                .as_deref()
+                .unwrap_or("type inconnu"))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ")
     )?;
     writeln!(f)?;
 

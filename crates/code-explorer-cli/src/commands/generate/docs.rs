@@ -400,6 +400,23 @@ fn generate_docs_index(
     Ok(())
 }
 
+/// Kinds of the detected external services (`WebAPI`, `WCF`, ...), read from
+/// the `ExternalService` nodes so that the docs never name a technology the
+/// code does not use.
+fn external_service_kinds(graph: &KnowledgeGraph) -> String {
+    let kinds: BTreeSet<&str> = graph
+        .iter_nodes()
+        .filter(|n| n.label == NodeLabel::ExternalService)
+        .map(|n| {
+            n.properties
+                .service_type
+                .as_deref()
+                .unwrap_or("type inconnu")
+        })
+        .collect();
+    kinds.into_iter().collect::<Vec<_>>().join(", ")
+}
+
 /// Generate overview.md with DeepWiki-quality content.
 #[allow(clippy::too_many_arguments)]
 fn generate_docs_overview(
@@ -477,8 +494,9 @@ fn generate_docs_overview(
         if ext_count > 0 {
             writeln!(
                 f,
-                "> Le système s'intègre avec {} services externes (WebAPI, WCF, LDAP).",
-                ext_count
+                "> Le système s'intègre avec {} services externes ({}).",
+                ext_count,
+                external_service_kinds(graph)
             )?;
         }
     } else {
@@ -573,8 +591,9 @@ fn generate_docs_overview(
     if ext_count > 0 {
         writeln!(
             f,
-            "| **Integrations** | {} external services (WebAPI, WCF) |",
-            ext_count
+            "| **Intégrations** | {} services externes ({}) |",
+            ext_count,
+            external_service_kinds(graph)
         )?;
     }
     writeln!(f)?;
@@ -1175,8 +1194,9 @@ fn generate_docs_architecture(
         writeln!(f, "### Intégrations externes")?;
         writeln!(
             f,
-            "{} connexions à des services externes détectées (WebAPI, WCF, LDAP).",
-            ext_count
+            "{} services externes détectés ({}).",
+            ext_count,
+            external_service_kinds(graph)
         )?;
         writeln!(f)?;
 
@@ -2772,18 +2792,29 @@ fn generate_docs_getting_started(
         f,
         "- Consultez l'**Architecture** pour comprendre les couches du système"
     )?;
-    writeln!(
-        f,
-        "- Explorez les **Controllers** pour voir les fonctionnalités par écran"
-    )?;
-    writeln!(
-        f,
-        "- Le **Guide Fonctionnel** décrit chaque module du point de vue métier"
-    )?;
-    writeln!(
-        f,
-        "- Les **Services Externes** détaillent les intégrations (ExternalApi, WCF)"
-    )?;
+    // Only point to pages that exist for this code base: the controller pages
+    // and the functional guide are generated for ASP.NET MVC projects only.
+    let has_controllers = graph.iter_nodes().any(|n| n.label == NodeLabel::Controller);
+    if has_controllers {
+        writeln!(
+            f,
+            "- Explorez les **Controllers** pour voir les fonctionnalités par écran"
+        )?;
+        writeln!(
+            f,
+            "- Le **Guide Fonctionnel** décrit chaque module du point de vue métier"
+        )?;
+    }
+    if graph
+        .iter_nodes()
+        .any(|n| n.label == NodeLabel::ExternalService)
+    {
+        writeln!(
+            f,
+            "- Les **Services Externes** détaillent les intégrations ({})",
+            external_service_kinds(graph)
+        )?;
+    }
     writeln!(f)?;
 
     writeln!(
@@ -4333,7 +4364,11 @@ fn generate_docs_modules(
 
         let mut content = String::from("# External Services & Integrations\n\n");
         content.push_str(&source_files_section(&src_file_refs));
-        content.push_str(&format!("> This project integrates with {} external services via WebAPI (REST) and WCF (SOAP).\n\n", ext_services.len()));
+        content.push_str(&format!(
+            "> Ce projet s'intègre avec {} services externes ({}).\n\n",
+            ext_services.len(),
+            external_service_kinds(graph)
+        ));
 
         let webapi_services: Vec<&&GraphNode> = ext_services
             .iter()
@@ -4873,8 +4908,10 @@ mod tests {
 
     #[test]
     fn architecture_diagram_uses_merged_modules_without_duplicate_nodes() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-architecture-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-architecture-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
@@ -4910,9 +4947,84 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    fn external_service(name: &str, service_type: &str) -> GraphNode {
+        let mut svc = node(
+            &format!("ExternalService:{name}"),
+            NodeLabel::ExternalService,
+            name,
+            "",
+            None,
+        );
+        svc.properties.service_type = Some(service_type.to_string());
+        svc
+    }
+
+    /// NexusFile's docs announced "(WebAPI, WCF, LDAP)" integrations although
+    /// the code has neither WCF nor LDAP: the list was a template string.
+    #[test]
+    fn integration_kinds_come_from_the_graph_not_from_a_template() {
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-integrations-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("docs dir");
+
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(node(
+            "A",
+            NodeLabel::Method,
+            "Upload",
+            "src/cloud.cs",
+            Some(0.9),
+        ));
+        graph.add_node(external_service("DropboxClient", "WebAPI"));
+        graph.add_node(external_service("AmazonS3Client", "WebAPI"));
+        let communities =
+            BTreeMap::from([("cloud".to_string(), community("Cloud", &["A"], &["upload"]))]);
+
+        generate_docs_overview(
+            &root,
+            "demo-repo",
+            1,
+            3,
+            0,
+            &BTreeMap::from([("C#".to_string(), 1)]),
+            &communities,
+            &graph,
+        )
+        .expect("overview");
+        generate_docs_architecture(&root, &communities, &graph, &HashMap::new(), 3, 0, 1)
+            .expect("architecture");
+
+        for page_name in ["overview.md", "architecture.md"] {
+            let page = std::fs::read_to_string(root.join(page_name)).expect("page");
+            for invented in ["WCF", "LDAP", "external services"] {
+                assert!(
+                    !page.contains(invented),
+                    "{page_name} mentions `{invented}` but the graph has none:\n{page}"
+                );
+            }
+            assert!(page.contains("2 services externes"), "{page_name}:\n{page}");
+        }
+
+        generate_docs_getting_started(&root, "demo-repo", &communities, &graph)
+            .expect("getting started");
+        let page = std::fs::read_to_string(root.join("getting-started.md")).expect("page");
+        for invented in ["WCF", "ExternalApi", "Controllers", "Guide Fonctionnel"] {
+            assert!(
+                !page.contains(invented),
+                "getting-started.md points to `{invented}` but the code base has none:\n{page}"
+            );
+        }
+        assert!(page.contains("intégrations (WebAPI)"), "{page}");
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
     #[test]
     fn code_map_page_hides_internal_markers_and_uses_french_navigation() {
-        let root = std::env::temp_dir().join(format!("code-explorer-code-map-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-code-map-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
@@ -4958,8 +5070,10 @@ mod tests {
 
     #[test]
     fn getting_started_page_hides_internal_markers_and_uses_french_copy() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-getting-started-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-getting-started-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
@@ -5208,8 +5322,10 @@ mod tests {
 
     #[test]
     fn generate_wiki_steering_pages_writes_plan_and_guided_pages() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-wiki-steering-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-wiki-steering-{}",
+            uuid::Uuid::new_v4()
+        ));
         let repo = root.join("repo");
         let docs = root.join("docs");
         std::fs::create_dir_all(repo.join(".devin")).expect("repo config dir");
