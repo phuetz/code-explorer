@@ -13,6 +13,7 @@ use code_explorer_core::graph::types::{
     GraphNode, GraphRelationship, NodeLabel, NodeProperties, RelationshipType,
 };
 use code_explorer_core::graph::KnowledgeGraph;
+use code_explorer_core::test_paths::is_test_path;
 use code_explorer_lang::route_extractors::csharp::{
     self, extract_ajax_calls, extract_constructor_dependencies, extract_external_service_calls,
     extract_form_actions, extract_partial_references, extract_services_and_repositories,
@@ -1062,7 +1063,21 @@ pub fn enrich_aspnet_mvc(
     // ──────────────────────────────────────────────────────────────────────
     // Pass 10: Service/Repository layer detection
     // ──────────────────────────────────────────────────────────────────────
-    run_pass_10_services(graph, &mut stats, &cs_files, file_entries, &all_controllers);
+    // Test code is neither a service layer nor an integration: a test class
+    // named `FooServiceTests : IDisposable` matches the service pattern, and a
+    // `new FakeLspClient(` matches the WebAPI client pattern.
+    let production_cs_files: Vec<&FileEntry> = cs_files
+        .iter()
+        .copied()
+        .filter(|f| !is_test_path(&f.path))
+        .collect();
+    run_pass_10_services(
+        graph,
+        &mut stats,
+        &production_cs_files,
+        file_entries,
+        &all_controllers,
+    );
 
     // ──────────────────────────────────────────────────────────────────────
     // Pass 11: TraceLogger tracing coverage detection
@@ -1075,7 +1090,7 @@ pub fn enrich_aspnet_mvc(
 
     let mut service_nodes: HashMap<String, String> = HashMap::new(); // client_class → node ID
 
-    for entry in &cs_files {
+    for entry in &production_cs_files {
         let ext_calls = extract_external_service_calls(&entry.content);
 
         for call in &ext_calls {
@@ -1700,6 +1715,53 @@ fn build_full_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cs_entry(path: &str, content: &str) -> FileEntry {
+        FileEntry {
+            path: path.to_string(),
+            content: content.to_string(),
+            size: content.len(),
+            language: Some(code_explorer_core::config::languages::SupportedLanguage::CSharp),
+        }
+    }
+
+    /// PdfCommander's docs listed `AnnotationFileServiceTests` among the
+    /// "business services" (its name contains `Service` and it implements
+    /// `IDisposable`), and NexusFile's listed the test double `FakeLspClient`
+    /// as an external WebAPI.
+    #[test]
+    fn test_code_is_neither_a_service_nor_an_integration() {
+        let files = vec![
+            cs_entry(
+                "src/PdfCommander.Core/AnnotationFileService.cs",
+                "public class AnnotationFileService : IAnnotationFileService\n{\n}\n",
+            ),
+            cs_entry(
+                "src/PdfCommander.Tests/AnnotationFileServiceTests.cs",
+                "public class AnnotationFileServiceTests : IDisposable\n{\n    \
+                 private readonly FakeLspClient _lsp = new FakeLspClient(\"x\");\n}\n",
+            ),
+        ];
+        let mut graph = KnowledgeGraph::new();
+        enrich_aspnet_mvc(&mut graph, &files).unwrap();
+
+        let mut services: Vec<&str> = graph
+            .iter_nodes()
+            .filter(|n| matches!(n.label, NodeLabel::Service | NodeLabel::Repository))
+            .map(|n| n.properties.name.as_str())
+            .collect();
+        services.sort_unstable();
+        assert_eq!(services, vec!["AnnotationFileService"]);
+        let integrations: Vec<&str> = graph
+            .iter_nodes()
+            .filter(|n| n.label == NodeLabel::ExternalService)
+            .map(|n| n.properties.name.as_str())
+            .collect();
+        assert!(
+            integrations.is_empty(),
+            "test doubles listed as integrations: {integrations:?}"
+        );
+    }
 
     #[test]
     fn test_infer_area_from_path() {
