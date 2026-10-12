@@ -1085,9 +1085,12 @@ fn generate_docs_architecture(
     writeln!(f)?;
 
     // ── Cross-layer violations ──
-    writeln!(f, "## Violations de couche")?;
-    writeln!(f)?;
-    {
+    // The only check is "a Controller reaches the data layer directly": with
+    // no controller it proves nothing, and "no violation" would read as a
+    // verdict on the whole architecture.
+    if ctrl_count > 0 {
+        writeln!(f, "## Violations de couche")?;
+        writeln!(f)?;
         let violations: Vec<(&GraphNode, &GraphNode)> = graph
             .iter_relationships()
             .filter(|r| {
@@ -5375,6 +5378,40 @@ mod tests {
         let layer_page = std::fs::read_to_string(modules_dir.join("services.md")).expect("layer");
         assert!(layer_page.starts_with("# Couche services"), "{layer_page}");
 
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// The only layer check is "a Controller reaches the data layer
+    /// directly". On NexusFile, which has no controller, architecture.md still
+    /// concluded "Aucune violation de couche détectée", right under a diagram
+    /// it read as a production-to-tests dependency.
+    #[test]
+    fn layer_check_is_not_reported_without_controllers() {
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-layers-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("docs dir");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(node("A", NodeLabel::Method, "Mount", "src/a.cs", None));
+        let communities = BTreeMap::from([("a".to_string(), community("A", &["A"], &["mount"]))]);
+        generate_docs_architecture(&root, &communities, &graph, &HashMap::new(), 1, 1, 0)
+            .expect("architecture");
+        let page = std::fs::read_to_string(root.join("architecture.md")).expect("page");
+        assert!(!page.contains("Violations de couche"), "{page}");
+
+        graph.add_node(node(
+            "K",
+            NodeLabel::Controller,
+            "HomeController",
+            "src/k.cs",
+            None,
+        ));
+        generate_docs_architecture(&root, &communities, &graph, &HashMap::new(), 2, 2, 0)
+            .expect("architecture");
+        let page = std::fs::read_to_string(root.join("architecture.md")).expect("page");
+        assert!(
+            page.contains("> Aucune violation de couche détectée."),
+            "{page}"
+        );
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
