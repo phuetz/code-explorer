@@ -15,7 +15,7 @@ use code_explorer_core::graph::KnowledgeGraph;
 
 use super::analytics::generate_git_analytics_pages;
 use super::deployment::{describe_service_fr, generate_deployment_guide};
-use super::functional::{describe_project_fr, generate_functional_guide};
+use super::functional::generate_functional_guide;
 use super::health::generate_project_health;
 use super::utils::*;
 
@@ -2647,6 +2647,28 @@ fn generate_docs_code_map(
     Ok(())
 }
 
+/// Role of a project, read from the .NET naming convention of its last
+/// segment (`Foo.Tests`, `Foo.Core`, `Foo.UI`…). Anything else is just a
+/// "Projet": guessing from keywords in the name (`pdf`, `ldap`…) labelled every
+/// PdfCommander project "Génération de rapports PDF".
+fn project_role_fr(name: &str) -> &'static str {
+    let last = name
+        .rsplit(['/', '.'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    match last.as_str() {
+        "tests" | "test" | "unittests" | "integrationtests" | "specs" => "Tests",
+        "core" | "domain" | "services" => "Noyau (domaine et services)",
+        "ui" | "app" | "desktop" | "wpf" | "maui" | "views" => "Interface utilisateur",
+        "cli" | "console" => "Ligne de commande",
+        "server" | "web" | "api" | "webapi" | "host" => "Serveur / API web",
+        "sdk" | "pluginsdk" | "abstractions" | "contracts" => "Bibliothèque d'extension",
+        "data" | "dal" | "persistence" | "infrastructure" => "Accès aux données",
+        _ => "Projet",
+    }
+}
+
 /// Name of the project owning `file_path` (repository-relative): the nearest
 /// ancestor directory, up to the repository root, that holds a project file.
 /// .NET projects are named after their `.csproj`/`.fsproj`/`.vbproj`, other
@@ -2785,7 +2807,7 @@ fn generate_docs_getting_started(
         let mut projects: Vec<_> = project_files.iter().collect();
         projects.sort_by(|a, b| b.1.cmp(a.1));
         for (project, count) in &projects {
-            let role = describe_project_fr(project);
+            let role = project_role_fr(project);
             writeln!(f, "| `{}` | {} | {} |", project, count, role)?;
         }
         writeln!(f)?;
@@ -5519,6 +5541,23 @@ mod tests {
         );
 
         std::fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    /// Once real project names were listed, PdfCommander's table said
+    /// "Génération de rapports PDF" for every project, tests included: the role
+    /// came from keyword guesses (`pdf`, `ldap`, `letter`…) made for one client.
+    #[test]
+    fn project_roles_follow_dotnet_naming_conventions_not_keywords() {
+        assert_eq!(project_role_fr("PdfCommander.Tests"), "Tests");
+        assert_eq!(
+            project_role_fr("PdfCommander.Core"),
+            "Noyau (domaine et services)"
+        );
+        assert_eq!(project_role_fr("PdfCommander.UI"), "Interface utilisateur");
+        assert_eq!(project_role_fr("PdfCommander.Cli"), "Ligne de commande");
+        assert_eq!(project_role_fr("PdfCommander.Server"), "Serveur / API web");
+        assert_eq!(project_role_fr("NexusFile.TestSigningHook"), "Projet");
+        assert_eq!(project_role_fr("LetterGenerator"), "Projet");
     }
 
     #[test]

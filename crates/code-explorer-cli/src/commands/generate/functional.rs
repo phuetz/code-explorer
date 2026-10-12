@@ -402,40 +402,6 @@ pub(super) fn generate_functional_guide(
     Ok(())
 }
 
-/// French business description for a project based on its name.
-pub(super) fn describe_project_fr(name: &str) -> &'static str {
-    let lower = name.to_lowercase();
-    if lower.contains("ihm") && !lower.contains("test") {
-        "Application web ASP.NET MVC (Présentation)"
-    } else if lower.contains("bal") && !lower.contains("test") {
-        "Couche métier (Business Logic)"
-    } else if lower.contains("dal") && !lower.contains("test") {
-        "Couche d'accès aux données (Entity Framework)"
-    } else if lower.contains("entities") {
-        "Entités / objets métier partagés"
-    } else if lower.contains("common") {
-        "Utilitaires et attributs partagés"
-    } else if lower.contains("letter") && !lower.contains("test") {
-        "Génération de lettres (mail merge)"
-    } else if lower.contains("apiclient") || lower.contains("webapi") {
-        "Client API REST ExternalApi (données clients)"
-    } else if lower.contains("ldap") {
-        "Client LDAP / Active Directory"
-    } else if lower.contains("pdf") {
-        "Génération de rapports PDF"
-    } else if lower.contains("ressource") {
-        "Fichiers de ressources (localisation)"
-    } else if lower.contains("traitement") || lower.contains("batch") {
-        "Traitement batch / planifié"
-    } else if lower.contains("console") {
-        "Application console"
-    } else if lower.contains("test") {
-        "Tests unitaires / intégration"
-    } else {
-        "Projet"
-    }
-}
-
 pub(super) fn describe_controller_fr(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     if lower.contains("administration") {
