@@ -177,7 +177,7 @@ fn generate_docs_index(
     let mut module_children = Vec::new();
     let mut seen_modules = HashSet::new();
     for info in communities.values() {
-        let filename = sanitize_filename(&info.label);
+        let filename = module_page_filename(&info.label);
         if seen_modules.insert(filename.clone()) {
             let icon = if filename.starts_with("ctrl-") {
                 "server"
@@ -1334,12 +1334,37 @@ struct ReadingGuideStep {
     question: String,
 }
 
+/// File names `generate_docs_modules` writes for the layer pages, after the
+/// module pages: a module whose name matches one would be overwritten.
+const LAYER_PAGE_NAMES: &[&str] = &[
+    "services",
+    "ui-components",
+    "ajax-endpoints",
+    "external-services",
+    "views",
+];
+const LAYER_PAGE_PREFIXES: &[&str] = &["ctrl-", "data-"];
+
+/// File name (without `.md`) of a module page. A module called "Services" or
+/// "Views" would collide with the service-layer or views page and be
+/// overwritten by it, so it is prefixed with `module-`.
+fn module_page_filename(label: &str) -> String {
+    let filename = sanitize_filename(label);
+    if LAYER_PAGE_NAMES.contains(&filename.as_str())
+        || LAYER_PAGE_PREFIXES.iter().any(|p| filename.starts_with(p))
+    {
+        format!("module-{filename}")
+    } else {
+        filename
+    }
+}
+
 fn merged_communities_by_filename(
     communities: &BTreeMap<String, CommunityInfo>,
 ) -> BTreeMap<String, CommunityInfo> {
     let mut merged: BTreeMap<String, CommunityInfo> = BTreeMap::new();
     for info in communities.values() {
-        let filename = sanitize_filename(&info.label);
+        let filename = module_page_filename(&info.label);
         let entry = merged.entry(filename).or_insert_with(|| CommunityInfo {
             label: info.label.clone(),
             description: info.description.clone(),
@@ -5289,6 +5314,66 @@ mod tests {
         let module = std::fs::read_to_string(modules_dir.join("cloud.md")).expect("module");
         assert!(module.contains("## Le module en bref"), "{module}");
         assert!(module.contains("## Membres"), "{module}");
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// NexusFile has a module named "Services" (1097 symbols) and service
+    /// classes: the service-layer page was written to `modules/services.md`
+    /// after the module page, so the overview's "Services — 1097 symboles"
+    /// link opened the service-layer page and the module page was lost.
+    #[test]
+    fn a_module_named_like_a_layer_page_keeps_its_own_page() {
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-clash-{}", uuid::Uuid::new_v4()));
+        let modules_dir = root.join("modules");
+        std::fs::create_dir_all(&modules_dir).expect("modules dir");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(node(
+            "A",
+            NodeLabel::Method,
+            "Mount",
+            "src/Services/Media.cs",
+            None,
+        ));
+        graph.add_node(node(
+            "B",
+            NodeLabel::Method,
+            "Stream",
+            "src/Services/Media.cs",
+            None,
+        ));
+        graph.add_node(node(
+            "S",
+            NodeLabel::Service,
+            "MediaService",
+            "src/Services/MediaService.cs",
+            None,
+        ));
+        graph.add_relationship(rel("r1", "A", "B", RelationshipType::Calls));
+        let communities = BTreeMap::from([(
+            "c".to_string(),
+            community("Services", &["A", "B"], &["media"]),
+        )]);
+
+        let merged = merged_communities_by_filename(&communities);
+        let module_file = merged.keys().next().expect("one module").clone();
+        assert_ne!(
+            module_file, "services",
+            "the module takes the service-layer page name"
+        );
+
+        generate_docs_modules(&modules_dir, &communities, &graph, &HashMap::new(), &root)
+            .expect("modules");
+        let module_page =
+            std::fs::read_to_string(modules_dir.join(format!("{module_file}.md"))).expect("module");
+        assert!(module_page.starts_with("# Services\n"), "{module_page}");
+        assert!(
+            module_page.contains("## Le module en bref"),
+            "{module_page}"
+        );
+        let layer_page = std::fs::read_to_string(modules_dir.join("services.md")).expect("layer");
+        assert!(layer_page.starts_with("# Couche services"), "{layer_page}");
 
         std::fs::remove_dir_all(root).expect("cleanup");
     }
