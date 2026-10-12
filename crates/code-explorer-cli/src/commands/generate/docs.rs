@@ -93,7 +93,7 @@ pub(super) fn generate_docs(
     let guided_pages = generate_wiki_steering_pages(docs_dir, repo_path, graph)?;
 
     // 4. Generate getting-started.md
-    generate_docs_getting_started(docs_dir, repo_name, &communities, graph)?;
+    generate_docs_getting_started(docs_dir, repo_path, repo_name, &communities, graph)?;
 
     // 5. Generate per-module files
     let module_page_count =
@@ -2619,9 +2619,78 @@ fn generate_docs_code_map(
     Ok(())
 }
 
+/// Name of the project owning `file_path` (repository-relative): the nearest
+/// ancestor directory, up to the repository root, that holds a project file.
+/// .NET projects are named after their `.csproj`/`.fsproj`/`.vbproj`, other
+/// ecosystems after the directory holding `Cargo.toml`, `package.json`, etc.
+/// `cache` maps each visited directory to its own project, if any.
+fn project_of_file(
+    repo_path: &Path,
+    file_path: &str,
+    cache: &mut HashMap<PathBuf, Option<String>>,
+) -> Option<String> {
+    const DOTNET_PROJECTS: &[&str] = &["csproj", "fsproj", "vbproj"];
+    const PROJECT_FILES: &[&str] = &[
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+    ];
+    let mut dir = Path::new(file_path).parent();
+    while let Some(rel) = dir {
+        let abs = repo_path.join(rel);
+        let project = cache
+            .entry(abs.clone())
+            .or_insert_with(|| {
+                let entries = std::fs::read_dir(&abs).ok()?;
+                let names: Vec<String> = entries
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                let mut dotnet: Vec<&String> = names
+                    .iter()
+                    .filter(|n| {
+                        Path::new(n.as_str())
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| DOTNET_PROJECTS.contains(&e))
+                    })
+                    .collect();
+                dotnet.sort();
+                if let Some(proj) = dotnet.first() {
+                    return Path::new(proj.as_str())
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned());
+                }
+                if names.iter().any(|n| PROJECT_FILES.contains(&n.as_str())) {
+                    let label = rel.to_string_lossy().replace('\\', "/");
+                    return Some(if label.is_empty() {
+                        abs.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| ".".to_string())
+                    } else {
+                        label
+                    });
+                }
+                None
+            })
+            .clone();
+        if project.is_some() {
+            return project;
+        }
+        dir = rel.parent();
+    }
+    None
+}
+
 /// Generate getting-started.md guide.
 fn generate_docs_getting_started(
     docs_dir: &Path,
+    repo_path: &Path,
     repo_name: &str,
     communities: &BTreeMap<String, CommunityInfo>,
     graph: &KnowledgeGraph,
@@ -2654,13 +2723,23 @@ fn generate_docs_getting_started(
     writeln!(f, "## Structure des Projets")?;
     writeln!(f)?;
 
+    // A project is the nearest directory holding a project file (`.csproj`,
+    // `Cargo.toml`, `package.json`…), not a top-level folder: `src`, `tests`
+    // or `_qa` are not projects of a solution.
     let mut project_files: BTreeMap<String, usize> = BTreeMap::new();
+    let mut outside_projects: BTreeMap<String, usize> = BTreeMap::new();
+    let mut project_by_dir: HashMap<PathBuf, Option<String>> = HashMap::new();
     for node in graph.iter_nodes() {
         if node.label == NodeLabel::File {
             let path = &node.properties.file_path;
             if !path.is_empty() && !path.contains("PackageTmp") && !path.contains("/obj/") {
-                let project = path.split(['/', '\\']).next().unwrap_or("Other");
-                *project_files.entry(project.to_string()).or_insert(0) += 1;
+                match project_of_file(repo_path, path, &mut project_by_dir) {
+                    Some(project) => *project_files.entry(project).or_insert(0) += 1,
+                    None => {
+                        let top = path.split(['/', '\\']).next().unwrap_or(path);
+                        *outside_projects.entry(top.to_string()).or_insert(0) += 1;
+                    }
+                }
             }
         }
     }
@@ -2668,8 +2747,9 @@ fn generate_docs_getting_started(
     if !project_files.is_empty() {
         writeln!(
             f,
-            "La solution contient **{} projets** :",
-            project_files.len()
+            "Le dépôt contient **{} projet{}** :",
+            project_files.len(),
+            if project_files.len() > 1 { "s" } else { "" }
         )?;
         writeln!(f)?;
         writeln!(f, "| Projet | Fichiers | Rôle |")?;
@@ -2679,6 +2759,36 @@ fn generate_docs_getting_started(
         for (project, count) in &projects {
             let role = describe_project_fr(project);
             writeln!(f, "| `{}` | {} | {} |", project, count, role)?;
+        }
+        writeln!(f)?;
+        let outside: usize = outside_projects.values().sum();
+        if outside > 0 {
+            let folders: Vec<String> = outside_projects.keys().map(|d| format!("`{d}`")).collect();
+            writeln!(
+                f,
+                "{} fichier{} indexé{} n'appartien{} à aucun projet ({}).",
+                outside,
+                if outside > 1 { "s" } else { "" },
+                if outside > 1 { "s" } else { "" },
+                if outside > 1 { "nent" } else { "t" },
+                folders.join(", ")
+            )?;
+            writeln!(f)?;
+        }
+    } else if !outside_projects.is_empty() {
+        writeln!(
+            f,
+            "Aucun fichier projet n'a été trouvé ; le dépôt s'organise en **{} répertoire{} de premier niveau** :",
+            outside_projects.len(),
+            if outside_projects.len() > 1 { "s" } else { "" }
+        )?;
+        writeln!(f)?;
+        writeln!(f, "| Répertoire | Fichiers |")?;
+        writeln!(f, "|------------|----------|")?;
+        let mut folders: Vec<_> = outside_projects.iter().collect();
+        folders.sort_by(|a, b| b.1.cmp(a.1));
+        for (folder, count) in &folders {
+            writeln!(f, "| `{}` | {} |", folder, count)?;
         }
         writeln!(f)?;
     }
@@ -5009,7 +5119,7 @@ mod tests {
             assert!(page.contains("2 services externes"), "{page_name}:\n{page}");
         }
 
-        generate_docs_getting_started(&root, "demo-repo", &communities, &graph)
+        generate_docs_getting_started(&root, &root, "demo-repo", &communities, &graph)
             .expect("getting started");
         let page = std::fs::read_to_string(root.join("getting-started.md")).expect("page");
         for invented in ["WCF", "ExternalApi", "Controllers", "Guide Fonctionnel"] {
@@ -5111,6 +5221,65 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// NexusFile's getting-started.md said "La solution contient 6 projets :
+    /// external, src, tests, _qa, scripts, tools" — top-level folders, while
+    /// NexusFile.sln lists NexusFile.App, NexusFile.Core, NexusFile.Services…
+    #[test]
+    fn getting_started_lists_real_projects_not_top_level_folders() {
+        let base =
+            std::env::temp_dir().join(format!("code-explorer-projects-{}", uuid::Uuid::new_v4()));
+        let repo = base.join("repo");
+        let docs = base.join("docs");
+        for (path, content) in [
+            ("src/App/App.csproj", "<Project />"),
+            ("src/App/Main.cs", "class Main {}"),
+            ("src/App/Views/Shell.cs", "class Shell {}"),
+            ("tests/App.Tests/App.Tests.csproj", "<Project />"),
+            ("tests/App.Tests/MainTests.cs", "class MainTests {}"),
+            ("_qa/inconnu/sonde.py", "print(1)"),
+        ] {
+            let file = repo.join(path);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(file, content).expect("file");
+        }
+        std::fs::create_dir_all(&docs).expect("docs dir");
+        let mut graph = KnowledgeGraph::new();
+        for path in [
+            "src/App/Main.cs",
+            "src/App/Views/Shell.cs",
+            "tests/App.Tests/MainTests.cs",
+            "_qa/inconnu/sonde.py",
+        ] {
+            graph.add_node(node(
+                &format!("File:{path}"),
+                NodeLabel::File,
+                path,
+                path,
+                None,
+            ));
+        }
+
+        generate_docs_getting_started(&docs, &repo, "demo-repo", &BTreeMap::new(), &graph)
+            .expect("getting started");
+
+        let page = std::fs::read_to_string(docs.join("getting-started.md")).expect("page");
+        assert!(page.contains("**2 projets**"), "{page}");
+        assert!(page.contains("| `App` | 2 |"), "{page}");
+        assert!(page.contains("| `App.Tests` | 1 |"), "{page}");
+        for folder in ["| `src` |", "| `tests` |", "| `_qa` |"] {
+            assert!(
+                !page.contains(folder),
+                "folder listed as a project ({folder}):\n{page}"
+            );
+        }
+        assert!(
+            page.contains("1 fichier indexé n'appartient à aucun projet"),
+            "{page}"
+        );
+
+        std::fs::remove_dir_all(base).expect("cleanup");
+    }
+
     #[test]
     fn getting_started_page_hides_internal_markers_and_uses_french_copy() {
         let root = std::env::temp_dir().join(format!(
@@ -5140,7 +5309,7 @@ mod tests {
             community("Gateway", &["A"], &["entry"]),
         )]);
 
-        generate_docs_getting_started(&root, "demo-repo", &communities, &graph)
+        generate_docs_getting_started(&root, &root, "demo-repo", &communities, &graph)
             .expect("getting started");
 
         let page =
