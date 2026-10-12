@@ -759,7 +759,9 @@ fn generate_docs_overview(
             writeln!(f)?;
         }
 
-        if traced_pct < 10.0 && total_files > 0 {
+        // Only for code bases that use TraceLogger at all: elsewhere a 0%
+        // "coverage" judges a convention the project never adopted.
+        if traced_files > 0 && traced_pct < 10.0 {
             if !has_alerts {
                 writeln!(f, "## Signaux d'Alerte")?;
                 writeln!(f)?;
@@ -5017,6 +5019,47 @@ mod tests {
             );
         }
         assert!(page.contains("intégrations (WebAPI)"), "{page}");
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// See `tracing_coverage_is_reported_only_for_code_that_uses_tracelogger`
+    /// in health.rs: the overview warned "Seulement 0% des fichiers ont une
+    /// traçabilité TraceLogger" on code bases that never used TraceLogger.
+    #[test]
+    fn overview_warns_about_tracing_only_when_tracelogger_is_used() {
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-tracing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("docs dir");
+        let mut graph = KnowledgeGraph::new();
+        for i in 0..20 {
+            graph.add_node(node(
+                &format!("F{i}"),
+                NodeLabel::File,
+                "f.cs",
+                &format!("src/f{i}.cs"),
+                None,
+            ));
+        }
+        let communities = BTreeMap::new();
+        let langs = BTreeMap::from([("C#".to_string(), 20)]);
+
+        generate_docs_overview(&root, "demo-repo", 20, 20, 0, &langs, &communities, &graph)
+            .expect("overview");
+        let page = std::fs::read_to_string(root.join("overview.md")).expect("overview");
+        assert!(
+            !page.contains("TraceLogger"),
+            "overview judges TraceLogger coverage of a code base that does not use it:\n{page}"
+        );
+
+        graph.get_node_mut("F0").expect("F0").properties.is_traced = Some(true);
+        generate_docs_overview(&root, "demo-repo", 20, 20, 0, &langs, &communities, &graph)
+            .expect("overview");
+        let page = std::fs::read_to_string(root.join("overview.md")).expect("overview");
+        assert!(
+            page.contains("Seulement 5% des fichiers ont une traçabilité TraceLogger."),
+            "{page}"
+        );
 
         std::fs::remove_dir_all(root).expect("cleanup");
     }

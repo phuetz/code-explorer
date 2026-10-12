@@ -112,11 +112,15 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         edge_count
     )?;
     writeln!(f, "| Densité | {:.1} | {} |", density, density_interp)?;
-    writeln!(
-        f,
-        "| Couverture traçabilité | {:.0}% ({}/{} fichiers) | Fichiers avec TraceLogger |",
-        traced_pct, traced_files, total_files
-    )?;
+    // TraceLogger is a convention some code bases follow, not a standard:
+    // measure its coverage only where it is used at all.
+    if traced_files > 0 {
+        writeln!(
+            f,
+            "| Couverture traçabilité | {:.0}% ({}/{} fichiers) | Fichiers avec TraceLogger |",
+            traced_pct, traced_files, total_files
+        )?;
+    }
     if dead_methods > 0 {
         writeln!(
             f,
@@ -569,7 +573,8 @@ mod tests {
 
     #[test]
     fn project_health_page_hides_internal_markers_and_uses_french_labels() {
-        let root = std::env::temp_dir().join(format!("code-explorer-health-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-health-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
@@ -585,6 +590,38 @@ mod tests {
         assert!(!page.contains("| Property |"));
         assert!(page.contains("| Fonctions | 1 |"));
         assert!(page.contains("| Propriété | 1 |"));
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// TraceLogger is a convention of one client code base. NexusFile never
+    /// used it, yet its health page reported "0% (0/1644 fichiers)" tracing
+    /// coverage as if it were a standard every project should meet.
+    #[test]
+    fn tracing_coverage_is_reported_only_for_code_that_uses_tracelogger() {
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-health-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("docs dir");
+
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(node("F1", NodeLabel::File, "Panel.cs", "src/Panel.cs"));
+        graph.add_node(node("F2", NodeLabel::File, "Tree.cs", "src/Tree.cs"));
+        generate_project_health(&root, &graph).expect("project health");
+        let page = std::fs::read_to_string(root.join("project-health.md")).expect("health md");
+        assert!(
+            !page.contains("TraceLogger") && !page.contains("traçabilité"),
+            "tracing coverage reported for a code base without TraceLogger:\n{page}"
+        );
+
+        let mut traced = node("F3", NodeLabel::File, "Order.cs", "src/Order.cs");
+        traced.properties.is_traced = Some(true);
+        graph.add_node(traced);
+        generate_project_health(&root, &graph).expect("project health");
+        let page = std::fs::read_to_string(root.join("project-health.md")).expect("health md");
+        assert!(
+            page.contains("| Couverture traçabilité | 33% (1/3 fichiers) |"),
+            "{page}"
+        );
 
         std::fs::remove_dir_all(root).expect("cleanup");
     }
