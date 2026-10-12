@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
+use code_explorer_core::test_paths::is_test_path;
 
 /// Maximum depth for BFS trace from entry points.
 const MAX_DEPTH: usize = 10;
@@ -157,9 +158,7 @@ pub fn detect_processes(graph: &mut KnowledgeGraph) -> Result<usize, crate::Inge
 }
 
 /// Adjacency lists for CALLS edges.
-fn build_call_adjacency(
-    graph: &KnowledgeGraph,
-) -> HashMap<String, Vec<String>> {
+fn build_call_adjacency(graph: &KnowledgeGraph) -> HashMap<String, Vec<String>> {
     let mut callees_of: HashMap<String, Vec<String>> = HashMap::new();
 
     graph.for_each_relationship(|rel| {
@@ -248,6 +247,12 @@ fn find_entry_points(
         match node.label {
             NodeLabel::Function | NodeLabel::Method | NodeLabel::Constructor => {}
             _ => continue,
+        }
+
+        // Tests have no caller by construction and would otherwise crowd out
+        // every real entry point; a test is not a business flow.
+        if is_test_path(&node.properties.file_path) {
+            continue;
         }
 
         let callee_count = callees.len();
@@ -382,7 +387,12 @@ fn bfs_trace(start_id: &str, callees_of: &HashMap<String, Vec<String>>) -> Vec<P
 /// Deduplicate traces: remove subsets, keep longest per entry->terminal pair.
 fn deduplicate_traces(mut traces: Vec<ProcessTrace>) -> Vec<ProcessTrace> {
     // Sort by length descending so longer traces take priority
-    traces.sort_by(|a, b| b.steps.len().cmp(&a.steps.len()).then_with(|| a.steps.cmp(&b.steps)));
+    traces.sort_by(|a, b| {
+        b.steps
+            .len()
+            .cmp(&a.steps.len())
+            .then_with(|| a.steps.cmp(&b.steps))
+    });
 
     let mut kept: Vec<ProcessTrace> = Vec::new();
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
@@ -615,6 +625,48 @@ mod tests {
         assert!(graph.iter_relationships().any(|rel| {
             rel.rel_type == RelationshipType::StepInProcess && rel.source_id == "ensure"
         }));
+    }
+
+    /// A test method has no caller by construction, so it used to win the
+    /// entry-point ranking: all 75 NexusFile processes started in `tests/`
+    /// and the docs sold them as business flows.
+    #[test]
+    fn test_methods_do_not_open_business_processes() {
+        let chain = |graph: &mut KnowledgeGraph, prefix: &str, entry_path: &str| {
+            let ids: Vec<String> = (0..4).map(|i| format!("{prefix}{i}")).collect();
+            graph.add_node(make_fn_node(
+                &ids[0],
+                "Thumbnail_mode_loads",
+                entry_path,
+                true,
+            ));
+            for id in &ids[1..] {
+                graph.add_node(make_fn_node(id, id, "src/Panel.cs", false));
+            }
+            for pair in ids.windows(2) {
+                graph.add_relationship(make_calls_edge(&pair[0], &pair[1]));
+            }
+        };
+
+        let mut graph = KnowledgeGraph::new();
+        chain(
+            &mut graph,
+            "t",
+            "tests/NexusFile.App.Tests/E2e/E2ePerfTests.cs",
+        );
+        detect_processes(&mut graph).unwrap();
+        let test_steps = graph
+            .iter_relationships()
+            .filter(|rel| rel.rel_type == RelationshipType::StepInProcess && rel.source_id == "t0")
+            .count();
+        assert_eq!(
+            test_steps, 0,
+            "the test method must not open (or be a step of) a process"
+        );
+
+        let mut graph = KnowledgeGraph::new();
+        chain(&mut graph, "p", "src/NexusFile.App/MainWindow.cs");
+        assert!(detect_processes(&mut graph).unwrap() >= 1);
     }
 
     #[test]
