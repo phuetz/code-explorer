@@ -17,6 +17,19 @@ static RE_CLIENT_METHOD_GETAWAITER: Lazy<Regex> =
 static RE_WCF_CALL: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"new\s+(\w+(?:Svc|WS))\s*\("#).expect("regex"));
 
+/// Protocol of the well-known .NET transport clients that `new XxxClient(`
+/// also matches. They talk to a server, but not over a web API, and calling
+/// them "WebAPI" misdescribes the integration.
+fn transport_client_type(client_class: &str) -> Option<&'static str> {
+    match client_class {
+        "TcpClient" | "UdpClient" => Some("Socket TCP/UDP"),
+        "SftpClient" | "ScpClient" | "SshClient" => Some("SSH/SFTP"),
+        "FtpClient" | "AsyncFtpClient" => Some("FTP"),
+        "SmtpClient" | "ImapClient" | "Pop3Client" => Some("SMTP"),
+        _ => None,
+    }
+}
+
 /// Detect external service calls (WebAPI auto-generated clients, WCF service references)
 /// from C# source code.
 pub fn extract_external_service_calls(source: &str) -> Vec<ExternalServiceCall> {
@@ -38,8 +51,9 @@ pub fn extract_external_service_calls(source: &str) -> Vec<ExternalServiceCall> 
             }
             let key = format!("WebAPI:{}:{}", client_class, line_number);
             if seen.insert(key) {
+                let service_type = transport_client_type(&client_class).unwrap_or("WebAPI");
                 results.push(ExternalServiceCall {
-                    service_type: "WebAPI".to_string(),
+                    service_type: service_type.to_string(),
                     client_class,
                     method_name: None,
                     line_number,
@@ -140,6 +154,35 @@ var ws = new IntegrationWS();
         assert!(calls
             .iter()
             .any(|c| c.client_class == "IntegrationWS" && c.service_type == "WCF"));
+    }
+
+    /// NexusFile's docs listed `TcpClient`, `UdpClient`, `SftpClient` and
+    /// `AsyncFtpClient` as "WebAPI" integrations: a raw socket or an SFTP
+    /// session is not a web API.
+    #[test]
+    fn transport_clients_are_typed_by_their_protocol_not_as_webapi() {
+        let source = r#"
+using var tcp = new TcpClient();
+var udp = new UdpClient(port);
+using var sftp = new SftpClient(host, user, password);
+var ftp = new AsyncFtpClient(host);
+var smtp = new SmtpClient(server);
+var s3 = new AmazonS3Client(credentials);
+"#;
+        let calls = extract_external_service_calls(source);
+        let type_of = |name: &str| {
+            calls
+                .iter()
+                .find(|c| c.client_class == name)
+                .map(|c| c.service_type.as_str())
+                .unwrap_or("absent")
+        };
+        assert_eq!(type_of("TcpClient"), "Socket TCP/UDP");
+        assert_eq!(type_of("UdpClient"), "Socket TCP/UDP");
+        assert_eq!(type_of("SftpClient"), "SSH/SFTP");
+        assert_eq!(type_of("AsyncFtpClient"), "FTP");
+        assert_eq!(type_of("SmtpClient"), "SMTP");
+        assert_eq!(type_of("AmazonS3Client"), "WebAPI");
     }
 
     #[test]
