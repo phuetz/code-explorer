@@ -52,9 +52,27 @@ pub fn is_test_path(path: &str) -> bool {
     stem.len() > "Test".len() && (stem.ends_with("Tests") || stem.ends_with("Test"))
 }
 
+/// True when a call from `caller_path` to `target_path` would go from
+/// production code into test code. Production code never calls its tests (a
+/// .NET test project references the production project, not the reverse), so
+/// such a resolution is a homonym picked by mistake.
+pub fn crosses_into_tests(caller_path: &str, target_path: &str) -> bool {
+    !is_test_path(caller_path) && is_test_path(target_path)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_test_path;
+    use super::{crosses_into_tests, is_test_path};
+
+    #[test]
+    fn only_production_to_test_calls_cross_into_tests() {
+        let prod = "src/App/ShellViewModel.cs";
+        let test = "src/App.Tests/FakeDialogService.cs";
+        assert!(crosses_into_tests(prod, test));
+        assert!(!crosses_into_tests(test, prod));
+        assert!(!crosses_into_tests(test, test));
+        assert!(!crosses_into_tests(prod, "src/App/DialogService.cs"));
+    }
 
     #[test]
     fn recognises_test_directories_and_projects() {

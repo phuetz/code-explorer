@@ -7,6 +7,7 @@ use code_explorer_core::graph::types::{
 };
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
+use code_explorer_core::test_paths::crosses_into_tests;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -295,7 +296,19 @@ fn link_named(
         // An untyped inline call may have homonyms. Record a link only when
         // the name is reasonably specific; avoid a fan-out to every `run`.
         if targets.len() <= 8 {
-            for target in targets {
+            let file_of = |id: &str| {
+                graph
+                    .get_node(id)
+                    .map(|n| n.properties.file_path.clone())
+                    .unwrap_or_default()
+            };
+            let source_file = file_of(source);
+            // `Results.Ok(` in a Minimal API handler is not the test helper `Ok`.
+            let reachable: Vec<&String> = targets
+                .iter()
+                .filter(|target| !crosses_into_tests(&source_file, &file_of(target)))
+                .collect();
+            for target in reachable {
                 edge(graph, source, target, kind, reason);
             }
         }

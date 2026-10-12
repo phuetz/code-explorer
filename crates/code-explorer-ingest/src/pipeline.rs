@@ -255,12 +255,14 @@ pub async fn run_pipeline(
     // Safety net: re-point any CALLS edge whose source node doesn't exist to its File
     // node (keeps best-effort source attribution, e.g. C/C++, from leaving orphan edges).
     let repointed = phases::calls::repoint_orphan_call_sources(&mut graph);
+    let dropped_into_tests = phases::calls::drop_calls_into_tests(&mut graph);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "calls",
         duration_ms = duration.as_millis() as u64,
         total_edges = graph.relationship_count(),
         repointed_orphan_sources = repointed,
+        dropped_calls_into_tests = dropped_into_tests,
         "Phase complete"
     );
     phase_timings.push(PhaseTiming {
@@ -5839,6 +5841,110 @@ class Dog(Animal):
                 }
             })
             .collect()
+    }
+
+    /// Production code never calls into a test project (in .NET the test
+    /// project references the production one, not the reverse). NexusFile had
+    /// 61 such edges, mostly `_dialogService.ShowInputDialogAsync` resolved to a
+    /// fake in `tests/` because its file name contains `DialogService`;
+    /// PdfCommander had 84, mostly `Results.Ok(` / `Results.Json(` in Minimal
+    /// API handlers linked to test helpers named `Ok` and `Json`.
+    #[tokio::test]
+    async fn test_production_calls_never_resolve_into_tests() {
+        let dir = create_test_dir();
+        // As in NexusFile's NotepadCommander, the test project sits next to
+        // the production one, and sorts before it.
+        for sub in ["src/App", "src/App.Tests", "src/Server", "tests/App.Tests"] {
+            fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        fs::write(
+            dir.join("src/App.Tests/FakeDialogService.cs"),
+            "namespace App.Tests;\npublic class FakeDialogService : IDialogService\n{\n    \
+             public Task<string> ShowInputDialogAsync(string title) { return Task.FromResult(title); }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tests/App.Tests/ResultAssertions.cs"),
+            "namespace App.Tests;\npublic static class ResultAssertions\n{\n    \
+             public static void Ok(object value) { }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/App/IDialogService.cs"),
+            "namespace App;\npublic interface IDialogService\n{\n    \
+             Task<string> ShowInputDialogAsync(string title);\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/App/DialogService.cs"),
+            "namespace App;\npublic class DialogService : IDialogService\n{\n    \
+             public Task<string> ShowInputDialogAsync(string title) { return Task.FromResult(title); }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/App/ShellViewModel.cs"),
+            r#"namespace App;
+public class ShellViewModel
+{
+    private readonly IDialogService _dialogService;
+    public ShellViewModel(IDialogService dialogService) { _dialogService = dialogService; }
+    public async Task RenameAsync()
+    {
+        var name = await _dialogService.ShowInputDialogAsync("Renommer");
+    }
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/Server/Endpoints.cs"),
+            r#"namespace Server;
+public static class Endpoints
+{
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/health", () =>
+        {
+            return Results.Ok("up");
+        });
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("pipeline");
+        let graph = &result.graph;
+        let into_tests: Vec<String> = graph
+            .iter_relationships()
+            .filter(|rel| rel.rel_type == code_explorer_core::graph::RelationshipType::Calls)
+            .filter_map(|rel| {
+                let src = graph.get_node(&rel.source_id)?;
+                let dst = graph.get_node(&rel.target_id)?;
+                (!code_explorer_core::test_paths::is_test_path(&src.properties.file_path)
+                    && code_explorer_core::test_paths::is_test_path(&dst.properties.file_path))
+                .then(|| {
+                    format!(
+                        "{} -> {} [{}]",
+                        src.properties.name, dst.properties.file_path, rel.reason
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            into_tests.is_empty(),
+            "production code resolved into tests: {into_tests:?}"
+        );
+        let to_real = calls_from_to(graph, "RenameAsync", "ShowInputDialogAsync");
+        assert!(
+            to_real
+                .iter()
+                .any(|e| e.contains("src/App/DialogService.cs")),
+            "the call should reach the production DialogService, got {to_real:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
