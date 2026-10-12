@@ -928,6 +928,24 @@ pub(super) fn extract_title_from_md(content: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The cross-reference pass now writes links relative to the page that
+    /// holds them (`./X.md` in `modules/`, `../modules/X.md` in `processes/`);
+    /// the HTML site must resolve all three forms to the same page id.
+    #[test]
+    fn relative_cross_reference_links_resolve_to_the_module_page() {
+        for (link, page) in [
+            ("./modules/services.md", Some("overview")),
+            ("./services.md", Some("modules/cloud")),
+            ("../modules/services.md", Some("processes/process-open")),
+        ] {
+            assert_eq!(
+                resolve_markdown_page_id(link, page),
+                "modules/services",
+                "{link} from {page:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_inline_md_bold() {
         let result = inline_md("This is **bold** text");
