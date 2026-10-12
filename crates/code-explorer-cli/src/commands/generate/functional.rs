@@ -395,7 +395,7 @@ pub(super) fn generate_functional_guide(
         "**Voir aussi :** [Vue d'ensemble](./overview.md) · [Architecture](./architecture.md)"
     )?;
     writeln!(f)?;
-    writeln!(f, "[\u{2190} Previous: Overview](./overview.md) | [Next: Architecture \u{2192}](./architecture.md)")?;
+    writeln!(f, "[\u{2190} Précédent : Vue d'ensemble](./overview.md) | [Suivant : Architecture \u{2192}](./architecture.md)")?;
 
     println!("  {} {}", "OK".green(), out_path.display());
 

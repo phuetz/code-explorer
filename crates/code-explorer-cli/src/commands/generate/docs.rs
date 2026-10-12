@@ -2258,7 +2258,7 @@ fn generate_wiki_steering_pages(
     writeln!(f, "---")?;
     writeln!(
         f,
-        "[<- Previous: Carte du Code](./code-map.md) | [Next: Getting Started ->](./getting-started.md)"
+        "[<- Précédent : Carte du Code](./code-map.md) | [Suivant : Prise en Main ->](./getting-started.md)"
     )?;
     println!("  {} wiki-steering.md", "OK".green());
     nav_pages.push((
@@ -2958,7 +2958,7 @@ fn generate_docs_modules(
     let mut page_count: usize = 0;
 
     let mut page_order: Vec<(String, String)> = vec![
-        ("../overview".to_string(), "Overview".to_string()),
+        ("../overview".to_string(), "Vue d'ensemble".to_string()),
         (
             "../project-health".to_string(),
             "Santé du Projet".to_string(),
@@ -2967,7 +2967,7 @@ fn generate_docs_modules(
         ("../code-map".to_string(), "Carte du Code".to_string()),
         (
             "../getting-started".to_string(),
-            "Getting Started".to_string(),
+            "Prise en Main".to_string(),
         ),
     ];
 
@@ -3051,7 +3051,7 @@ fn generate_docs_modules(
         .iter()
         .map(|c| {
             let fname = format!("data-{}", sanitize_filename(&c.properties.name));
-            (fname, format!("Data Model: {}", c.properties.name))
+            (fname, format!("Modèle de données : {}", c.properties.name))
         })
         .collect();
     for (fname, title) in &data_filenames {
@@ -3063,7 +3063,7 @@ fn generate_docs_modules(
         .filter(|n| n.label == NodeLabel::Service || n.label == NodeLabel::Repository)
         .collect();
     if !services.is_empty() {
-        page_order.push(("services".to_string(), "Service Layer".to_string()));
+        page_order.push(("services".to_string(), "Couche services".to_string()));
     }
 
     let ui_components: Vec<&GraphNode> = graph
@@ -3071,7 +3071,10 @@ fn generate_docs_modules(
         .filter(|n| n.label == NodeLabel::UiComponent)
         .collect();
     if !ui_components.is_empty() {
-        page_order.push(("ui-components".to_string(), "UI Components".to_string()));
+        page_order.push((
+            "ui-components".to_string(),
+            "Composants d'interface".to_string(),
+        ));
     }
 
     let ajax_calls: Vec<&GraphNode> = graph
@@ -3079,7 +3082,7 @@ fn generate_docs_modules(
         .filter(|n| n.label == NodeLabel::AjaxCall)
         .collect();
     if !ajax_calls.is_empty() {
-        page_order.push(("ajax-endpoints".to_string(), "AJAX Endpoints".to_string()));
+        page_order.push(("ajax-endpoints".to_string(), "Appels AJAX".to_string()));
     }
 
     let ext_services: Vec<&GraphNode> = graph
@@ -3089,7 +3092,7 @@ fn generate_docs_modules(
     if !ext_services.is_empty() {
         page_order.push((
             "external-services".to_string(),
-            "External Services".to_string(),
+            "Services externes".to_string(),
         ));
     }
 
@@ -3100,7 +3103,7 @@ fn generate_docs_modules(
             if i > 0 {
                 let (prev_file, prev_title) = &page_order[i - 1];
                 footer.push_str(&format!(
-                    "[<- Previous: {}](./{}.md)",
+                    "[<- Précédent : {}](./{}.md)",
                     prev_title, prev_file
                 ));
             }
@@ -3109,7 +3112,10 @@ fn generate_docs_modules(
             }
             if i + 1 < page_order.len() {
                 let (next_file, next_title) = &page_order[i + 1];
-                footer.push_str(&format!("[Next: {} ->](./{}.md)", next_title, next_file));
+                footer.push_str(&format!(
+                    "[Suivant : {} ->](./{}.md)",
+                    next_title, next_file
+                ));
             }
         }
         footer.push('\n');
@@ -3148,7 +3154,7 @@ fn generate_docs_modules(
         }
 
         if !info.keywords.is_empty() {
-            writeln!(f, "**Keywords**: {}", info.keywords.join(", "))?;
+            writeln!(f, "**Mots-clés** : {}", info.keywords.join(", "))?;
             writeln!(f)?;
         }
 
@@ -3199,23 +3205,31 @@ fn generate_docs_modules(
         let incoming_call_count: usize = incoming_modules.iter().map(|m| m.count).sum();
         let outgoing_call_count: usize = outgoing_modules.iter().map(|m| m.count).sum();
 
-        writeln!(f, "## Module at a glance")?;
+        writeln!(f, "## Le module en bref")?;
         writeln!(f)?;
-        writeln!(f, "| Signal | Value |")?;
+        writeln!(f, "| Indicateur | Valeur |")?;
         writeln!(f, "|--------|-------|")?;
-        writeln!(f, "| Source files | {} |", files_vec.len())?;
-        writeln!(f, "| Symbols | {} |", info.member_ids.len())?;
-        writeln!(f, "| Entry points | {} |", entry_point_count)?;
-        writeln!(f, "| Internal calls | {} |", internal_calls.len())?;
-        writeln!(f, "| Incoming module calls | {} |", incoming_call_count)?;
-        writeln!(f, "| Outgoing module calls | {} |", outgoing_call_count)?;
+        writeln!(f, "| Fichiers source | {} |", files_vec.len())?;
+        writeln!(f, "| Symboles | {} |", info.member_ids.len())?;
+        writeln!(f, "| Points d'entrée | {} |", entry_point_count)?;
+        writeln!(f, "| Appels internes | {} |", internal_calls.len())?;
+        writeln!(
+            f,
+            "| Appels reçus d'autres modules | {} |",
+            incoming_call_count
+        )?;
+        writeln!(
+            f,
+            "| Appels vers d'autres modules | {} |",
+            outgoing_call_count
+        )?;
         if !info.keywords.is_empty() {
-            writeln!(f, "| Main topics | {} |", info.keywords.join(", "))?;
+            writeln!(f, "| Thèmes principaux | {} |", info.keywords.join(", "))?;
         }
         writeln!(f)?;
 
         if !files_vec.is_empty() {
-            writeln!(f, "### Primary files")?;
+            writeln!(f, "### Fichiers principaux")?;
             writeln!(f)?;
             for file in files_vec.iter().take(8) {
                 writeln!(f, "- `{}`", file)?;
@@ -3223,24 +3237,24 @@ fn generate_docs_modules(
             writeln!(f)?;
         }
 
-        writeln!(f, "### Reading path")?;
+        writeln!(f, "### Parcours de lecture")?;
         writeln!(f)?;
         writeln!(
             f,
-            "1. Start with the entry points to understand how the module is reached."
+            "1. Commencez par les points d'entrée pour voir comment on atteint le module."
         )?;
         writeln!(
             f,
-            "2. Follow the module dependencies to understand who calls this module and where it sends work next."
+            "2. Suivez les dépendances du module : qui l'appelle, et vers quels modules il délègue ensuite."
         )?;
         writeln!(
             f,
-            "3. Use the members table as the source map for code-level verification."
+            "3. Servez-vous de la table des membres comme carte des sources pour vérifier dans le code."
         )?;
         writeln!(f)?;
 
         if !incoming_modules.is_empty() || !outgoing_modules.is_empty() {
-            writeln!(f, "## Module Dependencies")?;
+            writeln!(f, "## Dépendances du module")?;
             writeln!(f)?;
             writeln!(
                 f,
@@ -3280,7 +3294,7 @@ fn generate_docs_modules(
         }
 
         if !internal_calls.is_empty() && internal_calls.len() <= 30 {
-            writeln!(f, "## Call Graph")?;
+            writeln!(f, "## Graphe d'appels")?;
             writeln!(f)?;
             writeln!(f, "```mermaid")?;
             writeln!(f, "graph LR")?;
@@ -3300,16 +3314,16 @@ fn generate_docs_modules(
             writeln!(f)?;
         }
 
-        writeln!(f, "## Members")?;
+        writeln!(f, "## Membres")?;
         writeln!(f)?;
         let mut by_type: BTreeMap<&str, Vec<&GraphNode>> = BTreeMap::new();
         for mid in &info.member_ids {
             if let Some(node) = graph.get_node(mid) {
                 let group = match node.label {
-                    NodeLabel::Controller => "Controllers",
-                    NodeLabel::Service | NodeLabel::Repository => "Services & Repositories",
-                    NodeLabel::Method | NodeLabel::Function => "Methods",
-                    _ => "Other",
+                    NodeLabel::Controller => "Contrôleurs",
+                    NodeLabel::Service | NodeLabel::Repository => "Services et dépôts",
+                    NodeLabel::Method | NodeLabel::Function => "Méthodes",
+                    _ => "Autres",
                 };
                 by_type.entry(group).or_default().push(node);
             }
@@ -3351,13 +3365,13 @@ fn generate_docs_modules(
         });
 
         if !entry_points.is_empty() {
-            writeln!(f, "## Entry Points")?;
+            writeln!(f, "## Points d'entrée")?;
             writeln!(f)?;
             for node in entry_points.iter().take(10) {
                 let score = node.properties.entry_point_score.unwrap_or(0.0);
                 writeln!(
                     f,
-                    "- `{}` (score: {:.2}) in `{}`",
+                    "- `{}` (score : {:.2}) dans `{}`",
                     node.properties.name, score, node.properties.file_path
                 )?;
             }
@@ -3365,7 +3379,7 @@ fn generate_docs_modules(
         }
 
         if !internal_calls.is_empty() {
-            writeln!(f, "## Internal Calls")?;
+            writeln!(f, "## Appels internes")?;
             writeln!(f)?;
             for (src, tgt) in &internal_calls {
                 writeln!(f, "- `{}` -> `{}`", src, tgt)?;
@@ -3374,7 +3388,7 @@ fn generate_docs_modules(
         }
 
         if !files_set.is_empty() {
-            writeln!(f, "## Files")?;
+            writeln!(f, "## Fichiers")?;
             writeln!(f)?;
             for file_path in &files_set {
                 writeln!(f, "- `{}`", file_path)?;
@@ -3503,7 +3517,7 @@ fn generate_docs_modules(
                     .next()
                     .unwrap_or(&r.source_id)
                     .to_string();
-                (short, "Unknown".to_string())
+                (short, "Inconnu".to_string())
             };
             let entry = action_callers.entry(r.target_id.clone()).or_default();
             if !entry.iter().any(|(n, _)| *n == short_name.0) {
@@ -3794,7 +3808,7 @@ fn generate_docs_modules(
                         let stype = match src_node.label {
                             NodeLabel::View => {
                                 if r.reason.contains("form") || r.reason.contains("Form") {
-                                    "View (Form)".to_string()
+                                    "Vue (formulaire)".to_string()
                                 } else {
                                     "View".to_string()
                                 }
@@ -3825,7 +3839,7 @@ fn generate_docs_modules(
                             .next()
                             .unwrap_or(&r.source_id)
                             .to_string();
-                        (short, "Unknown".to_string())
+                        (short, "Inconnu".to_string())
                     };
                 let target_action = graph
                     .get_node(&r.target_id)
@@ -3848,7 +3862,7 @@ fn generate_docs_modules(
                 }
             }
             if !caller_rows.is_empty() {
-                content.push_str("## Callers\n\nThis controller is called from:\n\n| Source | Type | Action | Method |\n|--------|------|--------|--------|\n");
+                content.push_str("## Appelants\n\nCe contrôleur est appelé depuis :\n\n| Source | Type | Action | Méthode |\n|--------|------|--------|--------|\n");
                 for (source, stype, action, method) in &caller_rows {
                     content.push_str(&format!(
                         "| {} | {} | {} | {} |\n",
@@ -3860,14 +3874,14 @@ fn generate_docs_modules(
         }
 
         if !view_files.is_empty() {
-            content.push_str("## Associated Views\n\n");
+            content.push_str("## Vues associées\n\n");
             for v in &view_files {
                 content.push_str(&format!("- `{}`\n", v));
             }
             content.push('\n');
         }
         if !dependencies.is_empty() {
-            content.push_str("## Dependencies\n\n");
+            content.push_str("## Dépendances\n\n");
             for dep in &dependencies {
                 content.push_str(&format!("- `{}`\n", dep));
             }
@@ -3876,7 +3890,7 @@ fn generate_docs_modules(
 
         // Action Details
         if !actions.is_empty() {
-            content.push_str("## Action Details\n\n");
+            content.push_str("## Détail des actions\n\n");
             for action in &actions {
                 let method = action.properties.http_method.as_deref().unwrap_or("GET");
                 let params_short = extract_params_from_content(
@@ -3911,7 +3925,7 @@ fn generate_docs_modules(
                     .return_type
                     .as_deref()
                     .unwrap_or("ActionResult");
-                content.push_str(&format!("**Returns:** {}\n", ret));
+                content.push_str(&format!("**Retour :** {}\n", ret));
                 if let Some(callers) = action_callers.get(&action.id) {
                     let caller_strs: Vec<String> = callers
                         .iter()
@@ -3946,11 +3960,11 @@ fn generate_docs_modules(
 
         content.push_str("<!-- GNX:CLOSING -->\n");
         content.push_str(&format!(
-            "## Summary\n\n**{}** provides {} actions.\n\n",
+            "## Synthèse\n\n**{}** expose {} actions.\n\n",
             ctrl_name, action_count
         ));
         content.push_str(
-            "**See also:** [Architecture](../architecture.md) · [Services](./services.md)\n",
+            "**Voir aussi :** [Architecture](../architecture.md) · [Services](./services.md)\n",
         );
         content.push_str(&nav_footer(&page_order, filename));
 
@@ -3985,10 +3999,10 @@ fn generate_docs_modules(
             .map(|s| s.as_str())
             .collect();
 
-        let mut content = format!("# Data Model: {}\n\n<!-- GNX:LEAD -->\n", ctx_name);
+        let mut content = format!("# Modèle de données : {}\n\n<!-- GNX:LEAD -->\n", ctx_name);
         content.push_str(&source_files_section(&src_file_refs));
         content.push_str(&format!(
-            "**File:** `{}`\n\n**Entities:** {}\n\n",
+            "**Fichier :** `{}`\n\n**Entités :** {}\n\n",
             ctx.properties.file_path,
             entities.len()
         ));
@@ -4098,7 +4112,7 @@ fn generate_docs_modules(
             }
         }
 
-        content.push_str("## Entities\n\n");
+        content.push_str("## Entités\n\n");
         for entity in &entities {
             let ename = &entity.properties.name;
             let rels = entity_rels.get(ename.as_str());
@@ -4136,8 +4150,8 @@ fn generate_docs_modules(
                     for (target, card) in rels {
                         if seen_rels.insert(target.clone()) {
                             let card_text = match card.as_str() {
-                                "||--o{" => "1 → N (has many)",
-                                "}o--||" => "N → 1 (belongs to)",
+                                "||--o{" => "1 → N (possède plusieurs)",
+                                "}o--||" => "N → 1 (appartient à)",
                                 "}o--o{" => "N ↔ N",
                                 _ => "1 ↔ 1",
                             };
@@ -4197,7 +4211,7 @@ fn generate_docs_modules(
             .into_iter()
             .collect();
         let svc_file_refs: Vec<&str> = svc_files.iter().take(15).map(|s| s.as_str()).collect();
-        let mut content = String::from("# Service Layer\n\n<!-- GNX:LEAD -->\n");
+        let mut content = String::from("# Couche services\n\n<!-- GNX:LEAD -->\n");
         content.push_str(&source_files_section(&svc_file_refs));
         let mut service_used_by: HashMap<String, Vec<String>> = HashMap::new();
         for svc in &services {
@@ -4275,7 +4289,7 @@ fn generate_docs_modules(
             lead_svc.push_str("\n\n");
             content.push_str(&lead_svc);
         }
-        content.push_str("## Services\n\n| Service | Type | Interface | Used By | Purpose | File |\n|---------|------|-----------|---------|---------|------|\n");
+        content.push_str("## Services\n\n| Service | Type | Interface | Utilisé par | Rôle | Fichier |\n|---------|------|-----------|---------|---------|------|\n");
         for svc in &services {
             let layer = svc.properties.layer_type.as_deref().unwrap_or("Service");
             let iface = svc
@@ -4385,13 +4399,13 @@ fn generate_docs_modules(
             .into_iter()
             .collect();
         let ui_file_refs: Vec<&str> = ui_files.iter().take(15).map(|s| s.as_str()).collect();
-        let mut content = String::from("# UI Components (Telerik/Kendo)\n\n");
+        let mut content = String::from("# Composants d'interface (Telerik/Kendo)\n\n");
         content.push_str(&source_files_section(&ui_file_refs));
         content.push_str(&format!(
-            "**Total components:** {}\n\n",
+            "**Total des composants :** {}\n\n",
             ui_components.len()
         ));
-        content.push_str("| Component | Type | Model | Columns | File |\n|-----------|------|-------|---------|------|\n");
+        content.push_str("| Composant | Type | Modèle | Colonnes | Fichier |\n|-----------|------|-------|---------|------|\n");
         for comp in &ui_components {
             let comp_type = comp.properties.component_type.as_deref().unwrap_or("-");
             let model = comp.properties.bound_model.as_deref().unwrap_or("-");
@@ -4419,10 +4433,13 @@ fn generate_docs_modules(
             .into_iter()
             .collect();
         let ajax_file_refs: Vec<&str> = ajax_files.iter().take(15).map(|s| s.as_str()).collect();
-        let mut content = String::from("# AJAX Endpoints\n\n");
+        let mut content = String::from("# Appels AJAX\n\n");
         content.push_str(&source_files_section(&ajax_file_refs));
-        content.push_str(&format!("**Total AJAX calls:** {}\n\n", ajax_calls.len()));
-        content.push_str("| Method | URL | File | Line |\n|--------|-----|------|------|\n");
+        content.push_str(&format!(
+            "**Total des appels AJAX :** {}\n\n",
+            ajax_calls.len()
+        ));
+        content.push_str("| Méthode | URL | Fichier | Ligne |\n|--------|-----|------|------|\n");
         for call in ajax_calls.iter().take(100) {
             let method = call.properties.ajax_method.as_deref().unwrap_or("GET");
             let url = call.properties.ajax_url.as_deref().unwrap_or("-");
@@ -4474,7 +4491,7 @@ fn generate_docs_modules(
         all_src_files.truncate(15);
         let src_file_refs: Vec<&str> = all_src_files.iter().map(|s| s.as_str()).collect();
 
-        let mut content = String::from("# External Services & Integrations\n\n");
+        let mut content = String::from("# Services externes et intégrations\n\n");
         content.push_str(&source_files_section(&src_file_refs));
         content.push_str(&format!(
             "> Ce projet s'intègre avec {} services externes ({}).\n\n",
@@ -4550,7 +4567,7 @@ fn generate_docs_modules(
         };
 
         if !webapi_services.is_empty() {
-            content.push_str(&format!("## WebAPI Services ({})\n\n| Client | Type | Called From | Purpose | Docs |\n|--------|------|------------|---------|------|\n", webapi_services.len()));
+            content.push_str(&format!("## Services WebAPI ({})\n\n| Client | Type | Appelé depuis | Rôle | Documentation |\n|--------|------|------------|---------|------|\n", webapi_services.len()));
             for svc in &webapi_services {
                 let stype = svc.properties.service_type.as_deref().unwrap_or("WebAPI");
                 let callers = find_callers(svc);
@@ -4565,7 +4582,7 @@ fn generate_docs_modules(
                     .source_url
                     .as_deref()
                     .filter(|u| !u.is_empty())
-                    .map(|u| format!("[docs]({})", u))
+                    .map(|u| format!("[documentation]({})", u))
                     .unwrap_or_else(|| "-".to_string());
                 content.push_str(&format!(
                     "| {} | {} | {} | {} | {} |\n",
@@ -4642,7 +4659,7 @@ fn generate_docs_modules(
         }
 
         if !wcf_services.is_empty() {
-            content.push_str(&format!("## WCF Services (SOAP) ({})\n\n| Client | Type | Called From | Purpose | Docs |\n|--------|------|------------|---------|------|\n", wcf_services.len()));
+            content.push_str(&format!("## Services WCF (SOAP) ({})\n\n| Client | Type | Appelé depuis | Rôle | Documentation |\n|--------|------|------------|---------|------|\n", wcf_services.len()));
             for svc in &wcf_services {
                 let stype = svc.properties.service_type.as_deref().unwrap_or("WCF");
                 let callers = find_callers(svc);
@@ -4657,7 +4674,7 @@ fn generate_docs_modules(
                     .source_url
                     .as_deref()
                     .filter(|u| !u.is_empty())
-                    .map(|u| format!("[docs]({})", u))
+                    .map(|u| format!("[documentation]({})", u))
                     .unwrap_or_else(|| "-".to_string());
                 content.push_str(&format!(
                     "| {} | {} | {} | {} | {} |\n",
@@ -4668,9 +4685,9 @@ fn generate_docs_modules(
         }
 
         if !other_services.is_empty() {
-            content.push_str(&format!("## Other Services ({})\n\n| Client | Type | Called From | Purpose | Docs |\n|--------|------|------------|---------|------|\n", other_services.len()));
+            content.push_str(&format!("## Autres services ({})\n\n| Client | Type | Appelé depuis | Rôle | Documentation |\n|--------|------|------------|---------|------|\n", other_services.len()));
             for svc in &other_services {
-                let stype = svc.properties.service_type.as_deref().unwrap_or("External");
+                let stype = svc.properties.service_type.as_deref().unwrap_or("Externe");
                 let callers = find_callers(svc);
                 let called_from = if callers.is_empty() {
                     "-".to_string()
@@ -4683,7 +4700,7 @@ fn generate_docs_modules(
                     .source_url
                     .as_deref()
                     .filter(|u| !u.is_empty())
-                    .map(|u| format!("[docs]({})", u))
+                    .map(|u| format!("[documentation]({})", u))
                     .unwrap_or_else(|| "-".to_string());
                 content.push_str(&format!(
                     "| {} | {} | {} | {} | {} |\n",
@@ -4700,7 +4717,7 @@ fn generate_docs_modules(
             let ext_short = sanitize_mermaid_id(&ext_svc.properties.name);
             mermaid_nodes.insert(
                 ext_short.clone(),
-                (ext_svc.properties.name.clone(), "External"),
+                (ext_svc.properties.name.clone(), "Externe"),
             );
             for r in graph.iter_relationships() {
                 if r.rel_type == RelationshipType::CallsService && r.target_id == ext_svc.id {
@@ -4711,7 +4728,7 @@ fn generate_docs_modules(
                             continue;
                         }
                         let subgraph = match caller.label {
-                            NodeLabel::Controller => "Controllers",
+                            NodeLabel::Controller => "Contrôleurs",
                             NodeLabel::Service | NodeLabel::Repository => "Services",
                             _ => continue,
                         };
@@ -4747,7 +4764,7 @@ fn generate_docs_modules(
             }
         }
         if !mermaid_edges.is_empty() {
-            content.push_str("## Service Call Flow\n\n```mermaid\ngraph LR\n");
+            content.push_str("## Flux d'appels des services\n\n```mermaid\ngraph LR\n");
             let mut subgraphs: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
             for (id, (label, sg)) in &mermaid_nodes {
                 subgraphs
@@ -4786,9 +4803,9 @@ fn generate_docs_modules(
             .filter(|n| matches!(n.label, NodeLabel::View | NodeLabel::PartialView))
             .collect();
         if !views.is_empty() {
-            page_order.push(("views".to_string(), "Views & Partials".to_string()));
+            page_order.push(("views".to_string(), "Vues et vues partielles".to_string()));
             let out_path = modules_dir.join("views.md");
-            let mut content = String::from("# Views & Partials\n\n");
+            let mut content = String::from("# Vues et vues partielles\n\n");
             content.push_str(&format!("**Total :** {} vues\n\n", views.len()));
             content.push_str("| Vue | Type | Modèle | Layout | Contrôleur |\n");
             content.push_str("|-----|------|--------|--------|------------|\n");
@@ -5170,6 +5187,108 @@ mod tests {
             page.contains("Seulement 5% des fichiers ont une traçabilité TraceLogger."),
             "{page}"
         );
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// The docs are French (`--enrich-lang fr` by default), yet every module
+    /// page switched to English ("Module at a glance", "Primary files",
+    /// "Reading path", "Call Graph", "Members", "[<- Previous: …]") and so did
+    /// the service and integration pages.
+    #[test]
+    fn module_pages_are_written_in_french() {
+        let root = std::env::temp_dir().join(format!("code-explorer-fr-{}", uuid::Uuid::new_v4()));
+        let modules_dir = root.join("modules");
+        std::fs::create_dir_all(&modules_dir).expect("modules dir");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(node(
+            "A",
+            NodeLabel::Method,
+            "Upload",
+            "src/Cloud/Sync.cs",
+            Some(0.9),
+        ));
+        graph.add_node(node(
+            "B",
+            NodeLabel::Method,
+            "Push",
+            "src/Cloud/Sync.cs",
+            None,
+        ));
+        graph.add_node(node(
+            "C",
+            NodeLabel::Method,
+            "Read",
+            "src/Disk/Disk.cs",
+            None,
+        ));
+        graph.add_node(node(
+            "S",
+            NodeLabel::Service,
+            "SyncService",
+            "src/Cloud/SyncService.cs",
+            None,
+        ));
+        graph.add_node(external_service("DropboxClient", "WebAPI"));
+        graph.add_node(external_service("TcpClient", "Socket TCP/UDP"));
+        graph.add_relationship(rel("r1", "A", "B", RelationshipType::Calls));
+        graph.add_relationship(rel("r2", "A", "C", RelationshipType::Calls));
+        let communities = BTreeMap::from([
+            (
+                "cloud".to_string(),
+                community("Cloud", &["A", "B"], &["upload"]),
+            ),
+            ("disk".to_string(), community("Disk", &["C"], &["read"])),
+        ]);
+        let mut edge_map: HashMap<String, Vec<(String, RelationshipType)>> = HashMap::new();
+        edge_map
+            .entry("A".into())
+            .or_default()
+            .push(("B".into(), RelationshipType::Calls));
+        edge_map
+            .entry("A".into())
+            .or_default()
+            .push(("C".into(), RelationshipType::Calls));
+
+        generate_docs_modules(&modules_dir, &communities, &graph, &edge_map, &root)
+            .expect("modules");
+
+        for page_name in ["cloud.md", "external-services.md", "services.md"] {
+            let page = std::fs::read_to_string(modules_dir.join(page_name)).expect("page");
+            for english in [
+                "Module at a glance",
+                "| Signal | Value |",
+                "Source files",
+                "Primary files",
+                "Reading path",
+                "Start with",
+                "Module Dependencies",
+                "Call Graph",
+                "## Members",
+                "### Methods",
+                "Entry Points",
+                ") in `",
+                "Internal Calls",
+                "## Files",
+                "Keywords",
+                "Previous:",
+                "Next:",
+                "External Services",
+                "Called From",
+                "Other Services",
+                "Service Layer",
+                "Used By",
+                "Purpose",
+            ] {
+                assert!(
+                    !page.contains(english),
+                    "{page_name} contains `{english}`:\n{page}"
+                );
+            }
+        }
+        let module = std::fs::read_to_string(modules_dir.join("cloud.md")).expect("module");
+        assert!(module.contains("## Le module en bref"), "{module}");
+        assert!(module.contains("## Membres"), "{module}");
 
         std::fs::remove_dir_all(root).expect("cleanup");
     }
