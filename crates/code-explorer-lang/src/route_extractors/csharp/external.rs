@@ -9,6 +9,12 @@ use super::types::ExternalServiceCall;
 static RE_WEBAPI_CLIENT: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"new\s+(\w+Client)\s*\("#).expect("regex"));
 
+/// Target-typed creation, possibly spanning lines:
+/// `DropboxClient CreateClient(...) =>\n    new(...)` or `GoogleDriveClient _drive = new(...)`.
+static RE_TARGET_TYPED_CLIENT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"\b(\w+Client)\s+\w+\s*(?:\([^()]*\)\s*=>|=)\s*new\s*\("#).expect("regex")
+});
+
 /// client.XxxAsync(...).GetAwaiter -- async WebAPI method call with GetAwaiter pattern
 static RE_CLIENT_METHOD_GETAWAITER: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(\w+)\.\s*(\w+Async)\s*\([^)]*\)\s*\.GetAwaiter"#).expect("regex"));
@@ -115,6 +121,29 @@ pub fn extract_external_service_calls(source: &str) -> Vec<ExternalServiceCall> 
         }
     }
 
+    // --- Target-typed creation: `XxxClient Create(...) => new(...)` ---
+    for cap in RE_TARGET_TYPED_CLIENT.captures_iter(source) {
+        let (Some(whole), Some(class)) = (cap.get(0), cap.get(1)) else {
+            continue;
+        };
+        let client_class = class.as_str().to_string();
+        if client_class == "HttpClient" || client_class == "WebClient" {
+            continue;
+        }
+        // Line of the `new(`, i.e. of the end of the match.
+        let line_number = source[..whole.end()].matches('\n').count() as u32 + 1;
+        let key = format!("WebAPI:{}:{}", client_class, line_number);
+        if seen.insert(key) {
+            let service_type = transport_client_type(&client_class).unwrap_or("WebAPI");
+            results.push(ExternalServiceCall {
+                service_type: service_type.to_string(),
+                client_class,
+                method_name: None,
+                line_number,
+            });
+        }
+    }
+
     results
 }
 
@@ -183,6 +212,35 @@ var s3 = new AmazonS3Client(credentials);
         assert_eq!(type_of("AsyncFtpClient"), "FTP");
         assert_eq!(type_of("SmtpClient"), "SMTP");
         assert_eq!(type_of("AmazonS3Client"), "WebAPI");
+    }
+
+    /// NexusFile creates its Dropbox, Google Drive and OneDrive clients with
+    /// target-typed `new(...)`; `new XxxClient(` only matched in the tests, so
+    /// once tests were excluded those real integrations vanished from the docs.
+    #[test]
+    fn target_typed_client_creation_is_detected() {
+        let source = r#"
+public sealed class DropboxConnections : CloudAccountConnections<DropboxClient>
+{
+    private readonly ConcurrentDictionary<string, ISftpClient> _connections = new();
+    private static readonly HttpClient MetadataHttpClient = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private readonly GoogleDriveClient _drive = new(tokens);
+
+    protected override DropboxClient CreateClient(IAccessTokenSource tokens) =>
+        new(tokens, Handler);
+}
+"#;
+        let calls = extract_external_service_calls(source);
+        let mut names: Vec<&str> = calls.iter().map(|c| c.client_class.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names, vec!["DropboxClient", "GoogleDriveClient"]);
+        let dropbox = calls
+            .iter()
+            .find(|c| c.client_class == "DropboxClient")
+            .unwrap();
+        assert_eq!(dropbox.service_type, "WebAPI");
+        assert_eq!(dropbox.line_number, 9, "line of the `new(` that creates it");
     }
 
     #[test]
