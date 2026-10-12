@@ -91,8 +91,12 @@ pub fn extract_external_service_calls(source: &str) -> Vec<ExternalServiceCall> 
                     .captures_iter(&context)
                     .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
                     .filter(|name| name != "HttpClient" && name != "WebClient")
-                    .last()
-                    .unwrap_or_else(|| "UnknownClient".to_string());
+                    .last();
+                // Without a client in sight this is just an async call made
+                // synchronous, not evidence of an integration: do not invent one.
+                let Some(client_class) = client_class else {
+                    continue;
+                };
 
                 results.push(ExternalServiceCall {
                     service_type: "WebAPI".to_string(),
@@ -241,6 +245,22 @@ public sealed class DropboxConnections : CloudAccountConnections<DropboxClient>
             .unwrap();
         assert_eq!(dropbox.service_type, "WebAPI");
         assert_eq!(dropbox.line_number, 9, "line of the `new(` that creates it");
+    }
+
+    /// `.GetAwaiter()` on any async call was reported as a WebAPI call; with
+    /// no `new XxxClient(` in sight the client was named "UnknownClient", and
+    /// NexusFile's docs listed that invented name among its integrations.
+    #[test]
+    fn async_calls_without_a_known_client_are_not_integrations() {
+        let source = r#"
+var tree = loader.LoadChildrenAsync(path).GetAwaiter().GetResult();
+"#;
+        let calls = extract_external_service_calls(source);
+        assert!(
+            calls.iter().all(|c| c.client_class != "UnknownClient"),
+            "invented client: {:?}",
+            calls.iter().map(|c| &c.client_class).collect::<Vec<_>>()
+        );
     }
 
     #[test]
