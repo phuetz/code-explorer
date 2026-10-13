@@ -1,4 +1,5 @@
-const MCP_BASE_URL = import.meta.env.VITE_MCP_URL ?? '';
+// Same-origin requests keep access tokens away from configurable remote URLs.
+const MCP_BASE_URL = '';
 const CONFIG_REQUEST_TIMEOUT_MS = 15_000;
 const TAILNET_REQUEST_TIMEOUT_MS = 5_000;
 const CONFIG_TEST_TIMEOUT_MS = 60_000;
@@ -81,6 +82,8 @@ export interface SymbolSearchResult {
 
 export interface LlmConfigInfo {
   configured: boolean;
+  serverManaged?: boolean;
+  providers?: { id: string; model: string; ready: boolean }[];
   provider?: string;
   model?: string;
   reasoningEffort?: string;
@@ -326,16 +329,34 @@ export interface SfdValidateMeta {
  * bubble.
  */
 export type ToolCallStreamEvent =
-  | { phase: 'start'; id: string; name: string; args: string }
+  | { phase: 'pending' | 'start'; id: string; name: string; args: string }
   | { phase: 'end'; id: string; name: string; success: boolean };
 
 export class MCPClient {
   readonly baseUrl: string;
-  readonly token?: string;
+  private token?: string;
 
   constructor(baseUrl: string = MCP_BASE_URL, token?: string) {
     this.baseUrl = baseUrl;
-    this.token = token ?? import.meta.env.VITE_MCP_TOKEN;
+    this.token = token;
+  }
+
+  setAccessToken(token: string): void {
+    this.token = token.trim() || undefined;
+  }
+
+  async selectChatModel(provider: string, model: string): Promise<LlmConfigInfo> {
+    const response = await this.request(
+      '/api/llm-config',
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ provider, model }),
+      },
+      'configuration',
+      CONFIG_REQUEST_TIMEOUT_MS
+    );
+    return response.json();
   }
 
   private headers(extra: Record<string, string> = {}): HeadersInit {
@@ -741,10 +762,10 @@ export class MCPClient {
       if (ev === 'error') {
         throw new ChatStreamError(payload.replace(/^Error:\s*/i, ''));
       }
-      if (ev === 'tool_call' && onToolCall) {
+      if (ev === 'tool_call') {
         try {
           const evt = JSON.parse(payload) as ToolCallStreamEvent;
-          onToolCall(evt);
+          onToolCall?.(evt);
         } catch {
           // Ignore malformed tool_call events — they're decorative.
         }
@@ -770,7 +791,7 @@ export class MCPClient {
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
-          buffer += '\n\n';
+          buffer += decoder.decode() + '\n\n';
         } else {
           buffer += decoder.decode(value, { stream: true });
         }
@@ -796,11 +817,14 @@ export class MCPClient {
           else if (field === 'event') eventType = val;
         }
 
-        if (done) return;
+        if (done) throw new ChatStreamError('Flux interrompu avant le marqueur de fin.');
       }
     } catch (e) {
       if (e instanceof SseDone) return;
       throw e;
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
     }
   }
 }

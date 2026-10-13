@@ -31,6 +31,8 @@ use crate::hints;
 
 /// Local MCP backend: manages connections and dispatches tool calls.
 pub struct LocalBackend {
+    /// HTTP chat mode never follows the global registry or discovers other repos.
+    scoped: bool,
     pool: ConnectionPool,
     registry: Vec<RegistryEntry>,
     /// Registry file this backend mirrors. Overridable so tests (and embedders)
@@ -146,6 +148,7 @@ impl LocalBackend {
     /// Create a backend bound to an explicit registry file.
     pub fn with_registry_path(registry_path: PathBuf) -> Self {
         Self {
+            scoped: false,
             pool: ConnectionPool::new(),
             registry: Vec::new(),
             registry_path,
@@ -156,6 +159,63 @@ impl LocalBackend {
             indexes_cache: HashMap::new(),
             fts_cache: HashMap::new(),
         }
+    }
+
+    pub fn for_repo(path: &std::path::Path) -> Result<Self> {
+        let entry = entry_from_disk(&path.to_string_lossy())
+            .filter(index_is_present)
+            .ok_or_else(|| {
+                McpError::RepoNotFound(
+                    "Run code-explorer analyze on the selected repository first".into(),
+                )
+            })?;
+        let mut backend = Self::new();
+        backend.scoped = true;
+        backend.registry = vec![entry];
+        Ok(backend)
+    }
+
+    /// In web chat, only indexed files may be read (never .env, index or Git internals).
+    pub fn check_source_access(&mut self, repo: &str, path: &str) -> Result<()> {
+        if !self.scoped {
+            return Ok(());
+        }
+        let normalized = path.replace('\\', "/");
+        if normalized
+            .split('/')
+            .any(|p| p == ".git" || p == ".codeexplorer" || p == ".env" || p.starts_with(".env."))
+        {
+            return Err(McpError::Internal(
+                "Source unavailable in chat scope".into(),
+            ));
+        }
+        let (_, graph, _, _) = self.load_repo_indexes(repo)?;
+        if !graph
+            .iter_nodes()
+            .any(|n| n.properties.file_path.replace('\\', "/") == normalized)
+        {
+            return Err(McpError::Internal(
+                "File is not indexed in this repository".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn tool_allowed(&self, name: &str) -> bool {
+        !self.scoped
+            || matches!(
+                name,
+                "list_repos"
+                    | "query"
+                    | "context"
+                    | "impact"
+                    | "search_code"
+                    | "read_file"
+                    | "cypher"
+                    | "get_complexity"
+                    | "find_cycles"
+                    | "list_endpoints"
+            )
     }
 
     fn invalidate_snapshot_caches(&mut self, key: &std::path::Path) {
@@ -197,9 +257,7 @@ impl LocalBackend {
                 Ok(graph) => graph,
                 Err(error) => {
                     self.invalidate_snapshot_caches(&key);
-                    return Err(McpError::Internal(format!(
-                        "Failed to load graph: {error}"
-                    )));
+                    return Err(McpError::Internal(format!("Failed to load graph: {error}")));
                 }
             };
             let loaded_fingerprint = match FileFingerprint::read(snap_path) {
@@ -331,6 +389,9 @@ impl LocalBackend {
 
     /// Initialize the backend: load the global registry and discover repos.
     pub fn init(&mut self) -> Result<()> {
+        if self.scoped {
+            return Ok(());
+        }
         self.follow_registry_file = true;
         self.reload_registry()?;
         info!(
@@ -414,6 +475,11 @@ impl LocalBackend {
             Some(name_or_path) => {
                 if let Some(entry) = self.lookup_registry(name_or_path) {
                     return Ok(entry.clone());
+                }
+                if self.scoped {
+                    return Err(McpError::RepoNotFound(
+                        "Repository outside the chat scope".into(),
+                    ));
                 }
                 // The argument names a directory that carries its own index but
                 // is missing from the registry (registry lost or written under a
@@ -523,6 +589,12 @@ impl LocalBackend {
 
     /// Dispatch a tool call by name with the given arguments.
     pub async fn call_tool(&mut self, name: &str, args: &Value) -> Result<Value> {
+        if !self.tool_allowed(name) {
+            return Err(McpError::InvalidArguments {
+                tool: name.into(),
+                reason: "Tool unavailable in read-only chat mode".into(),
+            });
+        }
         // Pick up repositories indexed since the server started (defect D1).
         self.refresh_registry_if_changed();
         match name {
@@ -1461,11 +1533,14 @@ impl LocalBackend {
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
 
-        let mut hotspots = match code_explorer_git::hotspots::analyze_hotspots(repo_path, since_days) {
-            Ok(hotspots) => hotspots,
-            Err(HotspotError::NotGitRepo(_)) => return Err(git_history_required_error("hotspots")),
-            Err(e) => return Err(McpError::Internal(e.to_string())),
-        };
+        let mut hotspots =
+            match code_explorer_git::hotspots::analyze_hotspots(repo_path, since_days) {
+                Ok(hotspots) => hotspots,
+                Err(HotspotError::NotGitRepo(_)) => {
+                    return Err(git_history_required_error("hotspots"))
+                }
+                Err(e) => return Err(McpError::Internal(e.to_string())),
+            };
 
         hotspots.truncate(limit);
 
@@ -1829,10 +1904,12 @@ impl LocalBackend {
         };
 
         // Git analytics
-        let hotspots = code_explorer_git::hotspots::analyze_hotspots(repo_path, 90).unwrap_or_default();
-        let couplings =
-            code_explorer_git::coupling::analyze_coupling(repo_path, 3, Some(180)).unwrap_or_default();
-        let ownerships = code_explorer_git::ownership::analyze_ownership(repo_path).unwrap_or_default();
+        let hotspots =
+            code_explorer_git::hotspots::analyze_hotspots(repo_path, 90).unwrap_or_default();
+        let couplings = code_explorer_git::coupling::analyze_coupling(repo_path, 3, Some(180))
+            .unwrap_or_default();
+        let ownerships =
+            code_explorer_git::ownership::analyze_ownership(repo_path).unwrap_or_default();
 
         // Compute health score (0-100); healthy projects score ~85-95
         let mut score: f64 = 100.0;
@@ -1995,9 +2072,11 @@ impl LocalBackend {
                                 if let (Some(start), Some(end)) =
                                     (node.properties.start_line, node.properties.end_line)
                                 {
-                                    if let Some(source) = code_explorer_core::trace::extract_source_lines(
-                                        &full_path, start, end,
-                                    ) {
+                                    if let Some(source) =
+                                        code_explorer_core::trace::extract_source_lines(
+                                            &full_path, start, end,
+                                        )
+                                    {
                                         obj.insert("sourceCode".to_string(), json!(source));
                                     }
                                 }
@@ -2125,7 +2204,6 @@ impl LocalBackend {
             }
         }))
     }
-
 
     // ─── New Tools ─────────────────────────────────────────────────
 
@@ -2450,13 +2528,15 @@ impl LocalBackend {
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::PathBuf::from(&entry.path);
 
+        self.check_source_access(&entry.path, file_path)?;
         // Read file content
         let content = Self::read_code_snippet(&repo_path, file_path, start_line, end_line)
             .ok_or_else(|| McpError::Internal(format!("Cannot read file: {file_path}")))?;
 
         // Load graph for symbol annotations
-        let snap_path =
-            code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(&entry.storage_path));
+        let snap_path = code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(
+            &entry.storage_path,
+        ));
         let graph = self.load_cached_snapshot(&snap_path)?;
 
         // Find symbols defined in this file
@@ -2524,8 +2604,9 @@ impl LocalBackend {
         let repo_name = args["repo"].as_str();
 
         let entry = self.resolve_repo(repo_name)?;
-        let snap_path =
-            code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(&entry.storage_path));
+        let snap_path = code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(
+            &entry.storage_path,
+        ));
         let (graph, indexes, _fts) = self.load_cached_indexes(&snap_path)?;
 
         // Try exact node ID first, then name match
@@ -3156,11 +3237,7 @@ impl LocalBackend {
                         matches!(
                             rt,
                             RelationshipType::Calls
-                                | RelationshipType::Uses
-                                | RelationshipType::Imports
-                                | RelationshipType::DependsOn
-                                | RelationshipType::HasMethod
-                                | RelationshipType::HasAction
+                                | RelationshipType::CallsAction
                                 | RelationshipType::CallsService
                         )
                     })
@@ -3172,6 +3249,9 @@ impl LocalBackend {
                                 "name": n.properties.name,
                                 "label": format!("{:?}", n.label),
                                 "relType": format!("{:?}", rt),
+                                "filePath": n.properties.file_path,
+                                "startLine": n.properties.start_line,
+                                "endLine": n.properties.end_line,
                             })
                         })
                     })
@@ -3240,12 +3320,13 @@ impl LocalBackend {
             })?;
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let written = code_explorer_rag::sfd::write_draft(repo_path, page, content).map_err(|e| {
-            McpError::InvalidArguments {
-                tool: "write_sfd_draft".into(),
-                reason: e.to_string(),
-            }
-        })?;
+        let written =
+            code_explorer_rag::sfd::write_draft(repo_path, page, content).map_err(|e| {
+                McpError::InvalidArguments {
+                    tool: "write_sfd_draft".into(),
+                    reason: e.to_string(),
+                }
+            })?;
         let summary = format!(
             "Draft written: {} ({} bytes). Call `validate_sfd` with `path: \"_drafts\"` \
              to lint it before promotion.",
@@ -3704,6 +3785,30 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 mod tests {
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
+
+    #[test]
+    fn call_neighbors_exclude_class_ownership_and_imports() {
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("class", NodeLabel::Class, "Flask", "src/app.py"));
+        graph.add_node(test_node(
+            "caller",
+            NodeLabel::Function,
+            "wsgi_app",
+            "src/app.py",
+        ));
+        let adjacency = HashMap::from([(
+            "target".into(),
+            vec![
+                ("class".into(), RelationshipType::HasMethod),
+                ("class".into(), RelationshipType::Imports),
+                ("caller".into(), RelationshipType::Calls),
+            ],
+        )]);
+        let neighbors = LocalBackend::collect_neighbors(&graph, &adjacency, "target", 10);
+        assert_eq!(neighbors.len(), 1);
+        assert_eq!(neighbors[0]["name"], "wsgi_app");
+        assert_eq!(neighbors[0]["filePath"], "src/app.py");
+    }
 
     fn test_node(id: &str, label: NodeLabel, name: &str, file_path: &str) -> GraphNode {
         GraphNode {

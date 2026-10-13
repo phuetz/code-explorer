@@ -8,6 +8,7 @@ import { BackendStatus } from './BackendStatus';
 import { SfdDraftsPanel } from './SfdDraftsPanel';
 import { WorkDocumentsPanel } from './WorkDocumentsPanel';
 import { ChatExports } from './ChatExports';
+import { ServerSettings } from './ServerSettings';
 import { LlmStatus } from './LlmStatus';
 import { SystemDiagnostics } from './SystemDiagnostics';
 import { QuickOpen } from './QuickOpen';
@@ -88,7 +89,7 @@ export function ChatPanel() {
     sourceValidationState === 'pending'
       ? 'sources en vérification'
       : sourceValidationState === 'ready'
-        ? 'sources validées'
+        ? 'chemins présents dans l’index'
         : 'sources non vérifiées';
   const workQuestionCount = workDocuments.reduce(
     (count, document) => count + document.questions.length,
@@ -247,8 +248,8 @@ export function ChatPanel() {
           <div className="ml-auto flex items-center gap-2">
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <BackendStatus />
-            <LlmStatus llm={llm} />
-            <SystemDiagnostics />
+            {llm.config?.serverManaged ? <ServerSettings llm={llm} /> : <LlmStatus llm={llm} />}
+            {!llm.config?.serverManaged && <SystemDiagnostics />}
             <ChatExports llm={llm} />
             <ProjectSelector />
             <button
@@ -293,40 +294,42 @@ export function ChatPanel() {
               )}
               <span className="sr-only">{sourceValidationLabel}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setSfdOpen(!isSfdOpen)}
-              className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
-                isSfdOpen ? 'control-button-active' : ''
-              }`}
-              aria-pressed={isSfdOpen}
-              aria-label={isSfdOpen ? 'Fermer le panneau SFD' : 'Ouvrir le panneau SFD'}
-            >
-              <FileText className="h-3.5 w-3.5" aria-hidden />
-              <span className="hidden sm:inline">SFD</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkDocumentsOpen(!isWorkDocumentsOpen)}
-              className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
-                isWorkDocumentsOpen ? 'control-button-active' : ''
-              }`}
-              aria-pressed={isWorkDocumentsOpen}
-              aria-label={
-                isWorkDocumentsOpen
-                  ? 'Fermer l’atelier Word DOCX'
-                  : 'Ouvrir l’atelier Word DOCX'
-              }
-              title="Atelier Word DOCX: importer un document, extraire les questions, générer les réponses"
-            >
-              <FileQuestion className="h-3.5 w-3.5" aria-hidden />
-              <span className="hidden sm:inline">Word DOCX</span>
-              {workQuestionCount > 0 && (
-                <span className="related-source-header-count rounded px-1 text-[10px] tabular-nums">
-                  {workQuestionCount}
-                </span>
-              )}
-            </button>
+            {!llm.config?.serverManaged && (
+              <button
+                type="button"
+                onClick={() => setSfdOpen(!isSfdOpen)}
+                className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
+                  isSfdOpen ? 'control-button-active' : ''
+                }`}
+                aria-pressed={isSfdOpen}
+                aria-label={isSfdOpen ? 'Fermer le panneau SFD' : 'Ouvrir le panneau SFD'}
+              >
+                <FileText className="h-3.5 w-3.5" aria-hidden />
+                <span className="hidden sm:inline">SFD</span>
+              </button>
+            )}
+            {!llm.config?.serverManaged && (
+              <button
+                type="button"
+                onClick={() => setWorkDocumentsOpen(!isWorkDocumentsOpen)}
+                className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
+                  isWorkDocumentsOpen ? 'control-button-active' : ''
+                }`}
+                aria-pressed={isWorkDocumentsOpen}
+                aria-label={
+                  isWorkDocumentsOpen ? 'Fermer l’atelier Word DOCX' : 'Ouvrir l’atelier Word DOCX'
+                }
+                title="Atelier Word DOCX: importer un document, extraire les questions, générer les réponses"
+              >
+                <FileQuestion className="h-3.5 w-3.5" aria-hidden />
+                <span className="hidden sm:inline">Word DOCX</span>
+                {workQuestionCount > 0 && (
+                  <span className="related-source-header-count rounded px-1 text-[10px] tabular-nums">
+                    {workQuestionCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </header>
         <div

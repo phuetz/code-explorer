@@ -95,6 +95,21 @@ enum Commands {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
     },
+    /// Serve the authenticated, single-repository web chat (V1)
+    ServeChat {
+        #[arg(long, default_value = ".")]
+        repo: std::path::PathBuf,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(short, long, default_value = "3010")]
+        port: u16,
+        /// Built chat-ui directory (no source directory)
+        #[arg(long)]
+        ui: Option<std::path::PathBuf>,
+        /// Server-side provider configuration; keys are environment variable names
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+    },
     /// List indexed repositories
     List,
     /// Show index status for the current directory
@@ -588,6 +603,13 @@ async fn async_main() -> anyhow::Result<()> {
             Err(e) => Err(anyhow::anyhow!("logout failed: {e}")),
         },
         Commands::Serve { port, host } => commands::serve::run(port, &host).await,
+        Commands::ServeChat {
+            repo,
+            host,
+            port,
+            ui,
+            config,
+        } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
         Commands::List => commands::list::run(),
         Commands::Status => commands::status::run(),
         Commands::Doctor { path, json } => {

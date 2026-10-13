@@ -24,7 +24,9 @@ use tokio::{process::Command, sync::Mutex, time::timeout};
 use tower_http::cors::CorsLayer;
 
 use code_explorer_core::llm::sanitize_llm_error_body;
-use code_explorer_core::secret_store::{decode_secret_from_storage, secret_payload_needs_migration};
+use code_explorer_core::secret_store::{
+    decode_secret_from_storage, secret_payload_needs_migration,
+};
 use code_explorer_core::storage::repo_manager::registry_entry_id;
 use code_explorer_core::{
     config::languages::SupportedLanguage,
@@ -50,7 +52,9 @@ fn http_auth_token() -> Option<Arc<String>> {
 
 fn expose_repo_paths() -> bool {
     matches!(
-        std::env::var("CODE_EXPLORER_EXPOSE_REPO_PATHS").ok().as_deref(),
+        std::env::var("CODE_EXPLORER_EXPOSE_REPO_PATHS")
+            .ok()
+            .as_deref(),
         Some("1" | "true" | "TRUE" | "yes" | "YES")
     )
 }
@@ -141,6 +145,23 @@ pub fn mcp_http_router() -> Router<SharedBackend> {
                 .allow_methods([Method::GET, Method::POST])
                 .allow_headers(tower_http::cors::Any),
         )
+}
+
+/// Read-only explorer routes reused by the authenticated, scoped chat server.
+/// Config, document writes, diagnostics and PDF subprocesses are deliberately absent.
+pub(super) fn chat_explorer_router() -> Router<SharedBackend> {
+    Router::new()
+        .route("/api/repos", get(repos_handler))
+        .route("/api/repos/:name/search", get(search_handler))
+        .route("/api/repos/:name/symbols", get(symbols_handler))
+        .route("/api/repos/:name/files", get(files_handler))
+        .route("/api/repos/:name/source", get(source_handler))
+        .route("/api/repos/:name/graph", get(graph_handler))
+        .route(
+            "/api/repos/:name/graph/neighborhood",
+            get(graph_neighborhood_handler),
+        )
+        .route("/api/repos/:name/stats", get(stats_handler))
 }
 
 /// Handle a POST /mcp request: parse JSON-RPC, dispatch, respond.
@@ -1637,11 +1658,14 @@ async fn source_handler(
         ));
     }
 
-    let backend_guard = backend.lock().await;
+    let mut backend_guard = backend.lock().await;
     let entry = backend_guard
         .resolve_repo(Some(&name))
         .map_err(map_backend_error)?
         .clone();
+    backend_guard
+        .check_source_access(&entry.path, &relative_path)
+        .map_err(map_backend_error)?;
     drop(backend_guard);
 
     let repo_root = FsPath::new(&entry.path);

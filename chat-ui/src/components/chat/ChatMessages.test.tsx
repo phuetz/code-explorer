@@ -146,7 +146,7 @@ describe('ChatMessages', () => {
     expect(screen.getByText('Vérifié')).toBeTruthy();
     expect(screen.getByLabelText('Preuves de la réponse')).toBeTruthy();
     expect(screen.getByText('2 outils OK')).toBeTruthy();
-    expect(screen.getByText('1/1 source validée')).toBeTruthy();
+    expect(screen.getByText('1/1 chemin dans l’index')).toBeTruthy();
   });
 
   it('prefers the assistant message LLM snapshot over the active LLM', () => {

@@ -1,6 +1,17 @@
 import { useMemo, useState } from 'react';
 import clsx from 'clsx';
-import { User, Bot, Copy, RotateCcw, Check, Loader2, Wrench, X, ShieldCheck, ClipboardCheck } from 'lucide-react';
+import {
+  User,
+  Bot,
+  Copy,
+  RotateCcw,
+  Check,
+  Loader2,
+  Wrench,
+  X,
+  ShieldCheck,
+  ClipboardCheck,
+} from 'lucide-react';
 import type { Message, ToolCall } from '../../types/chat';
 import type { LlmConfigInfo } from '../../api/mcp-client';
 import { Markdown } from '../ui/Markdown';
@@ -58,12 +69,7 @@ export function ChatMessage({
   };
 
   return (
-    <div
-      className={clsx(
-        'group flex',
-        isUser ? 'justify-end' : 'justify-start'
-      )}
-    >
+    <div className={clsx('group flex', isUser ? 'justify-end' : 'justify-start')}>
       <div
         className={clsx(
           'flex gap-3',
@@ -73,9 +79,7 @@ export function ChatMessage({
         <div
           className={clsx(
             'flex h-8 w-8 shrink-0 items-center justify-center rounded-md border',
-            isUser
-              ? 'message-avatar-user'
-              : 'message-avatar-assistant'
+            isUser ? 'message-avatar-user' : 'message-avatar-assistant'
           )}
         >
           {isUser ? <User size={16} /> : <Bot size={16} />}
@@ -83,9 +87,7 @@ export function ChatMessage({
         <div
           className={clsx(
             'min-w-0 flex-1 rounded-lg border px-4 py-3',
-            isUser
-              ? 'message-card-user'
-              : 'message-card-assistant'
+            isUser ? 'message-card-user' : 'message-card-assistant'
           )}
         >
           <div className="mb-2 flex items-center gap-2">
@@ -210,7 +212,8 @@ function summarizeEvidence(
   const sourcePending = sourceValidationState === 'pending';
   const sourceValid =
     sourceValidationState === 'ready' && normalizedPaths
-      ? groups.filter((group) => normalizedPaths.has(group.path.replace(/\\/g, '/').toLowerCase())).length
+      ? groups.filter((group) => normalizedPaths.has(group.path.replace(/\\/g, '/').toLowerCase()))
+          .length
       : sourcePending
         ? 0
         : groups.length;
@@ -229,7 +232,10 @@ function summarizeEvidence(
 
 function EvidencePanel({ evidence }: { evidence: EvidenceSummary }) {
   return (
-    <div className="evidence-panel mt-3 rounded-lg border px-3 py-2 text-[11px]" aria-label="Preuves de la réponse">
+    <div
+      className="evidence-panel mt-3 rounded-lg border px-3 py-2 text-[11px]"
+      aria-label="Preuves de la réponse"
+    >
       <div className="mb-1 flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
         <ClipboardCheck className="h-3.5 w-3.5 text-[var(--success)]" aria-hidden />
         Preuves
@@ -247,7 +253,7 @@ function EvidencePanel({ evidence }: { evidence: EvidenceSummary }) {
           <span className="rounded border border-[var(--border)] px-1.5 py-0.5">
             {evidence.sourcePending
               ? `${evidence.sourceTotal} source${evidence.sourceTotal > 1 ? 's' : ''} en validation`
-              : `${evidence.sourceValid}/${evidence.sourceTotal} source${evidence.sourceTotal > 1 ? 's' : ''} validée${evidence.sourceValid > 1 ? 's' : ''}`}
+              : `${evidence.sourceValid}/${evidence.sourceTotal} chemin${evidence.sourceTotal > 1 ? 's' : ''} dans l’index`}
           </span>
         )}
         {evidence.sourceRejected > 0 && (
@@ -272,12 +278,12 @@ function ToolCallBadge({ toolCall }: { toolCall: ToolCall }) {
   const { name, status } = toolCall;
   const tone =
     status === 'running'
-      ? 'border-amber-800/60 bg-amber-950/30 text-amber-300'
+      ? 'border-[var(--accent-strong)] bg-[var(--accent-soft)] text-[var(--accent-strong)]'
       : status === 'done'
-        ? 'border-emerald-800/60 bg-emerald-950/30 text-emerald-300'
+        ? 'border-[var(--success)] bg-[var(--success-soft)] text-[var(--success)]'
         : status === 'error'
-          ? 'border-red-800/60 bg-red-950/30 text-red-300'
-          : 'border-neutral-800 bg-neutral-900 text-neutral-400';
+          ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+          : 'border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-muted)]';
   const Icon =
     status === 'running' ? Loader2 : status === 'error' ? X : status === 'done' ? Check : Wrench;
   return (
@@ -290,6 +296,9 @@ function ToolCallBadge({ toolCall }: { toolCall: ToolCall }) {
     >
       <Icon size={11} className={status === 'running' ? 'animate-spin' : ''} aria-hidden />
       <code className="font-mono">{name}</code>
+      <span>
+        {{ pending: 'en attente', running: 'en cours', done: 'terminé', error: 'erreur' }[status]}
+      </span>
     </span>
   );
 }

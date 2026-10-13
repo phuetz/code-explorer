@@ -40,7 +40,8 @@ cd crates/code-explorer-desktop/ui && npm run build  # tsc + vite build
 cd chat-ui && npm install && npm run build
 # Run web chat in dev (port 5174 — proxies /api /health /mcp to code-explorer serve)
 cd chat-ui && npm run dev
-# Backend it talks to: code-explorer serve --http 8080 (separate process)
+# V1 backend: CODE_EXPLORER_HTTP_TOKEN=<random-token> code-explorer serve-chat --repo /indexed/repo --ui chat-ui/dist
+# See chat-ui/README.md for server-only provider configuration and security boundaries.
 
 # Build NexusBrain (separate Tauri app)
 cd nexus-brain && npm install && npm run build && cd ..
