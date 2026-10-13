@@ -5,6 +5,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- C# calls through explicitly typed fields, properties, parameters and locals now
+  target the declared interface method. Method-level `IMPLEMENTS` links expose
+  runtime dispatch to upstream/downstream impact analysis and dead-code checks.
+  Internal calls, including `this.Method()`, resolve against their owning type;
+  member identities distinguish owners and overload signatures within one file.
+- Generic C# types retain their arity: `IFoo` and `IFoo<T>` no longer cancel each
+  other during receiver/heritage resolution. Inherited members and namespace imports
+  are followed. Same-arity overloads use available argument-type evidence, retaining
+  explicit low-confidence contract candidates when the choice remains ambiguous.
+- The in-memory Cypher executor accepts `<`, `>`, `<=` and `>=` for numbers and
+  strings, including signed numeric literals. Existing `<>`, `!=` and incoming
+  relationship arrows retain their behavior. The full signed i64 range is accepted;
+  an overflowing integer reports its literal instead of disappearing from the token stream.
+
+
 ## [0.2.1] - 2026-09-16
 
 ### Added

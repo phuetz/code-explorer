@@ -81,5 +81,68 @@ Bare calls (no `::`) keep the previous tiers. Rust `pub` is still not detected a
 
 A parenthesized lambda parameter with an explicit type, `(AnswerCache cache) => cache.Clear()`, is bound to `Clear` on the class, struct, or interface of that name. Reason: `lambda-param:AnswerCache:Clear`. Several types of that name defining the method produce `ambiguousCalls` and no Calls edge.
 
-Not handled: property reads (`answers.Count`), lambdas without parentheses, `var` parameters, and a parameter whose type is only a namespace-qualified name that does not match a class node. Overloads of one method in one file still share one node.
+Not handled: property reads (`answers.Count`), lambdas without parentheses, `var` parameters, and a parameter whose type is only a namespace-qualified name that does not match a class node. C# methods now have owner/signature-qualified IDs; overloads use available argument types; unresolved overload choices retain explicit candidate edges with lower confidence.
 
+
+## C# interface calls
+
+Explicit receiver types are read from the C# AST: fields (including `readonly`),
+properties, parameters, local declarations and `var x = new Type()`. Lexical
+scopes prevent a parameter or local in another method/class from determining a
+receiver's type. `this.field` bypasses local shadowing. Bare internal calls and
+`this.Method()` use the enclosing type; null-conditional calls retain the receiver.
+
+`CALLS` targets the method on the **declared** type. A method-level
+`IMPLEMENTS` edge points **implementation → interface contract**. Impact interprets
+that method edge as runtime dispatch (contract → implementation): upstream on an
+implementation reaches the interface's callers, and downstream from the contract
+reaches possible implementations. Type-level heritage retains its direction.
+A called contract also prevents its implementations from being marked dead.
+
+C# type IDs distinguish generic arity (`IFoo` versus ``IFoo`1``); member IDs include that owner and parameter types. Multiple classes or
+interfaces can declare the same method name in one file without sharing a node.
+Re-index existing repositories with `code-explorer analyze <repo> --force` after
+upgrading; the parse cache is also invalidated when the executable changes.
+
+Regression fixture: `crates/code-explorer-ingest/tests/fixtures/csharp_interfaces`.
+Run `cargo test -p code-explorer-ingest --test csharp_interfaces`.
+
+This is static analysis, not Roslyn: runtime DI registrations are not evaluated.
+Direct generic interfaces support substitution of their type parameters in member
+signatures. Generic and non-generic types of the same name remain distinct even in
+one file/namespace. Their inheritance and method ownership use the same arity-aware
+identity. Inherited contracts and class members are searched without looping on cycles.
+Normal namespace `using` directives also disambiguate same-named types.
+
+Same-arity overloads use literals, explicitly typed lexical arguments, casts,
+constructed objects and explicit method type arguments when those provide evidence.
+Known exact matches are preferred; basic numeric conversions are supported.
+If several candidates remain on the declared type, all remain as possible `CALLS`
+with confidence **0.65**, reason `csharp-overload-candidate`, and a caller ambiguity
+annotation. An unambiguous edge has confidence **0.95**. Upstream impact through a
+candidate is conservative: it indicates a possible caller, not a proven runtime
+selection. No candidate is taken from an unrelated owner or a global homonym.
+
+Complex inherited generic substitutions, generic constraints, named-argument
+reordering, user-defined conversions, `dynamic`, arbitrary receiver chains,
+inferred aliases (`var x = service`) and `using` aliases are not fully resolved.
+Names must identify a unique type of the requested arity, or an unambiguous candidate
+in the lexical/imported namespaces; no implementation is guessed by dropping `I`.
+
+## In-memory Cypher comparisons
+
+`WHERE` supports `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `CONTAINS`,
+`STARTS WITH`, `ENDS WITH`, and `NOT` / `AND` / `OR` in that precedence order.
+Ordered comparisons operate numerically on numbers (integers and decimals,
+including negative literals and the full signed i64 interval), and lexicographically on strings. Missing fields,
+booleans and incompatible types do not satisfy an ordered comparison.
+
+```sh
+code-explorer cypher "MATCH (m) WHERE m.filePath ENDS WITH 'Service.cs' AND m.startLine <= 1329 AND m.endLine >= 1329 RETURN m.name"
+code-explorer cypher "MATCH (m)<-[:CALLS]-(a) WHERE m.startLine >= 10 RETURN a.name"
+```
+
+The incoming arrow's `<` still denotes direction in a relationship pattern.
+Integers outside the signed i64 interval produce an explicit `Invalid numeric literal`
+error naming the literal and its position; they are never silently dropped by the lexer.
+These changes affect the default in-memory executor; Kuzu has its own parser.
