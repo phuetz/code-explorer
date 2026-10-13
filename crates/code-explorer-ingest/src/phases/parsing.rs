@@ -968,10 +968,25 @@ fn create_definition_node(
     relationships: &mut Vec<GraphRelationship>,
 ) {
     let qualified_name = format!("{}:{}", file.path, name);
-    let node_id = generate_id(label.as_str(), &qualified_name);
+    let node_id = if lang == SupportedLanguage::CSharp
+        && matches!(label, NodeLabel::Method | NodeLabel::Constructor | NodeLabel::Function)
+    {
+        crate::phases::csharp_calls::callable_id(*node, &file.path, file.content.as_bytes(), label.as_str())
+            .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
+    } else if lang == SupportedLanguage::CSharp && matches!(label, NodeLabel::Class | NodeLabel::Interface | NodeLabel::Struct | NodeLabel::Record) {
+        crate::phases::csharp_calls::type_id(*node, &file.path, file.content.as_bytes(), label.as_str())
+            .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
+    } else {
+        generate_id(label.as_str(), &qualified_name)
+    };
 
     // Count parameters if we have params text
-    let parameter_count = params_text.map(count_parameters);
+    let parameter_count = params_text.map(count_parameters).or_else(|| {
+        (lang == SupportedLanguage::CSharp).then(|| {
+            node.parent()?.child_by_field_name("parameters")
+                .and_then(|p| p.utf8_text(file.content.as_bytes()).ok()).map(count_parameters)
+        }).flatten()
+    });
 
     // Check export status using the language provider
     let provider = code_explorer_lang::registry::get_provider(lang);
@@ -1241,6 +1256,9 @@ fn find_enclosing_class_id(
                     k if k.contains("enum") => "Enum",
                     _ => "Class",
                 };
+                if file_path.ends_with(".cs") {
+                    return crate::phases::csharp_calls::type_id(ancestor, file_path, content, label_str);
+                }
                 let qualified = format!("{}:{}", file_path, class_name);
                 return Some(generate_id(label_str, &qualified));
             } else if synthetic_default {
@@ -1325,6 +1343,9 @@ pub(super) fn find_enclosing_method_id(
                 } else {
                     "Method"
                 };
+                if file_path.ends_with(".cs") {
+                    return crate::phases::csharp_calls::callable_id(name_node, file_path, content, label_str);
+                }
                 let qualified = format!("{}:{}", file_path, method_name);
                 return Some(generate_id(label_str, &qualified));
             } else if kind == "function_definition" {
@@ -1809,7 +1830,13 @@ fn extract_call(
     // Count args
     let arg_count = captures
         .get("call.args")
-        .map(|(text, _)| count_parameters(text));
+        .map(|(text, _)| count_parameters(text))
+        .or_else(|| {
+            (lang == SupportedLanguage::CSharp).then(|| {
+                captures.get("call")?.1.child_by_field_name("arguments")
+                    .and_then(|p| p.utf8_text(file.content.as_bytes()).ok()).map(count_parameters)
+            }).flatten()
+        });
 
     // Resolve enclosing method as call source (fallback to file node)
     let source_id = captures

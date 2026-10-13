@@ -147,14 +147,18 @@ fn build_impact_adjacency(
         if !is_impact_traversal_edge(rel.rel_type) {
             continue;
         }
-        forward
-            .entry(rel.source_id.clone())
-            .or_default()
-            .push(rel.target_id.clone());
-        reverse
-            .entry(rel.target_id.clone())
-            .or_default()
-            .push(rel.source_id.clone());
+        // Method-level IMPLEMENTS represents runtime dispatch from the
+        // contract to its implementation. Type heritage keeps its direction.
+        let method_dispatch = rel.rel_type == RelationshipType::Implements
+            && graph.get_node(&rel.source_id).is_some_and(|n| n.label == NodeLabel::Method)
+            && graph.get_node(&rel.target_id).is_some_and(|n| n.label == NodeLabel::Method);
+        let (source, target) = if method_dispatch {
+            (&rel.target_id, &rel.source_id)
+        } else {
+            (&rel.source_id, &rel.target_id)
+        };
+        forward.entry(source.clone()).or_default().push(target.clone());
+        reverse.entry(target.clone()).or_default().push(source.clone());
     }
 
     (forward, reverse)

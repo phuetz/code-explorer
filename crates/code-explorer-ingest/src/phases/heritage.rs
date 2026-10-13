@@ -36,6 +36,9 @@ pub fn process_heritage(
     let mut edge_count = 0;
 
     for heritage in &extracted.heritage {
+        // C# bases are resolved by their declared type and lexical namespace
+        // in CsharpIndex, without export/name-prefix guesses.
+        if heritage.file_path.ends_with(".cs") { continue; }
         ctx.enable_cache(&heritage.file_path);
 
         // Resolve the class
