@@ -375,6 +375,17 @@ async fn evidence_reads_are_numbered_and_confined() {
 }
 
 #[tokio::test]
+async fn evidence_keeps_the_target_of_an_isolated_impact() {
+    let (_dir, state) = fixture();
+    let call = ToolCall { id:"impact".into(), name:"impact".into(), arguments:r#"{"target":"route"}"#.into() };
+    let repo = code_explorer_core::storage::repo_manager::registry_entry_id(&state.backend.lock().await.registry()[0]);
+    let output = execute(&state.backend, &repo, &call).await.unwrap();
+    let mut candidates = Vec::new();
+    collect_source_ids(&output, &mut candidates);
+    assert!(candidates.contains(&"Function:src/app.py:route".into()), "{output}");
+}
+
+#[tokio::test]
 async fn disconnect_releases_the_chat_slot() {
     let (_dir, state) = fixture();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

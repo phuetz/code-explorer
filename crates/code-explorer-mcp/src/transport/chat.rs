@@ -475,7 +475,7 @@ fn collect_source_ids(value: &Value, ids: &mut Vec<String>) {
             }
         }
         Value::Object(object) => {
-            for key in ["nodeId", "id", "sourceId", "targetId"] {
+            for key in ["nodeId", "id", "sourceId", "targetId", "matchedTargetId"] {
                 if let Some(id) = object.get(key).and_then(Value::as_str) {
                     ids.push(id.into());
                 }
@@ -495,6 +495,7 @@ fn collect_source_ids(value: &Value, ids: &mut Vec<String>) {
                 "processes",
                 "process_symbols",
                 "steps",
+                "_meta",
             ] {
                 if let Some(value) = object.get(key) {
                     collect_source_ids(value, ids);
