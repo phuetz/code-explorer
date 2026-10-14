@@ -306,7 +306,10 @@ async fn streaming_roundtrip_openai_and_anthropic_with_real_engine() {
         assert!(output.contains("\"phase\":\"pending\""), "{output}");
         assert!(output.contains("\"phase\":\"start\""));
         assert!(output.contains("\"success\":true"));
-        assert!(output.contains("evidence_0_0"), "automatic source read missing: {output}");
+        assert!(
+            output.contains("evidence_0_0"),
+            "automatic source read missing: {output}"
+        );
         assert!(output.contains("src/app.py:1-2"));
         assert!(output.contains("[DONE]"));
         assert!(!output.contains("event: error"));
@@ -382,4 +385,92 @@ async fn disconnect_releases_the_chat_slot() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn evidence_for_non_callable_source_nodes() {
+    for label in [
+        NodeLabel::Class,
+        NodeLabel::Struct,
+        NodeLabel::Interface,
+        NodeLabel::Trait,
+        NodeLabel::Enum,
+        NodeLabel::Const,
+        NodeLabel::TypeAlias,
+        NodeLabel::File,
+    ] {
+        let (dir, _) = fixture();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: format!("{label:?}:src/app.py:route"),
+            label,
+            properties: NodeProperties {
+                name: "route".into(),
+                file_path: "src/app.py".into(),
+                start_line: Some(1),
+                end_line: Some(2),
+                ..Default::default()
+            },
+        });
+        code_explorer_db::snapshot::save_snapshot(
+            &graph,
+            &dir.path().join(".codeexplorer/graph.bin"),
+        )
+        .unwrap();
+        let (_, mut state) = fixture();
+        state.backend = Arc::new(Mutex::new(LocalBackend::for_repo(dir.path()).unwrap()));
+        let (url, server) = mock_provider(false, false).await;
+        state.active.lock().await.base_url = url;
+        let output = body(
+            router(state)
+                .oneshot(request(
+                    "POST",
+                    "/api/chat",
+                    r#"{"question":"Where is route?"}"#,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        server.abort();
+        assert!(output.contains("evidence_0_0"), "{label:?}: {output}");
+        assert!(!output.contains("event: error"), "{label:?}: {output}");
+    }
+}
+
+#[tokio::test]
+async fn unverified_text_is_never_streamed() {
+    let (_dir, state) = fixture();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    state.active.lock().await.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/chat/completions",
+                post(|| async {
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices":[{"delta":{"content":"UNVERIFIED_ANSWER"}}]})
+                    )
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    let output = body(
+        router(state)
+            .oneshot(request(
+                "POST",
+                "/api/chat",
+                r#"{"question":"Where is route?"}"#,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    server.abort();
+    assert!(output.contains("event: error"), "{output}");
+    assert!(!output.contains("UNVERIFIED_ANSWER"), "{output}");
 }

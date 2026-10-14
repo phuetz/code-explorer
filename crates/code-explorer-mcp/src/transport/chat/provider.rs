@@ -200,6 +200,7 @@ pub(super) async fn completion(
     tools: &[Value],
     force_tool: Option<&str>,
     tx: &Events,
+    source_verified: bool,
 ) -> anyhow::Result<Turn> {
     let key = match &provider.api_key_env {
         Some(name) => Some(
@@ -314,7 +315,9 @@ pub(super) async fn completion(
             };
             if !text.is_empty() {
                 turn.text.push_str(text);
-                delta(tx, text).await?;
+                if source_verified {
+                    delta(tx, text).await?;
+                }
             }
             anyhow::ensure!(
                 calls.len() <= 8

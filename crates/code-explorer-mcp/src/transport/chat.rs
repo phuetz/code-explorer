@@ -370,6 +370,7 @@ async fn run_chat(
             if round < 6 { &tools } else { &[] },
             if round == 0 { Some("any") } else { None },
             tx,
+            source_read,
         )
         .await?;
         if turn.calls.is_empty() {
@@ -438,7 +439,11 @@ async fn run_chat(
                 let (_, graph, _, _) = guard.load_repo_indexes(repo)?;
                 let mut seen = std::collections::HashSet::new();
                 source_candidates.iter().filter_map(|id| graph.get_node(id))
-                    .filter(|node| matches!(node.label, code_explorer_core::graph::types::NodeLabel::Function | code_explorer_core::graph::types::NodeLabel::Method))
+                    .filter(|node| {
+                        use code_explorer_core::graph::types::NodeLabel::*;
+                        matches!(node.label, Function | Method | Class | Struct | Interface | Trait | Enum | Const | TypeAlias | File | Controller | ControllerAction | Service | Repository)
+                            && !node.properties.file_path.is_empty()
+                    })
                     .filter(|node| seen.insert(node.id.clone())).take(4).enumerate()
                     .map(|(i,node)| ToolCall { id:format!("evidence_{round}_{i}"), name:"read_file".into(), arguments:json!({"path":node.properties.file_path,"start_line":node.properties.start_line.unwrap_or(1),"end_line":node.properties.end_line}).to_string() }).collect::<Vec<_>>()
             };
@@ -478,7 +483,18 @@ fn collect_source_ids(value: &Value, ids: &mut Vec<String>) {
             // Direct match, then callers, then other evidence. Never treat strings
             // from a source snippet as arbitrary filesystem paths.
             for key in [
-                "n", "callers", "incoming", "results", "symbols", "callees", "outgoing", "content",
+                "n",
+                "callers",
+                "incoming",
+                "results",
+                "symbols",
+                "callees",
+                "outgoing",
+                "content",
+                "definitions",
+                "processes",
+                "process_symbols",
+                "steps",
             ] {
                 if let Some(value) = object.get(key) {
                     collect_source_ids(value, ids);
