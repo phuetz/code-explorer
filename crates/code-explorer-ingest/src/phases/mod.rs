@@ -2,6 +2,7 @@ pub mod api_surface;
 pub mod architecture;
 pub mod aspnet_mvc;
 pub mod calls;
+pub(crate) mod csharp_calls;
 pub mod community;
 pub mod config_inventory;
 pub mod db_schema;

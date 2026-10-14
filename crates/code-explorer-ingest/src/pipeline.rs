@@ -280,6 +280,7 @@ pub async fn run_pipeline(
         &named_import_map,
         &re_export_map,
     )?;
+    phases::csharp_calls::CsharpIndex::build(&file_entries).link_implementations(&mut graph);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "heritage",

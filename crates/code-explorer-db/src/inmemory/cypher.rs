@@ -64,12 +64,21 @@ pub enum Direction {
 pub enum WhereExpr {
     Eq(String, String, CypherValue),    // var.field = value
     NotEq(String, String, CypherValue), // var.field <> value  OR  var.field != value
+    Compare(String, String, Comparison, CypherValue),
     Contains(String, String, String),   // var.field CONTAINS text
     StartsWith(String, String, String), // var.field STARTS WITH text
     EndsWith(String, String, String),   // var.field ENDS WITH text
     And(Box<WhereExpr>, Box<WhereExpr>),
     Or(Box<WhereExpr>, Box<WhereExpr>),
     Not(Box<WhereExpr>), // NOT expr
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Comparison {
+    Lt,
+    Gt,
+    Le,
+    Ge,
 }
 
 #[derive(Debug, Clone)]
@@ -117,7 +126,10 @@ enum Token {
     Eq,
     Arrow,  // ->
     Dash,   // -
-    LAngle, // <
+    LAngle, // < (also the incoming relationship arrow)
+    RAngle, // >
+    Le,     // <=
+    Ge,     // >=
     NotEq,  // <> or !=
     Star,
     Eof,
@@ -179,8 +191,20 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 if i + 1 < len && chars[i + 1] == '>' {
                     tokens.push(Token::NotEq);
                     i += 2;
+                } else if i + 1 < len && chars[i + 1] == '=' {
+                    tokens.push(Token::Le);
+                    i += 2;
                 } else {
                     tokens.push(Token::LAngle);
+                    i += 1;
+                }
+            }
+            '>' => {
+                if i + 1 < len && chars[i + 1] == '=' {
+                    tokens.push(Token::Ge);
+                    i += 2;
+                } else {
+                    tokens.push(Token::RAngle);
                     i += 1;
                 }
             }
@@ -196,6 +220,8 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 if i + 1 < len && chars[i + 1] == '>' {
                     tokens.push(Token::Arrow);
                     i += 2;
+                } else if i + 1 < len && chars[i + 1].is_ascii_digit() {
+                    tokens.push(read_number(&chars, &mut i)?);
                 } else {
                     tokens.push(Token::Dash);
                     i += 1;
@@ -222,23 +248,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 }
             }
             _ if c.is_ascii_digit() => {
-                let start = i;
-                let mut dot_seen = false;
-                while i < len && (chars[i].is_ascii_digit() || (chars[i] == '.' && !dot_seen)) {
-                    if chars[i] == '.' {
-                        dot_seen = true;
-                    }
-                    i += 1;
-                }
-                let num_str: String = chars[start..i].iter().collect();
-                if num_str.contains('.') {
-                    let f = num_str.parse::<f64>().map_err(|_| {
-                        format!("Invalid numeric literal '{num_str}' at position {start}")
-                    })?;
-                    tokens.push(Token::Float(f));
-                } else if let Ok(n) = num_str.parse::<i64>() {
-                    tokens.push(Token::Int(n));
-                }
+                tokens.push(read_number(&chars, &mut i)?);
             }
             _ if c.is_alphanumeric() || c == '_' => {
                 let start = i;
@@ -254,6 +264,23 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
 
     tokens.push(Token::Eof);
     Ok(tokens)
+}
+
+fn read_number(chars: &[char], i: &mut usize) -> Result<Token, String> {
+    let start = *i;
+    if chars[*i] == '-' { *i += 1; }
+    let mut dot_seen = false;
+    while *i < chars.len() && (chars[*i].is_ascii_digit() || (chars[*i] == '.' && !dot_seen)) {
+        if chars[*i] == '.' { dot_seen = true; }
+        *i += 1;
+    }
+    let literal: String = chars[start..*i].iter().collect();
+    let error = || format!("Invalid numeric literal '{literal}' at position {start}");
+    if dot_seen {
+        literal.parse::<f64>().map(Token::Float).map_err(|_| error())
+    } else {
+        literal.parse::<i64>().map(Token::Int).map_err(|_| error())
+    }
 }
 
 // ─── Parser ─────────────────────────────────────────────────────────────
@@ -637,13 +664,20 @@ impl CypherParser {
                 ))),
             }
         } else {
-            let is_not_eq = matches!(self.peek(), Token::NotEq);
-            if is_not_eq {
-                self.advance();
-            } else {
-                self.expect_token(&Token::Eq)?;
+            let op = self.advance();
+            if !matches!(
+                op,
+                Token::Eq | Token::NotEq | Token::LAngle | Token::RAngle | Token::Le | Token::Ge
+            ) {
+                return Err(parse_err(format!(
+                    "Expected comparison operator, got {op:?}"
+                )));
             }
-            let value = match self.advance() {
+            let negative = matches!(self.peek(), Token::Dash);
+            if negative {
+                self.advance();
+            }
+            let mut value = match self.advance() {
                 Token::Str(s) => CypherValue::Str(s),
                 Token::Int(n) => CypherValue::Int(n),
                 Token::Float(f) => CypherValue::Float(f),
@@ -656,11 +690,22 @@ impl CypherParser {
                     )))
                 }
             };
-            if is_not_eq {
-                Ok(WhereExpr::NotEq(var, field, value))
-            } else {
-                Ok(WhereExpr::Eq(var, field, value))
+            if negative {
+                value = match value {
+                    CypherValue::Int(n) => CypherValue::Int(n.checked_neg().ok_or_else(||
+                        parse_err("Invalid numeric literal: negation overflows i64".to_string()))?),
+                    CypherValue::Float(n) => CypherValue::Float(-n),
+                    _ => return Err(parse_err("Expected number after '-'".to_string())),
+                };
             }
+            Ok(match op {
+                Token::NotEq => WhereExpr::NotEq(var, field, value),
+                Token::LAngle => WhereExpr::Compare(var, field, Comparison::Lt, value),
+                Token::RAngle => WhereExpr::Compare(var, field, Comparison::Gt, value),
+                Token::Le => WhereExpr::Compare(var, field, Comparison::Le, value),
+                Token::Ge => WhereExpr::Compare(var, field, Comparison::Ge, value),
+                _ => WhereExpr::Eq(var, field, value),
+            })
         }
     }
 
@@ -1087,6 +1132,38 @@ fn eval_where(expr: &WhereExpr, binding: &HashMap<String, String>, graph: &Knowl
             } else {
                 false
             }
+        }
+        WhereExpr::Compare(var, field, op, value) => {
+            let actual = binding
+                .get(var)
+                .map(|id| get_field_value(graph, id, field))
+                .unwrap_or(Value::Null);
+            let ordering = match (&actual, value) {
+                (Value::String(a), CypherValue::Str(b)) => Some(a.cmp(b)),
+                (Value::Number(a), CypherValue::Int(b)) => {
+                    if let Some(a) = a.as_i64() {
+                        Some(a.cmp(b))
+                    } else if let Some(a) = a.as_u64() {
+                        Some(if *b < 0 {
+                            std::cmp::Ordering::Greater
+                        } else {
+                            a.cmp(&(*b as u64))
+                        })
+                    } else {
+                        a.as_f64().and_then(|a| a.partial_cmp(&(*b as f64)))
+                    }
+                }
+                (Value::Number(a), CypherValue::Float(b)) => {
+                    a.as_f64().and_then(|a| a.partial_cmp(b))
+                }
+                _ => None, // Missing values and incompatible types do not match.
+            };
+            ordering.is_some_and(|order| match op {
+                Comparison::Lt => order.is_lt(),
+                Comparison::Gt => order.is_gt(),
+                Comparison::Le => !order.is_gt(),
+                Comparison::Ge => !order.is_lt(),
+            })
         }
         WhereExpr::Contains(var, field, text) => {
             if let Some(node_id) = binding.get(var) {
@@ -1897,4 +1974,121 @@ mod tests {
         // In this test graph, names are already unique, so counts should match
         assert_eq!(all_results.len(), distinct_results.len());
     }
+    #[test]
+    fn test_ordered_comparisons_numbers_and_strings() {
+        let g = make_test_graph();
+        for (op, expected) in [("<", 1), (">", 2), ("<=", 2), (">=", 3), ("<>", 3)] {
+            let q = format!("MATCH (n) WHERE n.startLine {op} 10 RETURN n.name");
+            let stmt = parse(&q).unwrap_or_else(|e| panic!("{q}: {e}"));
+            assert_eq!(
+                execute(
+                    &stmt,
+                    &g,
+                    &GraphIndexes::build(&g),
+                    &super::super::fts::FtsIndex::new()
+                )
+                .unwrap()
+                .len(),
+                expected,
+                "{q}"
+            );
+        }
+        for (op, expected) in [("<", 2), (">", 1), ("<=", 3), (">=", 2), ("<>", 3)] {
+            let q = format!("MATCH (n) WHERE n.name {op} 'handleLogin' RETURN n.name");
+            assert_eq!(
+                execute(
+                    &parse(&q).unwrap(),
+                    &g,
+                    &GraphIndexes::build(&g),
+                    &super::super::fts::FtsIndex::new()
+                )
+                .unwrap()
+                .len(),
+                expected,
+                "{q}"
+            );
+        }
+    }
+    #[test]
+    fn test_ordered_line_span_and_incoming_arrow() {
+        let g = make_test_graph();
+        let q = "MATCH (m) WHERE m.filePath ENDS WITH 'auth.ts' AND m.startLine <= 35 AND m.endLine >= 35 RETURN m.name";
+        assert_eq!(
+            execute(
+                &parse(q).unwrap(),
+                &g,
+                &GraphIndexes::build(&g),
+                &super::super::fts::FtsIndex::new()
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let q = "MATCH (m)<-[:CALLS]-(a) WHERE m.startLine >= 35 RETURN a.name";
+        assert_eq!(
+            execute(
+                &parse(q).unwrap(),
+                &g,
+                &GraphIndexes::build(&g),
+                &super::super::fts::FtsIndex::new()
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_ordered_comparisons_missing_mixed_float_and_negative() {
+        let mut g = make_test_graph();
+        g.add_node(GraphNode {
+            id: "missing".into(),
+            label: NodeLabel::Method,
+            properties: NodeProperties {
+                name: "missing".into(),
+                ..Default::default()
+            },
+        });
+        let indexes = GraphIndexes::build(&g);
+        let fts = super::super::fts::FtsIndex::new();
+        for (condition, expected) in [
+            ("n.startLine > 9.5", 3),
+            ("n.startLine < -1", 0),
+            ("n.startLine >= -0.5", 4),
+            ("n.startLine < '100'", 0),
+            ("n.name > 0", 0),
+            ("n.isExported > true", 0),
+            ("n.startLine <> 10", 3),
+            ("n.start_line >= 35", 2),
+            (
+                "n.startLine < 10 OR n.startLine >= 35 AND NOT n.name = 'getUser'",
+                2,
+            ),
+        ] {
+            let q = format!("MATCH (n) WHERE {condition} RETURN n.name");
+            assert_eq!(
+                execute(&parse(&q).unwrap(), &g, &indexes, &fts)
+                    .unwrap()
+                    .len(),
+                expected,
+                "{q}"
+            );
+        }
+    }
+    #[test]
+    fn test_integer_boundaries_are_not_silently_dropped() {
+        let g = make_test_graph();
+        let indexes = GraphIndexes::build(&g);
+        let fts = super::super::fts::FtsIndex::new();
+        for condition in ["n.startLine > -9223372036854775808", "n.startLine < 9223372036854775807"] {
+            let q = format!("MATCH (n) WHERE {condition} RETURN n.name");
+            assert_eq!(execute(&parse(&q).unwrap(), &g, &indexes, &fts).unwrap().len(), 4);
+        }
+        for literal in ["9223372036854775808", "-9223372036854775809"] {
+            let error = parse(&format!("MATCH (n) WHERE n.startLine < {literal} RETURN n.name")).unwrap_err().to_string();
+            assert!(error.contains(literal), "integer overflow must name the offending literal: {error}");
+            assert!(error.contains("Invalid numeric literal"), "{error}");
+        }
+    }
+
 }

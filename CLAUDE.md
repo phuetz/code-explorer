@@ -111,8 +111,8 @@ chat-ui/ (standalone web chat — Vite 7 + React 19 + Tailwind v4)
 1. **Structure** — filesystem walk, File/Folder nodes
 2. **Parsing** — tree-sitter AST extraction, creates `HasMethod`/`HasProperty` nesting edges via `find_enclosing_class_id` parent-chain walk. Sub-phase 2b detects `.csproj` component libraries
 3. **Imports** — import resolution, File→File edges
-4. **Calls** — Method→Method resolution with 4 tiers: DI field-type (0.85 confidence), static-call (0.80), same-file, global fuzzy. Handles C# `using` and `var = new` patterns
-5. **Heritage** — class inheritance/implementation edges. Sub-phase 5b: ASP.NET MVC 5 / EF6 enrichment (14 passes: controllers, actions, views, entities, DbContexts, services, AJAX, UI components, TraceLogger tracing propagation)
+4. **Calls** — C# lexical receiver types and exact member ownership (0.95 confidence), followed by language-specific, same-file and global resolution. Handles explicitly typed C# fields/properties/parameters/locals and `var = new` patterns. C# type identity includes generic arity; ambiguous overloads remain explicit candidates at 0.65 confidence
+5. **Heritage** — class inheritance/implementation edges and C# method-level interface implementations. Sub-phase 5b: ASP.NET MVC 5 / EF6 enrichment (14 passes: controllers, actions, views, entities, DbContexts, services, AJAX, UI components, TraceLogger tracing propagation)
 6. **Community** (6a) + **Process detection** (6b) — cluster and process grouping
 7. **Dead Code** — marks methods with 0 incoming Calls as `is_dead_candidate` (entry points excluded)
 
@@ -159,7 +159,7 @@ Stdio and HTTP transports. `LocalBackend` coordinates registry loading and tool 
 - **Controller→Service traversal**: Commands seed BFS with the sibling Class node (same name/file) to access `HasMethod` children that carry the Calls edges.
 - **Tracing coverage**: `extract_tracing_info` detects `TraceLogger.BeginMethodScope()` per method, propagated to Method nodes as `is_traced`.
 - **Enum-based edge filtering**: Commands use `matches!(rel.rel_type, RelationshipType::...)` instead of string comparison. Note: `as_str()` on RelationshipType returns `SCREAMING_SNAKE_CASE`.
-- **Cypher WHERE**: Supports `AND`, `OR`, `NOT` with correct precedence (NOT > AND > OR). Operators: `=`, `<>`, `!=`, `CONTAINS`, `STARTS WITH`, `ENDS WITH`. Example: `WHERE n.name STARTS WITH 'handle' AND NOT n.filePath ENDS WITH '.test.ts'`.
+- **Cypher WHERE**: Supports `AND`, `OR`, `NOT` with correct precedence (NOT > AND > OR). Operators: `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `CONTAINS`, `STARTS WITH`, `ENDS WITH`. Example: `WHERE n.name STARTS WITH 'handle' AND NOT n.filePath ENDS WITH '.test.ts'`.
 - **Cypher DISTINCT**: `RETURN DISTINCT n.name` deduplicates results before ORDER BY/LIMIT.
 - **Pipeline phases**: Each phase in `crates/code-explorer-ingest/src/phases/` takes the graph and enriches it. Phases are sequential but file processing within each phase is parallel via rayon.
 - **Database adapter pattern**: `DatabaseBackend` trait in `crates/code-explorer-db/src/adapter.rs` abstracts storage. The in-memory backend is always available; KuzuDB is opt-in.

@@ -29,6 +29,17 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
         }
     }
 
+    // A call to a contract can dispatch to each of its implementations.
+    // IMPLEMENTS points implementation -> contract, so it is not an incoming
+    // CALLS edge on the implementation itself.
+    let dispatched: Vec<_> = graph.iter_relationships().filter(|rel| {
+        rel.rel_type == RelationshipType::Implements
+            && has_incoming_call.contains(&rel.target_id)
+            && graph.get_node(&rel.source_id).is_some_and(|n| n.label == NodeLabel::Method)
+            && graph.get_node(&rel.target_id).is_some_and(|n| n.label == NodeLabel::Method)
+    }).map(|rel| rel.source_id.clone()).collect();
+    has_incoming_call.extend(dispatched);
+
     // Build set of Interface node IDs to exclude their method declarations
     let interface_ids: HashSet<String> = graph
         .iter_nodes()
