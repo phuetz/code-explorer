@@ -474,3 +474,18 @@ async fn unverified_text_is_never_streamed() {
     assert!(output.contains("event: error"), "{output}");
     assert!(!output.contains("UNVERIFIED_ANSWER"), "{output}");
 }
+
+#[tokio::test]
+async fn scoped_mcp_hides_repo_paths() {
+    let (dir, state) = fixture();
+    let output = body(router(state).oneshot(request("POST", "/mcp", r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_repos","arguments":{}}}"#)).await.unwrap()).await;
+    assert!(!output.contains(dir.path().to_str().unwrap()), "{output}");
+    assert!(output.contains("pathExposed"), "{output}");
+}
+
+#[tokio::test]
+async fn scoped_search_cannot_use_personal_reranker() {
+    let (_dir, state) = fixture();
+    let result = state.backend.lock().await.call_tool("search_code", &json!({"query":"route","rerank":true})).await;
+    assert!(result.is_err(), "personal reranker must be rejected before configuration loading");
+}

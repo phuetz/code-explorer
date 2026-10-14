@@ -660,10 +660,13 @@ impl LocalBackend {
                 let mut obj = json!({
                     "id": registry_entry_id(e),
                     "name": e.name,
-                    "path": e.path,
+                    "pathExposed": !self.scoped,
                     "indexedAt": e.indexed_at,
                     "lastCommit": e.last_commit,
                 });
+                if !self.scoped {
+                    obj["path"] = json!(e.path);
+                }
                 if let Some(stats) = &e.stats {
                     obj["stats"] = serde_json::to_value(stats).unwrap_or_default();
                 }
@@ -2223,6 +2226,12 @@ impl LocalBackend {
             .get("rerank")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        if self.scoped && rerank {
+            return Err(McpError::InvalidArguments {
+                tool: "search_code".into(),
+                reason: "Personal reranker is unavailable in chat scope".into(),
+            });
+        }
         // Hybrid BM25 + semantic RRF fusion (opt-in). Requires `code-explorer embed`
         // to have populated .codeexplorer/embeddings.bin + embeddings.meta.json.
         let hybrid_mode = args
