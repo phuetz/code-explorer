@@ -234,3 +234,11 @@ réponse en cours. Un HTTP 401 redemande le jeton.
 En mode `serve-chat`, les exports Markdown et HTML imprimable sont disponibles.
 Pour obtenir un PDF, ouvrir l’HTML et utiliser l’impression du navigateur.
 L’export PDF natif du transport historique n’est pas proposé par cette V1.
+
+Derrière un reverse proxy TLS, transmettre le `Host` public complet, port compris
+(par exemple Nginx : `proxy_set_header Host $http_host;`). Le serveur compare ce
+`Host` à l’`Origin` du navigateur et n’utilise pas les en-têtes `X-Forwarded-*` pour
+assouplir cette vérification. Sur un port public non standard, supprimer le port
+dans `Host` provoque volontairement un HTTP 403. Une écoute hors loopback affiche
+un avertissement au démarrage. Les diagrammes utilisent des labels SVG, sans
+`foreignObject`, et restent filtrés par DOMPurify.

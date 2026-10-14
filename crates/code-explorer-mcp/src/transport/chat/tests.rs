@@ -133,6 +133,18 @@ async fn token_origin_and_config_boundary() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
 }
+
+#[tokio::test]
+async fn proxy_host_must_preserve_nonstandard_public_port() {
+    let (_dir, state) = fixture();
+    let app = router(state);
+    for (host, expected) in [("chat.example.test:8443", StatusCode::OK), ("chat.example.test", StatusCode::FORBIDDEN)] {
+        let mut req = request("GET", "/api/repos", "");
+        req.headers_mut().insert("Origin", "https://chat.example.test:8443".parse().unwrap());
+        req.headers_mut().insert("Host", host.parse().unwrap());
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
+    }
+}
 #[tokio::test]
 async fn rejects_other_indexed_repos_and_unsafe_tools() {
     let (_dir, state) = fixture();

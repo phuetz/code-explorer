@@ -108,6 +108,9 @@ pub async fn serve(
         app = app.fallback_service(ServeDir::new(ui));
     }
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
+    if !listener.local_addr()?.ip().is_loopback() {
+        eprintln!("Warning: chat is exposed beyond loopback over HTTP; deploy behind a TLS reverse proxy.");
+    }
     eprintln!(
         "Code Explorer Chat: http://{} — repository {}",
         listener.local_addr()?,
