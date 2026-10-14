@@ -148,13 +148,12 @@ async fn authenticate(State(state): State<ChatState>, request: Request, next: Ne
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .unwrap_or("");
-    // Fixed work for equal-size tokens; never compare arbitrary prefixes.
-    let same = supplied.len() == state.token.len()
-        && supplied
-            .bytes()
-            .zip(state.token.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+    // Compare fixed-size digests using an audited constant-time primitive.
+    let supplied_hash = Sha256::digest(supplied.as_bytes());
+    let expected_hash = Sha256::digest(state.token.as_bytes());
+    let same = bool::from(supplied_hash.ct_eq(&expected_hash));
     if !same {
         return (StatusCode::UNAUTHORIZED, "Jeton d’accès requis ou invalide").into_response();
     }
@@ -190,6 +189,9 @@ async fn authenticate(State(state): State<ChatState>, request: Request, next: Ne
 
 async fn config(State(state): State<ChatState>) -> Json<Value> {
     let active = state.active.lock().await;
+    config_for(&state, &active)
+}
+fn config_for(state: &ChatState, active: &Provider) -> Json<Value> {
     Json(
         json!({"configured":true, "serverManaged":true, "provider": active.id, "model":active.model, "maxTokens":active.max_tokens,
         "providers":state.providers.iter().map(|p| json!({"id":p.id,"model":p.model,"ready":p.key_available()})).collect::<Vec<_>>() }),
@@ -205,21 +207,12 @@ async fn select_model(
     State(state): State<ChatState>,
     Json(selection): Json<Selection>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
-    let mut provider = state
-        .providers
-        .iter()
-        .find(|p| p.id == selection.provider)
-        .cloned()
-        .ok_or((
-            StatusCode::BAD_REQUEST,
-            "Fournisseur non configuré sur le serveur",
-        ))?;
-    if selection.model.trim().is_empty() || selection.model.len() > 160 {
-        return Err((StatusCode::BAD_REQUEST, "Modèle invalide"));
-    }
-    provider.model = selection.model.trim().to_string();
-    *state.active.lock().await = provider;
-    Ok(config(State(state)).await)
+    let provider = selected_provider(&state, &selection)?;
+    Ok(config_for(&state, &provider))
+}
+fn selected_provider(state: &ChatState, selection: &Selection) -> Result<Provider, (StatusCode, &'static str)> {
+    state.providers.iter().find(|p| p.id == selection.provider && p.model == selection.model)
+        .cloned().ok_or((StatusCode::BAD_REQUEST, "Profil de modèle non autorisé par le serveur"))
 }
 
 async fn mcp(State(state): State<ChatState>, body: Bytes) -> Response {
@@ -269,6 +262,7 @@ struct ChatRequest {
     repo: String,
     #[serde(default)]
     history: Vec<History>,
+    selection: Option<Selection>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -318,7 +312,10 @@ async fn chat(
             "Deux réponses sont déjà en cours",
         )
     })?;
-    let provider = state.active.lock().await.clone();
+    let provider = match &request.selection {
+        Some(selection) => selected_provider(&state, selection)?,
+        None => state.active.lock().await.clone(),
+    };
     let (tx, rx) = mpsc::channel(32);
     tokio::spawn(async move {
         let _permit = permit;

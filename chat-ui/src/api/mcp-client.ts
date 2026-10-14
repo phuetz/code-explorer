@@ -335,6 +335,7 @@ export type ToolCallStreamEvent =
 export class MCPClient {
   readonly baseUrl: string;
   private token?: string;
+  private selection?: { provider: string; model: string; maxTokens?: number };
 
   constructor(baseUrl: string = MCP_BASE_URL, token?: string) {
     this.baseUrl = baseUrl;
@@ -356,7 +357,9 @@ export class MCPClient {
       'configuration',
       CONFIG_REQUEST_TIMEOUT_MS
     );
-    return response.json();
+    const config: LlmConfigInfo = await response.json();
+    this.selection = { provider, model, maxTokens: config.maxTokens };
+    return config;
   }
 
   private headers(extra: Record<string, string> = {}): HeadersInit {
@@ -464,7 +467,8 @@ export class MCPClient {
       'llm_config',
       CONFIG_REQUEST_TIMEOUT_MS
     );
-    return res.json();
+    const config: LlmConfigInfo = await res.json();
+    return config.serverManaged && this.selection ? { ...config, ...this.selection } : config;
   }
 
   async saveLlmConfig(config: LlmConfigUpdate): Promise<LlmConfigInfo> {
@@ -732,7 +736,7 @@ export class MCPClient {
       {
         method: 'POST',
         headers: this.headers({ Accept: 'text/event-stream' }),
-        body: JSON.stringify({ question, repo, history }),
+        body: JSON.stringify({ question, repo, history, selection: this.selection && { provider: this.selection.provider, model: this.selection.model } }),
         signal,
       },
       'chat'

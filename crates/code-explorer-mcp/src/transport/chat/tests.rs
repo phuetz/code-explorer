@@ -523,3 +523,21 @@ async fn search_checks_access_even_for_indexed_sensitive_files() {
     let result = backend.call_tool("search_code", &json!({"query":"route"})).await.unwrap();
     assert!(!result.to_string().contains("SECRET=never_expose"), "{result}");
 }
+
+#[tokio::test]
+async fn model_selection_is_allowlisted_and_request_local() {
+    let (_dir, mut state) = fixture();
+    let mut alternate = Provider::ollama();
+    alternate.id = "alternate".into();
+    alternate.model = "approved".into();
+    state.providers = Arc::new(vec![Provider::ollama(), alternate]);
+    let app = router(state);
+    for path in ["/api/llm-config", "/api/chat"] {
+        let payload = if path.ends_with("chat") { r#"{"question":"route?","selection":{"provider":"ollama","model":"expensive-unapproved"}}"# }
+            else { r#"{"provider":"ollama","model":"expensive-unapproved"}"# };
+        assert_eq!(app.clone().oneshot(request("POST", path, payload)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(app.clone().oneshot(request("POST", "/api/llm-config", r#"{"provider":"alternate","model":"approved"}"#)).await.unwrap().status().is_success());
+    let current: Value = serde_json::from_str(&body(app.oneshot(request("GET", "/api/llm-config", "")).await.unwrap()).await).unwrap();
+    assert_eq!(current["provider"], "ollama", "one user's selection must not change the server default");
+}

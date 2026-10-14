@@ -77,14 +77,14 @@ export function ServerSettings({ llm }: { llm: LlmConfigState }) {
                 <input
                   className="mt-1 w-full rounded border border-slate-600 bg-slate-950 p-2"
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
+                  readOnly
                   maxLength={160}
                   required
                 />
               </label>
               <p className="text-xs text-slate-300">
                 Ollama fonctionne localement. Un fournisseur distant reçoit les questions et les
-                extraits consultés. L’administrateur configure les fournisseurs et leurs clés sur le
+                extraits consultés. L’administrateur autorise les profils de modèles et leurs clés sur le
                 serveur.
               </p>
               {error && (
