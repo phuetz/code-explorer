@@ -198,7 +198,7 @@ export function useChat(activeLlm: LlmConfigInfo | null = null) {
           ? '> ⚠️ _Requête annulée._'
           : isStreamErr
             ? `> ❌ **Erreur serveur** : ${msg}`
-            : `> ❌ **Erreur** : ${msg}\n>\n> Vérifie le backend avec \`.\\code-explorer.cmd doctor\`, puis relance le chat avec \`.\\code-explorer.cmd chat -RestartBackend\` si le port/proxy est bloqué.`;
+            : `> ❌ **Erreur** : ${msg}\n>\n> Vérifie le backend avec \`code-explorer status\`, puis vérifie le service avec \`code-explorer serve-chat --repo <chemin-indexé>\` auprès de ton administrateur.`;
         finalContent = acc ? `${acc}\n\n${reason}` : reason;
         updateMessage(sessionId, assistantId, finalContent);
       } finally {

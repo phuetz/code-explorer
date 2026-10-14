@@ -138,8 +138,8 @@ export function ProjectSelector() {
         error,
         '',
         'Commandes utiles:',
-        '.\\code-explorer.cmd doctor',
-        '.\\code-explorer.cmd chat -RestartBackend',
+        'code-explorer status',
+        'code-explorer serve-chat --repo <chemin-indexé>',
       ].join('\n')
     );
     if (!ok) return;
@@ -232,9 +232,9 @@ export function ProjectSelector() {
                   <div className="mt-2 text-[var(--text-muted)]">
                     Lance{' '}
                     <code className="rounded bg-[var(--code-bg-soft)] px-1 text-[var(--code-text)]">
-                      .\code-explorer.cmd doctor
+                      code-explorer status
                     </code>{' '}
-                    pour vérifier ports, backend et proxy Vite.
+                    depuis le dépôt, puis vérifie le service serve-chat.
                   </div>
                   <button
                     type="button"
@@ -253,7 +253,7 @@ export function ProjectSelector() {
                 <div className="px-3 py-3 text-xs text-[var(--text-muted)]">
                   Aucun projet indexé. Lance{' '}
                   <code className="rounded bg-[var(--code-bg-soft)] px-1 text-[var(--code-text)]">
-                    .\code-explorer.cmd analyze -Repo &lt;path&gt;
+                    code-explorer analyze &lt;chemin&gt;
                   </code>{' '}
                   depuis ce dépôt.
                 </div>

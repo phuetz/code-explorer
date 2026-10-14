@@ -335,6 +335,7 @@ export type ToolCallStreamEvent =
 export class MCPClient {
   readonly baseUrl: string;
   private token?: string;
+  private unauthorizedListeners = new Set<() => void>();
   private selection?: { provider: string; model: string; maxTokens?: number };
 
   constructor(baseUrl: string = MCP_BASE_URL, token?: string) {
@@ -344,6 +345,11 @@ export class MCPClient {
 
   setAccessToken(token: string): void {
     this.token = token.trim() || undefined;
+  }
+
+  onUnauthorized(listener: () => void): () => void {
+    this.unauthorizedListeners.add(listener);
+    return () => { this.unauthorizedListeners.delete(listener); };
   }
 
   async selectChatModel(provider: string, model: string): Promise<LlmConfigInfo> {
@@ -369,7 +375,7 @@ export class MCPClient {
   }
 
   private backendLabel(): string {
-    return this.baseUrl || 'le proxy Vite courant';
+    return this.baseUrl || 'le serveur de cette page';
   }
 
   private async request(
@@ -405,7 +411,7 @@ export class MCPClient {
     } catch (e) {
       if (timedOut) {
         throw new Error(
-          `${action}: délai d'attente dépassé après ${Math.round(timeoutMs! / 1000)}s via ${this.backendLabel()}. Vérifie le backend avec \`.\\code-explorer.cmd doctor\`, puis réessaie.`,
+          `${action}: délai d'attente dépassé après ${Math.round(timeoutMs! / 1000)}s via ${this.backendLabel()}. Vérifie que le service serve-chat est disponible, puis réessaie.`,
           { cause: e }
         );
       }
@@ -414,7 +420,7 @@ export class MCPClient {
       }
       const reason = e instanceof Error ? e.message : String(e);
       throw new Error(
-        `${action}: serveur Code Explorer injoignable via ${this.backendLabel()}. Vérifie que le backend tourne et que VITE_MCP_URL pointe vers lui. Lance aussi \`.\\code-explorer.cmd doctor\` pour contrôler les ports. (${reason})`,
+        `${action}: serveur Code Explorer injoignable via ${this.backendLabel()}. Vérifie la connexion et le service serve-chat auprès de ton administrateur. (${reason})`,
         { cause: e }
       );
     } finally {
@@ -422,11 +428,16 @@ export class MCPClient {
       if (onAbort) init.signal?.removeEventListener('abort', onAbort);
     }
 
+    if (res.status === 401 && new Headers(requestInit.headers).get('Authorization') === (this.token ? `Bearer ${this.token}` : null)) {
+      this.token = undefined;
+      this.selection = undefined;
+      for (const listener of this.unauthorizedListeners) listener();
+    }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       const hint =
         res.status >= 500
-          ? ` Vérifie ${this.backendLabel()} avec \`.\\code-explorer.cmd doctor\` et relance le chat avec -RestartBackend si besoin.`
+          ? ` Vérifie que le service serve-chat est disponible via ${this.backendLabel()}.`
           : '';
       throw new Error(
         `${action}: HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}.${hint}${formatErrorBody(body)}`
@@ -734,16 +745,21 @@ export class MCPClient {
     signal?: AbortSignal,
     onToolCall?: (event: ToolCallStreamEvent) => void
   ): Promise<void> {
-    const res = await this.request(
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(signal?.reason);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once:true });
+    try {
+    const res = await chatDeadline(() => this.request(
       '/api/chat',
       {
         method: 'POST',
         headers: this.headers({ Accept: 'text/event-stream' }),
         body: JSON.stringify({ question, repo, history, selection: this.selection && { provider: this.selection.provider, model: this.selection.model } }),
-        signal,
+        signal: controller.signal,
       },
       'chat'
-    );
+    ), controller);
     if (!res.body) throw new Error('chat: no response body');
 
     const reader = res.body.getReader();
@@ -796,7 +812,7 @@ export class MCPClient {
 
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await chatDeadline(() => reader.read(), controller);
         if (done) {
           buffer += decoder.decode() + '\n\n';
         } else {
@@ -833,6 +849,29 @@ export class MCPClient {
       await reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+async function chatDeadline<T>(operation: () => Promise<T>, controller: AbortController): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      onAbort = () => reject(new DOMException('Requête annulée', 'AbortError'));
+      if (controller.signal.aborted) { onAbort(); return; }
+      controller.signal.addEventListener('abort', onAbort, { once:true });
+      timer = setTimeout(() => {
+        reject(new ChatStreamError('Flux inactif depuis 60 secondes. Vérifie la connexion et réessaie.'));
+        controller.abort();
+      }, 60_000);
+      operation().then(resolve, reject);
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) controller.signal.removeEventListener('abort', onAbort);
   }
 }
 

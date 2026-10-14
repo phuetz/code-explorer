@@ -13,7 +13,7 @@ describe('MCPClient errors', () => {
     );
 
     await expect(new MCPClient('http://127.0.0.1:3010').listRepos()).rejects.toThrow(
-      /list_repos: HTTP 502 Bad Gateway.*http:\/\/127\.0\.0\.1:3010.*code-explorer\.cmd doctor.*Bad Gateway/
+      /list_repos: HTTP 502 Bad Gateway.*serve-chat.*http:\/\/127\.0\.0\.1:3010.*Bad Gateway/
     );
   });
 
@@ -58,7 +58,7 @@ describe('MCPClient errors', () => {
     );
 
     await expect(new MCPClient('').llmConfig()).rejects.toThrow(
-      /llm_config: serveur Code Explorer injoignable via le proxy Vite courant.*VITE_MCP_URL.*code-explorer\.cmd doctor.*Failed to fetch/
+      /llm_config: serveur Code Explorer injoignable via le serveur de cette page.*serve-chat.*Failed to fetch/
     );
   });
 

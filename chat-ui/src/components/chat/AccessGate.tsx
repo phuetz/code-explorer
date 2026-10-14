@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { mcpClient } from '../../api/mcp-client';
 
 /** The access token lives only in this tab's client instance, never in persisted state. */
@@ -7,6 +7,11 @@ export function AccessGate({ children }: { children: ReactNode }) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => mcpClient.onUnauthorized(() => {
+    setUnlocked(false);
+    setToken('');
+    setError('Le jeton a expiré ou changé. Connecte-toi à nouveau.');
+  }), []);
   if (unlocked) return children;
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-950 p-6 text-slate-100">

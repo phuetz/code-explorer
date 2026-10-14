@@ -35,3 +35,16 @@ it('does not display a secret returned by an authentication failure', async () =
   expect(screen.queryByText('private-content')).toBeNull();
   expect(document.body.textContent).not.toContain('SECRET_PROVIDER_KEY');
 });
+
+it('locks the tab again after a subsequent HTTP 401', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"repos":[]}')));
+  render(<AccessGate><div>Protected chat</div></AccessGate>);
+  fireEvent.change(screen.getByLabelText('Jeton d’accès'), { target:{value:'tab-token'} });
+  fireEvent.click(screen.getByText('Se connecter'));
+  await screen.findByText('Protected chat');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('Unauthorized', { status:401 })));
+  await mcpClient.listRepos().catch(() => undefined);
+  await screen.findByLabelText('Jeton d’accès');
+  expect(screen.queryByText('Protected chat')).toBeNull();
+  vi.unstubAllGlobals();
+});
