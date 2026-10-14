@@ -489,3 +489,37 @@ async fn scoped_search_cannot_use_personal_reranker() {
     let result = state.backend.lock().await.call_tool("search_code", &json!({"query":"route","rerank":true})).await;
     assert!(result.is_err(), "personal reranker must be rejected before configuration loading");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn internal_symlink_targets_obey_source_policy() {
+    for target in [".env", ".env.local", ".git/config", ".codeexplorer/private", "private.py"] {
+        let (dir, state) = fixture();
+        let destination = dir.path().join(target);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::write(&destination, "SECRET_TARGET_DO_NOT_READ").unwrap();
+        std::fs::remove_file(dir.path().join("src/app.py")).unwrap();
+        std::os::unix::fs::symlink(&destination, dir.path().join("src/app.py")).unwrap();
+        let mut backend = state.backend.lock().await;
+        assert!(backend.call_tool("read_file", &json!({"path":"src/app.py"})).await.is_err(), "{target}");
+        let result = backend.call_tool("search_code", &json!({"query":"route"})).await.unwrap();
+        assert!(!result.to_string().contains("SECRET_TARGET_DO_NOT_READ"), "{target}: {result}");
+        let id = code_explorer_core::storage::repo_manager::registry_entry_id(&backend.registry()[0]);
+        drop(backend);
+        let response = router(state).oneshot(request("GET", &format!("/api/repos/{id}/source?path=src/app.py"), "")).await.unwrap();
+        assert!(!response.status().is_success(), "{target}");
+        assert!(!body(response).await.contains("SECRET_TARGET_DO_NOT_READ"));
+    }
+}
+
+#[tokio::test]
+async fn search_checks_access_even_for_indexed_sensitive_files() {
+    let (dir, _) = fixture();
+    let mut graph = KnowledgeGraph::new();
+    graph.add_node(GraphNode { id: "Class:.env:route".into(), label: NodeLabel::Class,
+        properties: NodeProperties { name: "route".into(), file_path: ".env".into(), ..Default::default() } });
+    code_explorer_db::snapshot::save_snapshot(&graph, &dir.path().join(".codeexplorer/graph.bin")).unwrap();
+    let mut backend = LocalBackend::for_repo(dir.path()).unwrap();
+    let result = backend.call_tool("search_code", &json!({"query":"route"})).await.unwrap();
+    assert!(!result.to_string().contains("SECRET=never_expose"), "{result}");
+}

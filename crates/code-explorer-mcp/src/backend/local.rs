@@ -180,23 +180,25 @@ impl LocalBackend {
         if !self.scoped {
             return Ok(());
         }
+        let denied = || McpError::InvalidArguments {
+            tool: "source".into(), reason: "Source unavailable in chat scope".into(),
+        };
         let normalized = path.replace('\\', "/");
-        if normalized
-            .split('/')
-            .any(|p| p == ".git" || p == ".codeexplorer" || p == ".env" || p.starts_with(".env."))
-        {
-            return Err(McpError::Internal(
-                "Source unavailable in chat scope".into(),
-            ));
-        }
-        let (_, graph, _, _) = self.load_repo_indexes(repo)?;
-        if !graph
-            .iter_nodes()
-            .any(|n| n.properties.file_path.replace('\\', "/") == normalized)
-        {
-            return Err(McpError::Internal(
-                "File is not indexed in this repository".into(),
-            ));
+        let entry = self.resolve_repo(Some(repo))?.clone();
+        let root = std::path::Path::new(&entry.path).canonicalize().map_err(|_| denied())?;
+        let canonical = root.join(&normalized).canonicalize().map_err(|_| denied())?;
+        let relative = canonical.strip_prefix(&root).map_err(|_| denied())?;
+        let resolved = relative.to_string_lossy().replace('\\', "/");
+        let graph = self.load_cached_snapshot(&std::path::Path::new(&entry.storage_path).join("graph.bin"))?;
+        for candidate in [&normalized, &resolved] {
+            if candidate.starts_with('/') || candidate.contains(':') || candidate.split('/').any(|part|
+                matches!(part, ".." | ".git" | ".codeexplorer" | ".env") || part.starts_with(".env.")) {
+                return Err(denied());
+            }
+            let indexed = graph.nodes_by_file(candidate)
+                .or_else(|| graph.nodes_by_file(&candidate.replace('/', "\\")))
+                .is_some_and(|nodes| !nodes.is_empty());
+            if !indexed { return Err(denied()); }
         }
         Ok(())
     }
@@ -2272,6 +2274,9 @@ impl LocalBackend {
                 continue;
             }
             if let Some(node) = graph.get_node(&hit.node_id) {
+                if self.check_source_access(&entry.path, &node.properties.file_path).is_err() {
+                    continue;
+                }
                 let snippet = Self::read_code_snippet(
                     &repo_path,
                     &node.properties.file_path,
@@ -2311,7 +2316,10 @@ impl LocalBackend {
                 }
                 if node.properties.name.to_lowercase().contains(&query_lower) {
                     seen.insert(node.id.clone());
-                    let snippet = Self::read_code_snippet(
+                    if self.check_source_access(&entry.path, &node.properties.file_path).is_err() {
+                    continue;
+                }
+                let snippet = Self::read_code_snippet(
                         &repo_path,
                         &node.properties.file_path,
                         node.properties.start_line,
