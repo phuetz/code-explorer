@@ -24,6 +24,7 @@ import {
   type WorkspaceTab,
 } from '../explorer/WorkspacePanel';
 import { currentSessionSourceGroups } from '../../utils/analysis-snapshots';
+import { extractSourceReferences } from '../../utils/source-references';
 import type {
   SourceReference,
   SourceReferenceGroup,
@@ -96,6 +97,10 @@ export function ChatPanel() {
     0
   );
 
+  const sourcePathsKey = [...new Set([
+    ...relatedSourceGroups.map((group) => group.path),
+    ...workDocuments.filter((document) => document.repo === selectedRepo).flatMap((document) => document.questions.flatMap((question) => extractSourceReferences(question.answer ?? '').map((reference) => reference.path))),
+  ])].sort().join('\n');
   useEffect(() => {
     let alive = true;
     if (!selectedRepo) {
@@ -115,11 +120,11 @@ export function ChatPanel() {
           : { repo: selectedRepo, paths: null, error: null }
       );
     });
-    void mcpClient
-      .fileTree(selectedRepo)
+    // Only check paths actually cited in this conversation.
+    void Promise.all(sourcePathsKey.split('\n').filter(Boolean).map((path) => mcpClient.fileTree(selectedRepo, path)))
       .then((files) => {
         if (alive) {
-          setSourceIndex({ repo: selectedRepo, paths: collectFilePathSet(files), error: null });
+          setSourceIndex({ repo: selectedRepo, paths: collectFilePathSet(files.flat()), error: null });
         }
       })
       .catch((error) => {
@@ -134,7 +139,7 @@ export function ChatPanel() {
     return () => {
       alive = false;
     };
-  }, [selectedRepo]);
+  }, [selectedRepo, sourcePathsKey]);
 
   const openSourceReference = useCallback(
     (reference: SourceReference) => {

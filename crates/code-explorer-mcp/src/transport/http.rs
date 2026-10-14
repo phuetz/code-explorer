@@ -1341,6 +1341,9 @@ struct CytoEdge {
 #[derive(Debug, Deserialize)]
 struct FilesParams {
     path: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    q: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1478,18 +1481,6 @@ fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
-fn collect_file_paths(graph: &code_explorer_core::graph::KnowledgeGraph) -> Vec<String> {
-    let mut paths: Vec<String> = graph
-        .iter_nodes()
-        .filter(|node| node.label == NodeLabel::File)
-        .map(|node| normalize_graph_file_path(&node.properties.file_path))
-        .filter(|path| !path.is_empty())
-        .collect();
-    paths.sort();
-    paths.dedup();
-    paths
-}
-
 fn file_paths_for_prefix(paths: &[String], prefix: &str) -> Vec<String> {
     if prefix.is_empty() {
         return paths.to_vec();
@@ -1620,27 +1611,19 @@ async fn files_handler(
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?
         .unwrap_or_default();
 
-    let mut backend_guard = backend.lock().await;
-    let (_entry, graph, _indexes, _fts) = backend_guard
-        .load_repo_indexes(&name)
-        .map_err(map_backend_error)?;
-    let paths = collect_file_paths(&graph);
-    let tree = if !prefix.is_empty() && paths.iter().any(|path| path == &prefix) {
-        vec![FileTreeNode {
-            name: basename(&prefix),
-            path: prefix.clone(),
-            is_dir: false,
-            children: Vec::new(),
-        }]
-    } else {
-        let scoped_paths = file_paths_for_prefix(&paths, &prefix);
-        build_tree_from_paths(&scoped_paths, &prefix)
-    };
-
-    Ok(Json(json!({
-        "path": prefix,
-        "files": tree,
-    })))
+    let paths = backend.lock().await.indexed_file_paths(&name).map_err(map_backend_error)?;
+    // Sorting and tree construction happen after releasing the shared backend.
+    let query = params.q.unwrap_or_default().to_lowercase();
+    let scoped_paths: Vec<String> = file_paths_for_prefix(&paths, &prefix).into_iter()
+        .filter(|p| query.is_empty() || p.to_lowercase().contains(&query)).collect();
+    let total = scoped_paths.len();
+    let offset = params.offset.unwrap_or(0).min(total);
+    let end = offset.saturating_add(params.limit.unwrap_or(500).clamp(1, 500)).min(total);
+    let tree = if paths.binary_search(&prefix).is_ok() && offset == 0 && end > 0 {
+        vec![FileTreeNode { name: basename(&prefix), path: prefix.clone(), is_dir:false, children:Vec::new() }]
+    } else { build_tree_from_paths(&scoped_paths[offset..end], &prefix) };
+    Ok(Json(json!({"path":prefix, "files":tree, "total":total,
+        "nextOffset": if end < total { Some(end) } else { None }})))
 }
 
 /// GET /api/repos/:name/source?path=...&start=1&end=80 — Safe source preview.
@@ -2096,18 +2079,14 @@ async fn stats_handler(
     State(backend): State<SharedBackend>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let backend_guard = backend.lock().await;
-    let resource = crate::resources::read_resource(
-        &format!("code-explorer://repos/{}/stats", name),
-        backend_guard.registry(),
-    );
-    match resource {
-        Some(r) => Ok(Json(r)),
-        None => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Repository '{}' not found", name) })),
-        )),
-    }
+    let (entry, graph, indexes, _) = backend.lock().await.load_repo_indexes(&name).map_err(map_backend_error)?;
+    let nodes = graph.node_count();
+    let edges = graph.relationship_count();
+    let files = indexes.label_index.get(&NodeLabel::File).map_or(0, Vec::len);
+    let uri = format!("code-explorer://repos/{}/stats", registry_entry_id(&entry));
+    Ok(Json(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":
+        serde_json::to_string_pretty(&json!({"nodes":nodes,"edges":edges,"files":files,
+            "density":if nodes > 0 { edges as f64 / nodes as f64 } else { 0.0 }})).unwrap_or_default()}]})))
 }
 
 #[derive(Deserialize)]

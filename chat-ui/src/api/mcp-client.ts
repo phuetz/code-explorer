@@ -628,13 +628,16 @@ export class MCPClient {
   }
 
   async fileTree(repo: string, path?: string): Promise<FileTreeNode[]> {
+    return (await this.filePage(repo, { path })).files;
+  }
+
+  async filePage(repo: string, options: { path?: string; offset?: number; q?: string } = {}): Promise<{ files: FileTreeNode[]; nextOffset: number | null }> {
     const res = await this.request(
-      this.apiPath(repo, '/files', { path }),
-      { headers: this.headers() },
-      'files'
+      this.apiPath(repo, '/files', { ...options, limit: 500 }),
+      { headers: this.headers() }, 'files'
     );
     const data = await res.json();
-    return Array.isArray(data?.files) ? data.files : [];
+    return { files: Array.isArray(data?.files) ? data.files : [], nextOffset: data.nextOffset ?? null };
   }
 
   async source(

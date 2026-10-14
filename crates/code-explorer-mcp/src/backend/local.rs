@@ -53,6 +53,14 @@ pub struct LocalBackend {
     indexes_cache: HashMap<PathBuf, Arc<GraphIndexes>>,
     /// Cached full-text search index, built lazily.
     fts_cache: HashMap<PathBuf, Arc<FtsIndex>>,
+    browse_cache: HashMap<PathBuf, Arc<BrowseIndex>>,
+}
+
+#[derive(Default)]
+struct BrowseIndex {
+    files: Arc<Vec<String>>,
+    processes: HashMap<String, Vec<(String, Option<u32>)>>,
+    step_counts: HashMap<String, u32>,
 }
 
 /// Cheap disk fingerprint (length + mtime) used to detect a file replaced
@@ -158,6 +166,7 @@ impl LocalBackend {
             snapshot_fingerprints: HashMap::new(),
             indexes_cache: HashMap::new(),
             fts_cache: HashMap::new(),
+            browse_cache: HashMap::new(),
         }
     }
 
@@ -225,6 +234,7 @@ impl LocalBackend {
         self.snapshot_fingerprints.remove(key);
         self.indexes_cache.remove(key);
         self.fts_cache.remove(key);
+        self.browse_cache.remove(key);
     }
 
     /// Load a snapshot from disk, returning a cached `Arc<KnowledgeGraph>` if already loaded.
@@ -318,6 +328,29 @@ impl LocalBackend {
         Ok((graph, indexes, fts))
     }
 
+    fn browse_index(&mut self, path: &std::path::Path, graph: &KnowledgeGraph) -> Arc<BrowseIndex> {
+        self.browse_cache.entry(path.to_path_buf()).or_insert_with(|| {
+            let mut browse = BrowseIndex::default();
+            let mut files: Vec<String> = graph.iter_nodes().filter(|n| n.label == NodeLabel::File)
+                .map(|n| n.properties.file_path.replace('\\', "/")).filter(|p| !p.is_empty()).collect();
+            files.sort();
+            files.dedup();
+            browse.files = Arc::new(files);
+            for rel in graph.iter_relationships().filter(|r| r.rel_type == RelationshipType::StepInProcess) {
+                browse.processes.entry(rel.source_id.clone()).or_default().push((rel.target_id.clone(), rel.step));
+                *browse.step_counts.entry(rel.target_id.clone()).or_default() += 1;
+            }
+            Arc::new(browse)
+        }).clone()
+    }
+
+    pub fn indexed_file_paths(&mut self, repo: &str) -> Result<Arc<Vec<String>>> {
+        let entry = self.resolve_repo(Some(repo))?;
+        let path = PathBuf::from(&entry.storage_path).join("graph.bin");
+        let graph = self.load_cached_snapshot(&path)?;
+        Ok(self.browse_index(&path, &graph).files.clone())
+    }
+
     /// Resolve an indexed repository and return cached graph/search indexes for it.
     ///
     /// This is used by the HTTP REST transport for browser-native read-only
@@ -379,7 +412,13 @@ impl LocalBackend {
         if !canonical_file.starts_with(&canonical_repo) {
             return None;
         }
-        let content = std::fs::read_to_string(&canonical_file).ok()?;
+        use std::io::Read;
+        let file = std::fs::File::open(&canonical_file).ok()?;
+        const MAX_SOURCE_BYTES: u64 = 1_048_576;
+        if file.metadata().ok()?.len() > MAX_SOURCE_BYTES { return None; }
+        let mut content = String::new();
+        file.take(MAX_SOURCE_BYTES + 1).read_to_string(&mut content).ok()?;
+        if content.len() as u64 > MAX_SOURCE_BYTES { return None; }
         let lines: Vec<&str> = content.lines().collect();
         let s = start.unwrap_or(1).saturating_sub(1) as usize;
         if s >= lines.len() {
@@ -748,20 +787,9 @@ impl LocalBackend {
         let mut process_symbols: Vec<Value> = Vec::new();
         let mut definitions: Vec<Value> = Vec::new();
 
-        // Pre-index: node_id → Vec<(process_id, step_index)>
-        let mut symbol_to_processes: HashMap<String, Vec<(String, Option<u32>)>> = HashMap::new();
-        let mut process_step_counts: HashMap<String, u32> = HashMap::new();
-        for rel in graph.iter_relationships() {
-            if rel.rel_type == RelationshipType::StepInProcess {
-                symbol_to_processes
-                    .entry(rel.source_id.clone())
-                    .or_default()
-                    .push((rel.target_id.clone(), rel.step));
-                *process_step_counts
-                    .entry(rel.target_id.clone())
-                    .or_insert(0) += 1;
-            }
-        }
+        let browse = self.browse_index(&snap_path, &graph);
+        let symbol_to_processes = &browse.processes;
+        let process_step_counts = &browse.step_counts;
 
         for r in &results {
             let base = fts_result_to_json(r);

@@ -541,3 +541,34 @@ async fn model_selection_is_allowlisted_and_request_local() {
     let current: Value = serde_json::from_str(&body(app.oneshot(request("GET", "/api/llm-config", "")).await.unwrap()).await).unwrap();
     assert_eq!(current["provider"], "ollama", "one user's selection must not change the server default");
 }
+
+#[tokio::test]
+async fn source_snippets_refuse_oversized_files() {
+    let (dir, state) = fixture();
+    std::fs::write(dir.path().join("src/app.py"), "x".repeat(1_048_577)).unwrap();
+    assert!(state.backend.lock().await.call_tool("read_file", &json!({"path":"src/app.py"})).await.is_err());
+    let result = state.backend.lock().await.call_tool("search_code", &json!({"query":"route"})).await.unwrap();
+    assert!(result.to_string().len() < 10_000);
+}
+
+#[tokio::test]
+async fn files_are_paged_and_bounded() {
+    let (dir, _) = fixture();
+    let mut graph = KnowledgeGraph::new();
+    for i in 0..1200 {
+        graph.add_node(GraphNode { id: format!("File:src/{i:04}.py"), label: NodeLabel::File,
+            properties: NodeProperties { name: format!("{i:04}.py"), file_path: format!("src/{i:04}.py"), ..Default::default() } });
+    }
+    code_explorer_db::snapshot::save_snapshot(&graph, &dir.path().join(".codeexplorer/graph.bin")).unwrap();
+    let (_, mut state) = fixture();
+    state.backend = Arc::new(Mutex::new(LocalBackend::for_repo(dir.path()).unwrap()));
+    let app = router(state);
+    let id = code_explorer_core::storage::repo_manager::registry_entry_id(&LocalBackend::for_repo(dir.path()).unwrap().registry()[0]);
+    for offset in [0, 500, 1000] {
+        let value: Value = serde_json::from_str(&body(app.clone().oneshot(request("GET", &format!("/api/repos/{id}/files?offset={offset}&limit=500"), "")).await.unwrap()).await).unwrap();
+        assert_eq!(value["total"], 1200);
+        assert_eq!(value["nextOffset"], if offset < 1000 { json!(offset + 500) } else { Value::Null });
+        let children = value["files"][0]["children"].as_array().unwrap();
+        assert_eq!(children.len(), if offset < 1000 { 500 } else { 200 });
+    }
+}
