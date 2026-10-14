@@ -12,20 +12,23 @@ Cette V1 ne constitue donc pas, à elle seule, une distribution entièrement MIT
 
 Prérequis : Rust/Cargo et Node 22.12+ (Node 24 et Rust 1.95 utilisés pour la validation),
 Ollama lancé sur `127.0.0.1:11434`, un modèle capable d’appeler des outils.
+Sous Debian/Ubuntu, installer aussi `build-essential`, `clang`, `pkg-config` et les en-têtes OpenSSL (`libssl-dev`) pour les dépendances natives.
 Depuis la racine du dépôt :
 
 ```bash
-cargo build -p code-explorer-cli
+cargo build --release -p code-explorer-cli
 npm --prefix chat-ui ci
 npm --prefix chat-ui run build
-ollama pull qwen3.5:4b
+ollama pull qwen3:4b-instruct
 
 # Choisir le dépôt dont les sources seront accessibles au chat.
-./target/debug/code-explorer analyze /chemin/vers/projet
+./target/release/code-explorer analyze /chemin/vers/projet
+# Vérifier et renouveler cet index depuis le projet :
+# code-explorer status ; code-explorer analyze . --incremental
 
 # Jeton d'accès du chat, distinct des clés de fournisseurs.
 export CODE_EXPLORER_HTTP_TOKEN="$(openssl rand -hex 32)"
-./target/debug/code-explorer serve-chat \
+./target/release/code-explorer serve-chat \
   --repo /chemin/vers/projet --port 3010 --ui chat-ui/dist
 ```
 
@@ -35,11 +38,12 @@ onglet, y compris une fenêtre de sources détachée, redemande ce jeton.
 Le jeton n’est pas transmis dans l’URL et aucune variable `VITE_*` ne doit contenir de secret.
 Sans jeton d’au moins 32 caractères ou sans index, le serveur refuse de démarrer.
 
-Ollama local (`qwen3.5:4b`, 4096 tokens de sortie, réflexion désactivée) est le
+Ollama local (`qwen3:4b-instruct`, 4096 tokens de sortie) est le
 choix par défaut. Un modèle absent produit une erreur fournisseur, sans réponse simulée.
-Le sélecteur **Modèle de langage** permet de choisir un autre modèle installé.
-Le choix reste en mémoire du serveur, commun à ses onglets, et revient à la
-configuration de démarrage au redémarrage.
+Le sélecteur **Modèle de langage** choisit un profil autorisé par l’administrateur.
+Chaque profil fixe son modèle ; pour proposer plusieurs modèles d’un fournisseur,
+ajouter des profils avec des identifiants distincts. Le choix reste dans l’onglet,
+est joint à chaque requête et ne change pas le défaut des autres utilisateurs.
 
 En développement, dans un deuxième terminal :
 
@@ -55,11 +59,11 @@ la même origine. Le proxy conserve `Host` pour le contrôle d’origine du serv
 ## Fournisseurs et clés côté serveur
 
 Copier [providers.example.json](providers.example.json) vers un fichier administrateur
-hors des sources du projet. Remplacer les noms de modèles selon le compte, notamment
-`MODELE_ANTHROPIC` et `VOTRE_MODELE`, puis lancer :
+hors des sources du projet. Vérifier les modèles disponibles dans le compte ou sur le serveur local,
+et adapter les profils avant de lancer :
 
 ```bash
-./target/debug/code-explorer serve-chat \
+./target/release/code-explorer serve-chat \
   --repo /chemin/vers/projet --ui chat-ui/dist --config /etc/code-explorer/providers.json
 ```
 
@@ -80,8 +84,8 @@ Les réponses de configuration ne contiennent que des métadonnées et la prése
 | API compatible OpenAI | Chat Completions | URL choisie par l’administrateur |
 
 Un endpoint compatible doit prendre en charge le streaming et les appels `tools`.
-Le serveur complète la première recherche par au plus quatre lectures bornées de fonctions
-identifiées dans le graphe, indépendamment du respect de `tool_choice` par le modèle.
+Le serveur complète la première recherche par au plus quatre lectures bornées de symboles source
+identifiés dans le graphe, indépendamment du respect de `tool_choice` par le modèle.
 Les modèles sans appels d’outils ne conviennent pas à ce chat. Le champ optionnel
 `reasoning_effort` est transmis aux API compatibles ; l’omettre si le fournisseur
 ne le prend pas en charge. `max_tokens` est configurable de 1 à 32768.
@@ -107,13 +111,13 @@ compatibles ; employer **`serve-chat`** pour les garanties décrites ici.
 
 - `POST /mcp` : JSON-RPC 2.0, `initialize`, `ping`, `tools/list`, `tools/call`.
   Catalogue filtré en lecture seule. Erreurs JSON-RPC conservant l’identifiant.
-- `POST /api/chat` : `{question, repo, history:[{role,content}]}`, puis SSE de
+- `POST /api/chat` : `{question, repo, history:[{role,content}], selection?:{provider,model}}`, puis SSE de
   deltas de texte JSON, événements `tool_call` (`pending`, `start`, `end` avec
   `success`), événement `error`, et terminaison `data: [DONE]`.
 - `GET /api/repos`, `/api/repos/:id/{files,source,symbols,search,graph,stats}` :
   le seul dépôt du processus. `source?path=src/app.py&start=10&end=30` ouvre une citation.
 - `GET /api/llm-config` et `POST /api/llm-config` avec `{provider,model}` :
-  profils autorisés et sélection du modèle. Aucune édition des URL ou des clés.
+  profils autorisés et validation d’un choix sans mutation globale. Aucune édition des URL ou des clés.
 - `GET /health` : état public minimal, sans configuration ni chemins.
 
 Il s’agit d’un **pont JSON-RPC HTTP avec API SSE de chat**, pas d’une implémentation
@@ -216,3 +220,17 @@ node chat-ui/scripts/demo-flask.mjs
 Le jeton est lu depuis `CODE_EXPLORER_HTTP_TOKEN` ou `CHAT_TOKEN_FILE`.
 `PLAYWRIGHT_MODULE` et `CHROMIUM_PATH` permettent d’utiliser une installation existante.
 Supprimer le corpus temporaire et les traces locales après archivage des preuves.
+
+## Navigation et exports
+
+L’explorateur charge au plus 500 fichiers par page. **Charger plus de fichiers**
+affiche la suite ; la recherche filtre côté serveur et permet d’atteindre un fichier
+sans télécharger tout l’arbre. L’API `/files` accepte `path`, `q`, `offset`, `limit`
+et renvoie `nextOffset` et `total`. Le chat vérifie seulement les chemins cités.
+Les extraits MCP et HTTP sont limités à 1 Mio par fichier. Les flux inactifs pendant
+60 secondes sont interrompus ; les battements SSE du serveur maintiennent une
+réponse en cours. Un HTTP 401 redemande le jeton.
+
+En mode `serve-chat`, les exports Markdown et HTML imprimable sont disponibles.
+Pour obtenir un PDF, ouvrir l’HTML et utiliser l’impression du navigateur.
+L’export PDF natif du transport historique n’est pas proposé par cette V1.

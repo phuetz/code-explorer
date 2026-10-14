@@ -33,10 +33,10 @@ impl Provider {
             id: "ollama".into(),
             api: "openai".into(),
             base_url: "http://127.0.0.1:11434/v1".into(),
-            model: "qwen3.5:4b".into(),
+            model: "qwen3:4b-instruct".into(),
             api_key_env: None,
             max_tokens: 4096,
-            reasoning_effort: Some("none".into()),
+            reasoning_effort: None,
             token_parameter: None,
             temperature: Some(0.1),
             presence_penalty: Some(0.0),
@@ -46,6 +46,11 @@ impl Provider {
         anyhow::ensure!(
             !self.id.is_empty() && !self.model.is_empty(),
             "Provider id and model required"
+        );
+        anyhow::ensure!(
+            self.model.trim() == self.model && self.model.len() <= 160 &&
+                !["MODELE_", "VOTRE_", "YOUR_"].iter().any(|prefix| self.model.starts_with(prefix)),
+            "Replace the placeholder with an installed or provider-supported model id"
         );
         anyhow::ensure!(
             matches!(self.api.as_str(), "openai" | "anthropic"),
@@ -429,5 +434,18 @@ mod tests {
             json!({"id":"x","model":"m","base_url":"https://a.test","api_key":"secret"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn ollama_defaults_are_portable_and_placeholders_fail_early() {
+        let mut provider = Provider::ollama();
+        for model in ["qwen3:4b-instruct", "another-installed-model"] {
+            provider.model = model.into();
+            assert!(request_body(&provider, &[], &[], None).get("reasoning_effort").is_none());
+        }
+        for model in ["MODELE_ANTHROPIC", "VOTRE_MODELE", "YOUR_MODEL"] {
+            provider.model = model.into();
+            assert!(provider.validate().is_err(), "{model}");
+        }
     }
 }
