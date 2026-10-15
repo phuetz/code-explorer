@@ -12,29 +12,20 @@ const path = require("path");
 const fs = require("fs");
 const { chromium } = require("playwright");
 
-const ALLOWED_HTTPS_HOSTS = new Set(["cdn.jsdelivr.net"]);
-
 function isAllowedResource(url) {
-  if (url === "about:blank" || url.startsWith("data:") || url.startsWith("blob:")) {
-    return true;
-  }
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" && ALLOWED_HTTPS_HOSTS.has(parsed.hostname);
-  } catch (_) {
-    return false;
-  }
+  return url === "about:blank" || url.startsWith("data:") || url.startsWith("blob:");
 }
 
 async function printPDF(htmlPath, pdfPath) {
   // Chromium's sandbox stays on: generated docs embed text taken from the
   // indexed repository. Hosts where it cannot start (containers, root,
   // restricted user namespaces) can opt out with CODE_EXPLORER_PDF_NO_SANDBOX=1.
+  const noSandbox = process.env.CODE_EXPLORER_CHROMIUM_NO_SANDBOX === "1" || process.env.CODE_EXPLORER_PDF_NO_SANDBOX === "1";
   const args =
-    process.env.CODE_EXPLORER_PDF_NO_SANDBOX === "1"
+    noSandbox
       ? ["--no-sandbox", "--disable-setuid-sandbox"]
       : [];
-  const browser = await chromium.launch({ headless: true, chromiumSandbox: process.env.CODE_EXPLORER_PDF_NO_SANDBOX !== "1", args }).catch((err) => {
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: !noSandbox, args }).catch((err) => {
     throw new Error(
       `${err && err.message ? err.message : err}\n` +
         "If Chromium cannot start its sandbox on this host, set CODE_EXPLORER_PDF_NO_SANDBOX=1."
@@ -42,7 +33,7 @@ async function printPDF(htmlPath, pdfPath) {
   });
 
   try {
-  // Mermaid is loaded from a CDN (see the page template); nothing else may be
+  // Mermaid is embedded from a local dependency; no network resource may be
   // fetched. The document is loaded as inline content (opaque `about:blank`
   // origin) instead of `file://<path>`, so it cannot embed other local files
   // (`<iframe src="file:///...">`), and every request outside the allow-list is
@@ -73,7 +64,7 @@ async function printPDF(htmlPath, pdfPath) {
   page.on('pageerror', error => errors.push(error.message));
 
   const html = fs.readFileSync(path.resolve(htmlPath), "utf8");
-  // networkidle: waits for mermaid.js CDN to load + render
+  // Mermaid is already inline; wait for document scripts to finish.
   await page.setContent(html, { waitUntil: "networkidle", timeout: 60000 });
 
   // Extra wait: ensure all mermaid diagrams have been processed

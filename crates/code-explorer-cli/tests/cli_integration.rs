@@ -1603,3 +1603,62 @@ fn argon_docx_never_contacts_kroki_by_default() {
     assert_success(&explicit.unwrap(), "explicit Kroki opt-in handles an unavailable renderer without panic");
     assert!(attempts.load(Ordering::Relaxed) > 0, "explicit endpoint must be contacted");
 }
+
+#[cfg(unix)]
+#[test]
+fn argon_pdf_private_files_and_failure_cleanup() {
+    let repo = TestRepo::new("argon-pdf-private");
+    let input = repo.path().join("input.md");
+    fs::write(&input, "# Local report\n\nNo remote content.\n").unwrap();
+    let temp = repo.path().join("renderer-temp");
+    fs::create_dir(&temp).unwrap();
+    let modules = repo.path().join("stub-modules");
+    fs::create_dir_all(modules.join("playwright")).unwrap();
+    let bin = repo.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let npm = bin.join("npm");
+    fs::write(&npm, format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", modules.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&npm, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut search = vec![bin];
+    search.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let fixture_path = std::env::join_paths(search).unwrap();
+    let probe = repo.path().join("probe.json");
+    fs::write(modules.join("playwright/index.js"), r#"
+const fs = require('fs');
+exports.chromium = { launch: async options => {
+  fs.writeFileSync(process.env.ARGON_PDF_PROBE, JSON.stringify({ options,
+    htmlMode: fs.statSync(process.argv[2]).mode & 511,
+    scriptMode: fs.statSync(process.argv[1]).mode & 511,
+    html: fs.readFileSync(process.argv[2], 'utf8') }));
+  throw new Error('fixture-renderer-stopped');
+}};
+"#).unwrap();
+    let mermaid = repo.path().join("mermaid.min.js");
+    fs::write(&mermaid, "window.mermaid = { fixture: true };\n").unwrap();
+    let run = |missing_node| {
+        let mut cmd = code_explorer();
+        cmd.args(["generate", "pdf", "--input", input.to_str().unwrap()])
+            .env("TMPDIR", &temp).env("NODE_PATH", &modules).env("PATH", &fixture_path)
+            .env("ARGON_PDF_PROBE", &probe).env("CODE_EXPLORER_MERMAID_JS", &mermaid)
+            .env_remove("CODE_EXPLORER_PDF_NO_SANDBOX").env_remove("CODE_EXPLORER_CHROMIUM_NO_SANDBOX");
+        if missing_node { cmd.env("PATH", ""); }
+        cmd.output().unwrap()
+    };
+    let output = run(false);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("fixture-renderer-stopped"), "{}", String::from_utf8_lossy(&output.stderr));
+    let observed: serde_json::Value = serde_json::from_slice(&fs::read(&probe).unwrap()).unwrap();
+    assert_eq!(observed["htmlMode"], 0o600);
+    assert_eq!(observed["scriptMode"], 0o600);
+    assert_eq!(observed["options"]["chromiumSandbox"], true);
+    assert_eq!(observed["options"]["args"], serde_json::json!([]));
+    let html = observed["html"].as_str().unwrap();
+    assert!(!html.contains("https://cdn.jsdelivr.net/"));
+    assert!(html.contains("window.mermaid = { fixture: true }"));
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "failure must remove all private temp files");
+    let missing = run(true);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Node.js not found"));
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "early Node discovery failure must also clean temporary directories");
+}

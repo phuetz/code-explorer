@@ -118,13 +118,10 @@ pub(crate) fn print_html_to_pdf(html: &str, output_path: &Path) -> Result<()> {
     // diagrams sets it itself so the wait is not spent.
     let ready = "<script>window.__codeExplorerMermaidReady = true;</script>\n</body>";
     let printable = html.replacen("</body>", ready, 1);
-    let html_path =
-        std::env::temp_dir().join(format!("code-explorer-audit-{}.html", std::process::id()));
-    std::fs::write(&html_path, printable)
-        .with_context(|| format!("Cannot write temp HTML to {}", html_path.display()))?;
-    let result = run_playwright(&html_path, output_path);
-    let _ = std::fs::remove_file(&html_path);
-    result
+    let work_dir = private_work_dir()?;
+    let html_path = work_dir.join("audit.html");
+    write_private_temp(&html_path, printable.as_bytes())?;
+    run_playwright(&html_path, output_path)
 }
 
 // ─── Core pipeline ────────────────────────────────────────────────────────
@@ -137,7 +134,7 @@ struct PdfMetadata {
     author: String,
     /// Small label above the title on the cover ("DOCUMENTATION", "AUDIT"…).
     brand: String,
-    /// Load mermaid (CDN script + bootstrap). Off for documents that must not
+    /// Load local mermaid and bootstrap. Off for documents that must not
     /// fetch anything, like the audit report.
     diagrams: bool,
     /// Extra stylesheet appended after the corporate one.
@@ -199,21 +196,21 @@ fn generate_pdf(
 
     // Step 3: Build the complete HTML document
     let toc_html = build_toc_html(&toc_entries);
-    let html = build_full_html(metadata, &toc_html, &full_body);
+    let mut html = build_full_html(metadata, &toc_html, &full_body);
+    if metadata.diagrams {
+        let script = local_mermaid_script()?;
+        html = html.replacen(LOCAL_MERMAID_MARKER, &script, 1);
+    }
 
     // Step 4: Write HTML to temp file
     let work_dir = private_work_dir()?;
     let html_path = work_dir.join("code-explorer-pdf-temp.html");
-    std::fs::write(&html_path, &html)
-        .with_context(|| format!("Cannot write temp HTML to {}", html_path.display()))?;
+    write_private_temp(&html_path, html.as_bytes())?;
 
     info!("Wrote intermediate HTML to {}", html_path.display());
 
     // Step 5: Run Playwright to convert HTML → PDF
     let result = run_playwright(&html_path, output_path);
-
-    // Step 6: Cleanup temp dir
-    let _ = std::fs::remove_dir_all(&work_dir);
 
     result?;
 
@@ -596,7 +593,7 @@ fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> S
         brand = html_escape(&metadata.brand),
         extra_css = metadata.extra_css,
         mermaid_script = if metadata.diagrams {
-            r#"<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>"#
+            LOCAL_MERMAID_MARKER
         } else {
             ""
         },
@@ -1078,7 +1075,58 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
 /// A fresh, owner-only (`0700`) directory under the system temp dir. The files
 /// that Node executes or Chromium renders used to live at fixed names directly
 /// in `/tmp`, where another local account could plant or swap them.
-fn private_work_dir() -> Result<PathBuf> {
+struct PrivateWorkDir(PathBuf);
+impl std::ops::Deref for PrivateWorkDir {
+    type Target = Path;
+    fn deref(&self) -> &Path { &self.0 }
+}
+impl AsRef<Path> for PrivateWorkDir {
+    fn as_ref(&self) -> &Path { &self.0 }
+}
+impl Drop for PrivateWorkDir {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+fn write_private_temp(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).with_context(|| format!("Cannot create {}", path.display()))?;
+    file.write_all(bytes)?;
+    Ok(())
+}
+
+const LOCAL_MERMAID_MARKER: &str = "<!-- CODE_EXPLORER_LOCAL_MERMAID -->";
+
+fn local_mermaid_script() -> Result<String> {
+    let candidates = if let Some(path) = std::env::var_os("CODE_EXPLORER_MERMAID_JS") {
+        vec![PathBuf::from(path)]
+    } else {
+        let mut paths = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() { paths.push(parent.join("mermaid.min.js")); }
+        }
+        if let Some(node_path) = std::env::var_os("NODE_PATH") {
+            paths.extend(std::env::split_paths(&node_path).map(|p| p.join("mermaid/dist/mermaid.min.js")));
+        }
+        // Existing development dependencies; no remote fallback or copied asset.
+        paths.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js"));
+        paths.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat-ui/node_modules/mermaid/dist/mermaid.min.js"));
+        paths
+    };
+    let path = candidates.iter().find(|p| p.is_file()).context("Local Mermaid is missing. Set CODE_EXPLORER_MERMAID_JS to mermaid.min.js; PDF rendering never downloads it.")?;
+    let js = std::fs::read_to_string(path)?;
+    if js.to_ascii_lowercase().contains("</script") {
+        bail!("Local Mermaid contains an unsafe HTML script terminator");
+    }
+    Ok(format!("<script>\n{js}\n</script>"))
+}
+
+fn private_work_dir() -> Result<PrivateWorkDir> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -1094,15 +1142,14 @@ fn private_work_dir() -> Result<PathBuf> {
     builder
         .create(&dir)
         .with_context(|| format!("Cannot create private temp dir {}", dir.display()))?;
-    Ok(dir)
+    Ok(PrivateWorkDir(dir))
 }
 
 fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
     // Write the bundled print-pdf.js to a temp file
     let js_dir = private_work_dir()?;
     let js_path = js_dir.join("code-explorer-print-pdf.js");
-    std::fs::write(&js_path, PRINT_PDF_JS)
-        .with_context(|| "Cannot write print-pdf.js to temp directory")?;
+    write_private_temp(&js_path, PRINT_PDF_JS.as_bytes())?;
 
     // Find node and global node_modules
     let node = find_node()?;
@@ -1131,9 +1178,6 @@ fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
     let output = cmd
         .output()
         .with_context(|| format!("Failed to run: {} print-pdf.js", node))?;
-
-    // Cleanup JS temp file
-    let _ = std::fs::remove_dir_all(&js_dir);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1304,7 +1348,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let a = private_work_dir().unwrap();
         let b = private_work_dir().unwrap();
-        assert_ne!(a, b);
+        assert_ne!(a.as_ref(), b.as_ref());
         let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
