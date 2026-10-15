@@ -234,7 +234,7 @@ class J2(unittest.TestCase):
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        for cmd in (['init', '-q'], ['add', '.'],
+        for cmd in (['init', '-q'], *(['add', str(p.relative_to(repo))] for p in sorted(repo.rglob('*')) if p.is_file()),
                     ['-c', 'user.name=J2', '-c', 'user.email=j2@example.invalid', 'commit', '-qm', 'fixture']):
             subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
         self.assertEqual(self.run_cli('analyze', str(repo)).returncode, 0)
@@ -246,7 +246,7 @@ class J2(unittest.TestCase):
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        for cmd in (['init', '-q'], ['add', '.'],
+        for cmd in (['init', '-q'], *(['add', str(p.relative_to(repo))] for p in sorted(repo.rglob('*')) if p.is_file()),
                     ['-c', 'user.name=J2', '-c', 'user.email=j2@example.invalid', 'commit', '-qm', 'fixture']):
             subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
         self.assertEqual(self.run_cli('analyze', str(repo)).returncode, 0)

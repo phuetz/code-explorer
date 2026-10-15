@@ -3626,12 +3626,10 @@ fn generate_docs_getting_started(
     } else if !outside_projects.is_empty() {
         writeln!(
             f,
-            "Aucun fichier projet n'a été trouvé ; le dépôt s'organise en **{} répertoire{} de premier niveau** :",
-            outside_projects.len(),
-            if outside_projects.len() > 1 { "s" } else { "" }
+            "{}", trf!("Aucun fichier projet n'a été trouvé ; le dépôt s'organise en **{} répertoire{} de premier niveau** :", "No project file was found; the repository has **{} top-level folder{}**:", outside_projects.len(), if outside_projects.len() > 1 { "s" } else { "" })
         )?;
         writeln!(f)?;
-        writeln!(f, "| Répertoire | Fichiers |")?;
+        writeln!(f, "{}", tr("| Répertoire | Fichiers |", "| Directory | Files |"))?;
         writeln!(f, "|------------|----------|")?;
         let mut folders: Vec<_> = outside_projects.iter().collect();
         folders.sort_by(|a, b| b.1.cmp(a.1));
