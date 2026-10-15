@@ -468,6 +468,11 @@ export class MCPClient {
       this.selection = undefined;
       for (const listener of this.unauthorizedListeners) listener();
     }
+    if (res.status === 404 && (path === '/api/llm-config/models' || path === '/api/llm-config/test')) {
+      throw new Error(
+        'Cette fonction est indisponible sur ce serveur (HTTP 404). Utilisez serve-chat pour lister les modèles ou tester la connexion ; la configuration reste accessible.'
+      );
+    }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       const hint =
