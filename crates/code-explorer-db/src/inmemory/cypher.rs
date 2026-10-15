@@ -289,7 +289,9 @@ fn read_number(chars: &[char], i: &mut usize) -> Result<Token, String> {
 pub fn parse(input: &str) -> Result<CypherStatement, DbError> {
     let tokens = tokenize(input).map_err(parse_err)?;
     let mut parser = CypherParser { tokens, pos: 0 };
-    parser.parse()
+    let statement = parser.parse()?;
+    parser.expect_token(&Token::Eof)?;
+    Ok(statement)
 }
 
 /// Recursive-descent parser for the Cypher subset.
@@ -2075,6 +2077,14 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn ordered_query_rejects_unparsed_suffix() {
+        for suffix in ["LIMIT 3.5", "LIMIT 3 RETURN n", "UNSUPPORTED n"] {
+            let q = format!("MATCH (n:Method) WHERE n.startLine > 20 RETURN n.name {suffix}");
+            assert!(parse(&q).is_err(), "silently accepted: {q}");
+        }
+    }
+
     #[test]
     fn test_integer_boundaries_are_not_silently_dropped() {
         let g = make_test_graph();

@@ -44,6 +44,7 @@ impl McpError {
         match self {
             McpError::MethodNotFound(_) => -32601,
             McpError::InvalidArguments { .. } => -32602,
+            McpError::Db(code_explorer_db::error::DbError::QueryError { .. }) => -32602,
             McpError::UnknownTool(_) => -32602,
             McpError::Transport(_) => -32700,
             McpError::WriteQueryRejected => -32001,
@@ -67,6 +68,7 @@ impl McpError {
             McpError::RepoNotFound(_) => "REPO_NOT_FOUND",
             McpError::MethodNotFound(_) => "METHOD_NOT_FOUND",
             McpError::Internal(_) => "INTERNAL_ERROR",
+            McpError::Db(code_explorer_db::error::DbError::QueryError { .. }) => "CYPHER_QUERY_ERROR",
             McpError::Db(_) => "DATABASE_ERROR",
             McpError::Core(_) => "CORE_ERROR",
             McpError::Json(_) => "JSON_ERROR",
@@ -89,6 +91,9 @@ impl McpError {
                 "Run `code-explorer analyze <path>`; the server picks the new index up on the next call, no restart needed."
             }
             McpError::MethodNotFound(_) => "Use a JSON-RPC method this server implements.",
+            McpError::Db(code_explorer_db::error::DbError::QueryError { .. }) => {
+                "Check the Cypher query syntax and supported operators; a query error does not require reindexing."
+            }
             McpError::Db(_) | McpError::Io(_) => {
                 "The index may be missing or damaged; run `code-explorer doctor <path>`."
             }
@@ -148,6 +153,16 @@ mod tests {
             assert!(!data["message"].as_str().expect("message").is_empty());
             assert!(!data["hint"].as_str().expect("hint").is_empty());
         }
+    }
+
+    #[test]
+    fn cypher_syntax_error_does_not_recommend_reindexing() {
+        let error = McpError::Db(code_explorer_db::error::DbError::QueryError {
+            query: "parse".into(), cause: "Expected comparison operator".into(),
+        });
+        assert_eq!(error.slug(), "CYPHER_QUERY_ERROR");
+        assert!(!error.hint().contains("doctor"));
+        assert!(error.hint().contains("query"));
     }
 
     #[test]
