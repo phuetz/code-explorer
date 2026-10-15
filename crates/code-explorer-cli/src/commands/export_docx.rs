@@ -1048,8 +1048,8 @@ fn mermaid_diagram_label(code: &str) -> &'static str {
 /// Convert a Mermaid code block to either an embedded PNG (best case) or
 /// the legacy text placeholder (fallback when rendering is disabled / fails).
 ///
-/// Rendering is ON by default via Kroki HTTP. Set `CODE_EXPLORER_MERMAID_PLACEHOLDER=1`
-/// to force the legacy text-only behavior (useful offline or for CI snapshots).
+/// HTTP rendering requires an explicit CODE_EXPLORER_KROKI_URL opt-in.
+/// Without a local renderer, retain the source rather than sending it off-host.
 fn mermaid_to_xml(code: &str, images: &mut Vec<MermaidImage>) -> String {
     let label = mermaid_diagram_label(code);
 
@@ -1059,7 +1059,7 @@ fn mermaid_to_xml(code: &str, images: &mut Vec<MermaidImage>) -> String {
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
-    if !force_placeholder {
+    if !force_placeholder && std::env::var_os("CODE_EXPLORER_KROKI_URL").is_some() {
         match render_mermaid_via_kroki(code) {
             Ok(png_bytes) => {
                 let dimensions = png_dimensions(&png_bytes).unwrap_or((1200, 800));
@@ -1116,7 +1116,10 @@ fn figure_caption_xml(index: usize, label: &str) -> String {
 /// 15s timeout per diagram — Kroki is fast (~500ms) but spikes happen.
 fn render_mermaid_via_kroki(code: &str) -> Result<Vec<u8>> {
     let url = std::env::var("CODE_EXPLORER_KROKI_URL")
-        .unwrap_or_else(|_| "https://kroki.io/mermaid/png".to_string());
+        .map_err(|_| anyhow::anyhow!("Kroki requires an explicit --kroki-url or CODE_EXPLORER_KROKI_URL"))?;
+    let code = code.to_owned();
+    // reqwest::blocking owns a runtime; create and drop it outside the CLI runtime.
+    std::thread::spawn(move || -> Result<Vec<u8>> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
@@ -1131,6 +1134,7 @@ fn render_mermaid_via_kroki(code: &str) -> Result<Vec<u8>> {
         anyhow::bail!("kroki HTTP {}", resp.status());
     }
     Ok(resp.bytes()?.to_vec())
+    }).join().map_err(|_| anyhow::anyhow!("Kroki renderer panicked"))?
 }
 
 /// Parse PNG width/height from the IHDR chunk. Returns None for non-PNG

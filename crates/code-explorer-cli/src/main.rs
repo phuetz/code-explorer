@@ -295,6 +295,9 @@ enum Commands {
         /// Output directory for generated documentation (defaults to .codeexplorer/docs)
         #[arg(short, long)]
         output_dir: Option<String>,
+        /// Explicitly send DOCX Mermaid sources to this Kroki PNG endpoint
+        #[arg(long)]
+        kroki_url: Option<String>,
         /// Input Markdown file or directory (standalone mode for pdf, skips knowledge graph)
         #[arg(long)]
         input: Option<String>,
@@ -770,7 +773,10 @@ async fn async_main() -> anyhow::Result<()> {
             retry_queue,
             retry_at,
             traces_dir,
-        } => commands::generate::run(
+            kroki_url,
+        } => {
+            if let Some(url) = kroki_url { std::env::set_var("CODE_EXPLORER_KROKI_URL", url); }
+            commands::generate::run(
             &what,
             path.as_deref(),
             output_dir.as_deref(),
@@ -784,7 +790,8 @@ async fn async_main() -> anyhow::Result<()> {
             retry_at.as_deref(),
             traces_dir.as_deref(),
             input.as_deref(),
-        ),
+        )
+        },
         Commands::Watch { path } => commands::watch::run(path.as_deref()).await,
         Commands::Dashboard { path } => commands::dashboard::run(path.as_deref()),
         Commands::Hotspots {

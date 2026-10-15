@@ -1560,3 +1560,46 @@ fn argon_architecture_docs_exclude_test_modules_and_entry_points() {
     assert!(!architecture.contains("App.Tests"));
     assert!(!architecture.contains("test_inline_entry"));
 }
+
+#[test]
+fn argon_docx_never_contacts_kroki_by_default() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+    let repo = TestRepo::new("argon-docx-network");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn handle() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let stopped = stop.clone(); let count = attempts.clone();
+    let worker = std::thread::spawn(move || {
+        while !stopped.load(Ordering::Relaxed) {
+            if let Ok((mut stream, _)) = listener.accept() {
+                count.fetch_add(1, Ordering::Relaxed);
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 502 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            } else { std::thread::sleep(std::time::Duration::from_millis(2)); }
+        }
+    });
+    let result = code_explorer().args(["generate", "docx", "--path", path])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env_remove("CODE_EXPLORER_KROKI_URL").env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
+        .env_remove("https_proxy").env_remove("http_proxy").env_remove("all_proxy").env_remove("no_proxy")
+        .env("HTTPS_PROXY", &proxy).env("HTTP_PROXY", &proxy).env("ALL_PROXY", &proxy).env("NO_PROXY", "")
+        .output();
+    let default_attempts = attempts.load(Ordering::Relaxed);
+    let explicit = code_explorer().args(["generate", "docx", "--path", path, "--kroki-url", &format!("{proxy}/mermaid/png")])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
+        .env("NO_PROXY", "127.0.0.1").env("no_proxy", "127.0.0.1").output();
+    stop.store(true, Ordering::Relaxed); worker.join().unwrap();
+    assert_success(&result.unwrap(), "DOCX without network opt-in");
+    assert_eq!(default_attempts, 0, "a default export attempted outbound HTTP through the local recording proxy");
+    assert_success(&explicit.unwrap(), "explicit Kroki opt-in handles an unavailable renderer without panic");
+    assert!(attempts.load(Ordering::Relaxed) > 0, "explicit endpoint must be contacted");
+}
