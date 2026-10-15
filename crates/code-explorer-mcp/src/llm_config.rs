@@ -316,6 +316,26 @@ mod tests {
         ))
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn argon_config_save_replaces_the_inode_atomically() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = unique_temp_dir("argon-atomic-config");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("chat-config.json");
+        let old = root.join("old-inode.json");
+        std::fs::write(&path, "OLD-CONFIG").unwrap();
+        std::fs::hard_link(&path, &old).unwrap();
+        save_llm_config_at(&path, &secret_config()).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "OLD-CONFIG", "a secret save must replace, not truncate, the existing inode");
+        assert_ne!(std::fs::metadata(&old).unwrap().ino(), std::fs::metadata(&path).unwrap().ino());
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["provider"], "openai");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// B3 (audit Grok 2026-10-08): the API key must never be readable by other
     /// local accounts, whatever the process umask is.
     #[cfg(unix)]

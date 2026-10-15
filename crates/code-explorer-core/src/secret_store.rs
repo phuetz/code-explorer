@@ -100,101 +100,51 @@ pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-/// Write a file that holds a secret (API key, token) so that other local
-/// accounts can neither read it nor replace it, whatever the process umask is.
-///
-/// On Unix:
-/// - the file is created `0600`; an older, looser file is tightened *before* the
-///   new contents are written, so the secret is never exposed under a
-///   permissive mode;
-/// - the parent directory must not be writable by group or others (that would
-///   let them rename a file of their own over this one): when we own it the
-///   write bits are removed, otherwise the write is refused;
-/// - a symbolic link in place of the file is refused (`O_NOFOLLOW`), unless the
-///   operator opts in with `CODE_EXPLORER_ALLOW_SYMLINKED_CONFIG=1` (dotfile
-///   managers that link the file on purpose).
-///
-/// On Windows the user-profile ACLs apply (see [`encode_secret_for_storage`]).
+/// Atomically replace a secret file without following a target symlink.
+/// The parent is owner-only (0700), the new inode is 0600, and failed writes
+/// remove their temporary file. Existing hard links keep the previous bytes.
 pub fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-    let allow_symlink =
-        std::env::var("CODE_EXPLORER_ALLOW_SYMLINKED_CONFIG").is_ok_and(|v| v == "1");
-    write_private_file_with(path, contents, allow_symlink)
-}
-
-fn write_private_file_with(
-    path: &std::path::Path,
-    contents: &[u8],
-    allow_symlink: bool,
-) -> std::io::Result<()> {
-    use std::io::Write;
-
-    #[cfg(unix)]
-    close_open_parent_dir(path)?;
-
+    use std::io::{Error, ErrorKind, Write};
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let name = path.file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "secret path needs a file name"))?;
+    create_private_dir_all(parent)?;
+    #[cfg(unix)] {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = std::fs::metadata(parent)?;
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o1000 != 0 {
+            return Err(Error::new(ErrorKind::PermissionDenied, "a secret requires a private directory owned by this user"));
+        }
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let check_target = || -> std::io::Result<()> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if !meta.file_type().is_file() => Err(Error::new(ErrorKind::PermissionDenied, "refusing a symlink or non-regular secret target")),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    };
+    check_target()?;
+    let temporary = parent.join(format!(".{}.{}.tmp", name.to_string_lossy(), uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true);
-    #[cfg(unix)]
-    {
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-        if !allow_symlink {
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    #[cfg(not(unix))]
-    let _ = allow_symlink;
-    let mut file = options.open(path).map_err(|err| {
-        #[cfg(unix)]
-        if err.raw_os_error() == Some(libc::ELOOP) {
-            return std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "refusing to write a secret through the symbolic link {} \
-                     (set CODE_EXPLORER_ALLOW_SYMLINKED_CONFIG=1 if the link is deliberate)",
-                    path.display()
-                ),
-            );
-        }
-        err
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    file.set_len(0)?;
+    let mut file = options.open(&temporary)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+    let cleanup = Cleanup(temporary);
     file.write_all(contents)?;
-    file.flush()
-}
-
-/// Remove the group/other write bits of the directory that will hold a secret
-/// file. A sticky directory (like `/tmp`) is left alone; a directory of
-/// another user that others can write to is refused.
-#[cfg(unix)]
-fn close_open_parent_dir(path: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
-    };
-    let meta = match std::fs::metadata(parent) {
-        Ok(meta) => meta,
-        Err(_) => return Ok(()), // missing parent: the open below reports it
-    };
-    let mode = meta.mode();
-    if mode & 0o022 == 0 || mode & 0o1000 != 0 {
-        return Ok(());
-    }
-    if meta.uid() != unsafe { libc::geteuid() } {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!(
-                "refusing to store a secret in {}: it is writable by other users and not owned by this user",
-                parent.display()
-            ),
-        ));
-    }
-    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(mode & 0o7755))
+    file.sync_all()?;
+    drop(file);
+    check_target()?;
+    std::fs::rename(&cleanup.0, path)?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -316,7 +266,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn symlinked_secret_file_is_followed_only_on_explicit_opt_in() {
+    fn symlinked_secret_file_is_always_refused() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -328,10 +278,8 @@ mod tests {
         let link = dir.join("chat-config.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        assert!(write_private_file_with(&link, b"NEW", false).is_err());
+        assert!(write_private_file(&link, b"NEW").is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "OLD");
-        write_private_file_with(&link, b"NEW", true).unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "NEW");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
