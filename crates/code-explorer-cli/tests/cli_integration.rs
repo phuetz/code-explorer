@@ -1477,3 +1477,30 @@ fn argon_generated_sources_are_excluded_counted_and_explicitly_restored() {
         assert!(graph().iter_nodes().any(|n| n.properties.name == name), "explicit inclusion lost {name}");
     }
 }
+
+#[test]
+fn argon_serve_default_http_boundary() {
+    use std::net::TcpListener;
+    use std::process::{Child, Stdio};
+    struct Server(Child);
+    impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+    let repo = TestRepo::new("argon-serve");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let _server = Server(code_explorer().args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home).env_remove("CODE_EXPLORER_HTTP_TOKEN")
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let client = reqwest::blocking::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(1)).build().unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    for attempt in 0..100 {
+        if client.get(format!("{base}/health")).send().is_ok() { break; }
+        assert!(attempt < 99, "the local server did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let result = client.post(format!("{base}/mcp")).json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).send().unwrap();
+    assert_eq!(result.status(), reqwest::StatusCode::UNAUTHORIZED);
+    for path in ["/api/llm-config/models", "/api/llm-config/test"] {
+        assert_eq!(client.post(format!("{base}{path}")).json(&serde_json::json!({})).send().unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+    }
+}

@@ -72,12 +72,13 @@ pub fn secret_payload_needs_migration(stored: &[u8]) -> bool {
 /// Compare two secrets (HTTP auth tokens) without stopping at the first
 /// differing byte, so response time does not reveal how much of a guess matched.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut diff = a.len() ^ b.len();
-    for i in 0..a.len().max(b.len()) {
-        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
-    }
-    diff == 0
+    use subtle::ConstantTimeEq;
+    a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+/// A fresh 256-bit HTTP session secret, encoded for a Bearer header.
+pub fn generate_http_token() -> String {
+    rand::random::<[u8; 32]>().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Create `path` and any missing parents, restricting the directories this

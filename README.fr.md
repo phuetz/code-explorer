@@ -429,8 +429,9 @@ export CODE_EXPLORER_HTTP_TOKEN='une-valeur-secrete'
 code-explorer serve         # Port 3010 par défaut
 ```
 
-`code-explorer serve` écoute par défaut sur `127.0.0.1` et **exige**
-`CODE_EXPLORER_HTTP_TOKEN` : l'adresse de boucle locale est partagée par tous
+`code-explorer serve` écoute par défaut sur `127.0.0.1` et exige une authentification.
+Sans `CODE_EXPLORER_HTTP_TOKEN`, il génère un jeton de session de 32 octets
+aléatoires et l'affiche au démarrage : l'adresse de boucle locale est partagée par tous
 les comptes de la machine, et l'API lit les fichiers des dépôts indexés (`.env`
 compris) et pilote la clé LLM enregistrée. Les clients envoient le jeton en
 `Authorization: Bearer <jeton>` (ou `x-api-key`) ; la documentation générée
@@ -438,9 +439,11 @@ servie par `serve` est derrière le même contrôle. `/health` reste public. Pou
 l'interface web fournie, enregistrez le jeton une fois dans le navigateur :
 `localStorage.setItem('code-explorer.httpToken', '<jeton>')`.
 
-Sur une machine mono-utilisateur, `code-explorer serve --insecure-no-auth`
+Sur une machine mono-utilisateur, `code-explorer serve --no-auth`
 démarre sans authentification (boucle locale uniquement, refusé ailleurs).
-Le serveur refuse toujours un bind non-loopback sans jeton.
+L’ancien nom `--insecure-no-auth` reste accepté. Cette option est refusée hors
+boucle locale, même si un jeton est configuré. Les routes de sondage
+`/api/llm-config/models` et `/api/llm-config/test` ne sont plus exposées par `serve`.
 
 ### Autres commandes
 

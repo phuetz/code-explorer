@@ -288,7 +288,7 @@ code-explorer mcp-install --client both --scope project            # Claude Code
 code-explorer mcp-install --client all --scope project             # Claude Code + Cursor + VS Code project configs, Codex user config
 ```
 
-**Any MCP client** — point it at `code-explorer mcp` (stdio), or `CODE_EXPLORER_HTTP_TOKEN=<secret> code-explorer serve --port 3010` for the HTTP transport (a token is required by default; `--insecure-no-auth` opts out on a single-user loopback machine).
+**Any MCP client** — point it at `code-explorer mcp` (stdio), or `CODE_EXPLORER_HTTP_TOKEN=<secret> code-explorer serve --port 3010` for the HTTP transport (a fresh session token is generated when none is configured; `--no-auth` opts out on loopback only).
 
 Full setup guide: [docs/agent-install.md](docs/agent-install.md).
 Pairing Code Explorer with lm-resizer for supported context compression: [docs/lm-resizer-integration.md](docs/lm-resizer-integration.md).

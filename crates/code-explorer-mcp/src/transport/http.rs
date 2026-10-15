@@ -23,7 +23,6 @@ use serde_json::{json, Value};
 use tokio::{process::Command, sync::Mutex, time::timeout};
 use tower_http::cors::CorsLayer;
 
-use code_explorer_core::llm::sanitize_llm_error_body;
 use code_explorer_core::secret_store::{
     decode_secret_from_storage, secret_payload_needs_migration,
 };
@@ -91,6 +90,14 @@ async fn auth_middleware(
 
 /// Create an axum Router with MCP and REST API endpoints.
 pub fn mcp_http_router() -> Router<SharedBackend> {
+    let token = http_auth_token().unwrap_or_else(|| {
+        Arc::new(code_explorer_core::secret_store::generate_http_token())
+    });
+    mcp_http_router_with_auth(Some(token))
+}
+
+/// Pass None only after validating the explicit loopback-only --no-auth option.
+pub fn mcp_http_router_with_auth(auth_token: Option<Arc<String>>) -> Router<SharedBackend> {
     let protected = Router::new()
         .route("/mcp", post(mcp_handler))
         .route("/api/repos", get(repos_handler))
@@ -98,9 +105,7 @@ pub fn mcp_http_router() -> Router<SharedBackend> {
             "/api/llm-config",
             get(llm_config_handler).post(save_llm_config_handler),
         )
-        .route("/api/llm-config/models", post(llm_config_models_handler))
         .route("/api/llm-config/tailnet-hosts", get(tailnet_hosts_handler))
-        .route("/api/llm-config/test", post(test_llm_config_handler))
         .route("/api/diagnostics", get(diagnostics_handler))
         .route(
             "/api/export/pdf",
@@ -118,7 +123,7 @@ pub fn mcp_http_router() -> Router<SharedBackend> {
         .route("/api/repos/:name/stats", get(stats_handler))
         .route("/api/repos/:name/hotspots", get(hotspots_handler));
 
-    let protected = if let Some(token) = http_auth_token() {
+    let protected = if let Some(token) = auth_token {
         protected.route_layer(middleware::from_fn_with_state(token, auth_middleware))
     } else {
         protected
@@ -247,90 +252,6 @@ async fn save_llm_config_handler(
     Ok(Json(llm_config_payload()))
 }
 
-/// POST /api/llm-config/models — list models exposed by an OpenAI-compatible endpoint.
-async fn llm_config_models_handler(
-    Json(request): Json<LlmModelsRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let base_url = request.base_url.trim().trim_end_matches('/').to_string();
-    if base_url.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "L'URL de base du fournisseur LLM est obligatoire.",
-        ));
-    }
-    if !is_allowed_llm_base_url(&base_url) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale.",
-        ));
-    }
-    let api_key = request
-        .api_key
-        .map(|value| value.trim().to_string())
-        .unwrap_or_default();
-    if base_url.to_ascii_lowercase().starts_with("http://")
-        && !is_loopback_llm_base_url(&base_url)
-        && !api_key.is_empty()
-    {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Refus d'envoyer une clé API vers un endpoint HTTP non local.",
-        ));
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let url = format!("{}/models", base_url);
-    let mut http_request = client.get(&url);
-    if !api_key.is_empty() {
-        http_request = http_request.header("Authorization", format!("Bearer {api_key}"));
-    }
-    // Anthropic's GET /v1/models answers 400 without this header.
-    if code_explorer_core::llm::compat::is_anthropic_endpoint(&base_url) {
-        http_request = http_request.header(
-            "anthropic-version",
-            code_explorer_core::llm::compat::ANTHROPIC_VERSION,
-        );
-    }
-
-    let response = http_request.send().await.map_err(|err| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            format!("Impossible de lire les modèles LLM: {err}"),
-        )
-    })?;
-    let status = response.status();
-    let raw = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(api_error(
-            StatusCode::BAD_GATEWAY,
-            format!(
-                "Endpoint modèles LLM en erreur ({}): {}",
-                status,
-                code_explorer_core::llm::sanitize_llm_error_body(&raw, &[&api_key], 500)
-            ),
-        ));
-    }
-
-    let parsed: Value = serde_json::from_str(&raw).map_err(|err| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            format!("Réponse modèles LLM invalide: {err}"),
-        )
-    })?;
-    let mut models = parse_openai_model_list(&parsed);
-    models.sort();
-    models.dedup();
-
-    Ok(Json(json!({
-        "provider": request.provider.trim(),
-        "baseUrl": base_url,
-        "models": models,
-    })))
-}
-
 /// GET /api/llm-config/tailnet-hosts — online state for Tailscale machines.
 async fn tailnet_hosts_handler() -> impl IntoResponse {
     Json(tailnet_hosts_payload().await)
@@ -432,127 +353,7 @@ fn tailscale_host_value(peer: &TailscalePeer) -> Option<Value> {
     }))
 }
 
-/// POST /api/llm-config/test — validate a provider without saving it.
-async fn test_llm_config_handler(
-    Json(update): Json<LlmConfigUpdate>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let config = normalize_llm_config_update(update)
-        .map_err(|message| api_error(StatusCode::BAD_REQUEST, message))?;
-    let provider = crate::llm_config::display_provider(&config);
-    if provider.eq_ignore_ascii_case("chatgpt") {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Le test direct cible les endpoints OpenAI-compatible. Pour ChatGPT OAuth, utilise le diagnostic/login existant.",
-        ));
-    }
-
-    // Claude spends part of the budget on adaptive thinking: it gets a floor so
-    // the test answer is not empty; other providers keep the small cap.
-    let max_tokens = code_explorer_core::llm::compat::effective_max_tokens(
-        &config.base_url,
-        &config.model,
-        config.max_tokens.unwrap_or(24).min(64),
-    );
-    let started = SystemTime::now();
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(45),
-        test_openai_compatible_config(&config, max_tokens),
-    )
-    .await
-    .map_err(|_| {
-        api_error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Test LLM expiré après 45 secondes.",
-        )
-    })?;
-    let response = result.map_err(|err| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            sanitize_llm_error_body(&err, &[&config.api_key], 500),
-        )
-    })?;
-    let elapsed_ms = started
-        .elapsed()
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-
-    Ok(Json(json!({
-        "ok": true,
-        "provider": provider,
-        "model": config.model,
-        "elapsedMs": elapsed_ms,
-        "responsePreview": response.trim().chars().take(120).collect::<String>(),
-    })))
-}
-
-async fn test_openai_compatible_config(
-    config: &crate::llm_config::LlmConfig,
-    max_tokens: u32,
-) -> Result<String, String> {
-    let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let mut body = json!({
-        "model": config.model,
-        "messages": [
-            {
-                "role": "system",
-                "content": "Tu es un test de connectivite. Reponds seulement avec OK."
-            },
-            {
-                "role": "user",
-                "content": "Reponds uniquement: OK"
-            }
-        ],
-        "max_tokens": max_tokens,
-        "stream": false,
-    });
-    code_explorer_core::llm::compat::apply_temperature(
-        &mut body,
-        &config.base_url,
-        &config.model,
-        config.temperature,
-        0.0,
-    );
-
-    if let Some(reasoning) = config.reasoning_effort.as_deref() {
-        let reasoning = reasoning.trim().to_ascii_lowercase();
-        if !reasoning.is_empty() && reasoning != "none" {
-            body["reasoning_effort"] = Value::String(reasoning);
-        }
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .map_err(|err| format!("Client HTTP LLM invalide: {err}"))?;
-    let mut request = client.post(&url).json(&body);
-    if !config.api_key.trim().is_empty() {
-        request = request.header("Authorization", format!("Bearer {}", config.api_key));
-    }
-
-    let response = request
-        .send()
-        .await
-        .map_err(|err| format!("LLM API request failed: {err}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        return Err(code_explorer_core::llm::compat::format_api_error(
-            status.as_u16(),
-            status.canonical_reason().unwrap_or(""),
-            &error_text,
-            &config.model,
-            &[&config.api_key],
-            300,
-        ));
-    }
-
-    let payload = response
-        .json::<Value>()
-        .await
-        .map_err(|err| format!("Réponse LLM JSON invalide: {err}"))?;
-    llm_test_response_preview(&payload, &config.model, Some(max_tokens))
-}
-
+#[cfg(test)]
 fn llm_test_response_preview(
     payload: &Value,
     model: &str,
@@ -630,16 +431,6 @@ struct LlmConfigUpdate {
 }
 
 #[derive(Debug, Deserialize)]
-struct LlmModelsRequest {
-    #[serde(default)]
-    provider: String,
-    #[serde(default, alias = "apiKey")]
-    api_key: Option<String>,
-    #[serde(default, alias = "baseUrl")]
-    base_url: String,
-}
-
-#[derive(Debug, Deserialize)]
 struct TailscaleStatusPayload {
     #[serde(rename = "Self")]
     self_node: Option<TailscalePeer>,
@@ -663,6 +454,7 @@ struct TailscalePeer {
     active: bool,
 }
 
+#[cfg(test)]
 fn parse_openai_model_list(value: &Value) -> Vec<String> {
     value
         .get("data")
@@ -2177,6 +1969,29 @@ mod tests {
     use super::*;
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[tokio::test]
+    async fn argon_default_router_authenticates_and_omits_provider_probes() {
+        use tower::ServiceExt;
+        let router = {
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os("CODE_EXPLORER_HTTP_TOKEN");
+            std::env::remove_var("CODE_EXPLORER_HTTP_TOKEN");
+            let router = mcp_http_router();
+            match previous { Some(v) => std::env::set_var("CODE_EXPLORER_HTTP_TOKEN", v), None => std::env::remove_var("CODE_EXPLORER_HTTP_TOKEN") }
+            router
+        };
+        let app = router.with_state(Arc::new(Mutex::new(crate::backend::local::LocalBackend::new())));
+        let request = |uri: &str| axum::http::Request::builder().method("POST").uri(uri)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)).unwrap();
+        let response = app.clone().oneshot(request("/mcp")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        for path in ["/api/llm-config/models", "/api/llm-config/test"] {
+            assert_eq!(app.clone().oneshot(request(path)).await.unwrap().status(), StatusCode::NOT_FOUND);
+        }
+    }
+
 
     #[test]
     fn test_router_creation() {

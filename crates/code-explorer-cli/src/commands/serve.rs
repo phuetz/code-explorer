@@ -46,7 +46,7 @@ use tower_http::services::ServeDir;
 
 use code_explorer_core::storage::repo_manager::{registry_entry_id, RegistryEntry};
 use code_explorer_mcp::backend::local::LocalBackend;
-use code_explorer_mcp::transport::http::{mcp_http_router, SharedBackend};
+use code_explorer_mcp::transport::http::{mcp_http_router_with_auth, SharedBackend};
 
 const MAX_CHAT_QUESTION_CHARS: usize = 16_000;
 const MAX_CHAT_HISTORY_MESSAGES: usize = 12;
@@ -342,20 +342,16 @@ fn resolve_auth_policy(
     token: Option<Arc<String>>,
     insecure_no_auth: bool,
 ) -> Result<AuthPolicy, String> {
+    if insecure_no_auth && !is_loopback_host(host) {
+        return Err("--no-auth / --insecure-no-auth is only accepted on a loopback host".into());
+    }
     if let Some(token) = token {
         return Ok(AuthPolicy::Token(token));
-    }
-    if !is_loopback_host(host) {
-        return Err(format!(
-            "Refusing to start HTTP server on non-loopback host '{host}' without CODE_EXPLORER_HTTP_TOKEN. Set CODE_EXPLORER_HTTP_TOKEN or bind to 127.0.0.1. (--insecure-no-auth is only accepted on a loopback host.)"
-        ));
     }
     if insecure_no_auth {
         return Ok(AuthPolicy::Disabled);
     }
-    Err(format!(
-        "Refusing to start HTTP server on '{host}' without authentication: any local account can read the indexed repositories (including .env files) and use the stored LLM key. Set CODE_EXPLORER_HTTP_TOKEN to a secret value (clients send it as 'Authorization: Bearer <token>'), or pass --insecure-no-auth to run without authentication on a single-user machine."
-    ))
+    Ok(AuthPolicy::Token(Arc::new(code_explorer_core::secret_store::generate_http_token())))
 }
 
 /// Decode `%XX` escapes of a URL path. `None` when the result is not UTF-8 or
@@ -580,7 +576,9 @@ fn static_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
 }
 
 pub async fn run(port: u16, host: &str, insecure_no_auth: bool) -> anyhow::Result<()> {
-    let auth_token = match resolve_auth_policy(host, http_auth_token(), insecure_no_auth)
+    let configured_token = http_auth_token();
+    let generated_token = configured_token.is_none() && !insecure_no_auth;
+    let auth_token = match resolve_auth_policy(host, configured_token, insecure_no_auth)
         .map_err(anyhow::Error::msg)?
     {
         AuthPolicy::Token(token) => Some(token),
@@ -591,6 +589,12 @@ pub async fn run(port: u16, host: &str, insecure_no_auth: bool) -> anyhow::Resul
             None
         }
     };
+
+    if generated_token {
+        if let Some(token) = &auth_token {
+            eprintln!("Session HTTP token (Authorization: Bearer): {token}");
+        }
+    }
 
     let mut backend = LocalBackend::new();
     if let Err(e) = backend.init() {
@@ -644,7 +648,7 @@ pub async fn run(port: u16, host: &str, insecure_no_auth: bool) -> anyhow::Resul
 
     // Base router from MCP, plus the chat endpoint using the same optional
     // bearer token gate (`CODE_EXPLORER_HTTP_TOKEN`) as the MCP HTTP routes.
-    let app = mcp_http_router().merge(chat_routes).layer(cors);
+    let app = mcp_http_router_with_auth(auth_token.clone()).merge(chat_routes).layer(cors);
 
     // Static file serving — two candidates, first match wins.
     //
@@ -2212,12 +2216,10 @@ Contexte technique.
     }
 
     #[test]
-    fn serve_refuses_to_start_without_token_even_on_loopback() {
-        for host in ["127.0.0.1", "localhost", "::1", "[::1]"] {
-            let err = resolve_auth_policy(host, None, false)
-                .expect_err(&format!("{host} sans jeton doit être refusé"));
-            assert!(err.contains("CODE_EXPLORER_HTTP_TOKEN"), "{err}");
-            assert!(err.contains("--insecure-no-auth"), "{err}");
+    fn serve_generates_authentication_by_default() {
+        for host in ["127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0"] {
+            let AuthPolicy::Token(token) = resolve_auth_policy(host, None, false).unwrap() else { panic!("missing authentication") };
+            assert_eq!(token.len(), 64);
         }
     }
 
@@ -2236,16 +2238,15 @@ Contexte technique.
     }
 
     #[test]
-    fn a_token_always_wins_over_insecure_no_auth() {
+    fn configured_tokens_do_not_relax_the_loopback_only_opt_out() {
         for insecure in [false, true] {
             assert_eq!(
                 resolve_auth_policy("127.0.0.1", token("t"), insecure),
                 Ok(AuthPolicy::Token(token("t").unwrap()))
             );
-            assert_eq!(
-                resolve_auth_policy("0.0.0.0", token("t"), insecure),
-                Ok(AuthPolicy::Token(token("t").unwrap()))
-            );
+            let external = resolve_auth_policy("0.0.0.0", token("t"), insecure);
+            if insecure { assert!(external.is_err()); }
+            else { assert_eq!(external, Ok(AuthPolicy::Token(token("t").unwrap()))); }
         }
     }
 
@@ -2482,4 +2483,19 @@ Contexte technique.
         std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
     }
 
+}
+
+#[cfg(test)]
+mod argon_auth_tests {
+    use super::*;
+    #[test]
+    fn argon_serve_generates_a_unique_32_byte_session_token() {
+        let AuthPolicy::Token(first) = resolve_auth_policy("127.0.0.1", None, false).unwrap() else { panic!("authentication must be enabled") };
+        let AuthPolicy::Token(second) = resolve_auth_policy("127.0.0.1", None, false).unwrap() else { panic!("authentication must be enabled") };
+        assert_eq!(first.len(), 64);
+        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(first, second);
+        assert!(resolve_auth_policy("0.0.0.0", token(), true).is_err());
+    }
+    fn token() -> Option<Arc<String>> { Some(Arc::new("configured-secret".into())) }
 }

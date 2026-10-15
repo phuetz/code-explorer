@@ -100,9 +100,9 @@ enum Commands {
         /// Host address to bind (default: 127.0.0.1)
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
-        /// Run WITHOUT authentication (loopback only). By default `serve`
-        /// refuses to start unless CODE_EXPLORER_HTTP_TOKEN is set.
-        #[arg(long)]
+        /// Disable authentication on loopback only. Otherwise a session token
+        /// is generated when CODE_EXPLORER_HTTP_TOKEN is not set.
+        #[arg(long = "no-auth", alias = "insecure-no-auth")]
         insecure_no_auth: bool,
     },
     /// Serve the authenticated, single-repository web chat (V1)
