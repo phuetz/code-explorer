@@ -5150,8 +5150,8 @@ mod tests {
         svc
     }
 
-    /// NexusFile's docs announced "(WebAPI, WCF, LDAP)" integrations although
-    /// the code has neither WCF nor LDAP: the list was a template string.
+    /// Regression: integration protocols must come from graph evidence rather
+    /// than a fixed list of unrelated technologies.
     #[test]
     fn integration_kinds_come_from_the_graph_not_from_a_template() {
         let root = std::env::temp_dir().join(format!(
