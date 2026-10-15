@@ -16,6 +16,7 @@ mod pdf;
 mod process_doc;
 mod prompt_audit;
 mod skills;
+mod stack_evidence;
 mod utils;
 mod wiki;
 
@@ -68,6 +69,8 @@ pub fn run(
     retry_at: Option<&str>,
     traces_dir: Option<&str>,
     input: Option<&str>,
+    allow_external_ai: bool,
+    enrich_token_budget: u64,
 ) -> Result<()> {
     // One language per document: every fixed text written below follows it,
     // and the LLM prose too unless --enrich-lang says otherwise.
@@ -75,6 +78,10 @@ pub fn run(
     let _doc_lang = doc_lang::set(doc_lang);
     let enrich_lang = enrich_lang.unwrap_or(doc_lang.code());
 
+    let policy = enrichment::RunPolicy {
+        allow_external_ai,
+        token_budget: enrich_token_budget,
+    };
     // Standalone PDF mode: no knowledge graph needed
     if what == TARGET_PDF {
         if let Some(input_path) = input {
@@ -132,7 +139,13 @@ pub fn run(
             skills::generate_skills(&graph, &repo_path, out)
         })?,
         TARGET_DOCS => {
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
+            regenerate_docs(
+                &graph,
+                &repo_path,
+                &docs_dir,
+                traces_dir.map(Path::new),
+                include_authors,
+            )?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -142,6 +155,7 @@ pub fn run(
                 enrich_citations,
                 &docs_dir,
                 retry_at,
+                &policy,
             )?;
             let xref_count = cross_ref::apply_cross_references(&docs_dir, &graph)?;
             if xref_count > 0 {
@@ -184,6 +198,7 @@ pub fn run(
                 enrich_citations,
                 &docs_dir,
                 retry_at,
+                &policy,
             )?;
             let xref_count = cross_ref::apply_cross_references(&docs_dir, &graph)?;
             if xref_count > 0 {
@@ -208,7 +223,13 @@ pub fn run(
             )?;
         }
         TARGET_DOCX => {
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
+            regenerate_docs(
+                &graph,
+                &repo_path,
+                &docs_dir,
+                traces_dir.map(Path::new),
+                include_authors,
+            )?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -218,6 +239,7 @@ pub fn run(
                 enrich_citations,
                 &docs_dir,
                 retry_at,
+                &policy,
             )?;
             let xref_count = cross_ref::apply_cross_references(&docs_dir, &graph)?;
             if xref_count > 0 {
@@ -259,10 +281,17 @@ pub fn run(
                     enrich_citations,
                     &docs_dir,
                     retry_at,
+                    &policy,
                 )?;
             } else {
                 if !enrich_only {
-                    regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
+                    regenerate_docs(
+                        &graph,
+                        &repo_path,
+                        &docs_dir,
+                        traces_dir.map(Path::new),
+                        include_authors,
+                    )?;
                 }
                 enrichment::run_enrichment_if_enabled(
                     enrich,
@@ -273,6 +302,7 @@ pub fn run(
                     enrich_citations,
                     &docs_dir,
                     retry_at,
+                    &policy,
                 )?;
             }
             let xref_count = cross_ref::apply_cross_references(&docs_dir, &graph)?;
@@ -323,7 +353,13 @@ pub fn run(
             );
         }
         TARGET_PDF => {
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
+            regenerate_docs(
+                &graph,
+                &repo_path,
+                &docs_dir,
+                traces_dir.map(Path::new),
+                include_authors,
+            )?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -333,6 +369,7 @@ pub fn run(
                 enrich_citations,
                 &docs_dir,
                 retry_at,
+                &policy,
             )?;
             let xref_count = cross_ref::apply_cross_references(&docs_dir, &graph)?;
             if xref_count > 0 {
@@ -370,7 +407,13 @@ pub fn run(
                 wiki::generate_wiki(&graph, &repo_path, out)?;
                 skills::generate_skills(&graph, &repo_path, out)
             })?;
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
+            regenerate_docs(
+                &graph,
+                &repo_path,
+                &docs_dir,
+                traces_dir.map(Path::new),
+                include_authors,
+            )?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -380,6 +423,7 @@ pub fn run(
                 enrich_citations,
                 &docs_dir,
                 retry_at,
+                &policy,
             )?;
             let xref_count = cross_ref::apply_cross_references(&docs_dir, &graph)?;
             if xref_count > 0 {
@@ -695,4 +739,63 @@ mod tests {
         );
         assert!(still_link);
     }
+}
+
+/// Run exactly the same CLI path, capturing its display log into a JSON envelope.
+/// --json changes presentation only; no alternate generator or early-success path.
+pub fn run_json(path: Option<&str>, output_dir: Option<&str>, enrichment: bool) -> Result<()> {
+    let args = std::env::args_os()
+        .skip(1)
+        .filter(|arg| arg != "--json")
+        .collect::<Vec<_>>();
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(&args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().expect("piped stderr");
+    // Stream the pre-send notice immediately, even while stdout is captured for JSON.
+    let reader = std::thread::spawn(move || {
+        let mut error = String::new();
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            eprintln!("{}", line);
+            error.push_str(&line);
+            error.push('\n');
+        }
+        error
+    });
+    let output = child.wait_with_output()?;
+    let log = String::from_utf8_lossy(&output.stdout);
+    let error = reader.join().unwrap_or_default();
+    // The manifest is the run result; per-page display messages are not statuses.
+    let docs_dir = output_dir.map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::path::PathBuf::from(path.unwrap_or(".")).join(".codeexplorer/docs")
+    });
+    let manifest = if enrichment {
+        std::fs::read(docs_dir.join("_meta/enrichment.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    } else {
+        None
+    };
+    let status = if !output.status.success() {
+        "failed"
+    } else {
+        manifest
+            .as_ref()
+            .and_then(|m| m["status"].as_str())
+            .unwrap_or("generated")
+    };
+    println!(
+        "{}",
+        serde_json::json!({"status":status,"exit_code":output.status.code().unwrap_or(1),"log":log,"error":error})
+    );
+    if !output.status.success() {
+        std::process::exit(output.status.code().unwrap_or(1));
+    }
+    Ok(())
 }

@@ -5,3 +5,5 @@ pub mod terminal;
 pub mod traits;
 
 pub mod assets;
+pub mod docx;
+pub mod local_render;

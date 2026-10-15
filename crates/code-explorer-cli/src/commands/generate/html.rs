@@ -1,7 +1,7 @@
 //! HTML site generator.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use colored::Colorize;
@@ -390,56 +390,16 @@ fn redact_token_prefix(input: &str, prefix: &str, min_len: usize) -> String {
     out
 }
 
-fn ensure_local_mermaid_asset(docs: &DocumentationDir, docs_dir: &Path) -> Result<()> {
+fn ensure_local_mermaid_asset(docs: &DocumentationDir, _docs_dir: &Path) -> Result<()> {
     if docs.read_bytes(Path::new("mermaid.min.js"))?.is_some() {
         return Ok(());
     }
 
-    if let Some(source) = find_local_mermaid_asset() {
-        docs.write_asset("mermaid.min.js", &std::fs::read(source)?)?;
-        println!("  {} mermaid.min.js (offline diagrams)", "OK".green());
-        return Ok(());
-    }
-
-    println!(
-        "  {} For offline diagrams, download mermaid.min.js to {}",
-        "TIP".cyan(),
-        docs_dir.display()
-    );
+    docs.write_asset(
+        "mermaid.min.js",
+        crate::commands::local_render::MERMAID_JS.as_bytes(),
+    )?;
     Ok(())
-}
-
-fn find_local_mermaid_asset() -> Option<PathBuf> {
-    workspace_roots_for_assets()
-        .into_iter()
-        .flat_map(|root| mermaid_asset_candidates(&root))
-        .find(|path| path.is_file())
-}
-
-fn workspace_roots_for_assets() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(current_dir) = std::env::current_dir() {
-        roots.push(current_dir);
-    }
-
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(root) = manifest_dir.parent().and_then(Path::parent) {
-        roots.push(root.to_path_buf());
-    }
-
-    roots.sort();
-    roots.dedup();
-    roots
-}
-
-fn mermaid_asset_candidates(root: &Path) -> Vec<PathBuf> {
-    [
-        "chat-ui/node_modules/mermaid/dist/mermaid.min.js",
-        "crates/code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js",
-    ]
-    .into_iter()
-    .map(|relative| root.join(relative))
-    .collect()
 }
 
 fn load_json_file(docs: &DocumentationDir, path: &Path, fallback: Value) -> Result<Value> {
@@ -1023,7 +983,7 @@ fn build_html_template(
     // are interpolated directly into HTML element bodies and the <title> tag,
     // so escape them to prevent script injection in the generated index.html.
     let project_name = super::markdown::html_escape(project_name);
-    let stats = super::markdown::html_escape(stats);
+    let stats = super::markdown::html_escape(&stats.replace("&middot;", "·"));
     let project_name = project_name.as_str();
     let stats = stats.as_str();
     format!(
@@ -1033,14 +993,7 @@ fn build_html_template(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{project_name} — Documentation</title>
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <script src="mermaid.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';s.onload=function(){{if(typeof mermaid!=='undefined'){{mermaid.initialize({{theme:'dark',startOnLoad:false,securityLevel:'loose'}});renderMermaid();}}}};document.head.appendChild(s);"></script>
-  <link rel="stylesheet" href="hljs-dark.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github-dark.min.css'">
-  <script src="hljs.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/core.min.js'"></script>
-  <script src="hljs-csharp.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/csharp.min.js'"></script>
-  <script src="hljs-js.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/javascript.min.js'"></script>
-  <script src="hljs-xml.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/xml.min.js'"></script>
-  <script src="hljs-sql.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/sql.min.js'"></script>
+  <script src="mermaid.min.js"></script>
   <style>
     [data-theme="light"] .hljs {{ background: var(--bg-surface); }}
     :root {{
@@ -1226,6 +1179,7 @@ fn build_html_template(
       box-shadow: 0 8px 24px rgba(0,0,0,0.2); display: none; flex-direction: column; overflow: hidden;
     }}
     .chat-panel.open {{ display: flex; }}
+    #chat-widget {{ display:none !important; }}
     .chat-header {{
       padding: 12px 16px; background: var(--bg-surface); border-bottom: 1px solid var(--border);
       display: flex; justify-content: space-between; align-items: center;
@@ -1548,25 +1502,25 @@ fn build_html_template(
   </aside>
 
   <!-- Integrated Chat UI -->
-  <div id="chat-widget" class="chat-widget">
-    <button id="chat-toggle" class="chat-toggle" onclick="toggleChat()" aria-label="Ouvrir le chat">
+  <div hidden id="chat-widget" class="chat-widget">
+    <button hidden id="chat-toggle" class="chat-toggle" onclick="toggleChat()" aria-label="Ouvrir le chat">
       <i data-lucide="message-square"></i>
       <span class="chat-badge" id="chat-badge" style="display:none"></span>
     </button>
-    <div id="chat-panel" class="chat-panel">
+    <div hidden id="chat-panel" class="chat-panel">
       <div class="chat-header">
         <div class="chat-header-title">
           <i data-lucide="bot" style="width:16px;height:16px;"></i>
           <span>Code Explorer Assistant</span>
         </div>
         <div class="chat-actions">
-          <button class="chat-icon-button" onclick="copyChatTranscript()" title="Copier la conversation en Markdown" aria-label="Copier la conversation en Markdown"><i data-lucide="copy" style="width:15px;height:15px;"></i></button>
-          <button class="chat-icon-button" onclick="downloadChatTranscriptMarkdown()" title="Télécharger la conversation en Markdown" aria-label="Télécharger la conversation en Markdown"><i data-lucide="file-down" style="width:15px;height:15px;"></i></button>
-          <button class="chat-icon-button" onclick="printChatTranscript()" title="Exporter la conversation en PDF" aria-label="Exporter la conversation en PDF"><i data-lucide="printer" style="width:15px;height:15px;"></i></button>
-          <button class="chat-icon-button chat-close" onclick="toggleChat()" title="Fermer le chat" aria-label="Fermer le chat"><i data-lucide="x" style="width:16px;height:16px;"></i></button>
+          <button hidden class="chat-icon-button" onclick="copyChatTranscript()" title="Copier la conversation en Markdown" aria-label="Copier la conversation en Markdown"><i data-lucide="copy" style="width:15px;height:15px;"></i></button>
+          <button hidden class="chat-icon-button" onclick="downloadChatTranscriptMarkdown()" title="Télécharger la conversation en Markdown" aria-label="Télécharger la conversation en Markdown"><i data-lucide="file-down" style="width:15px;height:15px;"></i></button>
+          <button hidden class="chat-icon-button" onclick="printChatTranscript()" title="Exporter la conversation en PDF" aria-label="Exporter la conversation en PDF"><i data-lucide="printer" style="width:15px;height:15px;"></i></button>
+          <button hidden class="chat-icon-button chat-close" onclick="toggleChat()" title="Fermer le chat" aria-label="Fermer le chat"><i data-lucide="x" style="width:16px;height:16px;"></i></button>
         </div>
       </div>
-      <div id="chat-messages" class="chat-messages">
+      <div hidden id="chat-messages" class="chat-messages">
         <div class="message system">
           Bonjour ! Je suis l'assistant Code Explorer. Je peux répondre à vos questions sur ce projet en utilisant le graphe de connaissances.
         </div>
@@ -3059,7 +3013,7 @@ fn build_html_template(
       html.setAttribute('data-theme', next);
       localStorage.setItem('theme', next);
       if (typeof mermaid !== 'undefined') {{
-        mermaid.initialize({{ theme: next === 'dark' ? 'dark' : 'default', startOnLoad: false, securityLevel: 'loose' }});
+        mermaid.initialize({{ theme: next === 'dark' ? 'dark' : 'default', startOnLoad: false, securityLevel: 'strict' }});
         renderMermaid();
       }}
     }}
@@ -3072,7 +3026,7 @@ fn build_html_template(
       updateGeneratedAt();
       if (typeof mermaid !== 'undefined') {{
         const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'default' : 'dark';
-        mermaid.initialize({{ theme, startOnLoad: false, securityLevel: 'loose' }});
+        mermaid.initialize({{ theme, startOnLoad: false, securityLevel: 'strict' }});
       }}
       buildDynamicSidebar();
       buildToc();
@@ -3113,6 +3067,7 @@ fn build_html_template(
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[cfg(unix)]
@@ -3619,15 +3574,9 @@ mod tests {
     }
 
     #[test]
-    fn mermaid_asset_candidates_include_local_ui_dependencies() {
-        let candidates = mermaid_asset_candidates(std::path::Path::new("workspace"));
-
-        assert!(candidates
-            .iter()
-            .any(|path| path.ends_with("chat-ui/node_modules/mermaid/dist/mermaid.min.js")));
-        assert!(candidates.iter().any(|path| path.ends_with(
-            "crates/code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js"
-        )));
+    fn mermaid_is_embedded_independent_of_ui_installation() {
+        assert!(crate::commands::local_render::MERMAID_JS.len() > 100_000);
+        assert!(crate::commands::local_render::MERMAID_JS.contains("mermaid"));
     }
 
     #[test]

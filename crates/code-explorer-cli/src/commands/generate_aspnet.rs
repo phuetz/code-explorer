@@ -96,17 +96,11 @@ fn cardinality_display(reason: &str) -> String {
 
 /// Check if the graph contains any ASP.NET-specific nodes.
 pub fn has_aspnet_content(graph: &KnowledgeGraph) -> bool {
+    // A Python entity or an arbitrary *Controller is not proof of ASP.NET.
     graph.iter_nodes().any(|n| {
-        matches!(
-            n.label,
-            NodeLabel::Controller
-                | NodeLabel::ControllerAction
-                | NodeLabel::ApiEndpoint
-                | NodeLabel::DbContext
-                | NodeLabel::DbEntity
-                | NodeLabel::View
-                | NodeLabel::Area
-        )
+        n.label == NodeLabel::Import
+            && (n.properties.name == "System.Web.Mvc"
+                || n.properties.name.starts_with("Microsoft.AspNetCore.Mvc"))
     })
 }
 
@@ -269,22 +263,7 @@ fn generate_external_services_doc(
     writeln!(f, "# {}", title_external())?;
     writeln!(f, "<!-- GNX:LEAD -->")?;
     writeln!(f)?;
-    writeln!(
-        f,
-        "> Documentation des {} services externes ({}) appelés par l'application.",
-        ext_services.len(),
-        ext_services
-            .iter()
-            .map(|s| s
-                .properties
-                .service_type
-                .as_deref()
-                .unwrap_or("type inconnu"))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join(", ")
-    )?;
+    writeln!(f, "{}", trf!("> Documentation des {} services externes indexés ; les protocoles sont à vérifier dans leurs fichiers source.", "> Documentation of {} indexed external services; protocols must be verified in their source files.", ext_services.len()))?;
     writeln!(f)?;
 
     // Summary table (only show columns that have data)
@@ -469,9 +448,9 @@ fn generate_entities_detail_doc(
         f,
         "{}",
         trf!(
-            "> Propriétés, types et relations de chaque entité Entity Framework ({}).",
-            "> Properties, types and relationships of each Entity Framework entity ({}).",
-            count_noun(entities.len(), "entité", "entités", "entity", "entities")
+            "> Propriétés, types et relations de chaque entité de données ({} entités).",
+            "> Properties, types and relationships of each data entity ({} entities).",
+            entities.len()
         )
     )?;
     writeln!(f)?;
@@ -1305,6 +1284,15 @@ fn generate_views_doc(
         f,
         "{}",
         trf!(
+            "| Vues avec **composants UI** | {} |",
+            "| Views with **UI components** | {} |",
+            grid_views.len()
+        )
+    )?;
+    writeln!(
+        f,
+        "{}",
+        trf!(
             "| Vues avec **grille Telerik** | {} |",
             "| Views with a **Telerik grid** | {} |",
             grid_views.len()
@@ -1345,8 +1333,8 @@ fn generate_views_doc(
             f,
             "{}",
             trf!(
-                "## Vues avec grille Telerik ({}) ⚡",
-                "## Views with a Telerik grid ({}) ⚡",
+                "## Vues avec composants UI ({}) ⚡",
+                "## Views with UI components ({}) ⚡",
                 grid_views.len()
             )
         )?;
@@ -1354,9 +1342,9 @@ fn generate_views_doc(
         writeln!(
             f,
             "{}",
-            tr(
-                "> Ces vues contiennent des grilles de données Telerik — les écrans les plus complexes.",
-                "> These views contain Telerik data grids — the most complex screens."
+            trf!(
+                "> Ces vues contiennent des composants UI indexés.",
+                "> These views contain indexed UI components."
             )
         )?;
         writeln!(f)?;
@@ -1440,7 +1428,13 @@ fn generate_views_doc(
             f,
             "### {} ({})",
             folder,
-            count_noun(folder_views.len(), "vue", "vues", "view", "views")
+            count_noun(
+                folder_views.len(),
+                tr("vue", "view"),
+                tr("vues", "views"),
+                "view",
+                "views"
+            )
         )?;
         writeln!(f)?;
         writeln!(
@@ -1606,23 +1600,15 @@ fn generate_er_diagram_doc(
 
     writeln!(f, "# {}", title_data_model())?;
     writeln!(f)?;
-    let detected = count_noun(entities.len(), "entité", "entités", "entity", "entities");
+    let _detected = count_noun(entities.len(), "entité", "entités", "entity", "entities");
     writeln!(
         f,
         "{}",
-        if entities.len() > 1 {
-            trf!(
-                "> {} détectées dans le modèle Entity Framework.",
-                "> {} detected in the Entity Framework model.",
-                detected
-            )
-        } else {
-            trf!(
-                "> {} détectée dans le modèle Entity Framework.",
-                "> {} detected in the Entity Framework model.",
-                detected
-            )
-        }
+        trf!(
+            "> {} entités détectées dans le modèle de données.",
+            "> {} entities detected in the data model.",
+            entities.len()
+        )
     )?;
     writeln!(f)?;
 
@@ -2163,11 +2149,7 @@ fn generate_sequence_data_doc(
     writeln!(f)?;
     writeln!(
         f,
-        "{}",
-        tr(
-            "Ces diagrammes montrent comment les contrôleurs accèdent aux données via les contextes Entity Framework (DbContext) et les entités.",
-            "These diagrams show how controllers access data through Entity Framework DbContexts and entities."
-        )
+        "These diagrams show how controllers access data through indexed database contexts and entities."
     )?;
     writeln!(f)?;
 
@@ -2238,7 +2220,7 @@ fn generate_sequence_data_doc(
         )?;
     }
 
-    writeln!(f, "    participant DB as SQL Server")?;
+    writeln!(f, "    participant DB as Stockage")?;
     writeln!(f)?;
 
     for ctx in db_contexts {
@@ -2342,7 +2324,7 @@ fn generate_sequence_data_doc(
             )?;
         }
 
-        writeln!(f, "    participant DB as SQL Server")?;
+        writeln!(f, "    participant DB as Stockage")?;
         writeln!(f)?;
 
         for (entity_name, action_names) in entity_map {

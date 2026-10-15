@@ -68,7 +68,7 @@ async function printPDF(htmlPath, pdfPath) {
   await page.setContent(html, { waitUntil: "networkidle", timeout: 60000 });
 
   // Extra wait: ensure all mermaid diagrams have been processed
-  await page.waitForFunction(() => {
+  if (await page.locator("pre code.language-mermaid, pre code.language-mmd, .mermaid").count()) await page.waitForFunction(() => {
     const ready = window.__codeExplorerMermaidReady === true;
     const pending = document.querySelectorAll(".mermaid[data-processed='false']");
     const raw = document.querySelectorAll("pre code.language-mermaid");
@@ -96,6 +96,13 @@ async function printPDF(htmlPath, pdfPath) {
     preferCSSPageSize: true,
   });
 
+  if (process.env.SOURCE_DATE_EPOCH !== undefined) {
+    const epoch = Number(process.env.SOURCE_DATE_EPOCH);
+    if (!Number.isFinite(epoch)) throw new Error('Invalid SOURCE_DATE_EPOCH');
+    const date = new Date(epoch * 1000).toISOString().replace(/[-:T]/g, '').slice(0,14);
+    const pdf = fs.readFileSync(pdfPath).toString('latin1').replace(/\/(CreationDate|ModDate) \(D:\d{14}/g, (_,key) => `/${key} (D:${date}`);
+    fs.writeFileSync(pdfPath, Buffer.from(pdf, 'latin1'));
+  }
   const size = Math.round(fs.statSync(pdfPath).size / 1024);
   console.log(`OK ${path.basename(pdfPath)} (${size} Ko)`);
   } finally {

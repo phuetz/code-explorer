@@ -119,31 +119,37 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
     writeln!(
         f,
         "{}",
-        tr(
-            "| Indicateur | Valeur | Interprétation |",
-            "| Signal | Value | Interpretation |"
+        trf!(
+            "| Relations | {} | Couplage entre composants |",
+            "| Relationships | {} | Coupling between components |",
+            edge_count
         )
     )?;
-    writeln!(f, "{}", trf!("| Densité | {:.1} | {} |", "| Density | {:.1} | {} |", density, density_interp))?;
-    // TraceLogger is a convention some code bases follow, not a standard:
-    // measure its coverage only where it is used at all.
+    writeln!(
+        f,
+        "{}",
+        trf!(
+            "| Densité | {:.1} | {} |",
+            "| Density | {:.1} | {} |",
+            density,
+            density_interp
+        )
+    )?;
     if traced_files > 0 {
-        writeln!(
-            f,
-            "{}", trf!("| Couverture traçabilité | {:.0}% ({}/{} fichiers) | Fichiers avec TraceLogger |", "| Trace coverage | {:.0}% ({}/{} files) | Files using TraceLogger |", traced_pct, traced_files, total_files)
-        )?;
-    }
-    if dead_methods > 0 {
         writeln!(
             f,
             "{}",
             trf!(
-                "| Code mort potentiel | {:.0}% ({}) | Méthodes sans appelant |",
-                "| Potential dead code | {:.0}% ({}) | Methods without callers |",
-                dead_pct,
-                count_noun(dead_methods, "méthode", "méthodes", "method", "methods")
+                "| Couverture traçabilité | {:.0}% ({}/{} fichiers) | Fichiers avec TraceLogger |",
+                "| Trace coverage | {:.0}% ({}/{} files) | Files using TraceLogger |",
+                traced_pct,
+                traced_files,
+                total_files
             )
         )?;
+    }
+    if dead_methods > 0 {
+        writeln!(f, "{}", trf!("| Absence d’appelant interne | {:.0}% ({} méthodes) | Analyse statique ; pas une preuve d’inutilisation |", "| No internal caller | {:.0}% ({} methods) | Static analysis; not proof of disuse |", dead_pct, dead_methods))?;
     }
     writeln!(
         f,
@@ -155,15 +161,26 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         )
     )?;
 
-    // Test file coverage
+    // Static file inventory by naming convention, not executed-test coverage.
     let test_files = graph
         .iter_nodes()
         .filter(|n| {
-            n.label == NodeLabel::File
-                && (n.properties.file_path.contains("Test")
-                    || n.properties.file_path.ends_with(".test.cs")
-                    || n.properties.file_path.ends_with("_test.cs")
-                    || n.properties.file_path.ends_with("_tests.cs"))
+            if n.label != NodeLabel::File {
+                return false;
+            }
+            let path = n.properties.file_path.replace('\\', "/").to_lowercase();
+            let filename = path.rsplit('/').next().unwrap_or("");
+            path.split('/')
+                .any(|part| matches!(part, "test" | "tests" | "__tests__"))
+                || filename.starts_with("test_")
+                || filename.ends_with("_test.py")
+                || filename.ends_with("_test.go")
+                || filename.contains(".test.")
+                || filename.contains(".spec.")
+                || filename.ends_with("test.java")
+                || filename.ends_with("tests.java")
+                || filename.ends_with("test.cs")
+                || filename.ends_with("tests.cs")
         })
         .count();
     let test_ratio = if total_files > 0 {
@@ -175,9 +192,9 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         f,
         "{}",
         trf!(
-            "| Tests | {} ({} %) | Part des fichiers de test |",
-            "| Tests | {} ({}%) | Share of test files |",
-            count_noun(test_files, "fichier", "fichiers", "file", "files"),
+            "| Tests | {} fichiers ({} %) | Part des fichiers indexés (convention de nommage) |",
+            "| Tests | {} files ({} %) | Share of indexed files (naming convention) |",
+            test_files,
             test_ratio
         )
     )?;
@@ -279,7 +296,7 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         .iter()
         .filter(|(label, count)| !shown_labels.contains(label) && **count > 0)
         .collect();
-    other_labels.sort_by(|a, b| b.1.cmp(a.1));
+    other_labels.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.as_str().cmp(b.0.as_str())));
     for (label, count) in other_labels.iter().take(10) {
         writeln!(f, "| {} | {} |", node_label_display(label), count)?;
     }
@@ -320,7 +337,7 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         *node_degree.entry(rel.target_id.clone()).or_insert(0) += 1;
     }
     let mut sorted_degree: Vec<_> = node_degree.into_iter().collect();
-    sorted_degree.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted_degree.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     writeln!(
         f,
@@ -368,7 +385,7 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         }
     }
     let mut sorted_files: Vec<_> = file_stats.into_iter().collect();
-    sorted_files.sort_by(|a, b| (b.1).0.cmp(&(a.1).0));
+    sorted_files.sort_by(|a, b| (b.1).0.cmp(&(a.1).0).then_with(|| a.0.cmp(&b.0)));
 
     writeln!(
         f,
@@ -382,7 +399,7 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
     for (file_path, (sym_count, label_map)) in sorted_files.iter().take(10) {
         let dominant = label_map
             .iter()
-            .max_by_key(|(_, c)| *c)
+            .max_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.as_str().cmp(b.0.as_str())))
             .map(|(l, _)| node_label_display(l))
             .unwrap_or("-");
         writeln!(f, "| `{}` | {} | {} |", file_path, sym_count, dominant)?;
@@ -427,7 +444,11 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
                 })
             })
             .collect();
-        complex_fns.sort_by(|a, b| b.2.cmp(&a.2));
+        complex_fns.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.0.cmp(b.0))
+                .then_with(|| a.1.cmp(b.1))
+        });
 
         if !complex_fns.is_empty() && complex_fns[0].2 > 1 {
             writeln!(
@@ -467,10 +488,16 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         writeln!(
             f,
             "{}",
-            tr("## Code mort potentiel", "## Potential dead code")
+            trf!("## Absence d’appelant interne", "## No internal caller")
         )?;
         writeln!(f)?;
-        let dead_label = count_noun(dead_methods, "méthode", "méthodes", "method", "methods");
+        let dead_label = count_noun(
+            dead_methods,
+            tr("méthode", "method"),
+            tr("méthodes", "methods"),
+            "method",
+            "methods",
+        );
         let dead_sentence = if dead_methods == 1 {
             trf!(
                 "> **{}** ({:.1}%) n'a aucun appelant détecté dans le code source.",
@@ -495,14 +522,8 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
                 "> These methods may be unused and are candidates for removal."
             )
         )?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "> Les constructeurs, les méthodes de test, les points d'entrée ASP.NET et les méthodes d'interface sont exclus.",
-                "> Constructors, test methods, ASP.NET entry points and interface methods are excluded."
-            )
-        )?;
+        writeln!(f, "{}", trf!("> Une API publique ou un appel par réflexion peut ne pas avoir d’appelant interne ; aucune suppression n’est recommandée sur ce seul constat.", "> A public API or a reflective call may have no internal caller; this finding alone does not justify removal."))?;
+        writeln!(f, "> Les constructeurs, fichiers de test, points d’entrée reconnus et déclarations d’interface sont exclus.")?;
         writeln!(f)?;
 
         // Group dead methods by file
@@ -519,18 +540,20 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
 
         // Show top 15 files with most dead code
         let mut files_sorted: Vec<_> = dead_by_file.iter().collect();
-        files_sorted.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        files_sorted.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
 
         writeln!(
             f,
             "{}",
-            tr(
-                "| Fichier | Méthodes mortes | Exemples |",
-                "| File | Dead methods | Examples |"
+            trf!(
+                "| Fichier | Méthodes sans appelant | Exemples |",
+                "| File | Methods without callers | Examples |"
             )
         )?;
         writeln!(f, "|---------|----------------|----------|")?;
         for (file, methods) in files_sorted.iter().take(15) {
+            let mut methods = methods.to_vec();
+            methods.sort();
             let examples: Vec<&str> = methods.iter().take(3).map(|s| s.as_str()).collect();
             writeln!(
                 f,
@@ -646,11 +669,17 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         }
         for kind in &["FIXME", "HACK", "TODO", "XXX"] {
             if let Some(items) = by_kind.get(kind) {
-                writeln!(f, "### {} ({})", kind, items.len())?;
+                let heading = match *kind {
+                    "TODO" => "À faire dans les sources",
+                    "FIXME" => "Corrections signalées dans les sources",
+                    "HACK" => "Contournements signalés dans les sources",
+                    _ => "Points à examiner dans les sources",
+                };
+                writeln!(f, "### {} ({})", heading, items.len())?;
                 writeln!(
                     f,
                     "{}",
-                    tr("| Fichier | Ligne | Note |", "| File | Line | Note |")
+                    trf!("| Fichier | Ligne | Note |", "| File | Line | Note |")
                 )?;
                 writeln!(f, "|---------|-------|------|")?;
                 for item in items.iter().take(20) {
@@ -803,7 +832,7 @@ mod tests {
         assert!(page.contains("## Key metrics"));
         assert!(page.contains("| Functions | 1 |"));
         assert!(page.contains("| Property | 1 |"));
-        assert!(page.contains("## Potential dead code"));
+        assert!(page.contains("## No internal caller"));
         assert!(page.contains("> **1 method** (50.0%) has no caller detected in the source code."));
         assert!(page.contains("**See also:** [Overview](./overview.md)"));
         for french in [

@@ -284,6 +284,15 @@ enum Commands {
         after_help = "Examples:\n  code-explorer generate html --path D:\\taf\\MyProject\n  code-explorer generate agent-skill --path D:\\taf\\MyProject\n  code-explorer generate codex-skill --path D:\\taf\\MyProject\n  code-explorer generate pdf --input D:\\taf\\docs\\V2\n  code-explorer generate html --enrich --enrich-profile strict\n  code-explorer generate all --path D:\\taf\\MyProject\n  code-explorer generate inject --path D:\\taf\\MyProject --input inject.json"
     )]
     Generate {
+        /// JSON result envelope; generated files and exit status are identical
+        #[arg(long)]
+        json: bool,
+        /// Explicitly allow sending documentation and source evidence to the configured external AI
+        #[arg(long)]
+        allow_external_ai: bool,
+        /// Conservative total token ceiling (input bytes + maximum output), including retries
+        #[arg(long, default_value_t = 100_000)]
+        enrich_token_budget: u64,
         /// Target: context | agents | agent-skill | codex-skill | claude-skill | wiki | skills | docs | docx | pdf | html | obsidian | process-doc | inject | all
         #[arg(
             help = "Target: context | agents | agent-skill | codex-skill | claude-skill | wiki | skills | docs | docx | pdf | html | obsidian | process-doc | inject | all"
@@ -763,6 +772,9 @@ async fn async_main() -> anyhow::Result<()> {
         Commands::McpInstall { scope, client } => commands::mcp_install::run(&scope, &client),
         Commands::Shell { path } => commands::shell::run(path.as_deref()).await,
         Commands::Generate {
+            json,
+            allow_external_ai,
+            enrich_token_budget,
             what,
             path,
             output_dir,
@@ -779,24 +791,35 @@ async fn async_main() -> anyhow::Result<()> {
             traces_dir,
             kroki_url,
         } => {
-            if let Some(url) = kroki_url { std::env::set_var("CODE_EXPLORER_KROKI_URL", url); }
+            if let Some(url) = kroki_url {
+                std::env::set_var("CODE_EXPLORER_KROKI_URL", url);
+            }
+            if json {
+                return commands::generate::run_json(
+                    path.as_deref(),
+                    output_dir.as_deref(),
+                    enrich || enrich_only || retry_queue,
+                );
+            }
             commands::generate::run(
-            &what,
-            path.as_deref(),
-            output_dir.as_deref(),
-            enrich,
-            include_authors,
-            &enrich_profile,
-            &lang,
-            enrich_lang.as_deref(),
-            enrich_citations,
-            enrich_only,
-            retry_queue,
-            retry_at.as_deref(),
-            traces_dir.as_deref(),
-            input.as_deref(),
-        )
-        },
+                &what,
+                path.as_deref(),
+                output_dir.as_deref(),
+                enrich,
+                include_authors,
+                &enrich_profile,
+                &lang,
+                enrich_lang.as_deref(),
+                enrich_citations,
+                enrich_only,
+                retry_queue,
+                retry_at.as_deref(),
+                traces_dir.as_deref(),
+                input.as_deref(),
+                allow_external_ai,
+                enrich_token_budget,
+            )
+        }
         Commands::Watch { path } => commands::watch::run(path.as_deref()).await,
         Commands::Dashboard { path } => commands::dashboard::run(path.as_deref()),
         Commands::Hotspots {
@@ -898,3 +921,5 @@ async fn async_main() -> anyhow::Result<()> {
         Commands::Workdoc { args } => commands::workdoc::run_from_args(args).await,
     }
 }
+
+pub use code_explorer_core::trf;

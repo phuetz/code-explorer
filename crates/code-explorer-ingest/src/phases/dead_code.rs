@@ -159,6 +159,10 @@ pub fn mark_dead_code_with_policy(graph: &mut KnowledgeGraph, policy: &ThirdPart
 
     let is_test_file = |path: &str| -> bool {
         let lower = format!("/{}", path.replace('\\', "/").to_lowercase());
+        let filename = lower.rsplit('/').next().unwrap_or("");
+        if filename.starts_with("test_") || filename.ends_with("_test.py") {
+            return true;
+        }
         // Match test directories and test file patterns, not substrings
         lower.contains("/test/")
             || lower.contains("\\test\\")
@@ -221,7 +225,8 @@ pub fn mark_dead_code_with_policy(graph: &mut KnowledgeGraph, policy: &ThirdPart
                 third_party_skipped += 1;
             }
             let is_entry = entry_point_names.contains(n.properties.name.as_str());
-            let is_test = is_test_file(&n.properties.file_path) || code_explorer_core::test_paths::is_test_symbol(&n.properties);
+            let is_test = is_test_file(&n.properties.file_path)
+                || code_explorer_core::test_paths::is_test_symbol(&n.properties);
             let is_interface_method = interface_method_ids.contains(&n.id);
             let is_view_script = n.label == NodeLabel::Function
                 && (is_script_or_view(&n.properties.file_path)
@@ -257,7 +262,9 @@ pub fn mark_dead_code_with_policy(graph: &mut KnowledgeGraph, policy: &ThirdPart
     let mut referenced_count = 0u32;
     let mut entry_count = 0u32;
     for (method_id, entry_reason) in &method_ids {
-        let (status, reason) = if entry_reason.as_deref() == Some("third-party/generated code excluded from application assessment") {
+        let (status, reason) = if entry_reason.as_deref()
+            == Some("third-party/generated code excluded from application assessment")
+        {
             ("excluded", entry_reason.clone().unwrap())
         } else if has_incoming_call.contains(method_id) {
             referenced_count += 1;
@@ -404,5 +411,34 @@ mod tests {
         };
         mark_dead_code_with_policy(&mut g, &policy);
         assert_eq!(dead_names(&g), vec!["GenUnused", "Unused"]);
+    }
+}
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[test]
+    fn review_dead_code_excludes_root_tests_and_public_api() {
+        let mut graph = KnowledgeGraph::new();
+        for (id, path, exported) in [
+            ("test_double", "tests/test_math.py", false),
+            ("test_root", "test_root.py", false),
+            ("public_api", "src/library.py", true),
+            ("__init__", "src/model.py", false),
+        ] {
+            graph.add_node(code_explorer_core::graph::types::GraphNode {
+                id: id.into(),
+                label: NodeLabel::Function,
+                properties: code_explorer_core::graph::types::NodeProperties {
+                    name: id.into(),
+                    file_path: path.into(),
+                    is_exported: Some(exported),
+                    ..Default::default()
+                },
+            });
+        }
+        mark_dead_code(&mut graph);
+        assert!(graph
+            .iter_nodes()
+            .all(|n| n.properties.is_dead_candidate != Some(true)));
     }
 }

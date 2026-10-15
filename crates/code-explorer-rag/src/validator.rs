@@ -61,7 +61,15 @@ pub fn validate(docs_dir: &Path, repo_label: &str) -> Result<ValidationReport> {
     }
 
     let md_files = collect_md_files(docs_dir)?;
-    let contents = md_files.iter().map(|path| (path.clone(), std::fs::read_to_string(path).unwrap_or_default())).collect();
+    let contents = md_files
+        .iter()
+        .map(|path| {
+            (
+                path.clone(),
+                std::fs::read_to_string(path).unwrap_or_default(),
+            )
+        })
+        .collect();
     validate_contents(docs_dir, repo_label, contents)
 }
 
@@ -87,19 +95,30 @@ pub fn validate_confined(docs_dir: &Path, repo_label: &str) -> Result<Validation
 
 /// Validate only files read through retained descriptors, never reopen names.
 #[cfg(unix)]
-pub(crate) fn validate_open_directory(dir: &std::fs::File, shown: &Path, repo_label: &str) -> Result<ValidationReport> {
+pub(crate) fn validate_open_directory(
+    dir: &std::fs::File,
+    shown: &Path,
+    repo_label: &str,
+) -> Result<ValidationReport> {
     use code_explorer_core::confined_fs::{directory_names, open_beneath};
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     fn collect(dir: &std::fs::File, shown: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
         for name in directory_names(dir)? {
-            if name == "_meta" { continue; }
-            let Ok(mut file) = open_beneath(dir, Path::new(&name)) else { continue; };
+            if name == "_meta" {
+                continue;
+            }
+            let Ok(mut file) = open_beneath(dir, Path::new(&name)) else {
+                continue;
+            };
             let meta = file.metadata()?;
             let path = shown.join(name);
             if meta.is_dir() {
                 collect(&file, &path, out)?;
-            } else if meta.is_file() && meta.nlink() == 1 && path.extension().is_some_and(|e| e == "md") {
+            } else if meta.is_file()
+                && meta.nlink() == 1
+                && path.extension().is_some_and(|e| e == "md")
+            {
                 let mut content = String::new();
                 file.read_to_string(&mut content)?;
                 out.push((path, content));
@@ -109,11 +128,15 @@ pub(crate) fn validate_open_directory(dir: &std::fs::File, shown: &Path, repo_la
     }
     let mut contents = Vec::new();
     collect(dir, shown, &mut contents)?;
-    contents.sort_by(|a,b| a.0.cmp(&b.0));
+    contents.sort_by(|a, b| a.0.cmp(&b.0));
     validate_contents(shown, repo_label, contents)
 }
 
-fn validate_contents(docs_dir: &Path, repo_label: &str, contents: Vec<(PathBuf, String)>) -> Result<ValidationReport> {
+fn validate_contents(
+    docs_dir: &Path,
+    repo_label: &str,
+    contents: Vec<(PathBuf, String)>,
+) -> Result<ValidationReport> {
     let md_files: Vec<_> = contents.iter().map(|(path, _)| path.clone()).collect();
     let mut pages: Vec<PageReport> = Vec::new();
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
@@ -202,10 +225,86 @@ fn relativize(root: &Path, p: &Path) -> String {
 
 // ─── Individual checks ─────────────────────────────────────────────────
 
+// A source-debt note legitimately names its source marker. Exempt only its
+// verified identity fields and matching title, never the rest of its body.
+fn source_debt_identity_lines(content: &str) -> Vec<usize> {
+    let lines: Vec<_> = content.lines().collect();
+    if lines.first() != Some(&"---") {
+        return Vec::new();
+    }
+    let Some(end) = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(i, line)| (*line == "---").then_some(i))
+    else {
+        return Vec::new();
+    };
+    let fields: Vec<_> = lines[1..end]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            line.split_once(": ")
+                .map(|(key, value)| (i + 1, key, value))
+        })
+        .collect();
+    let field = |key: &str| {
+        fields
+            .iter()
+            .find(|(_, k, _)| *k == key)
+            .map(|(_, _, value)| *value)
+    };
+    if field("type") != Some("TodoMarker") {
+        return Vec::new();
+    }
+    let decode =
+        |key: &str| field(key).and_then(|value| serde_json::from_str::<String>(value).ok());
+    let (Some(file), Some(name), Some(id), Some(line)) = (
+        decode("file"),
+        decode("name"),
+        decode("node_id"),
+        field("start_line").and_then(|n| n.parse::<u32>().ok()),
+    ) else {
+        return Vec::new();
+    };
+    if file.is_empty() || line == 0 {
+        return Vec::new();
+    }
+    let Some((kind, _)) = name.split_once(" @ ") else {
+        return Vec::new();
+    };
+    if !["TODO", "TBD", "FIXME", "XXX"].contains(&kind)
+        || name != format!("{kind} @ {file}:{line}")
+        || id != format!("TodoMarker:{file}:{line}:{kind}")
+    {
+        return Vec::new();
+    }
+    let mut identity: Vec<_> = fields
+        .iter()
+        .filter(|(_, key, _)| ["name", "node_id"].contains(key))
+        .map(|(i, _, _)| *i)
+        .collect();
+    if let Some((i, title)) = lines
+        .iter()
+        .enumerate()
+        .skip(end + 1)
+        .find(|(_, line)| !line.trim().is_empty())
+    {
+        if *title == format!("# {name}") {
+            identity.push(i);
+        }
+    }
+    identity
+}
+
 /// RED — TODO / TBD / FIXME / XXX in the body. Symptom of an LLM that
 /// echoed the prompt or a hand-written stub that was never finished.
 fn check_residual_todos(content: &str, issues: &mut Vec<Issue>) {
+    let source_identity = source_debt_identity_lines(content);
     for (idx, line) in content.lines().enumerate() {
+        if source_identity.contains(&idx) {
+            continue;
+        }
         if line.trim_start().starts_with("```") {
             continue;
         }
@@ -339,8 +438,10 @@ fn check_broken_internal_links(
                             let mut out = PathBuf::new();
                             for component in path.components() {
                                 match component {
-                                    std::path::Component::CurDir => {},
-                                    std::path::Component::ParentDir => { out.pop(); },
+                                    std::path::Component::CurDir => {}
+                                    std::path::Component::ParentDir => {
+                                        out.pop();
+                                    }
                                     component => out.push(component.as_os_str()),
                                 }
                             }
@@ -415,5 +516,34 @@ mod confined_tests {
         assert!(by_path.red_count > 0, "the fixture must exercise the links");
         assert_eq!(confined.total_pages, 1, "{:?}", confined.pages);
         assert_eq!(confined.red_count, 0);
+    }
+}
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[test]
+    fn review_source_debt_identity_is_not_an_unfinished_document() {
+        let note = "---\ntype: TodoMarker\nname: \"TODO @ src/app.js:12\"\nnode_id: \"TodoMarker:src/app.js:12:TODO\"\nfile: \"src/app.js\"\nstart_line: 12\n---\n\n# TODO @ src/app.js:12\n\nType: **TodoMarker**\n";
+        let mut issues = Vec::new();
+        check_residual_todos(note, &mut issues);
+        assert!(
+            issues.is_empty(),
+            "source identity must be reported as a finding, not a document placeholder"
+        );
+        check_residual_todos(
+            &format!("{note}\nTODO documentation à compléter\n"),
+            &mut issues,
+        );
+        assert_eq!(
+            issues.len(),
+            1,
+            "real placeholder in a source note remains blocking"
+        );
+        let mut invalid = Vec::new();
+        check_residual_todos(
+            &note.replace("start_line: 12", "start_line: 0"),
+            &mut invalid,
+        );
+        assert_eq!(invalid.len(), 3, "unproven marker identity is not exempt");
     }
 }

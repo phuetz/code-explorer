@@ -97,65 +97,58 @@ pub(super) fn generate_functional_guide(
     )?;
     writeln!(f)?;
 
-    // Quick stats
+    // Structural counts and their source labels, without assigning a runtime stack.
     writeln!(f, "{}", tr("| Indicateur | Valeur |", "| Signal | Value |"))?;
     writeln!(f, "|----------|--------|")?;
-    writeln!(
-        f,
-        "| {} | {} |",
-        tr("Modules fonctionnels", "Functional modules"),
-        count_noun(
-            ctrl_count,
-            "contrôleur",
-            "contrôleurs",
-            "controller",
-            "controllers"
-        )
-    )?;
-    writeln!(
-        f,
-        "| {} | {} |",
-        tr("Fonctionnalités", "Features"),
-        count_noun(action_count, "action", "actions", "action", "actions")
-    )?;
-    writeln!(
-        f,
-        "| {} | {} |",
-        tr("Écrans", "Screens"),
-        count_noun(view_count, "vue", "vues", "view", "views")
-    )?;
-    writeln!(
-        f,
-        "| {} | {} |",
-        tr("Entités de données", "Data entities"),
-        entity_count
-    )?;
-    writeln!(
-        f,
-        "| {} | {} |",
-        tr("Services métier", "Business services"),
-        svc_count
-    )?;
-    writeln!(
-        f,
-        "| {} | {} |",
-        tr("Composants d'interface", "UI components"),
-        count_noun(
-            ui_count,
-            "grille Telerik",
-            "grilles Telerik",
-            "Telerik grid",
-            "Telerik grids"
-        )
-    )?;
-    writeln!(
-        f,
-        "| {} | {} |",
-        tr("Intégrations externes", "External integrations"),
-        count_noun(ext_count, "service", "services", "service", "services")
-    )?;
+    for (label, value) in [
+        (
+            tr("Modules fonctionnels", "Functional modules"),
+            count_noun(
+                ctrl_count,
+                "contrôleur",
+                "contrôleurs",
+                "controller",
+                "controllers",
+            ),
+        ),
+        (
+            tr("Fonctionnalités", "Features"),
+            count_noun(action_count, "action", "actions", "action", "actions"),
+        ),
+        (
+            tr("Écrans", "Screens"),
+            count_noun(
+                view_count,
+                tr("vue", "view"),
+                tr("vues", "views"),
+                "view",
+                "views",
+            ),
+        ),
+        (
+            tr("Entités de données", "Data entities"),
+            entity_count.to_string(),
+        ),
+        (
+            tr("Services métier", "Business services"),
+            svc_count.to_string(),
+        ),
+        (
+            tr("Composants UI", "UI components"),
+            trf!(
+                "{} composants UI indexés",
+                "{} indexed UI components",
+                ui_count
+            ),
+        ),
+        (
+            tr("Intégrations externes", "External integrations"),
+            ext_count.to_string(),
+        ),
+    ] {
+        writeln!(f, "| {} | {} |", label, value)?;
+    }
     writeln!(f)?;
-
     // Generate module documentation for each controller
     // Sort by action count descending (most important first)
     let mut ctrl_with_actions: Vec<(&GraphNode, Vec<&GraphNode>)> = controllers
@@ -171,7 +164,11 @@ pub(super) fn generate_functional_guide(
             (*ctrl, actions)
         })
         .collect();
-    ctrl_with_actions.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    ctrl_with_actions.sort_by(|a, b| {
+        b.1.len()
+            .cmp(&a.1.len())
+            .then_with(|| a.0.properties.file_path.cmp(&b.0.properties.file_path))
+    });
 
     for (ctrl, actions) in &ctrl_with_actions {
         let name = ctrl
@@ -195,7 +192,12 @@ pub(super) fn generate_functional_guide(
         writeln!(
             f,
             "{}",
-            trf!("**Finalité métier :** {}", "**Business purpose:** {}", desc)
+            trf!(
+                "**Hypothèse métier à valider (nom du controller) :** {} — source : `{}`",
+                "**Business hypothesis to validate (controller name):** {} — source: `{}`",
+                desc,
+                ctrl.properties.file_path
+            )
         )?;
         writeln!(f)?;
 
@@ -226,14 +228,23 @@ pub(super) fn generate_functional_guide(
             f,
             "| **{}** | {} |",
             tr("Écrans", "Screens"),
-            count_noun(ctrl_views.len(), "vue", "vues", "view", "views")
+            count_noun(
+                ctrl_views.len(),
+                tr("vue", "view"),
+                tr("vues", "views"),
+                "view",
+                "views"
+            )
         )?;
         if !ctrl_ui.is_empty() {
             writeln!(
                 f,
-                "| **{}** | {} |",
-                tr("Grilles Telerik", "Telerik grids"),
-                ctrl_ui.len()
+                "{}",
+                trf!(
+                    "| **Composants UI indexés** | {} |",
+                    "| **Indexed UI components** | {} |",
+                    ctrl_ui.len()
+                )
             )?;
         }
         writeln!(f)?;
@@ -241,11 +252,23 @@ pub(super) fn generate_functional_guide(
         // Key actions (group by GET/POST)
         let _get_actions: Vec<&&GraphNode> = actions
             .iter()
-            .filter(|a| a.properties.http_method.as_deref().unwrap_or("GET") == "GET")
+            .filter(|a| {
+                a.properties
+                    .http_method
+                    .as_deref()
+                    .unwrap_or(tr("non précisé", "unspecified"))
+                    == tr("non précisé", "unspecified")
+            })
             .collect();
         let _post_actions: Vec<&&GraphNode> = actions
             .iter()
-            .filter(|a| a.properties.http_method.as_deref().unwrap_or("GET") == "POST")
+            .filter(|a| {
+                a.properties
+                    .http_method
+                    .as_deref()
+                    .unwrap_or(tr("non précisé", "unspecified"))
+                    == "POST"
+            })
             .collect();
 
         writeln!(
@@ -259,7 +282,11 @@ pub(super) fn generate_functional_guide(
         let mut listed = 0;
         for action in actions.iter().take(15) {
             let aname = &action.properties.name;
-            let method = action.properties.http_method.as_deref().unwrap_or("GET");
+            let method = action
+                .properties
+                .http_method
+                .as_deref()
+                .unwrap_or(tr("non précisé", "unspecified"));
             let icon = if method == "POST" {
                 "\u{270f}\u{fe0f}"
             } else {
@@ -289,7 +316,7 @@ pub(super) fn generate_functional_guide(
 
         // Key grids
         if !ctrl_ui.is_empty() {
-            writeln!(f, "{}", tr("**Grilles principales :**", "**Main grids:**"))?;
+            writeln!(f, "{}", trf!("**Composants UI :**", "**UI components:**"))?;
             writeln!(f)?;
             for comp in ctrl_ui.iter().take(5) {
                 let cols = comp.properties.description.as_deref().unwrap_or("");
@@ -314,304 +341,31 @@ pub(super) fn generate_functional_guide(
         // Criticality
         let criticality = if actions.len() > 30 {
             tr(
-                "\u{1f534} **Très élevé** — Module complexe avec de nombreuses fonctionnalités",
-                "\u{1f534} **Very high** — Complex module with many features",
+                "\u{1f534} **Très élevé** — Nombre élevé d’actions indexées",
+                "\u{1f534} **Very high** — High indexed action count",
             )
         } else if actions.len() > 10 {
             tr(
-                "\u{1f7e1} **Élevé** — Module important dans le travail quotidien",
-                "\u{1f7e1} **High** — Important module in day-to-day work",
+                "\u{1f7e1} **Élevé** — Nombre intermédiaire d’actions indexées",
+                "\u{1f7e1} **High** — Intermediate indexed action count",
             )
         } else {
             tr(
-                "\u{1f7e2} **Moyen** — Module de support ou de consultation",
-                "\u{1f7e2} **Medium** — Support or lookup module",
+                "\u{1f7e2} **Moyen** — Nombre réduit d’actions indexées",
+                "\u{1f7e2} **Medium** — Low indexed action count",
             )
         };
         writeln!(
             f,
             "{}",
             trf!(
-                "**Niveau de criticité :** {}",
-                "**Criticality:** {}",
+                "**Volume structurel :** {}",
+                "**Structural volume:** {}",
                 criticality
             )
         )?;
         writeln!(f)?;
-
-        // Simple flow diagram (only for major controllers)
-        if actions.len() > 5 {
-            writeln!(f, "{}", tr("**Flux principal :**", "**Main flow:**"))?;
-            writeln!(f)?;
-            writeln!(f, "```mermaid")?;
-            writeln!(f, "flowchart LR")?;
-
-            // Show: Search → View/Create → Edit → Validate
-            let has_search = actions.iter().any(|a| {
-                let n = a.properties.name.to_lowercase();
-                n.contains("rech")
-                    || n.contains("search")
-                    || n.contains("list")
-                    || n.contains("get")
-            });
-            let has_create = actions.iter().any(|a| {
-                let n = a.properties.name.to_lowercase();
-                n.contains("cre") || n.contains("new") || n.contains("add")
-            });
-            let has_edit = actions.iter().any(|a| {
-                let n = a.properties.name.to_lowercase();
-                n.contains("modif") || n.contains("edit") || n.contains("update")
-            });
-            let has_detail = actions.iter().any(|a| {
-                let n = a.properties.name.to_lowercase();
-                n.contains("detail") || n.contains("view")
-            });
-            let has_export = actions.iter().any(|a| {
-                let n = a.properties.name.to_lowercase();
-                n.contains("export") || n.contains("excel") || n.contains("csv")
-            });
-            let has_delete = actions.iter().any(|a| {
-                let n = a.properties.name.to_lowercase();
-                n.contains("suppr") || n.contains("delete")
-            });
-
-            let mut steps = Vec::new();
-            // (Mermaid node id, label in the document language)
-            if has_search {
-                steps.push(("Recherche", tr("Rechercher", "Search")));
-            }
-            if has_detail {
-                steps.push(("Consultation", tr("Consulter", "View")));
-            }
-            if has_create {
-                steps.push(("Creation", tr("Créer", "Create")));
-            }
-            if has_edit {
-                steps.push(("Modification", tr("Modifier", "Edit")));
-            }
-            if has_delete {
-                steps.push(("Suppression", tr("Supprimer", "Delete")));
-            }
-            if has_export {
-                steps.push(("Export", tr("Exporter", "Export")));
-            }
-
-            for (id, label) in &steps {
-                writeln!(f, "    {}[\"{}\" ]", id, label)?;
-            }
-            for i in 0..steps.len().saturating_sub(1) {
-                writeln!(f, "    {} --> {}", steps[i].0, steps[i + 1].0)?;
-            }
-
-            writeln!(f, "```")?;
-            writeln!(f)?;
-        }
     }
-
-    // Sequence diagrams for critical flows
-    writeln!(f, "---")?;
-    writeln!(f)?;
-    writeln!(f, "{}", tr("## Flux critiques", "## Critical flows"))?;
-    writeln!(f, "<!-- GNX:INTRO:flux-critiques -->")?;
-    writeln!(f)?;
-
-    writeln!(f, "{}", tr("### Recherche client", "### Customer search"))?;
-    writeln!(f)?;
-    writeln!(f, "```mermaid")?;
-    writeln!(f, "sequenceDiagram")?;
-    writeln!(f, "    participant U as {}", tr("Utilisateur", "User"))?;
-    writeln!(f, "    participant C as CustomerController")?;
-    writeln!(f, "    participant S as CustomerService")?;
-    writeln!(f, "    participant API as ExternalApi API")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    U->>C: Recherche (ID ou nom)",
-            "    U->>C: Search (ID or name)"
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    C->>S: CustomerLookup(filtre)",
-            "    C->>S: CustomerLookup(filter)"
-        )
-    )?;
-    writeln!(f, "    S->>API: AcmeClient.CustomersGetAsync()")?;
-    writeln!(f, "    API-->>S: CustomerLite[]")?;
-    writeln!(f, "    S->>API: PartnerClient.MembersGetAsync()")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    API-->>S: Membres (contacts liés)",
-            "    API-->>S: Members (related contacts)"
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr("    S-->>C: Liste des clients", "    S-->>C: Customer list")
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    C-->>U: Grille Telerik avec les résultats",
-            "    C-->>U: Telerik grid with results"
-        )
-    )?;
-    writeln!(f, "```")?;
-    writeln!(f)?;
-
-    writeln!(
-        f,
-        "{}",
-        tr("### Création de commande", "### Order creation")
-    )?;
-    writeln!(f)?;
-    writeln!(f, "```mermaid")?;
-    writeln!(f, "sequenceDiagram")?;
-    writeln!(f, "    participant U as {}", tr("Utilisateur", "User"))?;
-    writeln!(f, "    participant C as CasesController")?;
-    writeln!(f, "    participant S as CaseService")?;
-    writeln!(f, "    participant DB as Entity Framework")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    U->>C: Sélection catégorie + groupe de produits",
-            "    U->>C: Select category + product group"
-        )
-    )?;
-    writeln!(f, "    C->>S: AfficherProduits(idGrpProd)")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    S-->>C: Liste des produits disponibles",
-            "    S-->>C: Available products"
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    U->>C: Choix des produits + dates",
-            "    U->>C: Choose products + dates"
-        )
-    )?;
-    writeln!(f, "    C->>S: CreateCase(CaseRecord)")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    S->>S: Calcul des tarifs + plafonds",
-            "    S->>S: Compute prices + caps"
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    S->>DB: Insertion commande + lignes",
-            "    S->>DB: Insert order + lines"
-        )
-    )?;
-    writeln!(f, "    DB-->>S: OK")?;
-    writeln!(
-        f,
-        "{}",
-        tr("    S-->>C: Commande créée", "    S-->>C: Order created")
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    C-->>U: Page de détail de la commande",
-            "    C-->>U: Order details page"
-        )
-    )?;
-    writeln!(f, "```")?;
-    writeln!(f)?;
-
-    writeln!(f, "### Export EXTLEDGER")?;
-    writeln!(f)?;
-    writeln!(f, "```mermaid")?;
-    writeln!(f, "sequenceDiagram")?;
-    writeln!(f, "    participant U as {}", tr("Utilisateur", "User"))?;
-    writeln!(f, "    participant C as InvoicesController")?;
-    writeln!(f, "    participant S as InvoiceService")?;
-    writeln!(f, "    participant DB as Entity Framework")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    U->>C: Validation des paiements",
-            "    U->>C: Validate payments"
-        )
-    )?;
-    writeln!(f, "    C->>S: PaymentValidation()")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    S->>S: Vérification des montants + plafonds",
-            "    S->>S: Check amounts + caps"
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    S->>DB: Mise à jour des statuts",
-            "    S->>DB: Update statuses"
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    U->>C: Générer le relevé",
-            "    U->>C: Generate statement"
-        )
-    )?;
-    writeln!(f, "    C->>S: GenerateStatement()")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    S->>DB: Création des relevés",
-            "    S->>DB: Create statements"
-        )
-    )?;
-    writeln!(f, "    U->>C: Export EXTLEDGER")?;
-    writeln!(f, "    C->>S: ExportLedger()")?;
-    writeln!(
-        f,
-        "{}",
-        tr("    S->>S: Mise en forme FluxA", "    S->>S: Format FluxA")
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    S-->>C: Fichier EXTLEDGER",
-            "    S-->>C: EXTLEDGER file"
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "    C-->>U: Téléchargement du fichier",
-            "    C-->>U: File download"
-        )
-    )?;
-    writeln!(f, "```")?;
-    writeln!(f)?;
 
     // Synthesis
     writeln!(f, "<!-- GNX:CLOSING -->")?;
@@ -620,9 +374,9 @@ pub(super) fn generate_functional_guide(
     writeln!(
         f,
         "{}",
-        tr(
-            "## Synthèse : modules les plus critiques",
-            "## Summary: most critical modules"
+        trf!(
+            "## Synthèse : Modules avec le plus d’actions",
+            "## Summary: modules with most actions"
         )
     )?;
     writeln!(f)?;
@@ -647,9 +401,12 @@ pub(super) fn generate_functional_guide(
         writeln!(f)?;
         writeln!(
             f,
-            "**{}** — {}",
-            count_noun(actions.len(), "action", "actions", "action", "actions"),
-            describe_controller_fr(&ctrl.properties.name)
+            "**{} actions** — {}",
+            actions.len(),
+            tr(
+                "responsabilité métier à vérifier dans les sources",
+                "business responsibility to verify in the sources"
+            )
         )?;
         writeln!(f)?;
     }
@@ -794,25 +551,19 @@ mod tests {
             "| Functional modules | 1 controller |",
             "| Features | 7 actions |",
             "| Screens | 1 view |",
-            "| UI components | 0 Telerik grids |",
-            "**Business purpose:** Functional module of the application.",
+            "| UI components | 0 indexed UI components |",
+            "**Business hypothesis to validate (controller name):** Functional module of the application.",
             "| **Screens** | 1 view |",
             "**Main processes:**",
-            "**Criticality:** \u{1f7e2} **Medium** — Support or lookup module",
-            "**Main flow:**",
-            "Recherche[\"Search\" ]",
-            "Creation[\"Create\" ]",
-            "## Critical flows",
-            "participant U as User",
-            "## Summary: most critical modules",
-            "**7 actions** — Functional module of the application.",
+            "**Structural volume:**", "## Summary: modules with most actions",
+            "**7 actions** — business responsibility to verify in the sources",
             "**See also:** [Overview](./overview.md)",
             "[\u{2190} Previous: Overview](./overview.md) | [Next: Architecture \u{2192}](./architecture.md)",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
-        // Fixed labels only: the hard-coded "critical flows" diagrams are
-        // invented business content (B6) and stay as they are.
+        // Structural evidence replaces the old invented business flow.
+        assert!(!text.contains("participant U as User"));
         for french in [
             "Guide fonctionnel",
             "Fichiers source",

@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 use crate::types::{AuthorContribution, FileOwnership};
 
@@ -24,9 +23,8 @@ pub enum OwnershipError {
 /// (descending) to highlight files with distributed ownership first.
 pub fn analyze_ownership(repo_path: &Path) -> Result<Vec<FileOwnership>, OwnershipError> {
     // Get commit info with author name, email, and associated files
-    let log_output = Command::new("git")
+    let log_output = code_explorer_core::storage::git::command(repo_path)
         .args(["log", "--pretty=format:COMMIT:%H %an <%ae>", "--name-only"])
-        .current_dir(repo_path)
         .output()
         .map_err(|e| OwnershipError::GitCommand(e.to_string()))?;
 
@@ -35,6 +33,18 @@ pub fn analyze_ownership(repo_path: &Path) -> Result<Vec<FileOwnership>, Ownersh
         return Err(OwnershipError::NotGitRepo(stderr.to_string()));
     }
 
+    let tracked = code_explorer_core::storage::git::command(repo_path)
+        .args(["ls-files", "-z"])
+        .output()
+        .map_err(|e| OwnershipError::GitCommand(e.to_string()))?;
+    if !tracked.status.success() {
+        return Err(OwnershipError::GitCommand("git ls-files a échoué".into()));
+    }
+    let current: std::collections::HashSet<String> = String::from_utf8_lossy(&tracked.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty() && repo_path.join(p).is_file())
+        .map(String::from)
+        .collect();
     let log_text = String::from_utf8_lossy(&log_output.stdout);
 
     // Track commits per author per file
@@ -68,6 +78,9 @@ pub fn analyze_ownership(repo_path: &Path) -> Result<Vec<FileOwnership>, Ownersh
         } else if let Some(ref author) = current_author {
             // This is a filename
             let file = line.to_string();
+            if !current.contains(&file) {
+                continue;
+            }
             *file_author_commits
                 .entry(file)
                 .or_default()
@@ -100,6 +113,8 @@ pub fn analyze_ownership(repo_path: &Path) -> Result<Vec<FileOwnership>, Ownersh
             b.pct
                 .partial_cmp(&a.pct)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.email.cmp(&b.email))
         });
 
         let primary_author = authors.first().map(|a| a.name.clone()).unwrap_or_default();
@@ -115,7 +130,11 @@ pub fn analyze_ownership(repo_path: &Path) -> Result<Vec<FileOwnership>, Ownersh
     }
 
     // Sort by author_count descending (files with most distributed ownership first)
-    ownerships.sort_by(|a, b| b.author_count.cmp(&a.author_count));
+    ownerships.sort_by(|a, b| {
+        b.author_count
+            .cmp(&a.author_count)
+            .then_with(|| a.path.cmp(&b.path))
+    });
 
     Ok(ownerships)
 }
@@ -123,6 +142,50 @@ pub fn analyze_ownership(repo_path: &Path) -> Result<Vec<FileOwnership>, Ownersh
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn review_ownership_excludes_deleted_paths() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("ce-ownership-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "fixture Git: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("current.py"), "def current(): pass\n").unwrap();
+        std::fs::write(dir.join("deleted.py"), "def old(): pass\n").unwrap();
+        git(&["add", "current.py", "deleted.py"]);
+        git(&["commit", "-qm", "Ajout initial"]);
+        git(&["rm", "-q", "deleted.py"]);
+        git(&["commit", "-qm", "Suppression du fichier ancien"]);
+        let result = analyze_ownership(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            result.len(),
+            1,
+            "Historical deleted path counted as current ownership"
+        );
+        assert_eq!(result[0].path, "current.py");
+    }
 
     fn run_git(repo: &Path, args: &[&str], name: &str, email: &str) {
         let status = Command::new("git")
@@ -153,9 +216,19 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&repo).unwrap();
-        run_git(&repo, &["init", "-q"], "Ada Lovelace", "ada@example.invalid");
+        run_git(
+            &repo,
+            &["init", "-q"],
+            "Ada Lovelace",
+            "ada@example.invalid",
+        );
         std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
-        run_git(&repo, &["add", "main.rs"], "Ada Lovelace", "ada@example.invalid");
+        run_git(
+            &repo,
+            &["add", "main.rs"],
+            "Ada Lovelace",
+            "ada@example.invalid",
+        );
         run_git(
             &repo,
             &["commit", "-q", "-m", "init"],
@@ -171,7 +244,10 @@ mod tests {
         assert_eq!(ownerships[0].primary_author, "Ada Lovelace");
         let json = serde_json::to_string(&ownerships).unwrap();
         assert!(json.contains("Ada Lovelace"), "{json}");
-        assert!(!json.contains("ada@example.invalid"), "e-mail leaked: {json}");
+        assert!(
+            !json.contains("ada@example.invalid"),
+            "e-mail leaked: {json}"
+        );
         assert!(!json.contains("email"), "email field serialized: {json}");
     }
 

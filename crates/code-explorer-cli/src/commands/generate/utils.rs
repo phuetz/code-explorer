@@ -43,7 +43,7 @@ pub(super) fn community_display(id: &str) -> String {
     }
 }
 
-/// Name of a node type in the document language ("Classe" / "Class").
+/// Name of a node type in the document language (tr("Classe", "Class") / "Class").
 /// `NodeLabel::as_str()` is the internal English identifier and must not be
 /// printed in a document.
 pub(super) fn node_label_display(label: &NodeLabel) -> &'static str {
@@ -116,7 +116,9 @@ pub(super) fn collect_communities(graph: &KnowledgeGraph) -> BTreeMap<String, Co
 
     // First pass: find Community nodes
     for node in graph.iter_nodes() {
-        if node.label == NodeLabel::Community && !code_explorer_core::test_paths::is_test_symbol(&node.properties) {
+        if node.label == NodeLabel::Community
+            && !code_explorer_core::test_paths::is_test_symbol(&node.properties)
+        {
             let label = node
                 .properties
                 .heuristic_label
@@ -139,7 +141,9 @@ pub(super) fn collect_communities(graph: &KnowledgeGraph) -> BTreeMap<String, Co
     for rel in graph.iter_relationships() {
         if rel.rel_type == RelationshipType::MemberOf {
             if let Some(info) = communities.get_mut(&rel.target_id) {
-                if graph.get_node(&rel.source_id).is_some_and(|node| code_explorer_core::test_paths::is_test_symbol(&node.properties)) {
+                if graph.get_node(&rel.source_id).is_some_and(|node| {
+                    code_explorer_core::test_paths::is_test_symbol(&node.properties)
+                }) {
                     excluded_test_communities.insert(rel.target_id.clone());
                 } else {
                     info.member_ids.push(rel.source_id.clone());
@@ -148,7 +152,8 @@ pub(super) fn collect_communities(graph: &KnowledgeGraph) -> BTreeMap<String, Co
         }
     }
 
-    communities.retain(|id, info| !info.member_ids.is_empty() || !excluded_test_communities.contains(id));
+    communities
+        .retain(|id, info| !info.member_ids.is_empty() || !excluded_test_communities.contains(id));
     communities
 }
 
@@ -234,7 +239,8 @@ pub(super) fn escape_mermaid_label(label: &str) -> String {
 /// Sanitize a string for use as a Mermaid node ID.
 /// Keeps only alphanumeric characters and underscores.
 pub(super) fn sanitize_mermaid_id(name: &str) -> String {
-    name.chars()
+    let id: String = name
+        .chars()
         .map(|c| {
             if c.is_alphanumeric() || c == '_' {
                 c
@@ -242,7 +248,13 @@ pub(super) fn sanitize_mermaid_id(name: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    // `end` closes a Mermaid subgraph even when used as a node identifier.
+    if id.eq_ignore_ascii_case("end") {
+        format!("node_{id}")
+    } else {
+        id
+    }
 }
 
 /// Generate a `<details>` block listing relevant source files.
@@ -556,18 +568,18 @@ pub(super) fn top_connected_files(graph: &KnowledgeGraph, n: usize) -> Vec<Strin
         }
     }
     let mut sorted: Vec<_> = file_degree.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     sorted.into_iter().take(n).map(|(f, _)| f).collect()
 }
 
 /// Detect frameworks/libraries from graph nodes and file extensions.
 pub(super) fn detect_technology_stack(
-    graph: &KnowledgeGraph,
+    _graph: &KnowledgeGraph,
     lang_stats: &BTreeMap<String, usize>,
 ) -> (Vec<String>, Vec<String>, Vec<String>, String) {
     let mut languages: Vec<String> = Vec::new();
-    let mut frameworks: Vec<String> = Vec::new();
-    let mut ui_libs: Vec<String> = Vec::new();
+    let frameworks: Vec<String> = Vec::new();
+    let ui_libs: Vec<String> = Vec::new();
     let mut description_parts: Vec<String> = Vec::new();
 
     // Languages
@@ -575,103 +587,8 @@ pub(super) fn detect_technology_stack(
         languages.push(trf!("{} ({} fichiers)", "{} ({} files)", lang, count));
     }
 
-    // Detect frameworks from node labels
-    let label_counts = count_nodes_by_label(graph);
-    let has_controllers = label_counts
-        .get(&NodeLabel::Controller)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_db_context = label_counts
-        .get(&NodeLabel::DbContext)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_db_entities = label_counts.get(&NodeLabel::DbEntity).copied().unwrap_or(0) > 0;
-    let has_views = label_counts.get(&NodeLabel::View).copied().unwrap_or(0) > 0;
-    let has_ui_components = label_counts
-        .get(&NodeLabel::UiComponent)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_services = label_counts.get(&NodeLabel::Service).copied().unwrap_or(0) > 0;
-    let has_external = label_counts
-        .get(&NodeLabel::ExternalService)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-
-    if has_controllers {
-        frameworks.push("ASP.NET MVC 5".to_string());
-        description_parts
-            .push(tr("Application ASP.NET MVC 5", "ASP.NET MVC 5 application").to_string());
-    }
-    if has_db_context || has_db_entities {
-        frameworks.push("Entity Framework 6".to_string());
-        if description_parts.is_empty() {
-            description_parts.push(
-                tr(
-                    "Application Entity Framework",
-                    "Entity Framework application",
-                )
-                .to_string(),
-            );
-        } else {
-            description_parts.push("Entity Framework 6".to_string());
-        }
-    }
-    if has_ui_components {
-        // Check for Telerik/Kendo
-        let has_telerik = graph.iter_nodes().any(|n| {
-            n.label == NodeLabel::UiComponent
-                && n.properties
-                    .component_type
-                    .as_deref()
-                    .is_some_and(|t| t.contains("Telerik") || t.contains("Kendo"))
-        });
-        if has_telerik {
-            ui_libs.push("Telerik UI / Kendo UI".to_string());
-            description_parts
-                .push(tr("composants Telerik UI", "Telerik UI components").to_string());
-        } else {
-            ui_libs.push(
-                tr(
-                    "Composants d'interface personnalisés",
-                    "Custom UI components",
-                )
-                .to_string(),
-            );
-        }
-    }
-    if has_external {
-        description_parts.push(
-            tr(
-                "intégrations de services externes",
-                "external service integrations",
-            )
-            .to_string(),
-        );
-    }
-    if has_services {
-        // Check if we have repository pattern too
-        let has_repos = label_counts
-            .get(&NodeLabel::Repository)
-            .copied()
-            .unwrap_or(0)
-            > 0;
-        if has_repos {
-            frameworks.push(tr("Patron Dépôt (Repository)", "Repository pattern").to_string());
-        }
-    }
-    if has_views {
-        let has_razor = graph.iter_nodes().any(|n| {
-            n.label == NodeLabel::View && n.properties.view_engine.as_deref() == Some("razor")
-        });
-        if has_razor {
-            frameworks.push(tr("Vues Razor", "Razor views").to_string());
-        }
-    }
-
+    // Graph classifications are structural hints, not evidence of a framework,
+    // runtime version, database product or third-party UI library.
     // If no ASP.NET detected, describe generically
     if description_parts.is_empty() {
         let primary_lang = lang_stats
@@ -740,5 +657,14 @@ mod tests {
         assert!(!section.contains("Fichiers"));
         let body = extract_method_body("  public void Run() {\n    go();\n", "Run", 5).unwrap();
         assert!(body.ends_with("// ... (method truncated)\n"));
+    }
+}
+#[cfg(test)]
+mod review_diagram_tests {
+    use super::*;
+    #[test]
+    fn review_reserved_mermaid_end_is_not_a_node_identifier() {
+        assert_eq!(sanitize_mermaid_id("end"), "node_end");
+        assert_eq!(sanitize_mermaid_id("ordinary_name"), "ordinary_name");
     }
 }

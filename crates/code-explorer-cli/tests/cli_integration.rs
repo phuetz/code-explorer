@@ -44,11 +44,8 @@ impl TestRepo {
         // The index lives inside the working tree; without this, a `git add -A`
         // in a test would commit the index and a later `git checkout` would
         // refuse to overwrite it.
-        fs::write(
-            fixture.root.join(".git/info/exclude"),
-            ".codeexplorer/\n",
-        )
-        .expect("failed to write git exclude");
+        fs::write(fixture.root.join(".git/info/exclude"), ".codeexplorer/\n")
+            .expect("failed to write git exclude");
         fixture
     }
 
@@ -256,7 +253,10 @@ fn cli_config_test_without_config() {
         .args(["config", "test"])
         .output()
         .expect("failed to run code-explorer config test");
-    assert!(!output.status.success(), "missing configuration must fail the connection check");
+    assert!(
+        !output.status.success(),
+        "missing configuration must fail the connection check"
+    );
 }
 
 #[test]
@@ -368,8 +368,18 @@ fn cli_doctor_reports_a_healthy_index_and_exits_zero() {
     let output = repo.explorer(&["doctor", &repo_arg]);
     assert_success(&output, "doctor");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for id in ["path", "index", "schema", "registry", "coverage", "freshness"] {
-        assert!(stdout.contains(id), "doctor should report '{id}':\n{stdout}");
+    for id in [
+        "path",
+        "index",
+        "schema",
+        "registry",
+        "coverage",
+        "freshness",
+    ] {
+        assert!(
+            stdout.contains(id),
+            "doctor should report '{id}':\n{stdout}"
+        );
     }
     assert!(
         stdout.contains("[OK   ] index"),
@@ -470,7 +480,14 @@ fn cli_prose_repository_indexes_every_markdown_file_with_its_headings() {
     );
 
     // Full-text search reaches prose.
-    let query = repo.explorer(&["query", "Section 7 beta", "--repo", &repo_arg, "--limit", "5"]);
+    let query = repo.explorer(&[
+        "query",
+        "Section 7 beta",
+        "--repo",
+        &repo_arg,
+        "--limit",
+        "5",
+    ]);
     assert_success(&query, "query prose");
     let query_out = String::from_utf8_lossy(&query.stdout);
     assert!(
@@ -587,8 +604,7 @@ fn relationship_ids(graph: &code_explorer_core::graph::KnowledgeGraph) -> Vec<St
 }
 
 fn assert_no_dangling_edges(graph: &code_explorer_core::graph::KnowledgeGraph) {
-    let ids: std::collections::HashSet<String> =
-        graph.iter_nodes().map(|n| n.id.clone()).collect();
+    let ids: std::collections::HashSet<String> = graph.iter_nodes().map(|n| n.id.clone()).collect();
     for rel in graph.iter_relationships() {
         assert!(
             ids.contains(&rel.source_id),
@@ -614,7 +630,14 @@ fn parsed_files_in_last_run(repo: &Path) -> u64 {
 
 fn commit_all(repo: &TestRepo, message: &str) {
     repo.git(&["add", "-A"]);
-    repo.git(&["-c", "commit.gpgsign=false", "commit", "--quiet", "-m", message]);
+    repo.git(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        message,
+    ]);
 }
 
 fn seed_modules(repo: &TestRepo, count: usize) {
@@ -729,7 +752,10 @@ fn cli_incremental_after_a_branch_switch_matches_a_full_reindex() {
     commit_all(&repo, "base");
 
     let repo_arg = repo.path().to_string_lossy().into_owned();
-    assert_success(&repo.explorer(&["analyze", &repo_arg]), "analyze on the base branch");
+    assert_success(
+        &repo.explorer(&["analyze", &repo_arg]),
+        "analyze on the base branch",
+    );
 
     // The default branch name depends on the host git configuration.
     let base_branch = String::from_utf8(
@@ -802,7 +828,10 @@ fn cli_doctor_reports_a_branch_switch_as_an_out_of_date_index() {
     commit_all(&repo, "base");
 
     let repo_arg = repo.path().to_string_lossy().into_owned();
-    assert_success(&repo.explorer(&["analyze", &repo_arg]), "analyze on the base branch");
+    assert_success(
+        &repo.explorer(&["analyze", &repo_arg]),
+        "analyze on the base branch",
+    );
 
     repo.git(&["checkout", "--quiet", "-b", "feature"]);
     fs::write(repo.path().join("src/mod0.rs"), "pub fn changed() {}\n").expect("failed to write");
@@ -856,7 +885,10 @@ fn cli_incremental_is_faster_than_a_full_reindex() {
     let incremental = start.elapsed();
 
     let start = Instant::now();
-    assert_success(&repo.explorer(&["analyze", &repo_arg, "--force"]), "full analyze");
+    assert_success(
+        &repo.explorer(&["analyze", &repo_arg, "--force"]),
+        "full analyze",
+    );
     let full = start.elapsed();
 
     assert!(
@@ -971,12 +1003,7 @@ fn max_files_zero_removes_the_guard() {
     let repo = TestRepo::new("budget-off");
     seed_budget_modules(&repo, "src", 12);
 
-    let output = repo.explorer(&[
-        "analyze",
-        repo.path().to_str().unwrap(),
-        "--max-files",
-        "0",
-    ]);
+    let output = repo.explorer(&["analyze", repo.path().to_str().unwrap(), "--max-files", "0"]);
     assert_success(&output, "analyze --max-files 0");
 }
 
@@ -1258,15 +1285,27 @@ fn test_stale_index_warning() {
     let home = temp.path().join("home");
     fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
-        let output = Command::new("git").args(args).current_dir(&repo).output().unwrap();
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
         assert_success(&output, "git fixture");
     };
     let explorer = |args: &[&str]| {
-        code_explorer().args(args).current_dir(&repo)
-            .env("CODE_EXPLORER_HOME", &home).output().unwrap()
+        code_explorer()
+            .args(args)
+            .current_dir(&repo)
+            .env("CODE_EXPLORER_HOME", &home)
+            .output()
+            .unwrap()
     };
     git(&["init", "-q"]);
-    git(&["config", "user.email", "code-explorer-tests@example.invalid"]);
+    git(&[
+        "config",
+        "user.email",
+        "code-explorer-tests@example.invalid",
+    ]);
     git(&["config", "user.name", "Code Explorer Tests"]);
     git(&["config", "commit.gpgsign", "false"]);
     fs::write(repo.join("o.rs"), "fn old_fn(){}\n").unwrap();
@@ -1274,16 +1313,28 @@ fn test_stale_index_warning() {
     git(&["commit", "-qm", "base"]);
     assert_success(&explorer(&["analyze", "."]), "analyze");
     let check = |stale: bool| {
-        for args in [vec!["query", "old_fn"], vec!["context", "old_fn"], vec!["impact", "old_fn"]] {
+        for args in [
+            vec!["query", "old_fn"],
+            vec!["context", "old_fn"],
+            vec!["impact", "old_fn"],
+        ] {
             let output = explorer(&args);
             assert_success(&output, "read command");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(stderr.contains("WARNING: index perime"), stale, "{args:?}: {stderr}");
+            assert_eq!(
+                stderr.contains("WARNING: index perime"),
+                stale,
+                "{args:?}: {stderr}"
+            );
         }
         let output = explorer(&["status", "--repo", "."]);
         assert_success(&output, "status");
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(stdout.contains("WARNING: Index is stale!"), stale, "{stdout}");
+        assert_eq!(
+            stdout.contains("WARNING: Index is stale!"),
+            stale,
+            "{stdout}"
+        );
         assert_eq!(stdout.contains("Index is up-to-date."), !stale, "{stdout}");
     };
     check(false);
@@ -1294,7 +1345,9 @@ fn test_stale_index_warning() {
     assert_success(&explorer(&["analyze", "--force", "."]), "reindex");
     check(false);
     fs::write(repo.join("o.rs"), "fn zzz(){}\nfn old_fn(){}\n").unwrap();
-    assert!(code_explorer_core::storage::git::has_uncommitted_changes(&repo));
+    assert!(code_explorer_core::storage::git::has_uncommitted_changes(
+        &repo
+    ));
     check(true);
     git(&["checkout", "--", "o.rs"]);
     check(false);
@@ -1309,26 +1362,41 @@ fn cli_persistence_success_summary_follows_writes() {
     fs::write(repo.path().join("src/lib.rs"), "pub fn helper() {}\n").unwrap();
     let blocker = repo.explorer_home.join(".codeexplorer/registry.json");
     fs::create_dir_all(&blocker).unwrap();
-    let args = ["analyze", repo.path().to_str().unwrap(), "--skip-git", "--force"];
+    let args = [
+        "analyze",
+        repo.path().to_str().unwrap(),
+        "--skip-git",
+        "--force",
+    ];
     let failed = repo.explorer(&args);
     assert!(!failed.status.success());
-    assert!(!String::from_utf8_lossy(&failed.stdout).contains("Indexing complete!"),
-        "success must not be announced when registry writing fails");
-    assert!(!repo.path().join(".codeexplorer/meta.json").exists(),
-        "failed first indexing must not publish metadata");
+    assert!(
+        !String::from_utf8_lossy(&failed.stdout).contains("Indexing complete!"),
+        "success must not be announced when registry writing fails"
+    );
+    assert!(
+        !repo.path().join(".codeexplorer/meta.json").exists(),
+        "failed first indexing must not publish metadata"
+    );
     let status = repo.explorer(&["status", repo.path().to_str().unwrap(), "--json"]);
     assert_success(&status, "status after registry failure");
     let state: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(state["indexed"], false);
     fs::remove_dir_all(&blocker).unwrap();
     let graph = repo.path().join(".codeexplorer/graph.bin");
-    if graph.is_file() { fs::remove_file(&graph).unwrap(); }
+    if graph.is_file() {
+        fs::remove_file(&graph).unwrap();
+    }
     fs::create_dir_all(&graph).unwrap();
     let failed = repo.explorer(&args);
     assert!(!failed.status.success());
-    assert!(!String::from_utf8_lossy(&failed.stdout).contains("Indexing complete!"),
-        "success must not be announced when graph writing fails");
-    assert!(!code_explorer_core::storage::repo_manager::has_index(repo.path()));
+    assert!(
+        !String::from_utf8_lossy(&failed.stdout).contains("Indexing complete!"),
+        "success must not be announced when graph writing fails"
+    );
+    assert!(!code_explorer_core::storage::repo_manager::has_index(
+        repo.path()
+    ));
     fs::remove_dir_all(&graph).unwrap();
     let success = repo.explorer(&args);
     assert_success(&success, "analyze after repairing storage");
@@ -1344,12 +1412,20 @@ fn cli_persistence_status_requires_files_instead_of_directories() {
     let storage = repo.path().join(".codeexplorer");
     fs::create_dir_all(storage.join("meta.json")).unwrap();
     fs::create_dir_all(storage.join("graph.bin")).unwrap();
-    assert!(!code_explorer_core::storage::repo_manager::has_index(repo.path()));
+    assert!(!code_explorer_core::storage::repo_manager::has_index(
+        repo.path()
+    ));
     fs::remove_dir_all(storage.join("meta.json")).unwrap();
     fs::write(storage.join("meta.json"), "{}").unwrap();
-    assert!(!code_explorer_core::storage::repo_manager::has_index(repo.path()));
-    let output = code_explorer().arg("status").current_dir(repo.path())
-        .env("CODE_EXPLORER_HOME", &repo.explorer_home).output().unwrap();
+    assert!(!code_explorer_core::storage::repo_manager::has_index(
+        repo.path()
+    ));
+    let output = code_explorer()
+        .arg("status")
+        .current_dir(repo.path())
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .output()
+        .unwrap();
     assert_success(&output, "status for directory instead of graph");
     assert!(String::from_utf8_lossy(&output.stdout).contains("Status: NOT INDEXED"));
 }
@@ -1364,7 +1440,9 @@ fn cli_persistence_failed_reindex_preserves_the_previous_commit() {
     let args = ["analyze", repo.path().to_str().unwrap(), "--force"];
     assert_success(&repo.explorer(&args), "initial analyze");
     let storage = repo.path().join(".codeexplorer");
-    let previous = code_explorer_core::storage::repo_manager::load_meta(&storage).unwrap().unwrap();
+    let previous = code_explorer_core::storage::repo_manager::load_meta(&storage)
+        .unwrap()
+        .unwrap();
     fs::write(&source, "pub fn new_fn() {}\n").unwrap();
     repo.git(&["add", "src/lib.rs"]);
     repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "change"]);
@@ -1373,9 +1451,13 @@ fn cli_persistence_failed_reindex_preserves_the_previous_commit() {
     fs::create_dir(&registry).unwrap();
     let failed = repo.explorer(&args);
     assert!(!failed.status.success());
-    let after = code_explorer_core::storage::repo_manager::load_meta(&storage).unwrap().unwrap();
-    assert_eq!(after.last_commit, previous.last_commit,
-        "a failed reindex must not publish the new commit before graph persistence");
+    let after = code_explorer_core::storage::repo_manager::load_meta(&storage)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.last_commit, previous.last_commit,
+        "a failed reindex must not publish the new commit before graph persistence"
+    );
 }
 
 #[test]
@@ -1386,25 +1468,41 @@ fn argon_analyze_refreshes_changed_sources_without_force() {
     repo.git(&["add", "src/lib.rs"]);
     repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
     let path = repo.path().to_str().unwrap();
-    let analyze = || assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze without force");
+    let analyze = || {
+        assert_success(
+            &repo.explorer(&["analyze", path, "--skip-git"]),
+            "analyze without force",
+        )
+    };
     let indexed = |name: &str| {
         code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin"))
-            .unwrap().iter_nodes().any(|n| n.properties.name == name)
+            .unwrap()
+            .iter_nodes()
+            .any(|n| n.properties.name == name)
     };
     analyze();
     fs::write(&source, "pub fn committed_version() {}\n").unwrap();
     repo.git(&["add", "src/lib.rs"]);
     repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "new version"]);
     analyze();
-    assert!(indexed("committed_version"), "a new HEAD must refresh the snapshot");
+    assert!(
+        indexed("committed_version"),
+        "a new HEAD must refresh the snapshot"
+    );
     assert!(!indexed("first_version"));
     fs::write(&source, "pub fn dirty_version() {}\n").unwrap();
     analyze();
-    assert!(indexed("dirty_version"), "a tracked local edit must refresh the snapshot");
+    assert!(
+        indexed("dirty_version"),
+        "a tracked local edit must refresh the snapshot"
+    );
     assert!(!indexed("committed_version"));
     fs::remove_file(repo.path().join(".codeexplorer/graph.bin")).unwrap();
     analyze();
-    assert!(indexed("dirty_version"), "a missing snapshot must be repaired");
+    assert!(
+        indexed("dirty_version"),
+        "a missing snapshot must be repaired"
+    );
 }
 
 #[test]
@@ -1412,11 +1510,18 @@ fn argon_status_json_and_doctor_report_tracked_local_edits() {
     let repo = TestRepo::new("argon-status");
     let source = repo.path().join("src/lib.rs");
     fs::write(&source, "pub fn version() {}\n").unwrap();
-    fs::write(repo.path().join(".git/info/exclude"), ".codeexplorer/\nexplorer-home/\n").unwrap();
+    fs::write(
+        repo.path().join(".git/info/exclude"),
+        ".codeexplorer/\nexplorer-home/\n",
+    )
+    .unwrap();
     repo.git(&["add", "src/lib.rs"]);
     repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
     let path = repo.path().to_str().unwrap();
-    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "initial analyze");
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "initial analyze",
+    );
     let status = || {
         let out = repo.explorer(&["status", path, "--json"]);
         assert_success(&out, "status PATH --json");
@@ -1430,12 +1535,23 @@ fn argon_status_json_and_doctor_report_tracked_local_edits() {
     assert_eq!(dirty["dirty_working_tree"], true);
     let doctor = repo.explorer(&["doctor", path, "--json"]);
     let doctor: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
-    let freshness = doctor["checks"].as_array().unwrap().iter()
-        .find(|check| check["id"] == "freshness").unwrap();
+    let freshness = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "freshness")
+        .unwrap();
     assert_eq!(freshness["level"], "warn");
-    assert!(freshness["summary"].as_str().unwrap().contains("working tree"));
+    assert!(freshness["summary"]
+        .as_str()
+        .unwrap()
+        .contains("working tree"));
     fs::remove_file(&source).unwrap();
-    assert_eq!(status()["dirty_working_tree"], true, "tracked deletions must be dirty");
+    assert_eq!(
+        status()["dirty_working_tree"],
+        true,
+        "tracked deletions must be dirty"
+    );
 }
 
 #[test]
@@ -1443,44 +1559,146 @@ fn argon_list_json_is_machine_readable() {
     let repo = TestRepo::new("argon-list");
     let out = repo.explorer(&["list", "--json"]);
     assert_success(&out, "list --json");
-    assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap().is_array());
+    assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        .unwrap()
+        .is_array());
 }
 
 #[test]
 fn argon_generated_sources_are_excluded_counted_and_explicitly_restored() {
     let repo = TestRepo::new("argon-generated");
-    fs::write(repo.path().join("src/app.js"), "function own_application() {}\n").unwrap();
-    fs::write(repo.path().join("src/bundle.min.js"), "function bundled_library() {}\n").unwrap();
-    fs::write(repo.path().join("src/client.js"), "// @generated\nfunction generated_client() {}\n").unwrap();
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function own_application() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/bundle.min.js"),
+        "function bundled_library() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/client.js"),
+        "// @generated\nfunction generated_client() {}\n",
+    )
+    .unwrap();
     fs::create_dir_all(repo.path().join("vendor")).unwrap();
-    fs::write(repo.path().join("vendor/lib.js"), "function vendored_library() {}\n").unwrap();
-    fs::write(repo.path().join("src/compact.js"), format!("function compact_output() {{ return \"{}\"; }}\n", "x".repeat(1100))).unwrap();
-    fs::write(repo.path().join("src/protocol.pb.go"), "package protocol\nfunc GeneratedProto() {}\n").unwrap();
-    fs::write(repo.path().join("src/Adapter.g.cs"), "public class GeneratedAdapter { public void GeneratedCall() {} }\n").unwrap();
-    fs::write(repo.path().join(".git/info/exclude"), ".codeexplorer/\nexplorer-home/\n").unwrap();
-    for name in ["src/app.js", "src/bundle.min.js", "src/client.js", "vendor/lib.js", "src/compact.js", "src/protocol.pb.go", "src/Adapter.g.cs"] {
+    fs::write(
+        repo.path().join("vendor/lib.js"),
+        "function vendored_library() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/compact.js"),
+        format!(
+            "function compact_output() {{ return \"{}\"; }}\n",
+            "x".repeat(1100)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/protocol.pb.go"),
+        "package protocol\nfunc GeneratedProto() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/Adapter.g.cs"),
+        "public class GeneratedAdapter { public void GeneratedCall() {} }\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join(".git/info/exclude"),
+        ".codeexplorer/\nexplorer-home/\n",
+    )
+    .unwrap();
+    for name in [
+        "src/app.js",
+        "src/bundle.min.js",
+        "src/client.js",
+        "vendor/lib.js",
+        "src/compact.js",
+        "src/protocol.pb.go",
+        "src/Adapter.g.cs",
+    ] {
         repo.git(&["add", name]);
     }
-    repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "source fixtures"]);
+    repo.git(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "source fixtures",
+    ]);
     let path = repo.path().to_str().unwrap();
-    let graph = || code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin")).unwrap();
-    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "default analyze");
-    for name in ["bundled_library", "generated_client", "vendored_library", "compact_output", "GeneratedProto", "GeneratedCall"] {
-        assert!(!graph().iter_nodes().any(|n| n.properties.name == name), "excluded symbol {name} entered the graph");
+    let graph = || {
+        code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin"))
+            .unwrap()
+    };
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "default analyze",
+    );
+    for name in [
+        "bundled_library",
+        "generated_client",
+        "vendored_library",
+        "compact_output",
+        "GeneratedProto",
+        "GeneratedCall",
+    ] {
+        assert!(
+            !graph().iter_nodes().any(|n| n.properties.name == name),
+            "excluded symbol {name} entered the graph"
+        );
     }
-    assert!(graph().iter_nodes().any(|n| n.properties.name == "own_application"));
-    let meta: serde_json::Value = serde_json::from_slice(&fs::read(repo.path().join(".codeexplorer/meta.json")).unwrap()).unwrap();
+    assert!(graph()
+        .iter_nodes()
+        .any(|n| n.properties.name == "own_application"));
+    let meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(repo.path().join(".codeexplorer/meta.json")).unwrap())
+            .unwrap();
     assert_eq!(meta["stats"]["excluded_sources"]["minified"], 2);
     assert_eq!(meta["stats"]["excluded_sources"]["generated"], 3);
     assert_eq!(meta["stats"]["excluded_sources"]["vendored"], 1);
-    fs::write(repo.path().join("src/client.js"), "// @generated\nfunction changed_generated_client() {}\n").unwrap();
+    fs::write(
+        repo.path().join("src/client.js"),
+        "// @generated\nfunction changed_generated_client() {}\n",
+    )
+    .unwrap();
     let mut watched = graph();
-    code_explorer_ingest::incremental::incremental_update(repo.path(), &repo.path().join(".codeexplorer"), &mut watched).unwrap();
-    assert!(!watched.iter_nodes().any(|n| n.properties.name == "changed_generated_client"), "watch must not resurrect excluded symbols");
-    fs::write(repo.path().join("src/client.js"), "// @generated\nfunction generated_client() {}\n").unwrap();
-    assert_success(&repo.explorer(&["analyze", path, "--skip-git", "--include-generated"]), "explicit source inclusion");
-    for name in ["bundled_library", "generated_client", "vendored_library", "compact_output", "GeneratedProto", "GeneratedCall"] {
-        assert!(graph().iter_nodes().any(|n| n.properties.name == name), "explicit inclusion lost {name}");
+    code_explorer_ingest::incremental::incremental_update(
+        repo.path(),
+        &repo.path().join(".codeexplorer"),
+        &mut watched,
+    )
+    .unwrap();
+    assert!(
+        !watched
+            .iter_nodes()
+            .any(|n| n.properties.name == "changed_generated_client"),
+        "watch must not resurrect excluded symbols"
+    );
+    fs::write(
+        repo.path().join("src/client.js"),
+        "// @generated\nfunction generated_client() {}\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git", "--include-generated"]),
+        "explicit source inclusion",
+    );
+    for name in [
+        "bundled_library",
+        "generated_client",
+        "vendored_library",
+        "compact_output",
+        "GeneratedProto",
+        "GeneratedCall",
+    ] {
+        assert!(
+            graph().iter_nodes().any(|n| n.properties.name == name),
+            "explicit inclusion lost {name}"
+        );
     }
 }
 
@@ -1489,25 +1707,55 @@ fn argon_serve_default_http_boundary() {
     use std::net::TcpListener;
     use std::process::{Child, Stdio};
     struct Server(Child);
-    impl Drop for Server { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
     let repo = TestRepo::new("argon-serve");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let _server = Server(code_explorer().args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
-        .env("CODE_EXPLORER_HOME", &repo.explorer_home).env_remove("CODE_EXPLORER_HTTP_TOKEN")
-        .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    let client = reqwest::blocking::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(1)).build().unwrap();
+    let _server = Server(
+        code_explorer()
+            .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+            .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+            .env_remove("CODE_EXPLORER_HTTP_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .unwrap();
     let base = format!("http://127.0.0.1:{port}");
     for attempt in 0..100 {
-        if client.get(format!("{base}/health")).send().is_ok() { break; }
+        if client.get(format!("{base}/health")).send().is_ok() {
+            break;
+        }
         assert!(attempt < 99, "the local server did not start");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let result = client.post(format!("{base}/mcp")).json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).send().unwrap();
+    let result = client
+        .post(format!("{base}/mcp"))
+        .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .send()
+        .unwrap();
     assert_eq!(result.status(), reqwest::StatusCode::UNAUTHORIZED);
     for path in ["/api/llm-config/models", "/api/llm-config/test"] {
-        assert_eq!(client.post(format!("{base}{path}")).json(&serde_json::json!({})).send().unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(
+            client
+                .post(format!("{base}{path}"))
+                .json(&serde_json::json!({}))
+                .send()
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::NOT_FOUND
+        );
     }
 }
 
@@ -1527,23 +1775,56 @@ fn argon_document_exports_preserve_unmanaged_output_files() {
     let preserved = || {
         assert_eq!(fs::read(out.join("temoin.txt")).unwrap(), b"KEEP-TEXT");
         assert_eq!(fs::read(out.join("rapport.pdf")).unwrap(), b"KEEP-PDF");
-        assert_eq!(fs::read(out.join("personal/notes.md")).unwrap(), b"KEEP-NOTES");
+        assert_eq!(
+            fs::read(out.join("personal/notes.md")).unwrap(),
+            b"KEEP-NOTES"
+        );
     };
-    assert_success(&repo.explorer(&["generate", "docs", "--path", path, "--output-dir", directory]), "generate docs");
+    assert_success(
+        &repo.explorer(&[
+            "generate",
+            "docs",
+            "--path",
+            path,
+            "--output-dir",
+            directory,
+        ]),
+        "generate docs",
+    );
     preserved();
-    assert_eq!(fs::read(out.join("documentation.docx")).unwrap(), b"PREVIOUS-DOCX");
-    let docx = code_explorer().args(["generate", "docx", "--path", path, "--output-dir", directory])
-        .env("CODE_EXPLORER_HOME", &repo.explorer_home).env("CODE_EXPLORER_MERMAID_PLACEHOLDER", "1")
-        .output().unwrap();
-    assert_success(&docx, "generate docx (explicit placeholder for this filesystem regression)");
+    assert_eq!(
+        fs::read(out.join("documentation.docx")).unwrap(),
+        b"PREVIOUS-DOCX"
+    );
+    let docx = code_explorer()
+        .args([
+            "generate",
+            "docx",
+            "--path",
+            path,
+            "--output-dir",
+            directory,
+        ])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env("CODE_EXPLORER_MERMAID_PLACEHOLDER", "1")
+        .output()
+        .unwrap();
+    assert_success(
+        &docx,
+        "generate docx (explicit placeholder for this filesystem regression)",
+    );
     preserved();
     let word = fs::read(out.join("documentation.docx")).unwrap();
     assert!(word.starts_with(b"PK"));
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         // Renderer failure after regeneration must also preserve every existing file.
-        let pdf = code_explorer().args(["generate", "pdf", "--path", path, "--output-dir", directory])
-            .env("CODE_EXPLORER_HOME", &repo.explorer_home).env("PATH", "")
-            .output().unwrap();
+        let pdf = code_explorer()
+            .args(["generate", "pdf", "--path", path, "--output-dir", directory])
+            .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+            .env("PATH", "")
+            .output()
+            .unwrap();
         assert!(!pdf.status.success(), "Node is deliberately unavailable");
         assert!(String::from_utf8_lossy(&pdf.stderr).contains("Node.js not found"));
         preserved();
@@ -1558,11 +1839,23 @@ fn argon_architecture_docs_exclude_test_modules_and_entry_points() {
     fs::create_dir_all(repo.path().join("tests/App.Tests")).unwrap();
     fs::write(repo.path().join("tests/App.Tests/FeatureTests.cs"), "public class FeatureTests { public void TestFlow() { Prepare(); } private void Prepare() { Finish(); } private void Finish() {} }\n").unwrap();
     let path = repo.path().to_str().unwrap();
-    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze mixed production/test repository");
-    let graph = code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin")).unwrap();
-    assert!(graph.iter_nodes().filter(|n| n.label == code_explorer_core::graph::NodeLabel::Community).all(|n| !n.properties.name.contains("Tests")));
-    assert_success(&repo.explorer(&["generate", "docs", "--path", path]), "generate architecture");
-    let architecture = fs::read_to_string(repo.path().join(".codeexplorer/docs/architecture.md")).unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "analyze mixed production/test repository",
+    );
+    let graph =
+        code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin"))
+            .unwrap();
+    assert!(graph
+        .iter_nodes()
+        .filter(|n| n.label == code_explorer_core::graph::NodeLabel::Community)
+        .all(|n| !n.properties.name.contains("Tests")));
+    assert_success(
+        &repo.explorer(&["generate", "docs", "--path", path]),
+        "generate architecture",
+    );
+    let architecture =
+        fs::read_to_string(repo.path().join(".codeexplorer/docs/architecture.md")).unwrap();
     assert!(!architecture.contains("App.Tests"));
     assert!(!architecture.contains("test_inline_entry"));
 }
@@ -1571,7 +1864,10 @@ fn argon_architecture_docs_exclude_test_modules_and_entry_points() {
 fn argon_docx_never_contacts_kroki_by_default() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
     let repo = TestRepo::new("argon-docx-network");
     fs::write(repo.path().join("src/lib.rs"), "pub fn handle() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n").unwrap();
     let path = repo.path().to_str().unwrap();
@@ -1581,33 +1877,68 @@ fn argon_docx_never_contacts_kroki_by_default() {
     listener.set_nonblocking(true).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let attempts = Arc::new(AtomicUsize::new(0));
-    let stopped = stop.clone(); let count = attempts.clone();
+    let stopped = stop.clone();
+    let count = attempts.clone();
     let worker = std::thread::spawn(move || {
         while !stopped.load(Ordering::Relaxed) {
             if let Ok((mut stream, _)) = listener.accept() {
                 count.fetch_add(1, Ordering::Relaxed);
-                stream.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+                    .unwrap();
                 let _ = stream.read(&mut [0u8; 4096]);
-                let _ = stream.write_all(b"HTTP/1.1 502 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            } else { std::thread::sleep(std::time::Duration::from_millis(2)); }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 502 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
         }
     });
-    let result = code_explorer().args(["generate", "docx", "--path", path])
+    let result = code_explorer()
+        .args(["generate", "docx", "--path", path])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
-        .env_remove("CODE_EXPLORER_KROKI_URL").env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
-        .env_remove("https_proxy").env_remove("http_proxy").env_remove("all_proxy").env_remove("no_proxy")
-        .env("HTTPS_PROXY", &proxy).env("HTTP_PROXY", &proxy).env("ALL_PROXY", &proxy).env("NO_PROXY", "")
+        .env_remove("CODE_EXPLORER_KROKI_URL")
+        .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
+        .env_remove("https_proxy")
+        .env_remove("http_proxy")
+        .env_remove("all_proxy")
+        .env_remove("no_proxy")
+        .env("HTTPS_PROXY", &proxy)
+        .env("HTTP_PROXY", &proxy)
+        .env("ALL_PROXY", &proxy)
+        .env("NO_PROXY", "")
         .output();
     let default_attempts = attempts.load(Ordering::Relaxed);
-    let explicit = code_explorer().args(["generate", "docx", "--path", path, "--kroki-url", &format!("{proxy}/mermaid/png")])
+    let explicit = code_explorer()
+        .args([
+            "generate",
+            "docx",
+            "--path",
+            path,
+            "--kroki-url",
+            &format!("{proxy}/mermaid/png"),
+        ])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
         .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
-        .env("NO_PROXY", "127.0.0.1").env("no_proxy", "127.0.0.1").output();
-    stop.store(true, Ordering::Relaxed); worker.join().unwrap();
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .output();
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
     assert_success(&result.unwrap(), "DOCX without network opt-in");
-    assert_eq!(default_attempts, 0, "a default export attempted outbound HTTP through the local recording proxy");
-    assert_success(&explicit.unwrap(), "explicit Kroki opt-in handles an unavailable renderer without panic");
-    assert!(attempts.load(Ordering::Relaxed) > 0, "explicit endpoint must be contacted");
+    assert_eq!(
+        default_attempts, 0,
+        "a default export attempted outbound HTTP through the local recording proxy"
+    );
+    assert_success(
+        &explicit.unwrap(),
+        "explicit Kroki opt-in handles an unavailable renderer without panic",
+    );
+    assert!(
+        attempts.load(Ordering::Relaxed) > 0,
+        "explicit endpoint must be contacted"
+    );
 }
 
 #[cfg(unix)]
@@ -1615,7 +1946,11 @@ fn argon_docx_never_contacts_kroki_by_default() {
 fn argon_pdf_private_files_and_failure_cleanup() {
     let repo = TestRepo::new("argon-pdf-private");
     let input = repo.path().join("input.md");
-    fs::write(&input, "# Local report\n\nNo remote content.\n").unwrap();
+    fs::write(
+        &input,
+        "# Local report\n\nNo remote content.\n\n```mermaid\nflowchart LR\n A --> B\n```\n",
+    )
+    .unwrap();
     let temp = repo.path().join("renderer-temp");
     fs::create_dir(&temp).unwrap();
     let modules = repo.path().join("stub-modules");
@@ -1623,14 +1958,20 @@ fn argon_pdf_private_files_and_failure_cleanup() {
     let bin = repo.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let npm = bin.join("npm");
-    fs::write(&npm, format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", modules.display())).unwrap();
+    fs::write(
+        &npm,
+        format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", modules.display()),
+    )
+    .unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&npm, fs::Permissions::from_mode(0o700)).unwrap();
     let mut search = vec![bin];
     search.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let fixture_path = std::env::join_paths(search).unwrap();
     let probe = repo.path().join("probe.json");
-    fs::write(modules.join("playwright/index.js"), r#"
+    fs::write(
+        modules.join("playwright/index.js"),
+        r#"
 const fs = require('fs');
 exports.chromium = { launch: async options => {
   fs.writeFileSync(process.env.ARGON_PDF_PROBE, JSON.stringify({ options,
@@ -1639,21 +1980,33 @@ exports.chromium = { launch: async options => {
     html: fs.readFileSync(process.argv[2], 'utf8') }));
   throw new Error('fixture-renderer-stopped');
 }};
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let mermaid = repo.path().join("mermaid.min.js");
     fs::write(&mermaid, "window.mermaid = { fixture: true };\n").unwrap();
     let run = |missing_node| {
         let mut cmd = code_explorer();
         cmd.args(["generate", "pdf", "--input", input.to_str().unwrap()])
-            .env("TMPDIR", &temp).env("NODE_PATH", &modules).env("PATH", &fixture_path)
-            .env("ARGON_PDF_PROBE", &probe).env("CODE_EXPLORER_MERMAID_JS", &mermaid)
-            .env_remove("CODE_EXPLORER_PDF_NO_SANDBOX").env_remove("CODE_EXPLORER_CHROMIUM_NO_SANDBOX");
-        if missing_node { cmd.env("PATH", ""); }
+            .env("TMPDIR", &temp)
+            .env("NODE_PATH", &modules)
+            .env("PATH", &fixture_path)
+            .env("ARGON_PDF_PROBE", &probe)
+            .env("CODE_EXPLORER_MERMAID_JS", &mermaid)
+            .env_remove("CODE_EXPLORER_PDF_NO_SANDBOX")
+            .env_remove("CODE_EXPLORER_CHROMIUM_NO_SANDBOX");
+        if missing_node {
+            cmd.env("PATH", "");
+        }
         cmd.output().unwrap()
     };
     let output = run(false);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("fixture-renderer-stopped"), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("fixture-renderer-stopped"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let observed: serde_json::Value = serde_json::from_slice(&fs::read(&probe).unwrap()).unwrap();
     assert_eq!(observed["htmlMode"], 0o600);
     assert_eq!(observed["scriptMode"], 0o600);
@@ -1662,11 +2015,19 @@ exports.chromium = { launch: async options => {
     let html = observed["html"].as_str().unwrap();
     assert!(!html.contains("https://cdn.jsdelivr.net/"));
     assert!(html.contains("window.mermaid = { fixture: true }"));
-    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "failure must remove all private temp files");
+    assert_eq!(
+        fs::read_dir(&temp).unwrap().count(),
+        0,
+        "failure must remove all private temp files"
+    );
     let missing = run(true);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Node.js not found"));
-    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "early Node discovery failure must also clean temporary directories");
+    assert_eq!(
+        fs::read_dir(&temp).unwrap().count(),
+        0,
+        "early Node discovery failure must also clean temporary directories"
+    );
 }
 
 #[cfg(unix)]
@@ -1679,51 +2040,105 @@ fn argon_generate_all_reaches_pdf_and_reports_renderer_failure() {
     let out = repo.path().join("deliverables");
     let mermaid = repo.path().join("mermaid.min.js");
     fs::write(&mermaid, "window.mermaid = {};\n").unwrap();
-    let output = code_explorer().args(["generate", "all", "--path", path, "--output-dir", out.to_str().unwrap()])
+    let output = code_explorer()
+        .args([
+            "generate",
+            "all",
+            "--path",
+            path,
+            "--output-dir",
+            out.to_str().unwrap(),
+        ])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
         .env("CODE_EXPLORER_MERMAID_JS", mermaid)
-        .env_remove("CODE_EXPLORER_KROKI_URL").env("PATH", "").output().unwrap();
-    assert!(!output.status.success(), "all must invoke PDF and propagate the deliberately missing renderer");
+        .env_remove("CODE_EXPLORER_KROKI_URL")
+        .env("CODE_EXPLORER_MERMAID_PLACEHOLDER", "1")
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "all must invoke PDF and propagate the deliberately missing renderer"
+    );
     assert!(String::from_utf8_lossy(&output.stderr).contains("Node.js not found"));
-    for name in ["overview.md", "index.html", "documentation.docx", "_index.json"] {
+    for name in [
+        "overview.md",
+        "index.html",
+        "documentation.docx",
+        "_index.json",
+    ] {
         assert!(out.join(name).is_file(), "previous stage missing: {name}");
     }
-    assert!(out.join("obsidian_vault").is_dir(), "Obsidian must be emitted before the PDF stage");
+    assert!(
+        out.join("obsidian_vault").is_dir(),
+        "Obsidian must be emitted before the PDF stage"
+    );
 }
 
 #[test]
 fn reprise_docx_contains_rendered_mermaid_images() {
-    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() { return; }
+    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() {
+        return;
+    }
     let repo = TestRepo::new("reprise-render");
     fs::write(repo.path().join("src/lib.rs"), "pub fn handle() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n").unwrap();
     let path = repo.path().to_str().unwrap();
     assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
     let started = std::time::Instant::now();
-    let output = code_explorer().args(["generate", "docx", "--path", path])
+    let output = code_explorer()
+        .args(["generate", "docx", "--path", path])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
-        .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER").env_remove("CODE_EXPLORER_KROKI_URL")
-        .output().unwrap();
+        .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
+        .env_remove("CODE_EXPLORER_KROKI_URL")
+        .output()
+        .unwrap();
     assert_success(&output, "render DOCX locally");
-    let mut zip = zip::ZipArchive::new(fs::File::open(repo.path().join(".codeexplorer/docs/documentation.docx")).unwrap()).unwrap();
-    let images: Vec<_> = (0..zip.len()).filter_map(|i| {
-        let mut file = zip.by_index(i).unwrap();
-        if !file.name().starts_with("word/media/image") { return None; }
-        let mut bytes = Vec::new(); std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
-        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n")); Some(bytes.len())
-    }).collect();
-    assert!(!images.is_empty(), "DOCX must contain rendered PNGs, not the Mermaid placeholder; {} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    assert!(started.elapsed().as_secs_f64() < 15.0, "local export exceeded 15 seconds");
+    let mut zip = zip::ZipArchive::new(
+        fs::File::open(repo.path().join(".codeexplorer/docs/documentation.docx")).unwrap(),
+    )
+    .unwrap();
+    let images: Vec<_> = (0..zip.len())
+        .filter_map(|i| {
+            let mut file = zip.by_index(i).unwrap();
+            if !file.name().starts_with("word/media/image") {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            Some(bytes.len())
+        })
+        .collect();
+    assert!(
+        !images.is_empty(),
+        "DOCX must contain rendered PNGs, not the Mermaid placeholder; {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        started.elapsed().as_secs_f64() < 15.0,
+        "local export exceeded 15 seconds"
+    );
 }
 
 #[test]
 fn reprise_pdf_renders_embedded_mermaid() {
-    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() { return; }
+    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() {
+        return;
+    }
     let repo = TestRepo::new("reprise-pdf");
     let input = repo.path().join("local.md");
-    fs::write(&input, "# Local graph\n\n```mermaid\nflowchart LR\n  Observe --> Act --> Verify\n```\n").unwrap();
+    fs::write(
+        &input,
+        "# Local graph\n\n```mermaid\nflowchart LR\n  Observe --> Act --> Verify\n```\n",
+    )
+    .unwrap();
     let start = std::time::Instant::now();
-    let output = code_explorer().args(["generate", "pdf", "--input", input.to_str().unwrap()])
-        .env_remove("CODE_EXPLORER_MERMAID_JS").output().unwrap();
+    let output = code_explorer()
+        .args(["generate", "pdf", "--input", input.to_str().unwrap()])
+        .env_remove("CODE_EXPLORER_MERMAID_JS")
+        .output()
+        .unwrap();
     assert_success(&output, "PDF with embedded Mermaid");
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("Mermaid: 1/1 diagrams rendered"), "{text}");
@@ -1735,12 +2150,31 @@ fn reprise_pdf_renders_embedded_mermaid() {
 #[test]
 fn reprise_document_language_is_explicit_and_consistent() {
     let repo = TestRepo::new("reprise-language");
-    fs::write(repo.path().join("src/lib.rs"), "pub fn entry() { save(); }\nfn save() {}\n").unwrap();
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "pub fn entry() { save(); }\nfn save() {}\n",
+    )
+    .unwrap();
     let path = repo.path().to_str().unwrap();
     assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
-    for (lang, title, absent) in [("en", "Overview", "Vue d'ensemble"), ("fr", "Vue d'ensemble", "Overview")] {
+    for (lang, title, absent) in [
+        ("en", "Overview", "Vue d'ensemble"),
+        ("fr", "Vue d'ensemble", "Overview"),
+    ] {
         let output = repo.path().join(lang);
-        assert_success(&repo.explorer(&["generate", "docs", "--path", path, "--lang", lang, "--output-dir", output.to_str().unwrap()]), "generate with explicit document language");
+        assert_success(
+            &repo.explorer(&[
+                "generate",
+                "docs",
+                "--path",
+                path,
+                "--lang",
+                lang,
+                "--output-dir",
+                output.to_str().unwrap(),
+            ]),
+            "generate with explicit document language",
+        );
         let index = fs::read_to_string(output.join("_index.json")).unwrap();
         let page = fs::read_to_string(output.join("overview.md")).unwrap();
         assert!(index.contains(title), "{index}");
@@ -1751,18 +2185,62 @@ fn reprise_document_language_is_explicit_and_consistent() {
 
 #[test]
 fn reprise_pdf_bounds_tall_diagrams_to_one_printable_page() {
-    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() { return; }
+    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() {
+        return;
+    }
     let repo = TestRepo::new("reprise-tall-diagram");
     let input = repo.path().join("tall.md");
     let mut source = "# Tall graph\n\n```mermaid\nflowchart TD\n".to_string();
-    for i in 0..60 { source.push_str(&format!("N{i}[Step {i}] --> N{}[Step {}]\n",i+1,i+1)); }
-    source.push_str("```\n\nEND OF REPORT\n"); fs::write(&input, source).unwrap();
-    let output = code_explorer().args(["generate", "pdf", "--input", input.to_str().unwrap()]).output().unwrap();
+    for i in 0..60 {
+        source.push_str(&format!("N{i}[Step {i}] --> N{}[Step {}]\n", i + 1, i + 1));
+    }
+    source.push_str("```\n\nEND OF REPORT\n");
+    fs::write(&input, source).unwrap();
+    let output = code_explorer()
+        .args(["generate", "pdf", "--input", input.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert_success(&output, "tall Mermaid PDF");
     assert!(String::from_utf8_lossy(&output.stdout).contains("Mermaid: 1/1"));
-    let info = Command::new("pdfinfo").arg(input.with_extension("pdf")).output().unwrap();
+    let info = Command::new("pdfinfo")
+        .arg(input.with_extension("pdf"))
+        .output()
+        .unwrap();
     assert_success(&info, "pdfinfo");
     let text = String::from_utf8_lossy(&info.stdout);
-    let pages: usize = text.lines().find_map(|line| line.strip_prefix("Pages:")).unwrap().trim().parse().unwrap();
-    assert!(pages <= 4, "a single diagram was split across pages: {pages} pages");
+    let pages: usize = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Pages:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        pages <= 4,
+        "a single diagram was split across pages: {pages} pages"
+    );
+}
+
+#[test]
+fn reprise_utf16_sources_are_indexed_without_losing_symbols() {
+    let repo = TestRepo::new("reprise-legacy-encoding");
+    let code = "pub fn legacy_entry() { legacy_save(); }\nfn legacy_save() {}\n";
+    let mut bytes = vec![0xff, 0xfe];
+    for unit in code.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(repo.path().join("src/lib.rs"), bytes).unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap(), "--skip-git"]),
+        "legacy source analysis",
+    );
+    let graph =
+        code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin"))
+            .unwrap();
+    assert!(
+        graph
+            .iter_nodes()
+            .any(|n| n.properties.name == "legacy_entry"),
+        "UTF-16 source disappeared from the index"
+    );
 }

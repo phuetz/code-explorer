@@ -1,6 +1,6 @@
 //! Cross-reference linking between documentation pages.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -35,7 +35,10 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
             NodeLabel::DbEntity => {
                 known_names.push((
                     node.properties.name.clone(),
-                    format!("./modules/data-entities.md#{}", node.properties.name),
+                    format!(
+                        "./modules/data-entities.md#{}",
+                        sanitize_for_anchor(&node.properties.name)
+                    ),
                 ));
             }
             NodeLabel::ExternalService => {
@@ -70,13 +73,24 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
     known_names.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
 
     // Filter out names shorter than 5 chars (too generic)
-    known_names.retain(|(name, _)| name.len() >= 5);
+    known_names.retain(|(name, link)| {
+        name.len() >= 5
+            && docs_dir
+                .join(
+                    link.trim_start_matches("./")
+                        .split('#')
+                        .next()
+                        .unwrap_or(""),
+                )
+                .is_file()
+    });
+    known_names.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
 
     // 2. Process each .md file
     let mut total_links = 0;
     let mut files_to_process: Vec<PathBuf> = Vec::new();
     // backlinks: target_stem -> vec[source_stems]
-    let mut backlinks: HashMap<String, Vec<String>> = HashMap::new();
+    let mut backlinks: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for category in [".", "modules", "processes"] {
         for name in docs.names(Path::new(category))? {
@@ -87,6 +101,7 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
         }
     }
 
+    files_to_process.sort();
     for file_path in &files_to_process {
         // Links are written as `./modules/X.md`, which only resolves from the
         // docs root: rebase them for pages living in `modules/` or `processes/`.
@@ -150,7 +165,28 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
                     let next = bytes[end];
                     !(next.is_ascii_alphanumeric() || next == b'_')
                 };
-                if before_ok && after_ok {
+                let before = &modified[..idx];
+                let line = before.rsplit('\n').next().unwrap_or("");
+                let in_code = before.matches("```").count() % 2 == 1
+                    || before.matches("~~~").count() % 2 == 1;
+                let in_inline = line.matches('`').count() % 2 == 1;
+                let in_link = line
+                    .rfind('[')
+                    .is_some_and(|open| line.rfind(']').map_or(true, |close| open > close))
+                    || line
+                        .rfind("](")
+                        .is_some_and(|open| line.rfind(')').map_or(true, |close| open > close));
+                let heading = line.trim_start().starts_with('#');
+                let path_component = idx > 0 && matches!(bytes[idx - 1], b'/' | b'\\' | b'.')
+                    || end < bytes.len() && matches!(bytes[end], b'/' | b'\\' | b'.');
+                if before_ok
+                    && after_ok
+                    && !in_code
+                    && !in_inline
+                    && !in_link
+                    && !heading
+                    && !path_component
+                {
                     found_idx = Some(idx);
                     break;
                 }
@@ -418,5 +454,49 @@ mod tests {
             text,
             "# Overview\n\n[RemoteClient](./modules/external-services.md) is called here.\n"
         );
+    }
+}
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn review_cross_refs_preserve_paths_and_resolve_from_modules() {
+        let dir = std::env::temp_dir().join(format!("xref-regression-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("modules")).unwrap();
+        std::fs::write(
+            dir.join("modules/services.md"),
+            "# Services\n## BillingService\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("modules/core.md"),
+            "# Core\n`src/BillingService.cs`\nsrc/BillingService.cs\nBillingService does work.\n",
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "svc".into(),
+            label: NodeLabel::Service,
+            properties: NodeProperties {
+                name: "BillingService".into(),
+                file_path: "src/BillingService.cs".into(),
+                ..Default::default()
+            },
+        });
+        apply_cross_references(&dir, &graph).unwrap();
+        let text = std::fs::read_to_string(dir.join("modules/core.md")).unwrap();
+        assert!(
+            text.contains("`src/BillingService.cs`"),
+            "Corrupted source path: {text}"
+        );
+        assert!(
+            text.lines().any(|line| line == "src/BillingService.cs"),
+            "Bare path corrupted: {text}"
+        );
+        assert!(
+            text.contains("[BillingService](./services.md#billingservice)"),
+            "Bad relative link: {text}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

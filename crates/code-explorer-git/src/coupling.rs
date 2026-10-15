@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 use crate::types::ChangeCoupling;
 
@@ -31,13 +30,12 @@ pub fn analyze_coupling(
     since_days: Option<u32>,
 ) -> Result<Vec<ChangeCoupling>, CouplingError> {
     // Get commit hashes with associated files
-    let mut cmd = Command::new("git");
+    let mut cmd = code_explorer_core::storage::git::command(repo_path);
     cmd.args(["log", "--pretty=format:COMMIT:%H", "--name-only"]);
     if let Some(days) = since_days {
-        cmd.arg(format!("--since={} days ago", days));
+        cmd.arg(format!("--since={}", crate::history_since(repo_path, days)));
     }
     let log_output = cmd
-        .current_dir(repo_path)
         .output()
         .map_err(|e| CouplingError::GitCommand(e.to_string()))?;
 

@@ -690,6 +690,7 @@ dependencies = [
 name = "code-explorer-git"
 version = "0.2.1"
 dependencies = [
+ "code-explorer-core",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -784,12 +785,17 @@ name = "code-explorer-output"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "code-explorer-core",
  "colored",
+ "regex",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tracing",
+ "uuid",
+ "zip",
 ]
 
 [[package]]

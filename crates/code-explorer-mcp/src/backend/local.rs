@@ -440,11 +440,15 @@ impl LocalBackend {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Option<String> {
-        if code_explorer_core::llm::is_sensitive_file(std::path::Path::new(file_path)) { return None; }
+        if code_explorer_core::llm::is_sensitive_file(std::path::Path::new(file_path)) {
+            return None;
+        }
         let full_path = repo_path.join(file_path);
         let canonical_repo = repo_path.canonicalize().ok()?;
         let canonical_file = full_path.canonicalize().ok()?;
-        if !canonical_file.starts_with(&canonical_repo) || code_explorer_core::llm::is_sensitive_file(&canonical_file) {
+        if !canonical_file.starts_with(&canonical_repo)
+            || code_explorer_core::llm::is_sensitive_file(&canonical_file)
+        {
             return None;
         }
         use std::io::Read;
@@ -3545,9 +3549,8 @@ impl Default for LocalBackend {
 /// Parse `git diff --unified=0 HEAD` into `Vec<(file, Vec<(start_line, end_line)>)>`.
 /// Each range is inclusive and uses the NEW line numbering.
 fn collect_git_diff_hunks(repo_path: &std::path::Path) -> Vec<(String, Vec<(u32, u32)>)> {
-    let output = std::process::Command::new("git")
+    let output = code_explorer_core::storage::git::command(repo_path)
         .args(["diff", "--unified=0", "HEAD"])
-        .current_dir(repo_path)
         .output();
     let stdout = match output {
         Ok(out) if out.status.success() => out.stdout,
@@ -3598,9 +3601,8 @@ fn parse_diff_hunks(text: &str) -> Vec<(String, Vec<(u32, u32)>)> {
 }
 
 fn collect_git_untracked(repo_path: &std::path::Path) -> Vec<String> {
-    let out = std::process::Command::new("git")
+    let out = code_explorer_core::storage::git::command(repo_path)
         .args(["ls-files", "--others", "--exclude-standard"])
-        .current_dir(repo_path)
         .output();
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
@@ -4798,21 +4800,45 @@ index 1111111..2222222 100644
     #[tokio::test]
     async fn rename_rejects_code_injection_before_resolving_repo() {
         let mut backend = LocalBackend::new();
-        for name in ["Bar();\nmalicious()", "Bar;evil", "../Bar", " Bar", "Bar ", "", "Bar/*x*/", "123Bar"] {
-            let err = backend.tool_rename(&json!({"target":"Foo", "new_name":name, "dry_run":false})).await.unwrap_err();
-            assert!(matches!(err, McpError::InvalidArguments { .. }), "{name:?}: {err}");
+        for name in [
+            "Bar();\nmalicious()",
+            "Bar;evil",
+            "../Bar",
+            " Bar",
+            "Bar ",
+            "",
+            "Bar/*x*/",
+            "123Bar",
+        ] {
+            let err = backend
+                .tool_rename(&json!({"target":"Foo", "new_name":name, "dry_run":false}))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, McpError::InvalidArguments { .. }),
+                "{name:?}: {err}"
+            );
         }
     }
 
     #[test]
     fn read_file_keeps_secret_files_out_of_model_evidence() {
-        let repo = std::env::temp_dir().join(format!("ce-sensitive-read-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let repo = std::env::temp_dir().join(format!(
+            "ce-sensitive-read-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&repo).unwrap();
         std::fs::write(repo.join(".env"), "SECRET=hunter2").unwrap();
         std::fs::write(repo.join("control.rs"), "fn control() {}").unwrap();
         assert!(LocalBackend::read_code_snippet(&repo, ".env", None, None).is_none());
-        assert!(LocalBackend::read_code_snippet(&repo, "control.rs", None, None).unwrap().contains("control"));
+        assert!(
+            LocalBackend::read_code_snippet(&repo, "control.rs", None, None)
+                .unwrap()
+                .contains("control")
+        );
         std::fs::remove_dir_all(repo).unwrap();
     }
-
 }

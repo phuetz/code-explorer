@@ -238,6 +238,8 @@ pub(super) fn generate_docs(
         graph,
     )?;
 
+    super::stack_evidence::append_evidence(&docs_dir.join("overview.md"), repo_path)?;
+
     // 1b. Generate functional guide (business-oriented documentation)
     generate_functional_guide(docs_dir, repo_name, graph)?;
 
@@ -270,6 +272,8 @@ pub(super) fn generate_docs(
 
     // 5b. Generate deployment guide
     generate_deployment_guide(docs_dir, repo_name, graph)?;
+
+    super::stack_evidence::append_evidence(&docs_dir.join("deployment.md"), repo_path)?;
 
     // 5d. Generate git analytics pages (hotspots, coupling, ownership)
     let git_analytics_count = generate_git_analytics_pages(docs_dir, repo_path, include_authors)?;
@@ -340,7 +344,7 @@ fn generate_docs_index(
     has_business: bool,
     guided_pages: &[(String, String, String)],
 ) -> Result<()> {
-    let now = chrono::Local::now().to_rfc3339();
+    let now = crate::commands::local_render::document_time().to_rfc3339();
 
     // Build module children (deduplicated by filename)
     let mut module_children = Vec::new();
@@ -542,7 +546,7 @@ fn generate_docs_index(
 
         pages_array.push(json!({
             "id": "aspnet",
-            "title": "ASP.NET MVC 5 / EF6",
+            "title": "Structure du code et des données",
             "icon": "server",
             "children": aspnet_children
         }));
@@ -652,57 +656,8 @@ fn generate_docs_overview(
     // Business description — specific to the project type
     let (_languages, _frameworks, _ui_libs, _auto_desc) =
         detect_technology_stack(graph, lang_stats);
-    let has_aspnet = label_counts
-        .get(&NodeLabel::Controller)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_ef = label_counts
-        .get(&NodeLabel::DbContext)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_telerik = label_counts
-        .get(&NodeLabel::UiComponent)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-
-    if has_aspnet && has_ef {
-        writeln!(
-            f,
-            "{}",
-            trf!(
-                "> **{}** est une application de gestion métier construite en ASP.NET MVC 5 avec Entity Framework 6.",
-                "> **{}** is a line-of-business application built with ASP.NET MVC 5 and Entity Framework 6.",
-                repo_name
-            )
-        )?;
-        if has_telerik {
-            writeln!(
-                f,
-                "{}",
-                tr(
-                    "> L'interface utilise des grilles Telerik pour l'affichage et la saisie des données.",
-                    "> The user interface uses Telerik grids to display and edit data."
-                )
-            )?;
-        }
-        let ext_count = label_counts
-            .get(&NodeLabel::ExternalService)
-            .copied()
-            .unwrap_or(0);
-        if ext_count > 0 {
-            writeln!(
-                f,
-                "{}",
-                trf!("> Le système s'intègre avec {} services externes ({}).", "> The system integrates with {} external services ({}).", ext_count, external_service_kinds(graph))
-            )?;
-        }
-    } else {
-        writeln!(f, "> {}", codebase_description(lang_stats))?;
-    }
-    // Tracing / dead-code extra sentence (only when relevant)
+    writeln!(f, "> {}", codebase_description(lang_stats))?;
+    // Tracing / dead-code extra sentence (conditionnel)
     {
         let traced_count = graph
             .iter_nodes()
@@ -729,19 +684,12 @@ fn generate_docs_overview(
                 if !extra.is_empty() {
                     extra.push(' ');
                 }
-                extra.push_str(&match current() {
-                    DocLang::Fr => format!(
-                        "{} méthode{} candidate{} au code mort.",
-                        dead_count,
-                        plural_fr(dead_count),
-                        plural_fr(dead_count)
-                    ),
-                    DocLang::En => format!(
-                        "{} method{} flagged as potential dead code.",
-                        dead_count,
-                        plural_en(dead_count)
-                    ),
-                });
+                extra.push_str(&format!(
+                    "{} méthode{} sans appelant interne détecté{}.",
+                    dead_count,
+                    if dead_count > 1 { "s" } else { "" },
+                    if dead_count > 1 { "s" } else { "" }
+                ));
             }
             writeln!(f, "> {}", extra)?;
         }
@@ -833,6 +781,17 @@ fn generate_docs_overview(
             tr("Langages", "Languages"),
             languages_display.join(", ")
         )?;
+        if !top_files.is_empty() {
+            writeln!(
+                f,
+                "| **Sources** | {} |",
+                top_files
+                    .iter()
+                    .map(|p| format!("`{p}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
+        }
     }
     if !frameworks.is_empty() {
         writeln!(
@@ -850,30 +809,24 @@ fn generate_docs_overview(
             ui_libs.join(", ")
         )?;
     }
-    let ctx_count = label_counts
-        .get(&NodeLabel::DbContext)
-        .copied()
-        .unwrap_or(0);
-    if ctx_count > 0 {
-        writeln!(
-            f,
-            "| **{}** | Entity Framework 6 ({} DbContext) |",
-            tr("ORM", "ORM"),
-            ctx_count
-        )?;
-    }
-    let ext_count = label_counts
-        .get(&NodeLabel::ExternalService)
-        .copied()
-        .unwrap_or(0);
-    if ext_count > 0 {
-        writeln!(
-            f,
-            "{}", trf!("| **Intégrations** | {} services externes ({}) |", "| **Integrations** | {} external services ({}) |", ext_count, external_service_kinds(graph))
-        )?;
-    }
     writeln!(f)?;
-
+    let indexed_external = graph
+        .iter_nodes()
+        .filter(|n| n.label == NodeLabel::ExternalService)
+        .count();
+    if indexed_external > 0 {
+        writeln!(
+            f,
+            "| **{}** | {} ({}) |",
+            tr("Intégrations indexées", "Indexed integrations"),
+            trf!(
+                "{} services externes",
+                "{} external services",
+                indexed_external
+            ),
+            external_service_kinds(graph)
+        )?;
+    }
     // Key Subsystems
     let subsystem_rows = overview_subsystem_rows(communities, graph);
     let reading_guide = module_reading_guide(communities, graph);
@@ -1055,31 +1008,11 @@ fn generate_docs_overview(
                 writeln!(f)?;
                 has_alerts = true;
             }
-            if dead_pct > 20.0 {
-                writeln!(f, "> [!DANGER]")?;
-            } else if dead_pct > 10.0 {
-                writeln!(f, "> [!WARNING]")?;
-            } else {
-                writeln!(f, "> [!NOTE]")?;
-            }
+            writeln!(f, "> [!NOTE]")?;
             writeln!(
                 f,
-                "{}",
-                match current() {
-                    DocLang::Fr => format!(
-                        "> **{} méthode{}** ({} %) détectée{} comme code mort potentiel (aucun appelant).",
-                        dead_count,
-                        plural_fr(dead_count),
-                        format_decimal(dead_pct, 1),
-                        plural_fr(dead_count)
-                    ),
-                    DocLang::En => format!(
-                        "> **{} method{}** ({}%) flagged as potential dead code (no callers).",
-                        dead_count,
-                        plural_en(dead_count),
-                        format_decimal(dead_pct, 1)
-                    ),
-                }
+                "> **{} méthodes** ({:.1}%) sans appelant interne détecté ; ce constat ne prouve pas une inutilisation à l’exécution.",
+                dead_count, dead_pct
             )?;
             writeln!(
                 f,
@@ -1093,9 +1026,7 @@ fn generate_docs_overview(
             writeln!(f)?;
         }
 
-        // Only for code bases that use TraceLogger at all: elsewhere a 0%
-        // "coverage" judges a convention the project never adopted.
-        if traced_files > 0 && traced_pct < 10.0 {
+        if traced_files > 0 && traced_pct < 10.0 && total_files > 0 {
             if !has_alerts {
                 writeln!(f, "{}", alerts_heading)?;
                 writeln!(f)?;
@@ -1113,11 +1044,7 @@ fn generate_docs_overview(
             )?;
             writeln!(
                 f,
-                "{}",
-                tr(
-                    "> Les modules non tracés seront difficiles à déboguer en production.",
-                    "> Untraced modules will be hard to debug in production."
-                )
+                "> Cette mesure porte seulement sur la convention TraceLogger observée ; elle ne mesure pas la qualité du débogage."
             )?;
             writeln!(f)?;
         }
@@ -1324,18 +1251,14 @@ fn generate_docs_architecture(
         writeln!(
             f,
             "{}",
-            tr(
-                "Ce projet suit une **architecture en 3 couches** :",
-                "This project follows a **3-tier architecture**:"
+            trf!(
+                "Le graphe indexe des controllers, services et composants de données :",
+                "The graph indexes controllers, services and data components:"
             )
         )?;
         writeln!(
             f,
-            "{}",
-            tr(
-                "présentation (contrôleurs + vues) -> logique métier (services) -> accès aux données (Entity Framework).",
-                "presentation (controllers + views) -> business logic (services) -> data access (Entity Framework)."
-            )
+            "{}", trf!("Ces catégories sont issues de l’analyse statique ; leur responsabilité architecturale doit être vérifiée dans les fichiers cités.", "These categories come from static analysis; their architectural responsibility must be checked in the cited files.")
         )?;
     } else {
         writeln!(
@@ -1520,7 +1443,11 @@ fn generate_docs_architecture(
     // no controller it proves nothing, and "no violation" would read as a
     // verdict on the whole architecture.
     if ctrl_count > 0 {
-        writeln!(f, "{}", tr("## Violations de couche", "## Layer violations"))?;
+        writeln!(
+            f,
+            "{}",
+            tr("## Violations de couche", "## Layer violations")
+        )?;
         writeln!(f)?;
         let violations: Vec<(&GraphNode, &GraphNode)> = graph
             .iter_relationships()
@@ -1659,23 +1586,7 @@ fn generate_docs_architecture(
             }
         )?;
         if ui_count > 0 {
-            writeln!(
-                f,
-                "{}",
-                match current() {
-                    DocLang::Fr => format!(
-                        "{} composant{} Telerik/Kendo UI détecté{}.",
-                        ui_count,
-                        plural_fr(ui_count),
-                        plural_fr(ui_count)
-                    ),
-                    DocLang::En => format!(
-                        "{} Telerik/Kendo UI component{} detected.",
-                        ui_count,
-                        plural_en(ui_count)
-                    ),
-                }
-            )?;
+            writeln!(f, "{} composants UI indexés.", ui_count)?;
         }
         writeln!(f)?;
     }
@@ -1707,7 +1618,12 @@ fn generate_docs_architecture(
         writeln!(
             f,
             "{}",
-            tr("### Couche d'accès aux données", "### Data access layer")
+            trf!(
+                "{} composants DbContext et {} entités sont indexés",
+                "{} DbContext components and {} entities are indexed",
+                ctx_count,
+                entity_count
+            )
         )?;
         // One sentence: the EDMX clause, when present, completes it.
         let edmx_clause = if edmx_count > 0 {
@@ -1744,7 +1660,13 @@ fn generate_docs_architecture(
     if ext_count > 0 {
         writeln!(
             f,
-            "{}", trf!("{} services externes détectés ({}).", "{} external services detected ({}).", ext_count, external_service_kinds(graph))
+            "{}",
+            trf!(
+                "{} services externes indexés ({}).",
+                "{} indexed external services ({}).",
+                ext_count,
+                external_service_kinds(graph)
+            )
         )?;
         writeln!(f)?;
 
@@ -1754,8 +1676,11 @@ fn generate_docs_architecture(
             .collect();
         if !ext_services.is_empty() {
             for svc in ext_services.iter().take(15) {
-                let stype = svc.properties.service_type.as_deref().unwrap_or("REST");
-                writeln!(f, "- **{}** ({})", svc.properties.name, stype)?;
+                writeln!(
+                    f,
+                    "- **{}** — `{}`",
+                    svc.properties.name, svc.properties.file_path
+                )?;
             }
             writeln!(f)?;
         }
@@ -3315,7 +3240,11 @@ fn generate_docs_code_map(
                 .map(|score| (node, score))
         })
         .collect();
-    entry_points.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    entry_points.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
 
     if !entry_points.is_empty() {
         writeln!(f, "{}", tr("## Points d'entrée", "## Entry points"))?;
@@ -3421,7 +3350,7 @@ fn generate_docs_code_map(
 
 /// Role of a project, read from the .NET naming convention of its last
 /// segment (`Foo.Tests`, `Foo.Core`, `Foo.UI`…). Anything else is just a
-/// "Projet": guessing from keywords in the name (`pdf`, `ldap`…) labelled every
+/// tr("Projet", "Project"): guessing from keywords in the name (`pdf`, `ldap`…) labelled every
 /// PdfCommander project "Génération de rapports PDF".
 fn project_role_fr(name: &str) -> &'static str {
     let last = name
@@ -3436,8 +3365,8 @@ fn project_role_fr(name: &str) -> &'static str {
         "cli" | "console" => "Ligne de commande",
         "server" | "web" | "api" | "webapi" | "host" => "Serveur / API web",
         "sdk" | "pluginsdk" | "abstractions" | "contracts" => "Bibliothèque d'extension",
-        "data" | "dal" | "persistence" | "infrastructure" => "Accès aux données",
-        _ => "Projet",
+        "data" | "dal" | "persistence" | "infrastructure" => tr("Accès aux données", "Data access"),
+        _ => tr("Projet", "Project"),
     }
 }
 
@@ -3629,7 +3558,11 @@ fn generate_docs_getting_started(
             "{}", trf!("Aucun fichier projet n'a été trouvé ; le dépôt s'organise en **{} répertoire{} de premier niveau** :", "No project file was found; the repository has **{} top-level folder{}**:", outside_projects.len(), if outside_projects.len() > 1 { "s" } else { "" })
         )?;
         writeln!(f)?;
-        writeln!(f, "{}", tr("| Répertoire | Fichiers |", "| Directory | Files |"))?;
+        writeln!(
+            f,
+            "{}",
+            tr("| Répertoire | Fichiers |", "| Directory | Files |")
+        )?;
         writeln!(f, "|------------|----------|")?;
         let mut folders: Vec<_> = outside_projects.iter().collect();
         folders.sort_by(|a, b| b.1.cmp(a.1));
@@ -3689,7 +3622,11 @@ fn generate_docs_getting_started(
                 .map(|s| (n, s))
         })
         .collect();
-    entry_points.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    entry_points.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
 
     if !entry_points.is_empty() {
         writeln!(
@@ -3722,147 +3659,35 @@ fn generate_docs_getting_started(
         writeln!(f)?;
     }
 
-    let has_controllers = graph.iter_nodes().any(|n| n.label == NodeLabel::Controller);
-    if has_controllers {
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "## Prérequis et installation locale",
-                "## Prerequisites and local setup"
-            )
-        )?;
-        writeln!(f)?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "Ce projet est une application **ASP.NET MVC 5** (.NET Framework).",
-                "This project is an **ASP.NET MVC 5** application (.NET Framework)."
-            )
-        )?;
-        writeln!(f)?;
-        writeln!(f, "{}", tr("### Prérequis", "### Prerequisites"))?;
-        writeln!(f)?;
-        writeln!(
-            f,
-            "{}",
-            tr("| Outil | Version | Notes |", "| Tool | Version | Notes |")
-        )?;
-        writeln!(f, "|-------|---------|-------|")?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| Visual Studio | 2019+ | Avec la charge de travail « Développement web et ASP.NET » |",
-                "| Visual Studio | 2019+ | With the \"ASP.NET and web development\" workload |"
-            )
-        )?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| .NET Framework | 4.6.1+ | Vérifier dans `web.config` \u{2192} `targetFramework` |",
-                "| .NET Framework | 4.6.1+ | Check `web.config` \u{2192} `targetFramework` |"
-            )
-        )?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| SQL Server | 2016+ | Base de données locale ou distante |",
-                "| SQL Server | 2016+ | Local or remote database |"
-            )
-        )?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| IIS Express | intégré à Visual Studio | Pour le débogage local |",
-                "| IIS Express | bundled with Visual Studio | For local debugging |"
-            )
-        )?;
-        writeln!(f)?;
-        writeln!(f, "{}", tr("### Étapes de démarrage", "### Startup steps"))?;
-        writeln!(f)?;
-        for step in [
-            tr(
-                "1. **Ouvrir la solution** `.sln` dans Visual Studio",
-                "1. **Open the solution** `.sln` in Visual Studio",
-            ),
-            tr(
-                "2. **Restaurer les paquets NuGet** : clic droit sur la solution \u{2192} Restaurer les packages NuGet",
-                "2. **Restore the NuGet packages**: right-click the solution \u{2192} Restore NuGet Packages",
-            ),
-            tr(
-                "3. **Configurer la connexion à la base de données** : vérifier `web.config` \u{2192} `<connectionStrings>`",
-                "3. **Configure the database connection**: check `web.config` \u{2192} `<connectionStrings>`",
-            ),
-            tr(
-                "4. **Compiler** : Ctrl+Maj+B",
-                "4. **Build**: Ctrl+Shift+B",
-            ),
-            tr(
-                "5. **Lancer** : F5 (IIS Express)",
-                "5. **Run**: F5 (IIS Express)",
-            ),
-        ] {
-            writeln!(f, "{}", step)?;
-        }
-        writeln!(f)?;
-
-        let config_files: Vec<&GraphNode> = graph
-            .iter_nodes()
-            .filter(|n| {
-                n.label == NodeLabel::File
-                    && (n.properties.file_path.ends_with("web.config")
-                        || n.properties.file_path.ends_with("Web.config"))
-                    && !n.properties.file_path.contains("PackageTmp")
-                    && !n.properties.file_path.contains("/obj/")
-            })
-            .collect();
-
-        if !config_files.is_empty() {
-            writeln!(
-                f,
-                "{}",
-                tr("### Fichiers de configuration", "### Configuration files")
-            )?;
-            writeln!(f)?;
-            for cf in &config_files {
-                writeln!(f, "- `{}`", cf.properties.file_path.replace('\\', "/"))?;
-            }
-            writeln!(f)?;
-        }
-    }
+    writeln!(
+        f,
+        "{}",
+        trf!(
+            "## Construction et configuration",
+            "## Build and configuration"
+        )
+    )?;
+    writeln!(f, "{}", trf!("\nConsultez les déclarations et fichiers présents cités dans le [Déploiement](./deployment.md). Les prérequis et commandes ne sont pas déduits des seuls noms de classes.\n", "\nSee the declarations and existing files cited in [Deployment](./deployment.md). Prerequisites and commands are not inferred from class names alone.\n"))?;
 
     writeln!(f, "{}", tr("## Pour aller plus loin", "## Going further"))?;
     writeln!(f)?;
     writeln!(
         f,
-        "{}", tr("- Consultez l'**Architecture** pour comprendre les couches du système", "- Read the **Architecture** page to understand the system layers")
+        "{}",
+        trf!(
+            "- Consultez l'**Architecture** pour comprendre les couches du système",
+            "- Read the **Architecture** page to understand the system layers"
+        )
     )?;
-    // Only point to pages that exist for this code base: the controller pages
-    // and the functional guide are generated for ASP.NET MVC projects only.
-    let has_controllers = graph.iter_nodes().any(|n| n.label == NodeLabel::Controller);
-    if has_controllers {
-        writeln!(
-            f,
-            "{}", tr("- Explorez les **Contrôleurs** pour voir les fonctionnalités par écran", "- Explore the **Controllers** to see the features screen by screen")
-        )?;
-        writeln!(
-            f,
-            "{}", trf!("- Le **{}** décrit chaque module du point de vue métier", "- The **{}** describes each module from a business point of view", title_functional_guide())
-        )?;
+    writeln!(f, "{}", trf!("- Consultez la [Carte du Code](./code-map.md) et ses liens vers les modules effectivement générés", "- See the [Code Map](./code-map.md) and its links to the generated modules"))?;
+    if graph.iter_nodes().any(|n| n.label == NodeLabel::Controller) {
+        writeln!(f, "- [{}](./functional-guide.md)", title_functional_guide())?;
     }
     if graph
         .iter_nodes()
         .any(|n| n.label == NodeLabel::ExternalService)
     {
-        writeln!(
-            f,
-            "{}", trf!("- Les **Services externes** détaillent les intégrations ({})", "- The **External services** page details the integrations ({})", external_service_kinds(graph))
-        )?;
+        writeln!(f, "{}", trf!("- Les **Services externes** détaillent les intégrations ({}) — classifications de l’index à vérifier", "- The **External services** page details integrations ({}) — index classifications to verify", external_service_kinds(graph)))?;
     }
     writeln!(f)?;
 
@@ -4287,8 +4112,8 @@ fn generate_docs_modules(
             writeln!(f, "graph LR")?;
             let mut seen_nodes = HashSet::new();
             for (src, tgt) in &internal_calls {
-                let src_safe = sanitize_filename(src).replace('-', "_");
-                let tgt_safe = sanitize_filename(tgt).replace('-', "_");
+                let src_safe = sanitize_mermaid_id(&sanitize_filename(src).replace('-', "_"));
+                let tgt_safe = sanitize_mermaid_id(&sanitize_filename(tgt).replace('-', "_"));
                 if seen_nodes.insert(src_safe.clone()) {
                     writeln!(f, "    {}[\"{}\"]", src_safe, escape_mermaid_label(src))?;
                 }
@@ -4434,7 +4259,7 @@ fn generate_docs_modules(
         if !canonical.starts_with(root) {
             return None;
         }
-        std::fs::read_to_string(&source_path).ok()
+        code_explorer_core::storage::text::read_text(&source_path).ok()
     };
 
     for (ctrl_idx, ctrl) in controllers.iter().enumerate() {
@@ -4844,54 +4669,55 @@ fn generate_docs_modules(
             let mut caller_rows: Vec<(String, String, String, String)> = Vec::new();
             let mut seen_callers: HashSet<(String, String)> = HashSet::new();
             for r in &caller_rels {
-                let (source_name, source_type) =
-                    if let Some(src_node) = graph.get_node(&r.source_id) {
-                        let name = match src_node.label {
-                            NodeLabel::View | NodeLabel::PartialView => src_node
-                                .properties
-                                .file_path
-                                .rsplit(['/', '\\'])
-                                .next()
-                                .unwrap_or(&src_node.properties.name)
-                                .to_string(),
-                            _ => src_node.properties.name.clone(),
-                        };
-                        let stype = match src_node.label {
-                            NodeLabel::View => {
-                                if r.reason.contains("form") || r.reason.contains("Form") {
-                                    tr("Vue (formulaire)", "View (form)").to_string()
-                                } else {
-                                    "View".to_string()
-                                }
-                            }
-                            NodeLabel::PartialView => tr("Vue partielle", "Partial view").to_string(),
-                            NodeLabel::AjaxCall => {
-                                let ajax_type =
-                                    src_node.properties.ajax_method.as_deref().unwrap_or("AJAX");
-                                if src_node
-                                    .properties
-                                    .ajax_url
-                                    .as_deref()
-                                    .map(|u| u.contains("getJSON"))
-                                    .unwrap_or(false)
-                                {
-                                    "Script ($.getJSON)".to_string()
-                                } else {
-                                    format!("Script ({})", ajax_type)
-                                }
-                            }
-                            _ => format!("{:?}", src_node.label),
-                        };
-                        (name, stype)
-                    } else {
-                        let short = r
-                            .source_id
-                            .rsplit(':')
+                let (source_name, source_type) = if let Some(src_node) =
+                    graph.get_node(&r.source_id)
+                {
+                    let name = match src_node.label {
+                        NodeLabel::View | NodeLabel::PartialView => src_node
+                            .properties
+                            .file_path
+                            .rsplit(['/', '\\'])
                             .next()
-                            .unwrap_or(&r.source_id)
-                            .to_string();
-                        (short, tr("Inconnu", "Unknown").to_string())
+                            .unwrap_or(&src_node.properties.name)
+                            .to_string(),
+                        _ => src_node.properties.name.clone(),
                     };
+                    let stype = match src_node.label {
+                        NodeLabel::View => {
+                            if r.reason.contains("form") || r.reason.contains("Form") {
+                                tr("Vue (formulaire)", "View (form)").to_string()
+                            } else {
+                                "View".to_string()
+                            }
+                        }
+                        NodeLabel::PartialView => tr("Vue partielle", "Partial view").to_string(),
+                        NodeLabel::AjaxCall => {
+                            let ajax_type =
+                                src_node.properties.ajax_method.as_deref().unwrap_or("AJAX");
+                            if src_node
+                                .properties
+                                .ajax_url
+                                .as_deref()
+                                .map(|u| u.contains("getJSON"))
+                                .unwrap_or(false)
+                            {
+                                "Script ($.getJSON)".to_string()
+                            } else {
+                                format!("Script ({})", ajax_type)
+                            }
+                        }
+                        _ => format!("{:?}", src_node.label),
+                    };
+                    (name, stype)
+                } else {
+                    let short = r
+                        .source_id
+                        .rsplit(':')
+                        .next()
+                        .unwrap_or(&r.source_id)
+                        .to_string();
+                    (short, tr("Inconnu", "Unknown").to_string())
+                };
                 let target_action = graph
                     .get_node(&r.target_id)
                     .map(|n| n.properties.name.clone())
@@ -5581,7 +5407,7 @@ fn generate_docs_modules(
             .into_iter()
             .collect();
         let ui_file_refs: Vec<&str> = ui_files.iter().take(15).map(|s| s.as_str()).collect();
-        let mut content = format!("# {} (Telerik/Kendo)\n\n", title_ui_components());
+        let mut content = String::from(tr("# Composants UI\n\n", "# UI components\n\n"));
         content.push_str(&source_files_section(&ui_file_refs));
         content.push_str(&trf!(
             "**Nombre de composants :** {}\n\n",
@@ -5686,9 +5512,12 @@ fn generate_docs_modules(
         let src_file_refs: Vec<&str> = all_src_files.iter().map(|s| s.as_str()).collect();
         let mut content = format!("# {}\n\n", title_external_services());
         content.push_str(&source_files_section(&src_file_refs));
-        content.push_str(&trf!("> Ce projet s'intègre avec {} services externes ({}).\n\n", "> This project integrates with {} external services ({}).\n\n", ext_services.len(), external_service_kinds(graph)));
+        content.push_str(&trf!("> Le graphe indexe {} services externes. Le protocole et le fournisseur doivent être vérifiés dans les fichiers cités.\n\n", "> The graph indexes {} external services. Protocols and providers must be verified in the cited files.\n\n", ext_services.len()));
 
-        let services_table_header = tr("| Client | Type | Appelé depuis | Rôle | Documentation |\n", "| Client | Type | Called from | Purpose | Docs |\n");
+        let services_table_header = tr(
+            "| Client | Type | Appelé depuis | Rôle | Documentation |\n",
+            "| Client | Type | Called from | Purpose | Docs |\n",
+        );
         let webapi_services: Vec<&&GraphNode> = ext_services
             .iter()
             .filter(|s| {
@@ -5757,13 +5586,7 @@ fn generate_docs_modules(
         };
 
         if !webapi_services.is_empty() {
-            content.push_str(&trf!(
-                "## Services WebAPI ({})\n\n",
-                "## WebAPI services ({})\n\n",
-                webapi_services.len()
-            ));
-            content.push_str(services_table_header);
-            content.push_str("|--------|------|------------|---------|------|\n");
+            content.push_str(&trf!("## Services classés HTTP par l’index ({})\n\n| Client | Type | Appelé depuis | Rôle | Documentation |\n|--------|------|------------|---------|------|\n", "## Services classified as HTTP by the index ({})\n\n| Client | Type | Called from | Purpose | Docs |\n|--------|------|------------|---------|------|\n", webapi_services.len()));
             for svc in &webapi_services {
                 let stype = svc.properties.service_type.as_deref().unwrap_or("WebAPI");
                 let callers = find_callers(svc);
@@ -5778,7 +5601,7 @@ fn generate_docs_modules(
                     .source_url
                     .as_deref()
                     .filter(|u| !u.is_empty())
-                    .map(|u| format!("[{}]({})", tr("documentation", "docs"), u))
+                    .map(|u| format!("[{}]({})", "documentation", u))
                     .unwrap_or_else(|| "-".to_string());
                 content.push_str(&format!(
                     "| {} | {} | {} | {} | {} |\n",
@@ -5802,8 +5625,8 @@ fn generate_docs_modules(
                 .collect();
             if !all_api_methods.is_empty() {
                 content.push_str(tr(
-                    "### API ExternalApi — détail des méthodes\n\n> Point d'accès unique aux données clients via l'API REST ExternalApi.\n> Authentification : HTTP Basic. Toutes les méthodes sont asynchrones.\n\n",
-                    "### ExternalApi API — method details\n\n> Single access point to customer data through the ExternalApi REST API.\n> Authentication: HTTP Basic. All methods are asynchronous.\n\n",
+                    "### Méthodes externes indexées\n\n",
+                    "### Indexed external methods\n\n",
                 ));
                 let mut methods_by_file: BTreeMap<String, Vec<&&GraphNode>> = BTreeMap::new();
                 for m in &all_api_methods {
@@ -5868,13 +5691,7 @@ fn generate_docs_modules(
         }
 
         if !wcf_services.is_empty() {
-            content.push_str(&trf!(
-                "## Services WCF (SOAP) ({})\n\n",
-                "## WCF services (SOAP) ({})\n\n",
-                wcf_services.len()
-            ));
-            content.push_str(services_table_header);
-            content.push_str("|--------|------|------------|---------|------|\n");
+            content.push_str(&trf!("## Services classés WCF par l’index ({})\n\n| Client | Type | Appelé depuis | Rôle | Documentation |\n|--------|------|------------|---------|------|\n", "## Services classified as WCF by the index ({})\n\n| Client | Type | Called from | Purpose | Docs |\n|--------|------|------------|---------|------|\n", wcf_services.len()));
             for svc in &wcf_services {
                 let stype = svc.properties.service_type.as_deref().unwrap_or("WCF");
                 let callers = find_callers(svc);
@@ -5889,7 +5706,7 @@ fn generate_docs_modules(
                     .source_url
                     .as_deref()
                     .filter(|u| !u.is_empty())
-                    .map(|u| format!("[{}]({})", tr("documentation", "docs"), u))
+                    .map(|u| format!("[{}]({})", "documentation", u))
                     .unwrap_or_else(|| "-".to_string());
                 content.push_str(&format!(
                     "| {} | {} | {} | {} | {} |\n",
@@ -5925,7 +5742,7 @@ fn generate_docs_modules(
                     .source_url
                     .as_deref()
                     .filter(|u| !u.is_empty())
-                    .map(|u| format!("[{}]({})", tr("documentation", "docs"), u))
+                    .map(|u| format!("[{}]({})", "documentation", u))
                     .unwrap_or_else(|| "-".to_string());
                 content.push_str(&format!(
                     "| {} | {} | {} | {} | {} |\n",
@@ -5942,7 +5759,7 @@ fn generate_docs_modules(
             let ext_short = sanitize_mermaid_id(&ext_svc.properties.name);
             mermaid_nodes.insert(
                 ext_short.clone(),
-                (ext_svc.properties.name.clone(), "Externe"),
+                (ext_svc.properties.name.clone(), tr("Externe", "External")),
             );
             for r in graph.iter_relationships() {
                 if r.rel_type == RelationshipType::CallsService && r.target_id == ext_svc.id {
@@ -5953,7 +5770,7 @@ fn generate_docs_modules(
                             continue;
                         }
                         let subgraph = match caller.label {
-                            NodeLabel::Controller => "Contrôleurs",
+                            NodeLabel::Controller => tr("Contrôleurs", "Controllers"),
                             NodeLabel::Service | NodeLabel::Repository => "Services",
                             _ => continue,
                         };
@@ -6604,7 +6421,10 @@ mod tests {
             "{module_page}"
         );
         let layer_page = std::fs::read_to_string(modules_dir.join("services.md")).expect("layer");
-        assert!(layer_page.starts_with("# Couche de services"), "{layer_page}");
+        assert!(
+            layer_page.starts_with("# Couche de services"),
+            "{layer_page}"
+        );
 
         std::fs::remove_dir_all(root).expect("cleanup");
     }

@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 use crate::types::FileHotspot;
 
@@ -30,15 +29,14 @@ pub fn analyze_hotspots(
     since_days: u32,
 ) -> Result<Vec<FileHotspot>, HotspotError> {
     // Step 1: Get commit hashes with associated files
-    let since_arg = format!("{} days ago", since_days);
-    let log_output = Command::new("git")
+    let since_arg = crate::history_since(repo_path, since_days);
+    let log_output = code_explorer_core::storage::git::command(repo_path)
         .args([
             "log",
             &format!("--since={}", since_arg),
             "--pretty=format:COMMIT:%H %aI",
             "--name-only",
         ])
-        .current_dir(repo_path)
         .output()
         .map_err(|e| HotspotError::GitCommand(e.to_string()))?;
 
@@ -83,14 +81,13 @@ pub fn analyze_hotspots(
     }
 
     // Step 2: Get numstat for additions/deletions per file
-    let numstat_output = Command::new("git")
+    let numstat_output = code_explorer_core::storage::git::command(repo_path)
         .args([
             "log",
             &format!("--since={}", since_arg),
             "--pretty=format:COMMIT:%H %an",
             "--numstat",
         ])
-        .current_dir(repo_path)
         .output()
         .map_err(|e| HotspotError::GitCommand(e.to_string()))?;
 

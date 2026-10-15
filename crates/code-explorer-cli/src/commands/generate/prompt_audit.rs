@@ -45,7 +45,7 @@ fn prompt_audit_payload(options: &PromptAuditOptions<'_>, config: Option<&LlmCon
 
     json!({
         "schemaVersion": 1,
-        "generatedAt": chrono::Utc::now().to_rfc3339(),
+        "generatedAt": crate::commands::local_render::document_time().to_rfc3339(),
         "generator": {
             "name": "code-explorer",
             "version": env!("CARGO_PKG_VERSION"),
@@ -235,6 +235,7 @@ mod tests {
 
     fn sample_config() -> LlmConfig {
         LlmConfig {
+            budget: None,
             provider: "chatgpt".to_string(),
             api_key: "secret-api-key".to_string(),
             base_url: "https://chatgpt.com/backend-api/codex".to_string(),

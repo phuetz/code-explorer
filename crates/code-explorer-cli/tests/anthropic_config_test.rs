@@ -183,13 +183,13 @@ fn config_test_empty_answer_is_an_error_naming_finish_reason() {
     assert!(out.contains("finish_reason=length"), "{out}");
 }
 
-/// Recorded 401: the body is relayed and the key is said to be refused.
+/// Recorded 401: authentication is refused without relaying provider-controlled traces.
 #[test]
 fn config_test_401_says_the_key_was_refused() {
     let mock = serve(401, fixture("f-401.json"));
     let (out, _) = config_test("401", &config(&mock, "claude-haiku-5-5", true));
     assert!(out.contains("401"), "{out}");
-    assert!(out.contains("Invalid Anthropic API Key"), "{out}");
+    assert!(out.contains("Authentification refusée"), "{out}");
     assert!(out.to_lowercase().contains("clé"), "{out}");
 }
 

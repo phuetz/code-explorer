@@ -383,7 +383,9 @@ fn generate_log(dir: &Path, graph: &KnowledgeGraph) -> Result<()> {
     writeln!(f, "| Date | Événement | Détails |")?;
     writeln!(f, "|------|-----------|---------|")?;
 
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let now = crate::local_render::document_time()
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
     writeln!(
         f,
         "| {} | Génération initiale | Export complet du graphe Code Explorer |",
@@ -809,7 +811,9 @@ mod tests {
             "src/foo.rs",
         );
 
-        assert!(node_note_path(&file).starts_with("Fichiers/crates_code-explorer-cli_src_main.rs--"));
+        assert!(
+            node_note_path(&file).starts_with("Fichiers/crates_code-explorer-cli_src_main.rs--")
+        );
         assert!(node_note_path(&method).starts_with("Symboles/Method/run--"));
     }
 

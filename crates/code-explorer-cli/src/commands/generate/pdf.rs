@@ -33,7 +33,11 @@ pub(super) fn generate_pdf_from_docs(
 
     let metadata = PdfMetadata::documentation(
         project_name.to_string(),
-        tr("Documentation technique et fonctionnelle", "Technical and Functional Documentation").to_string(),
+        tr(
+            "Documentation technique et fonctionnelle",
+            "Technical and Functional Documentation",
+        )
+        .to_string(),
         String::new(),
         chrono_date(),
         String::new(),
@@ -370,18 +374,7 @@ fn sanitize_pdf_markdown(content: &str) -> String {
 }
 
 fn chrono_date() -> String {
-    // Simple date without chrono dependency
-    let now = std::time::SystemTime::now();
-    let since_epoch = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let days = since_epoch.as_secs() / 86400;
-    // Approximate date calculation (good enough for display)
-    let year = 1970 + (days / 365);
-    let remaining = days % 365;
-    let month = remaining / 30 + 1;
-    let day = remaining % 30 + 1;
-    format!("{:02}/{:02}/{}", day.min(28), month.min(12), year)
+    crate::commands::local_render::document_date()
 }
 
 // ─── Heading IDs and TOC ──────────────────────────────────────────────────
@@ -533,6 +526,12 @@ fn build_toc_html(entries: &[TocEntry]) -> String {
 // ─── HTML template ────────────────────────────────────────────────────────
 
 fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> String {
+    let diagrams = metadata.diagrams
+        && (body_html.contains("language-mermaid") || body_html.contains("language-mmd"));
+    // Only the generator's rendering scripts are allowed in printable content.
+    let script_re =
+        regex::Regex::new(r"(?is)<script\b[^>]*>.*?</script\s*>").expect("script filter");
+    let body_html = script_re.replace_all(body_html, "");
     let version_line = if metadata.version.is_empty() {
         String::new()
     } else {
@@ -605,13 +604,17 @@ fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> S
         body_html = body_html,
         brand = html_escape(&metadata.brand),
         extra_css = metadata.extra_css,
-        mermaid_script = if metadata.diagrams {
-            LOCAL_MERMAID_MARKER
-        } else {
-            ""
-        },
-        mermaid_bootstrap = if metadata.diagrams {
-            format!("<script>\n{}\n  </script>", MERMAID_BOOTSTRAP_JS.replace("/*__MERMAID_INIT__*/", crate::commands::render_engine::MERMAID_INIT_JS).replace("/*__MERMAID_LABELS__*/", &mermaid_labels_json()))
+        mermaid_script = if diagrams { LOCAL_MERMAID_MARKER } else { "" },
+        mermaid_bootstrap = if diagrams {
+            format!(
+                "<script>\n{}\n  </script>",
+                MERMAID_BOOTSTRAP_JS
+                    .replace(
+                        "/*__MERMAID_INIT__*/",
+                        crate::commands::render_engine::MERMAID_INIT_JS
+                    )
+                    .replace("/*__MERMAID_LABELS__*/", &mermaid_labels_json())
+            )
         } else {
             String::new()
         },
@@ -1076,6 +1079,8 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
       window.mermaid.initialize({
         theme: 'base',
         startOnLoad: false,
+        deterministicIds: true,
+        deterministicIDSeed: 'code-explorer',
         securityLevel: 'strict',
         themeVariables: {
           primaryColor: '#e0f2fe',
@@ -1122,24 +1127,33 @@ fn mermaid_labels_json() -> String {
 struct PrivateWorkDir(PathBuf);
 impl std::ops::Deref for PrivateWorkDir {
     type Target = Path;
-    fn deref(&self) -> &Path { &self.0 }
+    fn deref(&self) -> &Path {
+        &self.0
+    }
 }
 impl AsRef<Path> for PrivateWorkDir {
-    fn as_ref(&self) -> &Path { &self.0 }
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
 }
 impl Drop for PrivateWorkDir {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn write_private_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path).with_context(|| format!("Cannot create {}", path.display()))?;
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("Cannot create {}", path.display()))?;
     file.write_all(bytes)?;
     Ok(())
 }
@@ -1149,7 +1163,9 @@ const LOCAL_MERMAID_MARKER: &str = "<!-- CODE_EXPLORER_LOCAL_MERMAID -->";
 fn local_mermaid_script() -> Result<String> {
     let js = if let Some(path) = std::env::var_os("CODE_EXPLORER_MERMAID_JS") {
         std::fs::read_to_string(path)?
-    } else { code_explorer_output::assets::MERMAID_JS.to_string() };
+    } else {
+        code_explorer_output::assets::MERMAID_JS.to_string()
+    };
     if js.to_ascii_lowercase().contains("</script") {
         bail!("Local Mermaid contains an unsafe HTML script terminator");
     }
@@ -1180,7 +1196,10 @@ fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
     let js_dir = private_work_dir()?;
     let js_path = js_dir.join("code-explorer-print-pdf.js");
     write_private_temp(&js_path, PRINT_PDF_JS.as_bytes())?;
-    write_private_temp(&js_dir.join("browser-runtime.cjs"), include_bytes!("../browser-runtime.cjs"))?;
+    write_private_temp(
+        &js_dir.join("browser-runtime.cjs"),
+        crate::commands::local_render::BROWSER_RUNTIME_JS.as_bytes(),
+    )?;
 
     // Find node and global node_modules
     let node = find_node()?;
@@ -1434,6 +1453,20 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].level, 1);
         assert_eq!(entries[1].level, 2);
+    }
+
+    #[test]
+    fn review_printable_html_strips_scripts_from_body() {
+        let html = build_full_html(
+            &extract_metadata("# Fixture"),
+            "",
+            "<p>Safe</p><script>INVALID_BODY_SCRIPT()</script>",
+        );
+        assert!(!html.contains("INVALID_BODY_SCRIPT"));
+        assert!(
+            !html.contains("<script"),
+            "No Mermaid => no rendering script necessary"
+        );
     }
 
     #[test]

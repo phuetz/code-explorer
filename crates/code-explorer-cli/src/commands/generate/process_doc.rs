@@ -53,7 +53,11 @@ pub(super) fn generate_process_docs(
         return Ok(Vec::new());
     }
 
-    processes.sort_by(|a, b| b.2.unwrap_or(0).cmp(&a.2.unwrap_or(0)));
+    processes.sort_by(|a, b| {
+        b.2.unwrap_or(0)
+            .cmp(&a.2.unwrap_or(0))
+            .then_with(|| a.0.cmp(&b.0))
+    });
 
     let processes_dir = docs_dir.join("processes");
     std::fs::create_dir_all(&processes_dir)?;
@@ -94,6 +98,18 @@ pub(super) fn generate_process_docs(
 
     for (process_id, process_name, _) in &processes {
         let mut evidence = collect_full_evidence(graph, process_id, repo_path);
+        // Equal-size components originate in a hash map. Stabilize their display order.
+        evidence.components.sort_by(|a, b| {
+            b.step_count
+                .cmp(&a.step_count)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.file_path.cmp(&b.file_path))
+        });
+        for component in &mut evidence.components {
+            component.dependencies.sort();
+        }
+        evidence.entities.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        evidence.global_rag_evidence.sort_by(|a, b| a.id.cmp(&b.id));
 
         // Enrich with FTS RAG evidence
         if let Some(extra_rag) = fts_rag_evidence.get(process_id.as_str()) {
@@ -149,6 +165,19 @@ pub(super) fn generate_process_docs(
         page_entries.len()
     );
 
+    let index_path = docs_dir.join("_index.json");
+    if index_path.exists() {
+        let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&index_path)?)?;
+        if let Some(pages) = index.get_mut("pages").and_then(|p| p.as_array_mut()) {
+            pages.retain(|p| p["id"] != "processes");
+            let children = page_entries
+                .iter()
+                .map(|(id, title, path)| serde_json::json!({"id":id,"title":title,"path":path}))
+                .collect::<Vec<_>>();
+            pages.push(serde_json::json!({"id":"processes","title":tr("Processus observés", "Observed processes"),"children":children}));
+        }
+        std::fs::write(index_path, serde_json::to_vec_pretty(&index)?)?;
+    }
     Ok(page_entries)
 }
 
@@ -485,7 +514,6 @@ fn render_process_page(
     // Properties table
     let process_type = process_type_label(ev.process_type);
     let assessment = trace_assessment(ev.trace_coverage_pct);
-    
 
     md.push_str(tr("| Propriété | Valeur |\n", "| Property | Value |\n"));
     md.push_str("|-----------|--------|\n");
@@ -513,7 +541,8 @@ fn render_process_page(
     }
     if measures_tracing {
         md.push_str(&trf!(
-            "| Couverture de trace | {:.0}% ({}/{} étapes) — {} |\n", "| Trace coverage | {:.0}% ({}/{} steps) — {} |\n",
+            "| Couverture de trace | {:.0}% ({}/{} étapes) — {} |\n",
+            "| Trace coverage | {:.0}% ({}/{} steps) — {} |\n",
             ev.trace_coverage_pct,
             ev.steps.iter().filter(|s| s.is_traced).count(),
             ev.steps.len(),
@@ -543,12 +572,21 @@ fn render_process_page(
     md.push_str("\n```\n\n");
 
     // Step-by-step table
-    md.push_str(tr("### Déroulé étape par étape\n\n", "### Step-by-step walkthrough\n\n"));
+    md.push_str(tr(
+        "### Déroulé étape par étape\n\n",
+        "### Step-by-step walkthrough\n\n",
+    ));
     if measures_tracing {
-        md.push_str(tr("| Étape | Méthode | Classe | Fichier | Tracé |\n", "| Step | Method | Class | File | Traced |\n"));
+        md.push_str(tr(
+            "| Étape | Méthode | Classe | Fichier | Tracé |\n",
+            "| Step | Method | Class | File | Traced |\n",
+        ));
         md.push_str("|-------|---------|--------|---------|-------|\n");
     } else {
-        md.push_str(tr("| Étape | Méthode | Classe | Fichier |\n", "| Step | Method | Class | File |\n"));
+        md.push_str(tr(
+            "| Étape | Méthode | Classe | Fichier |\n",
+            "| Step | Method | Class | File |\n",
+        ));
         md.push_str("|-------|---------|--------|---------|\n");
     }
     for step in &ev.steps {
@@ -562,7 +600,11 @@ fn render_process_page(
             step.start_line.unwrap_or(0),
         ));
         if measures_tracing {
-            md.push_str(if step.is_traced { tr(" Oui |", " Yes |") } else { tr(" Non |", " No |") });
+            md.push_str(if step.is_traced {
+                tr(" Oui |", " Yes |")
+            } else {
+                tr(" Non |", " No |")
+            });
         }
         md.push('\n');
     }
@@ -768,17 +810,29 @@ fn render_process_page(
 
     // Quality Metrics
     md.push_str(tr("## Qualité du flux\n\n", "## Flow quality\n\n"));
-    md.push_str(tr("| Indicateur | Valeur | Lecture |\n", "| Signal | Value | Assessment |\n"));
+    md.push_str(tr(
+        "| Indicateur | Valeur | Lecture |\n",
+        "| Signal | Value | Assessment |\n",
+    ));
     md.push_str("|------------|--------|---------|\n");
     if measures_tracing {
         md.push_str(&trf!(
-            "| Couverture de trace | {:.0}% | {} |\n", "| Trace coverage | {:.0}% | {} |\n",
-            ev.trace_coverage_pct, assessment
+            "| Couverture de trace | {:.0}% | {} |\n",
+            "| Trace coverage | {:.0}% | {} |\n",
+            ev.trace_coverage_pct,
+            assessment
         ));
     }
     md.push_str(&trf!(
-        "| Code mort potentiel | {} | {} |\n", "| Potential dead code | {} | {} |\n",
-        count_noun(ev.dead_code_candidates.len(), "méthode", "méthodes", "method", "methods"),
+        "| Code mort potentiel | {} | {} |\n",
+        "| Potential dead code | {} | {} |\n",
+        count_noun(
+            ev.dead_code_candidates.len(),
+            "méthode",
+            "méthodes",
+            "method",
+            "methods"
+        ),
         if ev.dead_code_candidates.is_empty() {
             tr("Rien à signaler", "Nothing to report")
         } else {
@@ -877,10 +931,16 @@ fn render_process_overview(
     });
 
     if measures_tracing {
-        md.push_str(tr("| # | Processus | Étapes | Type | Point d'entrée | Couverture de trace |\n", "| # | Process | Steps | Type | Entry point | Trace coverage |\n"));
+        md.push_str(tr(
+            "| # | Processus | Étapes | Type | Point d'entrée | Couverture de trace |\n",
+            "| # | Process | Steps | Type | Entry point | Trace coverage |\n",
+        ));
         md.push_str("|---|-----------|--------|------|----------------|------------------|\n");
     } else {
-        md.push_str(tr("| # | Processus | Étapes | Type | Point d'entrée |\n", "| # | Process | Steps | Type | Entry point |\n"));
+        md.push_str(tr(
+            "| # | Processus | Étapes | Type | Point d'entrée |\n",
+            "| # | Process | Steps | Type | Entry point |\n",
+        ));
         md.push_str("|---|-----------|--------|------|----------------|\n");
     }
     for (i, (slug, ev)) in all_evidence.iter().enumerate() {
@@ -909,7 +969,10 @@ fn render_process_overview(
         return md;
     }
 
-    md.push_str(tr("## Synthèse de la traçabilité\n\n", "## Traceability summary\n\n"));
+    md.push_str(tr(
+        "## Synthèse de la traçabilité\n\n",
+        "## Traceability summary\n\n",
+    ));
     md.push_str(tr("| Indicateur | Valeur |\n", "| Signal | Value |\n"));
     md.push_str("|------------|--------|\n");
     md.push_str(&trf!(

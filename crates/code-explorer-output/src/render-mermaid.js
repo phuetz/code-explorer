@@ -31,7 +31,7 @@ async function renderAll(workDir) {
   const blocked = [];
 
   try {
-    const context = await browser.newContext({ serviceWorkers: 'block', offline: true });
+    const context = await browser.newContext({ serviceWorkers: 'block', offline: true, deviceScaleFactor: 2 });
     await context.route('**/*', route => LOCAL_SCHEMES.some(s => route.request().url().startsWith(s)) ? route.continue() : route.abort());
     if (context.routeWebSocket) await context.routeWebSocket(/.*/, ws => ws.close());
     await context.addInitScript(() => {

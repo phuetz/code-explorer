@@ -24,7 +24,12 @@ pub(super) fn generate_git_analytics_pages(
 
     // ── Hotspots ──
     match code_explorer_git::hotspots::analyze_hotspots(repo_path, 90) {
-        Ok(hotspots) if !hotspots.is_empty() => {
+        Ok(mut hotspots) if !hotspots.is_empty() => {
+            hotspots.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.path.cmp(&b.path))
+            });
             std::fs::write(docs_dir.join("hotspots.md"), render_hotspots(&hotspots))?;
             println!(
                 "  {} hotspots.md ({} fichiers)",
@@ -43,7 +48,13 @@ pub(super) fn generate_git_analytics_pages(
 
     // ── Temporal Coupling ──
     match code_explorer_git::coupling::analyze_coupling(repo_path, 3, Some(180)) {
-        Ok(couplings) if !couplings.is_empty() => {
+        Ok(mut couplings) if !couplings.is_empty() => {
+            couplings.sort_by(|a, b| {
+                b.coupling_strength
+                    .total_cmp(&a.coupling_strength)
+                    .then_with(|| a.file_a.cmp(&b.file_a))
+                    .then_with(|| a.file_b.cmp(&b.file_b))
+            });
             std::fs::write(docs_dir.join("coupling.md"), render_coupling(&couplings))?;
             println!(
                 "  {} coupling.md ({} paires)",
@@ -65,7 +76,12 @@ pub(super) fn generate_git_analytics_pages(
         return Ok(count);
     }
     match code_explorer_git::ownership::analyze_ownership(repo_path) {
-        Ok(ownerships) if !ownerships.is_empty() => {
+        Ok(mut ownerships) if !ownerships.is_empty() => {
+            for o in &mut ownerships {
+                o.authors
+                    .sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.name.cmp(&b.name)));
+            }
+            ownerships.sort_by(|a, b| a.path.cmp(&b.path));
             std::fs::write(docs_dir.join("ownership.md"), render_ownership(&ownerships))?;
             println!(
                 "  {} ownership.md ({} fichiers)",

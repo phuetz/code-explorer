@@ -1,5 +1,6 @@
 //! Deployment guide generator.
 
+use crate::trf;
 use std::io::Write;
 use std::path::Path;
 
@@ -38,23 +39,9 @@ pub(super) fn generate_deployment_guide(
     )?;
     writeln!(f)?;
 
-    writeln!(f, "{}", tr("## Prérequis", "## Prerequisites"))?;
-    writeln!(f, "- .NET Framework 4.8")?;
-    writeln!(f, "- Visual Studio 2019/2022")?;
-    writeln!(f, "- SQL Server 2012+")?;
-    writeln!(f, "- IIS / IIS Express")?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "- Node.js (pour les scripts de construction du front-end)",
-            "- Node.js (for the front-end build scripts)"
-        )
-    )?;
+    writeln!(f, "{}", trf!("## Prérequis", "## Prerequisites"))?;
+    writeln!(f, "{}", tr("Les prérequis doivent être établis à partir des déclarations et procédures présentes dans le dépôt. Aucune version de serveur ou procédure de publication n'est déduite des noms de classes.", "Prerequisites must be established from declarations and procedures in the repository. Server versions and publication procedures are not inferred from class names."))?;
     writeln!(f)?;
-
-    writeln!(f)?;
-
     // Databases from DbContext nodes
     let db_contexts: Vec<&GraphNode> = graph
         .iter_nodes()
@@ -63,11 +50,7 @@ pub(super) fn generate_deployment_guide(
     writeln!(f, "{}", tr("## Bases de données", "## Databases"))?;
     writeln!(f)?;
     if db_contexts.is_empty() {
-        writeln!(
-            f,
-            "{}",
-            tr("Aucun DbContext détecté.", "No DbContext detected.")
-        )?;
+        writeln!(f, "{}", trf!("Consultez les déclarations de configuration citées ci-dessous pour établir les bases de données utilisées.", "Consult the configuration declarations cited below to establish which databases are used."))?;
     } else {
         for ctx in &db_contexts {
             writeln!(
@@ -97,33 +80,18 @@ pub(super) fn generate_deployment_guide(
         )?;
     } else {
         for svc in &ext_services {
-            let stype = svc.properties.service_type.as_deref().unwrap_or("REST");
-            writeln!(f, "- **{}** ({})", svc.properties.name, stype)?;
+            writeln!(
+                f,
+                "- **{}** — source : `{}`",
+                svc.properties.name, svc.properties.file_path
+            )?;
         }
     }
     writeln!(f)?;
 
     writeln!(f, "## Configuration")?;
-    writeln!(f, "<!-- GNX:INTRO:configuration -->")?;
+    writeln!(f, "{}", trf!("Les fichiers présents et leurs déclarations sont inventoriés ci-dessous ; leurs valeurs sensibles ne sont pas reproduites.", "Existing files and their declarations are listed below; sensitive values are omitted."))?;
     writeln!(f)?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "Les fichiers `Web.config` contiennent les paramètres par environnement.",
-            "The `Web.config` files hold the settings of each environment."
-        )
-    )?;
-    writeln!(
-        f,
-        "{}",
-        tr(
-            "Chaque environnement a sa propre transformation `Web.{env}.config`.",
-            "Each environment has its own `Web.{env}.config` transformation."
-        )
-    )?;
-    writeln!(f)?;
-
     // List config files detected
     let config_files: Vec<&GraphNode> = graph
         .iter_nodes()
@@ -175,86 +143,6 @@ pub(super) fn generate_deployment_guide(
             };
             writeln!(f, "| `{}` | {} |", path, role)?;
         }
-        writeln!(f)?;
-    }
-
-    // ASP.NET deployment checklist
-    let has_controllers = graph.iter_nodes().any(|n| n.label == NodeLabel::Controller);
-    if has_controllers {
-        writeln!(
-            f,
-            "{}",
-            tr("## Déploiement ASP.NET MVC", "## ASP.NET MVC deployment")
-        )?;
-        writeln!(f, "<!-- GNX:INTRO:deploiement-aspnet -->")?;
-        writeln!(f)?;
-        writeln!(f, "{}", tr("### Liste de contrôle", "### Checklist"))?;
-        writeln!(f)?;
-        for step in [
-            tr(
-                "1. **Compiler en Release** : `msbuild /p:Configuration=Release`",
-                "1. **Build in Release**: `msbuild /p:Configuration=Release`",
-            ),
-            tr(
-                "2. **Publier** : clic droit \u{2192} Publier \u{2192} Profil de publication",
-                "2. **Publish**: right-click \u{2192} Publish \u{2192} publish profile",
-            ),
-            tr(
-                "3. **Transformations** : `Web.Release.config` appliquée automatiquement",
-                "3. **Transformations**: `Web.Release.config` is applied automatically",
-            ),
-            tr(
-                "4. **IIS** : pool d'applications .NET 4.x (pipeline intégré), pointant vers le dossier publié",
-                "4. **IIS**: .NET 4.x application pool (integrated pipeline), pointing to the published folder",
-            ),
-            tr(
-                "5. **Chaînes de connexion** : les configurer dans le `Web.config` du serveur",
-                "5. **Connection strings**: configure them in the server's `Web.config`",
-            ),
-            tr(
-                "6. **Tester** : ouvrir l'URL du site",
-                "6. **Test**: open the site URL",
-            ),
-        ] {
-            writeln!(f, "{}", step)?;
-        }
-        writeln!(f)?;
-
-        writeln!(f, "{}", tr("### Environnements", "### Environments"))?;
-        writeln!(f)?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| Environnement | Transformation | Usage |",
-                "| Environment | Transformation | Purpose |"
-            )
-        )?;
-        writeln!(f, "|--------------|----------------|-------|")?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| Développement | `Web.Debug.config` | Débogage local (IIS Express) |",
-                "| Development | `Web.Debug.config` | Local debugging (IIS Express) |"
-            )
-        )?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| Qualification | `Web.Qualification.config` | Tests de préproduction |",
-                "| QA | `Web.Qualification.config` | Pre-production testing |"
-            )
-        )?;
-        writeln!(
-            f,
-            "{}",
-            tr(
-                "| Production | `Web.Release.config` | Serveur de production |",
-                "| Production | `Web.Release.config` | Production server |"
-            )
-        )?;
         writeln!(f)?;
     }
 
@@ -359,10 +247,9 @@ mod tests {
     fn deployment_guide_is_french_by_default() {
         let text = guide();
         assert!(text.starts_with("# Guide d'environnement et de déploiement\n"));
-        assert!(
-            text.contains("Chaque environnement a sa propre transformation `Web.{env}.config`.")
-        );
-        assert!(text.contains("### Liste de contrôle"));
+        assert!(text.contains("Les prérequis doivent être établis"));
+        assert!(!text.contains(".NET Framework 4.8"));
+        assert!(!text.contains("Chaque environnement a sa propre transformation"));
         assert_eq!(describe_service_fr("AuditService"), "Service métier");
     }
 
@@ -373,14 +260,9 @@ mod tests {
         for expected in [
             "# Environment and deployment guide",
             "## Prerequisites",
-            "No DbContext detected.",
+            "Prerequisites must be established",
             "No external service detected.",
-            "Each environment has its own `Web.{env}.config` transformation.",
-            "| `Web/Web.config` | Main configuration |",
-            "| `Web/Web.Release.config` | Production transformation |",
-            "## ASP.NET MVC deployment",
-            "1. **Build in Release**: `msbuild /p:Configuration=Release`",
-            "| Development | `Web.Debug.config` | Local debugging (IIS Express) |",
+            "Consult the configuration declarations cited below",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
@@ -396,5 +278,41 @@ mod tests {
             assert!(!text.contains(french), "French {french:?} in:\n{text}");
         }
         assert_eq!(describe_service_fr("AuditService"), "Business service");
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn regression_deployment_does_not_invent_a_stack() {
+        let dir =
+            std::env::temp_dir().join(format!("deployment-regression-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "entity".into(),
+            label: NodeLabel::DbEntity,
+            properties: NodeProperties {
+                name: "Thing".into(),
+                file_path: "model.py".into(),
+                ..Default::default()
+            },
+        });
+        generate_deployment_guide(&dir, "python-library", &graph).unwrap();
+        let text = std::fs::read_to_string(dir.join("deployment.md")).unwrap();
+        for absent in [
+            ".NET Framework 4.8",
+            "SQL Server",
+            "IIS",
+            "Web.config",
+            "Visual Studio",
+        ] {
+            assert!(!text.contains(absent), "Invented: {absent}");
+        }
+        let (_, frameworks, _, _) =
+            crate::commands::generate::utils::detect_technology_stack(&graph, &Default::default());
+        assert!(frameworks.is_empty(), "Entity does not prove EF6");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
