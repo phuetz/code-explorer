@@ -1143,6 +1143,7 @@ fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
     let js_dir = private_work_dir()?;
     let js_path = js_dir.join("code-explorer-print-pdf.js");
     write_private_temp(&js_path, PRINT_PDF_JS.as_bytes())?;
+    write_private_temp(&js_dir.join("browser-runtime.cjs"), include_bytes!("../browser-runtime.cjs"))?;
 
     // Find node and global node_modules
     let node = find_node()?;

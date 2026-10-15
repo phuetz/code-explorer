@@ -90,6 +90,7 @@ pub(crate) fn run_node_script(
     source: &str,
     args: &[&OsStr],
 ) -> Result<Output> {
+    work.write("browser-runtime.cjs", include_str!("browser-runtime.cjs"))?;
     let script = work.write(name, source)?;
     let node = find_node()?;
     let mut cmd = Command::new(&node);

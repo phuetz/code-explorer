@@ -22,7 +22,7 @@ async function renderAll(workDir) {
   const sources = JSON.parse(
     fs.readFileSync(path.join(workDir, "diagrams.json"), "utf8")
   );
-  const browser = await chromium.launch({
+  const browser = await require('./browser-runtime.cjs').launchOfflineBrowser(chromium, {
     headless: true,
     chromiumSandbox: true,
     ...(process.env.CODE_EXPLORER_CHROMIUM_CHANNEL ? {channel: process.env.CODE_EXPLORER_CHROMIUM_CHANNEL} : {}),
