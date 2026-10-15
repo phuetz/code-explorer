@@ -140,7 +140,7 @@ impl DatabaseBackend for InMemoryBackend {
     }
 
     fn execute_query(&self, query: &str) -> Result<Vec<Value>> {
-        if crate::query::is_write_query(query) {
+        if !crate::query::is_read_only_query(query) {
             return Err(DbError::QueryError {
                 query: query.to_string(),
                 cause: "Write queries are not allowed".into(),

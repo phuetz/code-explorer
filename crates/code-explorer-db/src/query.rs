@@ -90,7 +90,7 @@ fn strip_cypher_comments(query: &str) -> String {
 pub fn is_write_query(query: &str) -> bool {
     let cleaned = strip_cypher_comments(query);
     contains_write_keyword(&blank_string_literals(&cleaned))
-        || cypher_code_skeleton(query).is_some_and(|code| has_unapproved_call(&code))
+        || cypher_code_skeleton(query).map_or(true, |code| has_unapproved_call(&code, false))
 }
 
 /// Allow-list counterpart of [`is_write_query`]: `true` only for statements that
@@ -101,12 +101,13 @@ pub fn is_write_query(query: &str) -> bool {
 /// start with a read keyword, or any write / file keyword.
 ///
 /// This is the guard every backend sits behind (`DbAdapter::execute_query`);
-/// [`is_write_query`] stays as the deny-list used for early error messages.
+/// [`is_write_query`] rejects all public CALL statements; the internal adapter
+/// alone keeps the explicitly read-only QUERY_FTS_INDEX procedure.
 pub fn is_read_only_query(query: &str) -> bool {
     let Some(skeleton) = cypher_code_skeleton(query) else {
         return false;
     };
-    if contains_write_keyword(&skeleton) || has_unapproved_call(&skeleton) {
+    if contains_write_keyword(&skeleton) || has_unapproved_call(&skeleton, true) {
         return false;
     }
     let mut statements = 0;
@@ -129,7 +130,7 @@ pub fn is_read_only_query(query: &str) -> bool {
 
 /// Only the full-text query procedure is part of the public read API. A
 /// backend extension must not silently grant filesystem access through CALL.
-fn has_unapproved_call(code: &str) -> bool {
+fn has_unapproved_call(code: &str, allow_internal_fts: bool) -> bool {
     let upper = code.to_ascii_uppercase();
     for (start, _) in upper.match_indices("CALL") {
         let end = start + 4;
@@ -151,7 +152,7 @@ fn has_unapproved_call(code: &str) -> bool {
         {
             continue;
         }
-        if !rest[..name_end].eq_ignore_ascii_case("QUERY_FTS_INDEX")
+        if !allow_internal_fts || !rest[..name_end].eq_ignore_ascii_case("QUERY_FTS_INDEX")
             || !rest[name_end..].trim_start().starts_with('(')
         {
             return true;
@@ -398,8 +399,6 @@ mod tests {
     #[test]
     fn test_is_write_query_ignores_string_literal_contents_but_not_what_follows() {
         for q in [
-            "CALL QUERY_FTS_INDEX('fts_Function', 'copy import export')",
-            "CALL QUERY_FTS_INDEX('fts_Function', 'load balancer install')",
             "MATCH (n) WHERE n.name = 'set up' RETURN n",
             "MATCH (n) WHERE n.name = \"delete me\" RETURN n",
             "MATCH (n) WHERE n.name = 'it\\'s a drop in the bucket' RETURN n",
@@ -407,6 +406,8 @@ mod tests {
             assert!(!is_write_query(q), "faux positif: {q}");
         }
         for q in [
+            "CALL QUERY_FTS_INDEX('fts_Function', 'copy import export')",
+            "CALL QUERY_FTS_INDEX('fts_Function', 'load balancer install')",
             "MATCH (n) WHERE n.name = 'x' DELETE n",
             "MATCH (n) WHERE n.name = 'it\\'s' DETACH DELETE n",
             "MATCH (n) WHERE n.name = 'a' RETURN n; LOAD FROM 'f' RETURN *",
@@ -532,7 +533,7 @@ mod review_procedures {
         assert!(is_read_only_query("MATCH (n) WHERE n.call = 'x' RETURN n"));
         assert!(!is_write_query("MATCH (n) WHERE n.call = 'x' RETURN n"));
         assert!(is_read_only_query("MATCH (n:CALL) RETURN n.call"));
-        assert!(!is_write_query(
+        assert!(is_write_query(
             "CALL QUERY_FTS_INDEX('fts_Function', 'file_scan')"
         ));
     }
