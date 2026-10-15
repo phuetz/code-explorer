@@ -25,6 +25,10 @@ pub struct LlmConfig {
     pub reasoning_effort: Option<String>,
     #[serde(default, alias = "maxTokens", skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    /// Sampling temperature, sent only when set (Claude 5.x refuses the
+    /// parameter, so there is no imposed default for it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
 
     // Optional big-context fallback fields. Not consumed by the MCP reranker
     // today (rerank prompts are always small) but accepted here so a single
@@ -269,6 +273,7 @@ mod tests {
             model: "llama3.2".to_string(),
             reasoning_effort: Some("medium".to_string()),
             max_tokens: Some(4096),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -290,6 +295,7 @@ mod tests {
             api_key: "sk-test-FACTICE-0123456789".to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
             model: "gpt-test".to_string(),
+            temperature: None,
             reasoning_effort: None,
             max_tokens: None,
             big_context_model: None,

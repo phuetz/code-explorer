@@ -10,7 +10,11 @@ use tracing::debug;
 
 /// Generate hotspots, coupling, and ownership pages using code-explorer-git.
 /// Returns the number of pages successfully generated (0-3).
-pub(super) fn generate_git_analytics_pages(docs_dir: &Path, repo_path: &Path) -> Result<usize> {
+pub(super) fn generate_git_analytics_pages(
+    docs_dir: &Path,
+    repo_path: &Path,
+    include_authors: bool,
+) -> Result<usize> {
     let mut count = 0;
 
     // ── Hotspots ──
@@ -167,6 +171,9 @@ pub(super) fn generate_git_analytics_pages(docs_dir: &Path, repo_path: &Path) ->
     }
 
     // ── Code Ownership ──
+    if !include_authors {
+        return Ok(count);
+    }
     match code_explorer_git::ownership::analyze_ownership(repo_path) {
         Ok(ownerships) if !ownerships.is_empty() => {
             let out_path = docs_dir.join("ownership.md");

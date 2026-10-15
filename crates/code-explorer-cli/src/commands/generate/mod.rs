@@ -19,7 +19,7 @@ mod skills;
 mod utils;
 mod wiki;
 
-pub(crate) use enrichment::load_llm_config;
+pub(crate) use enrichment::{load_llm_config, load_llm_config_checked, test_enrichment};
 pub(crate) use pdf::{print_html_to_pdf, render_standalone_html, StandaloneDoc};
 
 use std::path::{Path, PathBuf};
@@ -56,6 +56,7 @@ pub fn run(
     path: Option<&str>,
     output_dir: Option<&str>,
     enrich: bool,
+    include_authors: bool,
     enrich_profile: &str,
     enrich_lang: &str,
     enrich_citations: bool,
@@ -122,7 +123,7 @@ pub fn run(
             skills::generate_skills(&graph, &repo_path, out)
         })?,
         TARGET_DOCS => {
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -198,7 +199,7 @@ pub fn run(
             )?;
         }
         TARGET_DOCX => {
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -252,7 +253,7 @@ pub fn run(
                 )?;
             } else {
                 if !enrich_only {
-                    regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
+                    regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
                 }
                 enrichment::run_enrichment_if_enabled(
                     enrich,
@@ -313,7 +314,7 @@ pub fn run(
             );
         }
         TARGET_PDF => {
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -360,7 +361,7 @@ pub fn run(
                 wiki::generate_wiki(&graph, &repo_path, out)?;
                 skills::generate_skills(&graph, &repo_path, out)
             })?;
-            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new), include_authors)?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -560,9 +561,10 @@ fn regenerate_docs(
     repo_path: &Path,
     docs_dir: &Path,
     traces_dir: Option<&Path>,
+    include_authors: bool,
 ) -> Result<()> {
     publish_generated_docs(docs_dir, true, |staged| {
-        docs::generate_docs(graph, repo_path, staged)?;
+        docs::generate_docs(graph, repo_path, staged, include_authors)?;
         process_doc::generate_process_docs(graph, repo_path, staged, traces_dir).map(|_| ())
     })
 }
@@ -610,10 +612,7 @@ mod tests {
     #[test]
     fn test_sanitize_filename() {
         assert_eq!(sanitize_filename("Hello World"), "hello_world");
-        assert_eq!(
-            sanitize_filename("CasesController"),
-            "casescontroller"
-        );
+        assert_eq!(sanitize_filename("CasesController"), "casescontroller");
         assert_eq!(sanitize_filename("a-b_c"), "a-b_c");
     }
 

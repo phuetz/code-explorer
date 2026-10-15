@@ -131,6 +131,7 @@ pub async fn run(
                     model: cfg.model,
                     max_tokens: cfg.max_tokens,
                     reasoning_effort: cfg.reasoning_effort,
+                    temperature: cfg.temperature,
                     ..Default::default()
                 };
                 if let Some(budget) = llm_token_budget {

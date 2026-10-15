@@ -287,6 +287,13 @@ async fn llm_config_models_handler(
     if !api_key.is_empty() {
         http_request = http_request.header("Authorization", format!("Bearer {api_key}"));
     }
+    // Anthropic's GET /v1/models answers 400 without this header.
+    if code_explorer_core::llm::compat::is_anthropic_endpoint(&base_url) {
+        http_request = http_request.header(
+            "anthropic-version",
+            code_explorer_core::llm::compat::ANTHROPIC_VERSION,
+        );
+    }
 
     let response = http_request.send().await.map_err(|err| {
         api_error(
@@ -439,7 +446,13 @@ async fn test_llm_config_handler(
         ));
     }
 
-    let max_tokens = config.max_tokens.unwrap_or(24).min(64);
+    // Claude spends part of the budget on adaptive thinking: it gets a floor so
+    // the test answer is not empty; other providers keep the small cap.
+    let max_tokens = code_explorer_core::llm::compat::effective_max_tokens(
+        &config.base_url,
+        &config.model,
+        config.max_tokens.unwrap_or(24).min(64),
+    );
     let started = SystemTime::now();
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(45),
@@ -490,9 +503,15 @@ async fn test_openai_compatible_config(
             }
         ],
         "max_tokens": max_tokens,
-        "temperature": 0.0,
         "stream": false,
     });
+    code_explorer_core::llm::compat::apply_temperature(
+        &mut body,
+        &config.base_url,
+        &config.model,
+        config.temperature,
+        0.0,
+    );
 
     if let Some(reasoning) = config.reasoning_effort.as_deref() {
         let reasoning = reasoning.trim().to_ascii_lowercase();
@@ -517,10 +536,13 @@ async fn test_openai_compatible_config(
     let status = response.status();
     if !status.is_success() {
         let error_text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "LLM API error ({}): {}",
-            status,
-            sanitize_llm_error_body(&error_text, &[&config.api_key], 300)
+        return Err(code_explorer_core::llm::compat::format_api_error(
+            status.as_u16(),
+            status.canonical_reason().unwrap_or(""),
+            &error_text,
+            &config.model,
+            &[&config.api_key],
+            300,
         ));
     }
 
@@ -528,10 +550,14 @@ async fn test_openai_compatible_config(
         .json::<Value>()
         .await
         .map_err(|err| format!("Réponse LLM JSON invalide: {err}"))?;
-    llm_test_response_preview(&payload)
+    llm_test_response_preview(&payload, &config.model, Some(max_tokens))
 }
 
-fn llm_test_response_preview(payload: &Value) -> Result<String, String> {
+fn llm_test_response_preview(
+    payload: &Value,
+    model: &str,
+    max_tokens: Option<u32>,
+) -> Result<String, String> {
     let message = payload
         .get("choices")
         .and_then(Value::as_array)
@@ -556,7 +582,12 @@ fn llm_test_response_preview(payload: &Value) -> Result<String, String> {
     if has_reasoning {
         return Ok("Réponse reçue (raisonnement interne sans contenu final visible).".to_string());
     }
-    Ok("Réponse reçue sans contenu textuel visible.".to_string())
+    // HTTP 200 without any visible text is not a working setup: say why.
+    Err(code_explorer_core::llm::compat::empty_response_error(
+        model,
+        code_explorer_core::llm::compat::finish_reason(payload),
+        max_tokens,
+    ))
 }
 
 fn llm_config_payload() -> Value {
@@ -567,6 +598,7 @@ fn llm_config_payload() -> Value {
             "model": config.model,
             "reasoningEffort": config.reasoning_effort,
             "maxTokens": config.max_tokens,
+            "temperature": config.temperature,
             "bigContextModel": config.big_context_model,
         }),
         None => json!({ "configured": false }),
@@ -587,6 +619,8 @@ struct LlmConfigUpdate {
     reasoning_effort: Option<String>,
     #[serde(default, alias = "maxTokens")]
     max_tokens: Option<u32>,
+    #[serde(default)]
+    temperature: Option<f64>,
     #[serde(default, alias = "bigContextModel")]
     big_context_model: Option<String>,
     #[serde(default, alias = "bigContextThresholdBytes")]
@@ -675,6 +709,11 @@ fn normalize_llm_config_update(
     if !is_allowed_llm_base_url(&base_url) {
         return Err("L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale.".to_string());
     }
+    if let Some(temperature) = update.temperature {
+        if !(0.0..=2.0).contains(&temperature) {
+            return Err("La température doit être comprise entre 0 et 2.".to_string());
+        }
+    }
     if let Some(max_tokens) = update.max_tokens {
         if max_tokens == 0 || max_tokens > 262_144 {
             return Err("Le budget max_tokens doit être compris entre 1 et 262144.".to_string());
@@ -734,6 +773,9 @@ fn normalize_llm_config_update(
         model,
         reasoning_effort,
         max_tokens: update.max_tokens,
+        temperature: update
+            .temperature
+            .or_else(|| existing.as_ref().and_then(|config| config.temperature)),
         big_context_model: normalize_optional_string(update.big_context_model).or_else(|| {
             existing
                 .as_ref()
@@ -2187,6 +2229,7 @@ mod tests {
             api_key: api_key.map(str::to_string),
             base_url: base_url.to_string(),
             model: "gpt-test".to_string(),
+            temperature: None,
             reasoning_effort: None,
             max_tokens: None,
             big_context_model: None,
@@ -2428,6 +2471,7 @@ mod tests {
             model: "local-chat-model:latest".to_string(),
             reasoning_effort: Some("none".to_string()),
             max_tokens: Some(4096),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2449,6 +2493,7 @@ mod tests {
             model: "tailnet-chat-model:latest".to_string(),
             reasoning_effort: Some("none".to_string()),
             max_tokens: Some(8192),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2469,6 +2514,7 @@ mod tests {
             model: "tailnet-chat-model:latest".to_string(),
             reasoning_effort: Some("none".to_string()),
             max_tokens: Some(8192),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2487,6 +2533,7 @@ mod tests {
             model: "gpt-4o-mini".to_string(),
             reasoning_effort: Some("medium".to_string()),
             max_tokens: Some(4096),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2530,12 +2577,44 @@ mod tests {
             ]
         });
 
-        let preview = llm_test_response_preview(&payload).expect("valid reasoning response");
+        let preview = llm_test_response_preview(&payload, "local-model", Some(24))
+            .expect("valid reasoning response");
 
         assert_eq!(
             preview,
             "Réponse reçue (raisonnement interne sans contenu final visible)."
         );
+    }
+
+    /// Recorded: Haiku 5.5 with adaptive thinking spent the whole budget —
+    /// HTTP 200, `content: ""`, `finish_reason: "length"`. Not a successful test.
+    #[test]
+    fn llm_test_preview_rejects_recorded_empty_length_answer() {
+        let raw = include_str!(
+            "../../../code-explorer-core/tests/fixtures/anthropic-5-5/e2-length-haiku.json"
+        );
+        let payload: Value = serde_json::from_str(raw).unwrap();
+
+        let err = llm_test_response_preview(&payload, "claude-haiku-5-5", Some(40))
+            .expect_err("an empty answer must not be a success");
+
+        assert!(err.contains("finish_reason=length"), "{err}");
+        assert!(err.contains("max_tokens"), "{err}");
+    }
+
+    /// Recorded GET /v1/models of the real API: the product reads `data[].id`.
+    #[test]
+    fn llm_models_parser_reads_recorded_anthropic_catalogue() {
+        let raw = include_str!(
+            "../../../code-explorer-core/tests/fixtures/anthropic-5-5/i-models.json"
+        );
+        let payload: Value = serde_json::from_str(raw).unwrap();
+
+        let models = parse_openai_model_list(&payload);
+
+        for id in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+            assert!(models.iter().any(|m| m == id), "{id} missing from {models:?}");
+        }
     }
 
     #[test]

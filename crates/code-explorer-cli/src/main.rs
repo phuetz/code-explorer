@@ -291,6 +291,9 @@ enum Commands {
         /// Enrich documentation with LLM-generated prose (requires configured LLM)
         #[arg(long, default_value_t = false)]
         enrich: bool,
+        /// Include Git author names in generated client documentation (off by default)
+        #[arg(long, default_value_t = false)]
+        include_authors: bool,
         /// Enrichment profile: fast, quality, or strict
         #[arg(long, default_value = "quality")]
         enrich_profile: String,
@@ -749,6 +752,7 @@ async fn async_main() -> anyhow::Result<()> {
             output_dir,
             input,
             enrich,
+            include_authors,
             enrich_profile,
             enrich_lang,
             enrich_citations,
@@ -761,6 +765,7 @@ async fn async_main() -> anyhow::Result<()> {
             path.as_deref(),
             output_dir.as_deref(),
             enrich,
+            include_authors,
             &enrich_profile,
             &enrich_lang,
             enrich_citations,

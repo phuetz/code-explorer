@@ -251,12 +251,12 @@ fn cli_report_help() {
 
 #[test]
 fn cli_config_test_without_config() {
-    // Should succeed even without config (graceful error message)
+    // An absent configuration fails the check with an actionable message.
     let output = code_explorer()
         .args(["config", "test"])
         .output()
         .expect("failed to run code-explorer config test");
-    assert!(output.status.success());
+    assert!(!output.status.success(), "missing configuration must fail the connection check");
 }
 
 #[test]

@@ -9,7 +9,7 @@
 # Usage:
 #   ./build-release.sh          # build both CLI + Desktop
 #   ./build-release.sh cli      # CLI only
-#   ./build-release.sh desktop  # Desktop app only
+#   ./build-release.sh desktop  # Desktop with its CLI sidecar
 # ──────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -29,6 +29,15 @@ warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
 err()   { echo -e "${RED}[ERR]${NC}   $*"; exit 1; }
 
 MODE="${1:-all}"
+if [[ $# -gt 0 ]]; then shift; fi
+case "$MODE" in all|cli|desktop) ;; *) err "Usage: $0 [all|cli|desktop] [Tauri build options]" ;; esac
+# Linux J1 ships the DEB and RPM installers. AppImage's linuxdeploy has
+# additional host requirements and can be requested explicitly via --bundles.
+if [[ $# -eq 0 && "$(uname -s)" == "Linux" ]]; then
+    set -- --bundles deb,rpm
+fi
+BUILD_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+[[ "$BUILD_TARGET_DIR" = /* ]] || BUILD_TARGET_DIR="$ROOT/$BUILD_TARGET_DIR"
 
 # ─── Pre-flight checks ──────────────────────────────────────────────
 
@@ -48,15 +57,15 @@ ok "Prerequisites OK"
 
 # ─── Step 1: Build CLI ──────────────────────────────────────────────
 
-if [[ "$MODE" == "all" || "$MODE" == "cli" ]]; then
+if [[ "$MODE" == "all" || "$MODE" == "cli" || "$MODE" == "desktop" ]]; then
     info "Building CLI (release)..."
     cargo build --release -p code-explorer-cli
 
     # Locate binary
-    if [[ -f "target/release/code-explorer.exe" ]]; then
-        CLI_BIN="target/release/code-explorer.exe"
+    if [[ -f "$BUILD_TARGET_DIR/release/code-explorer.exe" ]]; then
+        CLI_BIN="$BUILD_TARGET_DIR/release/code-explorer.exe"
     else
-        CLI_BIN="target/release/code-explorer"
+        CLI_BIN="$BUILD_TARGET_DIR/release/code-explorer"
     fi
 
     CLI_SIZE=$(du -h "$CLI_BIN" | cut -f1)
@@ -68,19 +77,19 @@ fi
 if [[ "$MODE" == "all" || "$MODE" == "desktop" ]]; then
     info "Installing frontend dependencies..."
     cd crates/code-explorer-desktop/ui
-    npm install --silent
+    npm ci
     cd "$ROOT"
 
     info "Building Desktop app (release)..."
     cd crates/code-explorer-desktop
-    cargo tauri build 2>&1 | tail -20
+    cargo tauri build "$@"
     cd "$ROOT"
 
     # Find installer output
-    BUNDLE_DIR="target/release/bundle"
+    BUNDLE_DIR="$BUILD_TARGET_DIR/release/bundle"
     if [[ -d "$BUNDLE_DIR" ]]; then
         ok "Desktop installers:"
-        find "$BUNDLE_DIR" -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) 2>/dev/null | while read -r f; do
+        find "$BUNDLE_DIR" -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) 2>/dev/null | while read -r f; do
             SIZE=$(du -h "$f" | cut -f1)
             echo -e "       $f ($SIZE)"
         done
@@ -96,10 +105,10 @@ echo -e "${GREEN}═════════════════════
 echo -e "${GREEN}  Build complete!${NC}"
 echo -e "${GREEN}════════════════════════════════════════${NC}"
 
-if [[ "$MODE" == "all" || "$MODE" == "cli" ]]; then
+if [[ "$MODE" == "all" || "$MODE" == "cli" || "$MODE" == "desktop" ]]; then
     echo -e "  CLI:     ${CYAN}${CLI_BIN:-target/release/code-explorer}${NC}"
 fi
 if [[ "$MODE" == "all" || "$MODE" == "desktop" ]]; then
-    echo -e "  Desktop: ${CYAN}target/release/bundle/${NC}"
+    echo -e "  Desktop: ${CYAN}$BUILD_TARGET_DIR/release/bundle/${NC}"
 fi
 echo ""

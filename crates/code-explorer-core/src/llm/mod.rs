@@ -2,6 +2,7 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
+pub mod compat;
 pub mod openai;
 
 /// Shared safety contract for prompts that embed source code, documentation,
@@ -72,6 +73,10 @@ pub struct ToolResult {
 pub enum LlmResponseChunk {
     Text(String),
     ToolCall(ToolCall),
+    /// The provider stopped because the output budget was exhausted
+    /// (`finish_reason: "length"` / Anthropic `stop_reason: "max_tokens"`).
+    /// Carries a human-readable explanation; the text received so far is cut.
+    Truncated(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,6 +295,9 @@ pub async fn collect_completion(
         match chunk? {
             LlmResponseChunk::Text(text) => result.push_str(&text),
             LlmResponseChunk::ToolCall(_) => {}
+            LlmResponseChunk::Truncated(reason) => {
+                tracing::warn!("collect_completion: {reason}");
+            }
         }
     }
     Ok(result)

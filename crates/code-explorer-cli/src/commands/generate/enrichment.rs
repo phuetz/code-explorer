@@ -13,6 +13,7 @@ use tracing::{debug, warn};
 use code_explorer_core::documentation_dir::DocumentationDir;
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
+use code_explorer_core::llm::compat;
 use code_explorer_core::llm::{
     format_untrusted_context, sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY,
 };
@@ -41,10 +42,17 @@ pub(crate) struct LlmConfig {
     #[serde(alias = "baseUrl")]
     pub(crate) base_url: String,
     pub(crate) model: String,
-    #[serde(alias = "maxTokens")]
+    /// Optional: absent means the default output budget (same as the MCP
+    /// crate). It used to be mandatory, and a config without it was reported
+    /// as "No LLM config found".
+    #[serde(default = "default_max_tokens", alias = "maxTokens")]
     pub(crate) max_tokens: u32,
     #[serde(default, alias = "reasoningEffort")]
     pub(crate) reasoning_effort: String,
+    /// Sampling temperature, sent ONLY when set here. Claude 5.x refuses the
+    /// parameter (400 "deprecated"), so there is no imposed default for it.
+    #[serde(default)]
+    pub(crate) temperature: Option<f64>,
 
     // Big-context fallback (Jour 1 roadmap doc-livrable-Sample).
     // When a page exceeds `big_context_threshold_bytes`, all its LLM calls
@@ -66,6 +74,25 @@ pub(crate) struct LlmConfig {
     // All fields optional; absent block = exact same behavior as before.
     #[serde(default)]
     pub(crate) enrichment: Option<EnrichmentConfig>,
+}
+
+fn default_max_tokens() -> u32 {
+    8192
+}
+
+impl LlmConfig {
+    /// Adds `temperature` to a request body following the shared rules:
+    /// the user's explicit value if any, otherwise `legacy_default` except
+    /// for Claude targets, which get none.
+    pub(crate) fn apply_temperature(&self, body: &mut serde_json::Value, legacy_default: f64) {
+        compat::apply_temperature(
+            body,
+            &self.base_url,
+            &self.model,
+            self.temperature,
+            legacy_default,
+        );
+    }
 }
 
 /// Enrichment knobs exposed via `chat-config.json`. Every field is `Option<>`
@@ -143,7 +170,39 @@ impl LlmConfig {
         self.enrichment
             .as_ref()
             .and_then(|e| e.monolithic_max_tokens_floor)
-            .unwrap_or(Self::DEFAULT_MONOLITHIC_MAX_TOKENS_FLOOR)
+            .unwrap_or_else(|| {
+                if self.is_anthropic() {
+                    compat::CLAUDE_MIN_MAX_TOKENS
+                } else {
+                    Self::DEFAULT_MONOLITHIC_MAX_TOKENS_FLOOR
+                }
+            })
+    }
+
+    fn is_anthropic(&self) -> bool {
+        self.provider.eq_ignore_ascii_case("anthropic")
+            || compat::is_claude_target(&self.base_url, &self.model)
+    }
+
+    fn enrichment_max_tokens(&self) -> u32 {
+        let requested = self.max_tokens.max(self.monolithic_max_tokens_floor());
+        if self.is_anthropic() {
+            requested.clamp(4096, 64_000)
+        } else {
+            requested
+        }
+    }
+
+    fn adapt_enrichment_request(&self, body: &mut serde_json::Value) {
+        if self.is_anthropic() {
+            // Claude's OpenAI compatibility layer does not guarantee JSON
+            // mode. Keep the JSON instruction and validate the actual reply
+            // locally, rather than sending json_object or strict:false.
+            body.as_object_mut().unwrap().remove("response_format");
+            if let Some(tokens) = body["max_tokens"].as_u64() {
+                body["max_tokens"] = json!(tokens.clamp(4096, 64_000));
+            }
+        }
     }
 
     pub(crate) fn section_content_snippet_bytes(&self) -> usize {
@@ -425,12 +484,11 @@ fn append_responses_text(event: &serde_json::Value, output: &mut String) {
                 output.push_str(delta);
             }
         }
-        "response.output_text.done"
-            if output.is_empty() => {
-                if let Some(text) = event.get("text").and_then(|v| v.as_str()) {
-                    output.push_str(text);
-                }
+        "response.output_text.done" if output.is_empty() => {
+            if let Some(text) = event.get("text").and_then(|v| v.as_str()) {
+                output.push_str(text);
             }
+        }
         "response.completed" if output.is_empty() => {
             if let Some(items) = event
                 .get("response")
@@ -1049,6 +1107,18 @@ fn queue_entry_is_inside(entry: &QueueEntry) -> bool {
 
 /// Load LLM config from ~/.codeexplorer/chat-config.json
 pub(crate) fn load_llm_config() -> Option<LlmConfig> {
+    match load_llm_config_checked() {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("warning: {message}");
+            None
+        }
+    }
+}
+
+/// Like [`load_llm_config`] but tells "no config file" (`Ok(None)`) apart from
+/// "config file present but unusable" (`Err` with the path and the cause).
+pub(crate) fn load_llm_config_checked() -> Result<Option<LlmConfig>, String> {
     // Try multiple home directory sources for cross-platform compatibility
     let candidates = [
         std::env::var("USERPROFILE").ok(),
@@ -1065,16 +1135,16 @@ pub(crate) fn load_llm_config() -> Option<LlmConfig> {
             .join(".codeexplorer")
             .join("chat-config.json");
         if config_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&config_path) {
-                let content = content.trim_start_matches('\u{feff}');
-                return serde_json::from_str(content)
-                    .ok()
-                    .map(hydrate_api_key_from_env);
-            }
+            let content = std::fs::read_to_string(&config_path)
+                .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
+            let content = content.trim_start_matches('\u{feff}');
+            return serde_json::from_str(content)
+                .map(|config| Some(hydrate_api_key_from_env(config)))
+                .map_err(|e| format!("cannot parse {}: {e}", config_path.display()));
         }
     }
 
-    None
+    Ok(None)
 }
 
 fn env_api_key_candidates(provider: &str) -> &'static [&'static str] {
@@ -1907,6 +1977,9 @@ fn call_structured_llm(
     config: &LlmConfig,
     timeout_secs: u64,
 ) -> Result<String> {
+    let mut adapted_body = body.clone();
+    config.adapt_enrichment_request(&mut adapted_body);
+    let body = &adapted_body;
     if let Some(cached) = try_cached_llm_response(page_path, body) {
         return Ok(cached);
     }
@@ -1932,10 +2005,12 @@ fn call_structured_llm(
                     let status = resp.status();
                     if status.is_success() {
                         let j: serde_json::Value = resp.json()?;
-                        return Ok(j["choices"][0]["message"]["content"]
-                            .as_str()
-                            .ok_or_else(|| anyhow::anyhow!("No content field"))?
-                            .to_string());
+                        return compat::chat_completion_text(
+                            &j,
+                            &config.model,
+                            body["max_tokens"].as_u64().map(|n| n as u32),
+                        )
+                        .map_err(|e| anyhow::anyhow!(e));
                     } else if status.as_u16() == 503 || status.as_u16() == 429 {
                         if attempt + 1 < 5 {
                             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -1943,8 +2018,14 @@ fn call_structured_llm(
                         }
                     } else {
                         let body_text = resp.text().unwrap_or_else(|_| String::from("<no body>"));
-                        let short = sanitize_llm_error_body(&body_text, &[&config.api_key], 500);
-                        return Err(anyhow::anyhow!("HTTP {} body={}", status, short));
+                        return Err(anyhow::anyhow!(compat::format_api_error(
+                            status.as_u16(),
+                            status.canonical_reason().unwrap_or(""),
+                            &body_text,
+                            &config.model,
+                            &[&config.api_key],
+                            500,
+                        )));
                     }
                 }
                 Err(e) => {
@@ -2041,10 +2122,11 @@ fn enrich_lead_closing(
             )},
         ],
         "max_tokens": config.section_max_tokens(),
-        "temperature": 0.3,
         "stream": false,
         "response_format": {"type": "json_object"},
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -2143,10 +2225,11 @@ fn enrich_single_section(
             )},
         ],
         "max_tokens": config.section_max_tokens(),
-        "temperature": 0.3,
         "stream": false,
         "response_format": {"type": "json_object"},
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -2884,15 +2967,15 @@ fn enrich_page_structured(
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
+    let max_tokens = config.enrichment_max_tokens();
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.3,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 3 / scope 6.1 — ask Gemini to enforce the schema
     // server-side via its OpenAI compatibility layer. The layer
@@ -2918,6 +3001,8 @@ fn enrich_page_structured(
     } else {
         serde_json::json!({ "type": "json_object" })
     };
+
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.2 — clamp reasoning_effort for enrichment.
     // Enrichment is a structured rewrite; high reasoning just
@@ -2973,7 +3058,7 @@ fn enrich_page_structured(
             //   - Retry-After: if present on 429, overrides computed delay
             //   - After 2 consecutive 503s: switch to json_object (lighter payload)
             //   - 10 max attempts
-            let max_attempts = profile.max_retries.max(9) as usize + 1; // at least 10
+            let max_attempts = profile.max_retries as usize + 1;
             let mut current_body = body.clone();
             let mut json_resp: Option<serde_json::Value> = None;
             let mut last_err: Option<anyhow::Error> = None;
@@ -2985,7 +3070,7 @@ fn enrich_page_structured(
             for attempt in 0..max_attempts {
                 if attempt > 0 {
                     // After 2 consecutive 503s, drop json_schema to reduce payload
-                    if consecutive_503 >= 2 {
+                    if consecutive_503 >= 2 && !config.is_anthropic() {
                         current_body["response_format"] =
                             serde_json::json!({ "type": "json_object" });
                         debug!("503 fallback: switched to json_object response_format");
@@ -3080,7 +3165,14 @@ fn enrich_page_structured(
                             continue;
                         }
                         // Non-retryable error — bail immediately
-                        return Err(anyhow::anyhow!("LLM error: {} — {}", status, snippet));
+                        return Err(anyhow::anyhow!(
+                            "LLM error: {} — {}{}",
+                            status,
+                            compat::status_hint(status_u16, &config.model)
+                                .map(|hint| format!("{hint} — "))
+                                .unwrap_or_default(),
+                            snippet
+                        ));
                     }
                     Err(e) => {
                         last_err = Some(anyhow::anyhow!("LLM request: {}", e));
@@ -3102,15 +3194,15 @@ fn enrich_page_structured(
 
             let json_resp =
                 json_resp.ok_or_else(|| anyhow::anyhow!("No LLM response after retries"))?;
-            let raw = json_resp["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("No content"))?
-                .to_string();
+            let raw = compat::chat_completion_text(
+                &json_resp,
+                &config.model,
+                body["max_tokens"].as_u64().map(|n| n as u32),
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
 
             // Phase 4 / scope 7.3 — surface truncation explicitly.
-            let finish_reason = json_resp["choices"][0]["finish_reason"]
-                .as_str()
-                .unwrap_or("");
+            let finish_reason = compat::finish_reason(&json_resp).unwrap_or("");
             let was_truncated = finish_reason == "length";
             if was_truncated {
                 warn!(
@@ -3222,6 +3314,37 @@ fn enrich_page_structured(
     .map(Some)
 }
 
+/// Exercises the production structured enrichment path on a small public,
+/// synthetic page. No repository content is sent by `config test`.
+pub(crate) fn test_enrichment(config: &LlmConfig) -> Result<String> {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("ce-config-test-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(scratch.0.join("docs"))?;
+    let page = scratch.0.join("docs/overview.md");
+    let content = "# Test de documentation\n<!-- GNX:LEAD -->\n\n## Périmètre\nCette page synthétique teste le contrat JSON et l'insertion de prose. Aucun dépôt client n'est utilisé.\n";
+    std::fs::write(&page, content)?;
+    let graph = KnowledgeGraph::new();
+    let mut profile = get_profile("fast");
+    profile.max_retries = 0;
+    enrich_page_structured(&page, &graph, config, &scratch.0, &profile, "fr", false)?;
+    let enriched = std::fs::read_to_string(page)?;
+    let applied_lead = enriched
+        .split_once("<!-- GNX:LEAD -->")
+        .and_then(|(_, tail)| tail.trim_start().lines().next())
+        .is_some_and(|line| line.starts_with("> ") && line.len() > 2);
+    anyhow::ensure!(
+        enriched != content && applied_lead,
+        "Enrichment returned no applied lead; configuration is not ready"
+    );
+    Ok(enriched)
+}
+
 // ─── Freeform Enrichment (legacy fallback) ────────────────────────────
 
 fn build_freeform_system_prompt(entities: &[String]) -> String {
@@ -3315,15 +3438,15 @@ fn enrich_page_freeform(
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
+    let max_tokens = config.enrichment_max_tokens();
     let mut body = json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.3,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.2 — clamp reasoning_effort here too.
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
@@ -3383,8 +3506,18 @@ fn enrich_page_freeform(
             if !response.status().is_success() {
                 let status = response.status();
                 let err = response.text().unwrap_or_default();
-                let err = sanitize_llm_error_body(&err, &[&config.api_key], 500);
-                last_err = Some(anyhow::anyhow!("LLM error ({}): {}", status, err));
+                let message = compat::format_api_error(
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or(""),
+                    &err,
+                    &config.model,
+                    &[&config.api_key],
+                    500,
+                );
+                if !compat::is_retryable_status(status.as_u16()) {
+                    return Err(anyhow::anyhow!(message));
+                }
+                last_err = Some(anyhow::anyhow!(message));
                 continue;
             }
 
@@ -3396,14 +3529,18 @@ fn enrich_page_freeform(
                 }
             };
 
-            match json_resp["choices"][0]["message"]["content"].as_str() {
-                Some(s) => {
-                    raw = Some(s.to_string());
+            match compat::chat_completion_text(
+                &json_resp,
+                &config.model,
+                body["max_tokens"].as_u64().map(|n| n as u32),
+            ) {
+                Ok(s) => {
+                    raw = Some(s);
                     last_err = None;
                     break;
                 }
-                None => {
-                    last_err = Some(anyhow::anyhow!("No content in LLM response"));
+                Err(e) => {
+                    last_err = Some(anyhow::anyhow!(e));
                 }
             }
         }
@@ -3501,15 +3638,15 @@ DOCUMENT ORIGINAL (pour comparaison) :
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
-    let body = serde_json::json!({
+    let max_tokens = config.enrichment_max_tokens();
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.1,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.1);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.1 — dynamic timeout.
     let timeout = dynamic_timeout_secs(profile.timeout_secs, max_tokens);
@@ -3531,9 +3668,8 @@ DOCUMENT ORIGINAL (pour comparaison) :
         }
 
         let json: serde_json::Value = response.json()?;
-        json["choices"][0]["message"]["content"]
-            .as_str()
-            .map(ToOwned::to_owned)
+        // A review that came back empty keeps the enriched version.
+        compat::chat_completion_text(&json, &config.model, None).ok()
     };
 
     if let Some(reviewed) = reviewed_owned.as_deref() {
@@ -4337,8 +4473,10 @@ mod tests {
             step: None,
         });
 
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-rag-screenshot-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-rag-screenshot-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(root.join("src")).expect("repo dir");
         std::fs::write(root.join("src/commission.rs"), "fn commission() {}\n").expect("source");
 
@@ -4417,8 +4555,10 @@ mod tests {
 
     #[test]
     fn inject_enrichment_renders_used_sources_by_evidence_type() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-used-sources-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-used-sources-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).expect("repo dir");
         let page = root.join("commission.md");
         std::fs::write(
@@ -4610,7 +4750,8 @@ mod tests {
     fn test_llm_cache_roundtrip_in_docs_tree() {
         // Build a minimal docs/ tree so meta_dir_for can resolve _meta/
         // relative to it, then store and retrieve a fake LLM response.
-        let root = std::env::temp_dir().join(format!("code-explorer-enr-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-enr-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         let page_dir = docs_dir.join("modules");
         std::fs::create_dir_all(&page_dir).unwrap();
@@ -4655,7 +4796,8 @@ mod tests {
 
     #[test]
     fn test_dump_debug_raw_writes_to_meta_debug() {
-        let root = std::env::temp_dir().join(format!("code-explorer-debug-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-debug-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         std::fs::create_dir_all(&docs_dir).unwrap();
         let page = docs_dir.join("broken.md");

@@ -2567,7 +2567,8 @@ impl LocalBackend {
             .collect();
 
         let api_key = (!config.api_key.is_empty()).then_some(config.api_key);
-        let reranker = LlmReranker::new(config.base_url, config.model, api_key);
+        let reranker = LlmReranker::new(config.base_url, config.model, api_key)
+            .with_temperature(config.temperature);
         let q = query_str.to_string();
         let reranked =
             match tokio::task::spawn_blocking(move || reranker.rerank(&q, candidates)).await {

@@ -241,6 +241,7 @@ mod tests {
             model: "gpt-5.5".to_string(),
             max_tokens: 8192,
             reasoning_effort: "high".to_string(),
+            temperature: None,
             big_context_model: Some("gpt-5.5".to_string()),
             big_context_threshold_bytes: Some(40_000),
             big_context_max_tokens: Some(16_384),

@@ -1,8 +1,9 @@
 //! The `config` command: validate LLM configuration.
 
 use anyhow::Result;
+#[cfg(test)]
+use code_explorer_core::llm::compat;
 use colored::Colorize;
-use code_explorer_core::llm::{sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY};
 
 /// Say whether an API key is configured, without showing any of its characters.
 ///
@@ -19,15 +20,18 @@ fn mask_api_key(api_key: &str) -> &'static str {
     }
 }
 
-fn sanitize_error_preview(body: &str, api_key: &str) -> String {
-    sanitize_llm_error_body(body, &[api_key], 200)
-}
-
 pub fn run_test() -> Result<()> {
-    let config = super::generate::load_llm_config();
-    let config = match config {
-        Some(c) => c,
-        None => {
+    let config = match super::generate::load_llm_config_checked() {
+        Ok(Some(c)) => c,
+        Err(message) => {
+            // The file exists but is unusable: say why, do not pretend it is missing.
+            println!("{} LLM config unusable: {}", "ERROR".red(), message);
+            println!();
+            println!("  Fix ~/.codeexplorer/chat-config.json (valid JSON with at least");
+            println!("  base_url and model; max_tokens is optional).");
+            anyhow::bail!("LLM configuration is missing or unusable");
+        }
+        Ok(None) => {
             println!("{} No LLM config found.", "ERROR".red());
             println!();
             println!("  Create ~/.codeexplorer/chat-config.json with:");
@@ -42,7 +46,11 @@ pub fn run_test() -> Result<()> {
             println!("    \"max_tokens\": 8192,");
             println!("    \"reasoning_effort\": \"high\"");
             println!("  }}");
-            return Ok(());
+            println!();
+            println!("  Anthropic: \"base_url\": \"https://api.anthropic.com/v1\" and a model id");
+            println!("  from GET https://api.anthropic.com/v1/models (e.g. claude-sonnet-5-5);");
+            println!("  no temperature is sent unless you set \"temperature\" yourself.");
+            anyhow::bail!("LLM configuration is missing or unusable");
         }
     };
 
@@ -53,91 +61,25 @@ pub fn run_test() -> Result<()> {
     println!("  Max tokens: {}", config.max_tokens);
     println!("  API key:   {}", mask_api_key(&config.api_key));
 
-    if config.provider.eq_ignore_ascii_case("chatgpt") {
-        println!();
-        println!("{} Checking ChatGPT OAuth login...", "->".cyan());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        match runtime.block_on(crate::auth::get_chatgpt_auth()) {
-            Ok(Some(auth)) => {
-                println!("{}", "OK ChatGPT login found.".green());
-                if let Some(email) = auth.email.as_deref() {
-                    println!("  Account: {}", email);
-                }
-                if let Some(plan) = auth.plan_type.as_deref() {
-                    println!("  Plan:    {}", plan);
-                }
-            }
-            Ok(None) => {
-                println!("{}", "ERROR No ChatGPT login found.".red());
-                println!("  Run `code-explorer login`, then retry `code-explorer config test`.");
-            }
-            Err(e) => {
-                println!("{} ChatGPT auth check failed: {}", "ERROR".red(), e);
-            }
-        }
-        return Ok(());
-    }
-
-    // Test connectivity
     println!();
-    println!("{} Testing connection...", "->".cyan());
-
-    let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let body = serde_json::json!({
-        "model": config.model,
-        "messages": [
-            {"role": "system", "content": PROMPT_CONTEXT_SAFETY},
-            {"role": "user", "content": "Say hello in one word."}
-        ],
-        "max_tokens": 10,
-        "temperature": 0.0,
-    });
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-
-    let mut request = client.post(&url).json(&body);
-    if !config.api_key.is_empty() {
-        request = request.header("Authorization", format!("Bearer {}", config.api_key));
-    }
-
-    match request.send() {
-        Ok(resp) => {
-            let status = resp.status();
-            if status.is_success() {
-                println!("{} Connection successful (HTTP {})", "OK".green(), status);
-                if let Ok(json) = resp.json::<serde_json::Value>() {
-                    if let Some(content) = json
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|c| c.get("message"))
-                        .and_then(|m| m.get("content"))
-                        .and_then(|v| v.as_str())
-                    {
-                        println!("  Response: {}", content.trim());
-                    }
-                }
-            } else {
-                println!(
-                    "{} HTTP {} — {}",
-                    "ERROR".red(),
-                    status,
-                    status.canonical_reason().unwrap_or("")
-                );
-                if let Ok(body) = resp.text() {
-                    println!("  {}", sanitize_error_preview(&body, &config.api_key));
-                }
-            }
+    println!(
+        "{} Testing connection and structured enrichment...",
+        "->".cyan()
+    );
+    match super::generate::test_enrichment(&config) {
+        Ok(content) => {
+            println!(
+                "{} Connection successful — Enrichment successful",
+                "OK".green()
+            );
+            println!("  Response: {}", content.trim());
+            Ok(())
         }
-        Err(e) => {
-            println!("{} Connection failed: {}", "ERROR".red(), e);
+        Err(error) => {
+            println!("{} Enrichment failed: {}", "ERROR".red(), error);
+            Err(error)
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -187,7 +129,14 @@ mod tests {
 
     #[test]
     fn sanitize_error_preview_redacts_api_key() {
-        let preview = sanitize_error_preview("provider echoed sk-live-secret", "sk-live-secret");
+        let preview = compat::format_api_error(
+            401,
+            "Unauthorized",
+            "provider echoed sk-live-secret",
+            "m",
+            &["sk-live-secret"],
+            200,
+        );
 
         assert!(!preview.contains("sk-live-secret"));
         assert!(preview.contains("[redacted-secret]"));

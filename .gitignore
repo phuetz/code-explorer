@@ -14,6 +14,10 @@
 # Tauri generated schemas
 /nexus-brain/src-tauri/gen/
 /crates/code-explorer-desktop/gen/
+/crates/code-explorer-desktop/binaries/
+/crates/code-explorer-desktop/ui/dist/
+/crates/code-explorer-desktop/ui/test-results/
+/crates/code-explorer-desktop/ui/playwright-report/
 
 # Code Explorer generated
 .codeexplorer/

@@ -41,6 +41,7 @@ async function printPDF(htmlPath, pdfPath) {
     );
   });
 
+  try {
   // Mermaid is loaded from a CDN (see the page template); nothing else may be
   // fetched. The document is loaded as inline content (opaque `about:blank`
   // origin) instead of `file://<path>`, so it cannot embed other local files
@@ -68,6 +69,8 @@ async function printPDF(htmlPath, pdfPath) {
     } catch (_) {}
   });
   const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
 
   const html = fs.readFileSync(path.resolve(htmlPath), "utf8");
   // networkidle: waits for mermaid.js CDN to load + render
@@ -79,9 +82,17 @@ async function printPDF(htmlPath, pdfPath) {
     const pending = document.querySelectorAll(".mermaid[data-processed='false']");
     const raw = document.querySelectorAll("pre code.language-mermaid");
     return ready && pending.length === 0 && raw.length === 0;
-  }, { timeout: 30000 }).catch(() => {
-    // If mermaid never loads (offline), proceed anyway — diagrams will show as code blocks
-  });
+  }, null, { timeout: 30000 });
+
+  const diagrams = await page.evaluate(() => ({
+    total: document.querySelectorAll('.mermaid-figure').length,
+    rendered: document.querySelectorAll('.mermaid-figure .mermaid svg').length,
+    failed: document.querySelectorAll('.mermaid-error').length,
+  }));
+  console.log(`Mermaid: ${diagrams.rendered}/${diagrams.total} diagrams rendered`);
+  if (errors.length || diagrams.failed || diagrams.rendered !== diagrams.total) {
+    throw new Error(`Mermaid rendering failed: ${JSON.stringify({ ...diagrams, errors })}`);
+  }
 
   await waitForPrintableAssets(page);
 
@@ -94,10 +105,11 @@ async function printPDF(htmlPath, pdfPath) {
     preferCSSPageSize: true,
   });
 
-  await browser.close();
-
   const size = Math.round(fs.statSync(pdfPath).size / 1024);
   console.log(`OK ${path.basename(pdfPath)} (${size} Ko)`);
+  } finally {
+    await browser.close();
+  }
 }
 
 async function waitForPrintableAssets(page) {
