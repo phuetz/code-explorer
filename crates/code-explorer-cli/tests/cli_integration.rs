@@ -1748,3 +1748,21 @@ fn reprise_document_language_is_explicit_and_consistent() {
         assert!(!page.contains(absent), "mixed language: {page}");
     }
 }
+
+#[test]
+fn reprise_pdf_bounds_tall_diagrams_to_one_printable_page() {
+    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() { return; }
+    let repo = TestRepo::new("reprise-tall-diagram");
+    let input = repo.path().join("tall.md");
+    let mut source = "# Tall graph\n\n```mermaid\nflowchart TD\n".to_string();
+    for i in 0..60 { source.push_str(&format!("N{i}[Step {i}] --> N{}[Step {}]\n",i+1,i+1)); }
+    source.push_str("```\n\nEND OF REPORT\n"); fs::write(&input, source).unwrap();
+    let output = code_explorer().args(["generate", "pdf", "--input", input.to_str().unwrap()]).output().unwrap();
+    assert_success(&output, "tall Mermaid PDF");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Mermaid: 1/1"));
+    let info = Command::new("pdfinfo").arg(input.with_extension("pdf")).output().unwrap();
+    assert_success(&info, "pdfinfo");
+    let text = String::from_utf8_lossy(&info.stdout);
+    let pages: usize = text.lines().find_map(|line| line.strip_prefix("Pages:")).unwrap().trim().parse().unwrap();
+    assert!(pages <= 4, "a single diagram was split across pages: {pages} pages");
+}

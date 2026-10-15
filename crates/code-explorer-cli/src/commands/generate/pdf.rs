@@ -870,6 +870,12 @@ const CSS_CORPORATE: &str = r#"
       border: 1px solid #e8e8e8;
       border-radius: 4px;
     }
+    /* A diagram taller than the printable area is scaled down on its own so
+       its figure stays on one page, instead of being cut across pages. */
+    .mermaid svg {
+      height: auto;
+      max-height: 20cm;
+    }
     .mermaid-caption {
       color: #0f766e;
       font-size: 8.5pt;
