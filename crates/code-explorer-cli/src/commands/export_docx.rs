@@ -16,6 +16,7 @@
 //! - Bullet lists, numbered lists, blockquotes
 //! - Inline formatting: **bold**, *italic*, `code`, [links](url)
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -325,6 +326,7 @@ fn generate_document_xml(
     let mut body = String::new();
     let mut links = Vec::new();
     let mut images: Vec<MermaidImage> = Vec::new();
+    let diagrams = DiagramRenders::render(md_files);
 
     // ── Title page ──
     body.push_str(&title_page(project_name, stats, brand, profile));
@@ -336,7 +338,7 @@ fn generate_document_xml(
 
     // ── Document body: each markdown file as a section ──
     for (i, (_id, _title, content)) in md_files.iter().enumerate() {
-        let (ooxml, doc_links) = markdown_to_ooxml(content, &mut images);
+        let (ooxml, doc_links) = markdown_to_ooxml(content, &mut images, &diagrams);
         body.push_str(&ooxml);
         links.extend(doc_links);
         // Page break between sections (but not after last)
@@ -570,6 +572,7 @@ fn toc_field() -> String {
 fn markdown_to_ooxml(
     markdown: &str,
     images: &mut Vec<MermaidImage>,
+    diagrams: &DiagramRenders,
 ) -> (String, Vec<(String, String)>) {
     let mut result = String::new();
     let mut links = Vec::new();
@@ -652,7 +655,7 @@ fn markdown_to_ooxml(
             i += 1; // skip closing ```
 
             if lang == "mermaid" {
-                result.push_str(&mermaid_to_xml(&code_lines.join("\n"), images));
+                result.push_str(&mermaid_to_xml(&code_lines.join("\n"), images, diagrams));
             } else {
                 result.push_str(&code_block(&code_lines.join("\n"), &lang));
             }
@@ -1045,42 +1048,114 @@ fn mermaid_diagram_label(code: &str) -> &'static str {
     }
 }
 
-/// Convert a Mermaid code block to either an embedded PNG (best case) or
-/// the legacy text placeholder (fallback when rendering is disabled / fails).
+/// Mermaid diagrams of a document, rendered locally before conversion.
 ///
-/// HTTP rendering requires an explicit CODE_EXPLORER_KROKI_URL opt-in.
-/// Without a local renderer, retain the source rather than sending it off-host.
-fn mermaid_to_xml(code: &str, images: &mut Vec<MermaidImage>) -> String {
-    let label = mermaid_diagram_label(code);
+/// All diagrams go through one browser launch (`render_mermaid_pngs`), with
+/// the Mermaid bundle embedded in the binary. Nothing is sent over the network:
+/// when the local engine is unavailable the diagrams stay as text.
+#[derive(Default)]
+struct DiagramRenders {
+    pngs: HashMap<String, Vec<u8>>,
+}
 
-    // Opt-out: force placeholder. Useful when the host has no network access
-    // or the user wants the deterministic text output for diffing.
-    let force_placeholder = std::env::var("CODE_EXPLORER_MERMAID_PLACEHOLDER")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+impl DiagramRenders {
+    fn render(md_files: &[(String, String, String)]) -> Self {
+        // Opt-out: deterministic text output (CI snapshots, diffing).
+        let force_placeholder = std::env::var("CODE_EXPLORER_MERMAID_PLACEHOLDER")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if force_placeholder {
+            return Self::default();
+        }
 
-    if !force_placeholder && std::env::var_os("CODE_EXPLORER_KROKI_URL").is_some() {
-        match render_mermaid_via_kroki(code) {
-            Ok(png_bytes) => {
-                let dimensions = png_dimensions(&png_bytes).unwrap_or((1200, 800));
-                let next_index = images.len() + 1;
-                let drawing = drawing_xml(next_index, dimensions, label);
-                let caption = figure_caption_xml(next_index, label);
-                images.push(MermaidImage {
-                    index: next_index,
-                    png_bytes,
-                    dimensions,
-                });
-                return format!("{drawing}{caption}");
+        let mut sources: Vec<String> = Vec::new();
+        for (_, _, content) in md_files {
+            for source in mermaid_sources(content) {
+                if !sources.contains(&source) {
+                    sources.push(source);
+                }
+            }
+        }
+        if sources.is_empty() {
+            return Self::default();
+        }
+
+        let rendered = if std::env::var_os("CODE_EXPLORER_KROKI_URL").is_some() {
+            sources.iter().map(|s| render_mermaid_via_kroki(s).map(Some)).collect()
+        } else { super::render_engine::render_mermaid_pngs(&sources) };
+        match rendered {
+            Ok(pngs) => {
+                let failed = pngs.iter().filter(|png| png.is_none()).count();
+                if failed > 0 {
+                    eprintln!(
+                        "Warning: {failed} Mermaid diagram(s) could not be rendered; their source is kept as text."
+                    );
+                }
+                Self {
+                    pngs: sources
+                        .into_iter()
+                        .zip(pngs)
+                        .filter_map(|(source, png)| png.map(|png| (source, png)))
+                        .collect(),
+                }
             }
             Err(e) => {
                 eprintln!(
-                    "Warning: Mermaid render failed ({}). Falling back to text placeholder. \
-                     Set CODE_EXPLORER_MERMAID_PLACEHOLDER=1 to silence.",
-                    e
+                    "Warning: local Mermaid rendering unavailable ({e:#}). \
+                     Diagrams are kept as text; nothing was sent over the network."
                 );
+                Self::default()
             }
         }
+    }
+
+    fn png(&self, code: &str) -> Option<&[u8]> {
+        self.pngs.get(code).map(Vec::as_slice)
+    }
+}
+
+/// Mermaid sources of a Markdown page, extracted exactly as
+/// `markdown_to_ooxml` reads fenced blocks (lines joined with `\n`).
+fn mermaid_sources(markdown: &str) -> Vec<String> {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut sources = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if let Some(lang) = trimmed.strip_prefix("```") {
+            let is_mermaid = lang.trim() == "mermaid";
+            let mut code_lines = Vec::new();
+            i += 1;
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            if is_mermaid {
+                sources.push(code_lines.join("\n"));
+            }
+        }
+        i += 1;
+    }
+    sources
+}
+
+/// Convert a Mermaid code block to the embedded PNG rendered beforehand, or to
+/// the text placeholder when it could not be rendered locally.
+fn mermaid_to_xml(code: &str, images: &mut Vec<MermaidImage>, diagrams: &DiagramRenders) -> String {
+    let label = mermaid_diagram_label(code);
+
+    if let Some(png) = diagrams.png(code) {
+        let png_bytes = png.to_vec();
+        let dimensions = png_dimensions(&png_bytes).unwrap_or((1200, 800));
+        let next_index = images.len() + 1;
+        let drawing = drawing_xml(next_index, dimensions, label);
+        let caption = figure_caption_xml(next_index, label);
+        images.push(MermaidImage {
+            index: next_index,
+            png_bytes,
+            dimensions,
+        });
+        return format!("{drawing}{caption}");
     }
 
     mermaid_placeholder_xml(code, label)
@@ -1093,7 +1168,7 @@ fn mermaid_placeholder_xml(code: &str, label: &str) -> String {
         r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/><w:spacing w:after="60"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="4472C4"/><w:bottom w:val="single" w:sz="4" w:space="4" w:color="4472C4"/></w:pBdr></w:pPr><w:r><w:rPr><w:b/><w:color w:val="1B3A6B"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">  {label}</w:t></w:r></w:p>"#,
     ));
     result.push_str(
-        r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/><w:spacing w:after="60"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="666666"/></w:rPr><w:t xml:space="preserve">Copiez le code ci-dessous dans mermaid.live ou un viewer Mermaid pour voir le rendu visuel.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/><w:spacing w:after="60"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="666666"/></w:rPr><w:t xml:space="preserve">Rendu local indisponible : source Mermaid conservée.</w:t></w:r></w:p>"#,
     );
     for line in code.lines() {
         result.push_str(&format!(

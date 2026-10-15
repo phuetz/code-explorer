@@ -35,3 +35,5 @@ pub mod validate_docs;
 pub mod watch;
 pub mod workdoc;
 pub mod utils;
+
+pub(crate) mod render_engine;

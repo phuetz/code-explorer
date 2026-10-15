@@ -25,7 +25,7 @@ async function printPDF(htmlPath, pdfPath) {
     noSandbox
       ? ["--no-sandbox", "--disable-setuid-sandbox"]
       : [];
-  const browser = await chromium.launch({ headless: true, chromiumSandbox: !noSandbox, args }).catch((err) => {
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: !noSandbox, ...(process.env.CODE_EXPLORER_CHROMIUM_CHANNEL ? { channel: process.env.CODE_EXPLORER_CHROMIUM_CHANNEL } : {}), ...(process.env.CODE_EXPLORER_CHROMIUM_EXECUTABLE ? { executablePath: process.env.CODE_EXPLORER_CHROMIUM_EXECUTABLE } : {}), args }).catch((err) => {
     throw new Error(
       `${err && err.message ? err.message : err}\n` +
         "If Chromium cannot start its sandbox on this host, set CODE_EXPLORER_PDF_NO_SANDBOX=1."
@@ -38,7 +38,7 @@ async function printPDF(htmlPath, pdfPath) {
   // origin) instead of `file://<path>`, so it cannot embed other local files
   // (`<iframe src="file:///...">`), and every request outside the allow-list is
   // aborted.
-  const context = await browser.newContext();
+  const context = await browser.newContext({serviceWorkers: "block", offline: true});
   await context.route("**/*", (route) => {
     if (isAllowedResource(route.request().url())) {
       return route.continue();

@@ -9,3 +9,7 @@ Les requêtes réseau et la lecture de fichiers locaux depuis le document sont b
 Un hôte qui interdit les espaces de noms utilisateur peut empêcher le démarrage de Chromium avec sa sandbox. Les tests avec pilote factice vérifient les droits, les options de lancement et le nettoyage ; ils ne prouvent pas le rendu visuel ni une durée d'export.
 
 `generate all` exécute désormais le PDF après les autres exports. Une erreur du moteur PDF est propagée ; les documents déjà écrits restent disponibles.
+
+Reprise du 15/10 : le binaire embarque désormais Mermaid et l'attribution amont inchangée depuis la dépendance npm déjà déclarée/verrouillée de l'UI Desktop. Le build Rust requiert `npm ci` dans cette UI (ou `CODE_EXPLORER_MERMAID_PACKAGE` vers le paquet installé) ; aucun téléchargement n'a lieu à l'export. Aucun fichier de licence du produit n'est modifié.
+
+DOCX rend les diagrammes en un seul lancement de navigateur. PDF charge le même asset embarqué. Le navigateur travaille sur `about:blank`, en mode hors ligne, avec service workers et sorties réseau bloqués. La sandbox reste active. `CODE_EXPLORER_CHROMIUM_CHANNEL=chrome` permet d'utiliser Chrome installé avec sa sandbox, et `CODE_EXPLORER_CHROMIUM_EXECUTABLE` un chemin de navigateur explicite. Aucun repli automatique vers un navigateur sans sandbox.

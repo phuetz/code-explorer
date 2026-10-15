@@ -1103,23 +1103,9 @@ fn write_private_temp(path: &Path, bytes: &[u8]) -> Result<()> {
 const LOCAL_MERMAID_MARKER: &str = "<!-- CODE_EXPLORER_LOCAL_MERMAID -->";
 
 fn local_mermaid_script() -> Result<String> {
-    let candidates = if let Some(path) = std::env::var_os("CODE_EXPLORER_MERMAID_JS") {
-        vec![PathBuf::from(path)]
-    } else {
-        let mut paths = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() { paths.push(parent.join("mermaid.min.js")); }
-        }
-        if let Some(node_path) = std::env::var_os("NODE_PATH") {
-            paths.extend(std::env::split_paths(&node_path).map(|p| p.join("mermaid/dist/mermaid.min.js")));
-        }
-        // Existing development dependencies; no remote fallback or copied asset.
-        paths.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js"));
-        paths.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat-ui/node_modules/mermaid/dist/mermaid.min.js"));
-        paths
-    };
-    let path = candidates.iter().find(|p| p.is_file()).context("Local Mermaid is missing. Set CODE_EXPLORER_MERMAID_JS to mermaid.min.js; PDF rendering never downloads it.")?;
-    let js = std::fs::read_to_string(path)?;
+    let js = if let Some(path) = std::env::var_os("CODE_EXPLORER_MERMAID_JS") {
+        std::fs::read_to_string(path)?
+    } else { code_explorer_output::assets::MERMAID_JS.to_string() };
     if js.to_ascii_lowercase().contains("</script") {
         bail!("Local Mermaid contains an unsafe HTML script terminator");
     }

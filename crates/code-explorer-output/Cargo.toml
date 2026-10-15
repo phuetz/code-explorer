@@ -14,3 +14,6 @@ colored = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
+
+[build-dependencies]
+serde_json.workspace = true

@@ -1690,3 +1690,44 @@ fn argon_generate_all_reaches_pdf_and_reports_renderer_failure() {
     }
     assert!(out.join("obsidian_vault").is_dir(), "Obsidian must be emitted before the PDF stage");
 }
+
+#[test]
+fn reprise_docx_contains_rendered_mermaid_images() {
+    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() { return; }
+    let repo = TestRepo::new("reprise-render");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn handle() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+    let started = std::time::Instant::now();
+    let output = code_explorer().args(["generate", "docx", "--path", path])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER").env_remove("CODE_EXPLORER_KROKI_URL")
+        .output().unwrap();
+    assert_success(&output, "render DOCX locally");
+    let mut zip = zip::ZipArchive::new(fs::File::open(repo.path().join(".codeexplorer/docs/documentation.docx")).unwrap()).unwrap();
+    let images: Vec<_> = (0..zip.len()).filter_map(|i| {
+        let mut file = zip.by_index(i).unwrap();
+        if !file.name().starts_with("word/media/image") { return None; }
+        let mut bytes = Vec::new(); std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n")); Some(bytes.len())
+    }).collect();
+    assert!(!images.is_empty(), "DOCX must contain rendered PNGs, not the Mermaid placeholder; {} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(started.elapsed().as_secs_f64() < 15.0, "local export exceeded 15 seconds");
+}
+
+#[test]
+fn reprise_pdf_renders_embedded_mermaid() {
+    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() { return; }
+    let repo = TestRepo::new("reprise-pdf");
+    let input = repo.path().join("local.md");
+    fs::write(&input, "# Local graph\n\n```mermaid\nflowchart LR\n  Observe --> Act --> Verify\n```\n").unwrap();
+    let start = std::time::Instant::now();
+    let output = code_explorer().args(["generate", "pdf", "--input", input.to_str().unwrap()])
+        .env_remove("CODE_EXPLORER_MERMAID_JS").output().unwrap();
+    assert_success(&output, "PDF with embedded Mermaid");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("Mermaid: 1/1 diagrams rendered"), "{text}");
+    let pdf = fs::read(input.with_extension("pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+    assert!(start.elapsed().as_secs_f64() < 15.0);
+}
