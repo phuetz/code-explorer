@@ -7,3 +7,5 @@
 Les requêtes réseau et la lecture de fichiers locaux depuis le document sont bloquées. Les répertoires temporaires sont privés (0700 sous Unix), les fichiers HTML/JS sont créés exclusivement en 0600 et supprimés à la sortie, y compris en cas d'erreur de Node/Playwright. Chromium conserve sa sandbox par défaut. L'opt-in historique `CODE_EXPLORER_PDF_NO_SANDBOX=1` et l'alias `CODE_EXPLORER_CHROMIUM_NO_SANDBOX=1` existent ; les validations de cette mission ne les utilisent pas.
 
 Un hôte qui interdit les espaces de noms utilisateur peut empêcher le démarrage de Chromium avec sa sandbox. Les tests avec pilote factice vérifient les droits, les options de lancement et le nettoyage ; ils ne prouvent pas le rendu visuel ni une durée d'export.
+
+`generate all` exécute désormais le PDF après les autres exports. Une erreur du moteur PDF est propagée ; les documents déjà écrits restent disponibles.

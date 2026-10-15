@@ -1662,3 +1662,25 @@ exports.chromium = { launch: async options => {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Node.js not found"));
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "early Node discovery failure must also clean temporary directories");
 }
+
+#[cfg(unix)]
+#[test]
+fn argon_generate_all_reaches_pdf_and_reports_renderer_failure() {
+    let repo = TestRepo::new("argon-all-pdf");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn handle() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+    let out = repo.path().join("deliverables");
+    let mermaid = repo.path().join("mermaid.min.js");
+    fs::write(&mermaid, "window.mermaid = {};\n").unwrap();
+    let output = code_explorer().args(["generate", "all", "--path", path, "--output-dir", out.to_str().unwrap()])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env("CODE_EXPLORER_MERMAID_JS", mermaid)
+        .env_remove("CODE_EXPLORER_KROKI_URL").env("PATH", "").output().unwrap();
+    assert!(!output.status.success(), "all must invoke PDF and propagate the deliberately missing renderer");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Node.js not found"));
+    for name in ["overview.md", "index.html", "documentation.docx", "_index.json"] {
+        assert!(out.join(name).is_file(), "previous stage missing: {name}");
+    }
+    assert!(out.join("obsidian_vault").is_dir(), "Obsidian must be emitted before the PDF stage");
+}

@@ -420,6 +420,9 @@ pub fn run(
                 &docs_dir,
                 &output_communities,
             )?;
+            let pdf_path = docs_dir.join("documentation.pdf");
+            pdf::generate_pdf_from_docs(&docs_dir, &pdf_path, repo_name)?;
+            println!("{} Generated PDF: {}", "OK".green(), pdf_path.display());
         }
         TARGET_INJECT => {
             // Inject fragments from manifest into existing .md pages, then regenerate HTML
