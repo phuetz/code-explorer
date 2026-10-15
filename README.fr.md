@@ -425,12 +425,22 @@ code-explorer mcp
 code-explorer setup
 
 # Serveur HTTP
+export CODE_EXPLORER_HTTP_TOKEN='une-valeur-secrete'
 code-explorer serve         # Port 3010 par défaut
 ```
 
-`code-explorer serve` écoute par défaut sur `127.0.0.1`. Si vous le liez à une
-interface réseau comme `0.0.0.0`, définissez d'abord `CODE_EXPLORER_HTTP_TOKEN` ;
-le serveur refuse les binds non-loopback sans ce jeton bearer.
+`code-explorer serve` écoute par défaut sur `127.0.0.1` et **exige**
+`CODE_EXPLORER_HTTP_TOKEN` : l'adresse de boucle locale est partagée par tous
+les comptes de la machine, et l'API lit les fichiers des dépôts indexés (`.env`
+compris) et pilote la clé LLM enregistrée. Les clients envoient le jeton en
+`Authorization: Bearer <jeton>` (ou `x-api-key`) ; la documentation générée
+servie par `serve` est derrière le même contrôle. `/health` reste public. Pour
+l'interface web fournie, enregistrez le jeton une fois dans le navigateur :
+`localStorage.setItem('code-explorer.httpToken', '<jeton>')`.
+
+Sur une machine mono-utilisateur, `code-explorer serve --insecure-no-auth`
+démarre sans authentification (boucle locale uniquement, refusé ailleurs).
+Le serveur refuse toujours un bind non-loopback sans jeton.
 
 ### Autres commandes
 

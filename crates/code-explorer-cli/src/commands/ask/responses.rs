@@ -65,6 +65,8 @@ pub async fn call_responses_turn(
         body["reasoning"] = json!({ "effort": effort });
     }
 
+    code_explorer_core::llm::sanitize_llm_payload(&mut body);
+
     // Make request with Bearer auth and SSE headers.
     let request = client
         .post(CHATGPT_RESPONSES_URL)

@@ -32,9 +32,8 @@ pub fn export_docs_as_docx(docs_dir: &Path, output_path: &Path, project_name: &s
     let brand = load_brand_config();
 
     // Read _index.json for ordered page list and stats
-    let index_path = docs_dir.join("_index.json");
-    let (ordered_files, stats) = if index_path.exists() {
-        let index_str = std::fs::read_to_string(&index_path)?;
+    let docs = code_explorer_core::documentation_dir::DocumentationDir::open(docs_dir)?;
+    let (ordered_files, stats) = if let Some(index_str) = docs.read_text(std::path::Path::new("_index.json"))? {
         let index: Value = serde_json::from_str(&index_str)?;
         let files = collect_pages_from_index(&index);
         let stats = extract_stats(&index);
@@ -44,26 +43,12 @@ pub fn export_docs_as_docx(docs_dir: &Path, output_path: &Path, project_name: &s
         (fallback_file_order(), DocStats::default())
     };
 
-    // Read all markdown files in order (with path traversal protection)
-    let docs_canonical = docs_dir
-        .canonicalize()
-        .unwrap_or_else(|_| docs_dir.to_path_buf());
-    let mut md_files: Vec<(String, String, String)> = Vec::new(); // (id, title, content)
+    // Index paths, stable links and swaps use the same retained root as PDF/HTML.
+    let mut md_files: Vec<(String, String, String)> = Vec::new();
     for (id, title, filename) in &ordered_files {
-        let path = docs_dir.join(filename);
-        let canonical = match path.canonicalize() {
-            Ok(p) => p,
-            Err(_) => continue, // file doesn't exist, skip
-        };
-        if !canonical.starts_with(&docs_canonical) {
-            eprintln!(
-                "Warning: skipping path outside docs directory: {}",
-                filename
-            );
-            continue;
+        if let Some(content) = docs.read_text(std::path::Path::new(filename))? {
+            md_files.push((id.clone(), title.clone(), content));
         }
-        let content = std::fs::read_to_string(&canonical)?;
-        md_files.push((id.clone(), title.clone(), content));
     }
 
     if md_files.is_empty() {

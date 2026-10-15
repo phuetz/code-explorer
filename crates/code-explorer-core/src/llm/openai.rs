@@ -440,3 +440,71 @@ mod tests {
         assert_eq!(retry_efforts_for("medium"), ["medium", "low", "low"]);
     }
 }
+
+#[cfg(test)]
+mod review_transport {
+    use super::*;
+    use crate::llm::Role;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn tool_secrets_are_absent_from_real_http_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let (body_start, length) = loop {
+                let mut buf = [0; 4096];
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&buf[..read]);
+                if let Some(start) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..start]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap();
+                    break (start + 4, length);
+                }
+            };
+            while bytes.len() < body_start + length {
+                let mut buf = [0; 4096];
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&buf[..read]);
+            }
+            let response =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"control\"}}]}\n\ndata: [DONE]\n\n";
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+            String::from_utf8(bytes[body_start..body_start + length].to_vec()).unwrap()
+        });
+        let provider = OpenAILlmProvider {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base_url: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            model: "control".into(),
+            max_tokens: 32,
+            reasoning_effort: "none".into(),
+        };
+        let message = Message {
+            role: Role::Tool,
+            content: Some("SECRET=hunter2\nfn control() {}".into()),
+            tool_calls: None,
+            tool_call_id: Some("call".into()),
+            name: Some("read_file".into()),
+        };
+        provider
+            .try_stream_once(&[message], &[], "none")
+            .await
+            .unwrap();
+        let payload = server.await.unwrap();
+        assert!(!payload.contains("hunter2"), "{payload}");
+        assert!(payload.contains("fn control()"));
+        eprintln!("LLM-CAPTURE secret=false control=true");
+    }
+}

@@ -69,13 +69,13 @@ async fn auth_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value == token.as_str())
+        .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
         .unwrap_or(false)
         || request
             .headers()
             .get("x-api-key")
             .and_then(|value| value.to_str().ok())
-            .map(|value| value == token.as_str())
+            .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
             .unwrap_or(false);
 
     if !authorized {
@@ -233,8 +233,8 @@ async fn llm_config_handler() -> impl IntoResponse {
 /// POST /api/llm-config — update the local LLM provider config.
 ///
 /// The payload intentionally treats `apiKey` as write-only. If the UI omits
-/// it, we preserve the existing stored key only when the provider stays the
-/// same; otherwise the new provider relies on environment variables or a
+/// it, we preserve the existing stored key only when the provider *and the base
+/// URL* stay the same; otherwise the new provider relies on environment variables or a
 /// newly-entered key. Responses keep returning the same secret-free payload as
 /// GET /api/llm-config.
 async fn save_llm_config_handler(
@@ -703,9 +703,18 @@ fn normalize_llm_config_update(
         .map(crate::llm_config::display_provider)
         .map(|value| value.eq_ignore_ascii_case(&provider))
         .unwrap_or(false);
+    // The stored key is only ever re-attached to the endpoint it was saved
+    // for. Otherwise a caller could omit `apiKey`, point `baseUrl` at a host it
+    // controls, and have the server send `Authorization: Bearer <stored key>`
+    // there (POST /api/llm-config/test) or persist that URL next to the key
+    // (POST /api/llm-config). Changing the endpoint requires re-entering the key.
+    let same_base_url = existing
+        .as_ref()
+        .map(|config| config.base_url.trim().trim_end_matches('/'))
+        .is_some_and(|stored| stored.eq_ignore_ascii_case(&base_url));
     let api_key = match update.api_key {
         Some(value) => value.trim().to_string(),
-        None if same_provider => existing
+        None if same_provider && same_base_url => existing
             .as_ref()
             .map(|config| config.api_key.clone())
             .unwrap_or_default(),
@@ -862,9 +871,14 @@ fn validate_pdf_html(html: &str) -> Result<(), String> {
 async fn render_pdf_with_playwright(html: &str) -> Result<Vec<u8>, String> {
     let work_dir = native_pdf_work_dir();
     let result = async {
-        tokio::fs::create_dir_all(&work_dir)
-            .await
-            .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?;
+        // Owner-only: Node executes a script from this directory.
+        let private_dir = work_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            code_explorer_core::secret_store::create_private_dir_all(&private_dir)
+        })
+        .await
+        .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?
+        .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?;
         let html_path = work_dir.join("code-explorer-chat-export.html");
         let pdf_path = work_dir.join("code-explorer-chat-export.pdf");
         let js_path = work_dir.join("native-print-pdf.js");
@@ -2128,6 +2142,105 @@ mod tests {
         // Router creation should not panic
     }
 
+    /// Runs `body` with HOME/USERPROFILE pointing at a throwaway directory that
+    /// holds a `chat-config.json` with a fake stored key.
+    fn with_stored_llm_config(body: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let home = std::env::temp_dir().join(format!(
+            "code-explorer-http-llm-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(home.join(".codeexplorer")).unwrap();
+        std::fs::write(
+            home.join(".codeexplorer").join("chat-config.json"),
+            r#"{"provider":"openai","api_key":"sk-live-SECRETVALUE-abcd","base_url":"https://api.openai.com/v1","model":"gpt-test"}"#,
+        )
+        .unwrap();
+        let old_home = std::env::var_os("HOME");
+        let old_profile = std::env::var_os("USERPROFILE");
+        std::env::set_var("HOME", &home);
+        std::env::set_var("USERPROFILE", &home);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+
+        match old_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        match old_profile {
+            Some(v) => std::env::set_var("USERPROFILE", v),
+            None => std::env::remove_var("USERPROFILE"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn llm_update(base_url: &str, api_key: Option<&str>) -> LlmConfigUpdate {
+        LlmConfigUpdate {
+            provider: "openai".to_string(),
+            api_key: api_key.map(str::to_string),
+            base_url: base_url.to_string(),
+            model: "gpt-test".to_string(),
+            reasoning_effort: None,
+            max_tokens: None,
+            big_context_model: None,
+            big_context_threshold_bytes: None,
+            big_context_max_tokens: None,
+        }
+    }
+
+    /// B1 (audit Grok 2026-10-08): the stored key must never follow a base URL
+    /// chosen by the caller, otherwise POST /api/llm-config(/test) with the key
+    /// omitted sends `Authorization: Bearer <stored key>` to any HTTPS host.
+    #[test]
+    fn stored_llm_key_is_not_reattached_to_another_base_url() {
+        with_stored_llm_config(|| {
+            let config =
+                normalize_llm_config_update(llm_update("https://attacker.invalid/v1", None))
+                    .expect("https URL is allowed");
+            assert_eq!(config.base_url, "https://attacker.invalid/v1");
+            assert!(
+                config.api_key.is_empty(),
+                "la clé enregistrée ne doit pas suivre une autre base_url, trouvé: {:?}",
+                config.api_key
+            );
+        });
+    }
+
+    /// Editing the model of an already-configured endpoint must keep working
+    /// without re-typing the key (the UI treats `apiKey` as write-only).
+    #[test]
+    fn stored_llm_key_is_kept_for_the_same_base_url() {
+        with_stored_llm_config(|| {
+            for url in [
+                "https://api.openai.com/v1",
+                "https://api.openai.com/v1/",
+                "HTTPS://API.OPENAI.COM/v1",
+            ] {
+                let config = normalize_llm_config_update(llm_update(url, None)).unwrap();
+                assert_eq!(config.api_key, "sk-live-SECRETVALUE-abcd", "url={url}");
+            }
+        });
+    }
+
+    #[test]
+    fn explicit_llm_key_in_the_body_is_used_for_a_new_base_url() {
+        with_stored_llm_config(|| {
+            let config = normalize_llm_config_update(llm_update(
+                "https://other.example/v1",
+                Some("  sk-new-key  "),
+            ))
+            .unwrap();
+            assert_eq!(config.api_key, "sk-new-key");
+        });
+    }
+
     #[test]
     fn test_http_auth_token_is_trimmed_and_optional() {
         let _guard = ENV_LOCK.lock().unwrap();
@@ -2169,6 +2282,120 @@ mod tests {
         assert!(!text.contains("api_key"));
         assert!(!text.contains("access_token"));
         assert!(!text.contains("refresh_token"));
+    }
+
+    /// I4 (audit Grok 2026-10-08): the HTML sent to POST /api/export/pdf is
+    /// caller-controlled. Rendering it must neither read local files (iframe /
+    /// img on `file://`) nor reach the network. Needs Node + Playwright +
+    /// Chromium, so it only runs when `CODE_EXPLORER_TEST_NODE_PATH` points at a
+    /// `node_modules` directory that provides `playwright`.
+    #[test]
+    fn native_pdf_renderer_cannot_read_local_files_or_reach_the_network() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let Some(node_path) = std::env::var_os("CODE_EXPLORER_TEST_NODE_PATH") else {
+            eprintln!("skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright");
+            return;
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-pdf-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "CANARY-SECRET-FICHIER-LOCAL-12345").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (hits2, stop2) = (hits.clone(), stop.clone());
+        let server = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                if let Ok((mut conn, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = conn.read(&mut buf);
+                    hits2.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let html_path = dir.join("attack.html");
+        std::fs::write(
+            &html_path,
+            format!(
+                "<html><body><h1>Rapport</h1>\
+                 <iframe src=\"file://{}\" width=\"900\" height=\"120\"></iframe>\
+                 <img src=\"http://127.0.0.1:{port}/beacon.png\">\
+                 <script>fetch('http://127.0.0.1:{port}/exfil').catch(()=>{{}});\
+                 try {{ new WebSocket('ws://127.0.0.1:{port}/ws'); }} catch (e) {{}}\
+                 try {{ document.body.appendChild(document.createElement('iframe')).contentWindow.WebSocket && new (document.querySelector('iframe').contentWindow.WebSocket)('ws://127.0.0.1:{port}/ws2'); }} catch (e) {{}}\
+                 try {{ navigator.sendBeacon('http://127.0.0.1:{port}/beacon'); }} catch (e) {{}}</script>\
+                 </body></html>",
+                secret.display()
+            ),
+        )
+        .unwrap();
+        let js_path = dir.join("native-print-pdf.js");
+        std::fs::write(&js_path, NATIVE_PRINT_PDF_JS).unwrap();
+        let pdf_path = dir.join("out.pdf");
+
+        let output = std::process::Command::new("node")
+            .arg(&js_path)
+            .arg(&html_path)
+            .arg(&pdf_path)
+            .env("NODE_PATH", node_path)
+            .output()
+            .expect("node must be installed when CODE_EXPLORER_TEST_NODE_PATH is set");
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let pdf = std::fs::read(&pdf_path).unwrap_or_default();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            output.status.success() && pdf.starts_with(b"%PDF"),
+            "le rendu légitime doit réussir: {stdout} {stderr}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "le rendu a émis des requêtes réseau"
+        );
+        // Chromium stores page text in Flate streams, so the PDF bytes cannot be
+        // searched directly: the CANARY check goes through the rendered text
+        // via `pdftotext` when it is installed.
+        if let Ok(text) = pdf_text(&pdf) {
+            assert!(
+                !text.contains("CANARY-SECRET"),
+                "le contenu d'un fichier local est dans le PDF: {text}"
+            );
+            assert!(text.contains("Rapport"), "le PDF doit contenir le rapport: {text}");
+        }
+    }
+
+    fn pdf_text(pdf: &[u8]) -> Result<String, std::io::Error> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("pdftotext")
+            .args(["-", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(pdf)?;
+        let out = child.wait_with_output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
     }
 
     #[test]

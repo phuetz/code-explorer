@@ -332,6 +332,41 @@ export type ToolCallStreamEvent =
   | { phase: 'pending' | 'start'; id: string; name: string; args: string }
   | { phase: 'end'; id: string; name: string; success: boolean };
 
+const HTTP_TOKEN_KEY = 'code-explorer.httpToken';
+
+/**
+ * `code-explorer serve` requires CODE_EXPLORER_HTTP_TOKEN by default. The
+ * bundled UI cannot know it at build time, so the operator stores it once in
+ * the browser (`localStorage.setItem('code-explorer.httpToken', '<token>')`) —
+ * the same key the generated documentation pages already read — or opens the
+ * UI with `#token=<token>` (what the portable kit launcher does): the fragment
+ * is never sent to the server, it is moved into localStorage and removed from
+ * the address bar.
+ */
+function storedHttpToken(): string | undefined {
+  try {
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const fromHash = hash.get('token');
+    if (fromHash) {
+      window.localStorage.setItem(HTTP_TOKEN_KEY, fromHash);
+      hash.delete('token');
+      const rest = hash.toString();
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname + window.location.search + (rest ? `#${rest}` : '')
+      );
+    }
+    return (
+      window.localStorage.getItem(HTTP_TOKEN_KEY) ||
+      window.localStorage.getItem('CODE_EXPLORER_HTTP_TOKEN') ||
+      undefined
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export class MCPClient {
   readonly baseUrl: string;
   private token?: string;
@@ -340,7 +375,7 @@ export class MCPClient {
 
   constructor(baseUrl: string = MCP_BASE_URL, token?: string) {
     this.baseUrl = baseUrl;
-    this.token = token;
+    this.token = token ?? storedHttpToken() ?? import.meta.env.VITE_MCP_TOKEN;
   }
 
   setAccessToken(token: string): void {

@@ -29,11 +29,10 @@ pub(super) struct PromptAuditOptions<'a> {
 pub(super) fn write_prompt_audit(docs_dir: &Path, options: &PromptAuditOptions<'_>) -> Result<()> {
     let config = enrichment::load_llm_config();
     let payload = prompt_audit_payload(options, config.as_ref());
-    let meta_dir = docs_dir.join("_meta");
-    std::fs::create_dir_all(&meta_dir)?;
-    std::fs::write(
-        meta_dir.join("prompt-audit.json"),
-        serde_json::to_string_pretty(&payload)?,
+    let docs = code_explorer_core::documentation_dir::DocumentationDir::open(docs_dir)?;
+    docs.write_file(
+        Path::new("_meta/prompt-audit.json"),
+        serde_json::to_string_pretty(&payload)?.as_bytes(),
     )?;
     println!("  {} _meta/prompt-audit.json", "OK".green());
     Ok(())
@@ -198,6 +197,26 @@ fn safe_provider(config: &LlmConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn prompt_audit_does_not_overwrite_link_target() {
+        use std::{fs, os::unix::fs::symlink};
+        let root = std::env::temp_dir().join(format!("ce-audit-{}", uuid::Uuid::new_v4()));
+        let docs = root.join("docs");
+        fs::create_dir_all(docs.join("_meta")).unwrap();
+        fs::write(root.join("victim.json"), "VICTIM-UNCHANGED").unwrap();
+        symlink(
+            root.join("victim.json"),
+            docs.join("_meta/prompt-audit.json"),
+        )
+        .unwrap();
+        let result = write_prompt_audit(&docs, &sample_options());
+        let after = fs::read_to_string(root.join("victim.json")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(after, "VICTIM-UNCHANGED");
+    }
 
     fn sample_options() -> PromptAuditOptions<'static> {
         PromptAuditOptions {

@@ -4,24 +4,18 @@ use anyhow::Result;
 use colored::Colorize;
 use code_explorer_core::llm::{sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY};
 
-/// Format an API key as `prefix...suffix` for display, hiding the middle.
+/// Say whether an API key is configured, without showing any of its characters.
 ///
-/// Operates on chars, not bytes. The previous inline implementation
-/// (`&api_key[..api_key.len().min(8)]` + `&api_key[api_key.len() - 4..]`)
-/// panicked whenever a byte boundary fell inside a multi-byte UTF-8
-/// character — e.g., the 11-byte string `"abcéééé"` has char boundaries
-/// at 0,1,2,3,5,7,9,11, so `[..8]` panics with
-/// `"byte index 8 is not a char boundary; it is inside 'é' (bytes 7..9)"`.
-/// Real-world API keys are usually ASCII, but a diagnostic helper that
-/// crashes on user-supplied non-ASCII input is its own bug.
-fn mask_api_key(api_key: &str) -> String {
-    let char_count = api_key.chars().count();
-    let prefix: String = api_key.chars().take(8).collect();
-    if char_count > 8 {
-        let suffix: String = api_key.chars().skip(char_count.saturating_sub(4)).collect();
-        format!("{}...{}", prefix, suffix)
+/// The former `prefix(8)...suffix(4)` display printed a key of 8 characters or
+/// fewer in full and let a key of up to 12 characters be reassembled from its
+/// overlapping prefix and suffix; for longer keys it still handed out 12
+/// characters of the secret to terminals, logs and screenshots. Presence is
+/// all `config test` needs to report.
+fn mask_api_key(api_key: &str) -> &'static str {
+    if api_key.trim().is_empty() {
+        "absent"
     } else {
-        format!("{}...", prefix)
+        "present"
     }
 }
 
@@ -150,43 +144,45 @@ pub fn run_test() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// I1 (audit Grok 2026-10-08): the previous `prefix(8)...suffix(4)` display
+    /// printed a key of 8 characters or fewer in full, and left a key of up to
+    /// 12 characters fully reconstructable (prefix and suffix overlap). The
+    /// display now says whether a key is present and never shows a character.
     #[test]
-    fn mask_api_key_short_ascii() {
-        // <= 8 chars: no suffix
-        assert_eq!(mask_api_key(""), "...");
-        assert_eq!(mask_api_key("abc"), "abc...");
-        assert_eq!(mask_api_key("12345678"), "12345678...");
+    fn mask_api_key_reports_presence_only() {
+        assert_eq!(mask_api_key(""), "absent");
+        assert_eq!(mask_api_key("   "), "absent");
+        for key in [
+            "a",
+            "abc",
+            "sk-live",
+            "12345678",
+            "shortkey1",
+            "twelvechars!",
+            "sk-1234567890abcdef",
+            "gemini-fake-key-xxxxxxxxxxxxxxxxxxxxxxx7890",
+        ] {
+            assert_eq!(mask_api_key(key), "present", "key of {} chars", key.len());
+        }
     }
 
     #[test]
-    fn mask_api_key_long_ascii() {
-        // > 8 chars: prefix(8)...suffix(4)
-        assert_eq!(mask_api_key("sk-1234567890abcdef"), "sk-12345...cdef");
-    }
-
-    #[test]
-    fn mask_api_key_unicode_does_not_panic() {
-        // The pre-fix code panicked here:
-        //   `byte index 8 is not a char boundary; it is inside 'é'`.
-        // 11 bytes / 7 chars: short branch (no suffix), but the OLD code
-        // unconditionally evaluated `&api_key[..len.min(8)]` which used 8 as
-        // a byte index and crashed.
-        let _ = mask_api_key("abcéééé");
-
-        // 18 bytes / 9 chars: long branch — exercises both the take(8) and
-        // the suffix extraction.
-        let result = mask_api_key("aaaa🌍bbbcccc");
-        // Just assert it returned something containing the prefix + ellipsis.
-        assert!(result.contains("..."));
-
-        // Pure non-ASCII: every char is multi-byte. Must not panic.
-        let _ = mask_api_key("日本語秘密キーずっと長い");
-    }
-
-    #[test]
-    fn mask_api_key_exact_eight_chars() {
-        // Exactly 8 chars goes to the no-suffix branch (count > 8 is false).
-        assert_eq!(mask_api_key("abcdefgh"), "abcdefgh...");
+    fn mask_api_key_never_echoes_any_part_of_the_key() {
+        for key in [
+            "sk-live",
+            "twelvechars!",
+            "sk-1234567890abcdef",
+            "abcéééé",
+            "aaaa🌍bbbcccc",
+            "日本語秘密キーずっと長い",
+        ] {
+            let shown = mask_api_key(key);
+            assert!(!shown.contains(key), "{shown}");
+            for piece in key.chars().collect::<Vec<_>>().windows(3) {
+                let piece: String = piece.iter().collect();
+                assert!(!shown.contains(&piece), "'{shown}' leaks '{piece}'");
+            }
+        }
     }
 
     #[test]

@@ -172,6 +172,7 @@ pub fn diff_manifests(old: &FileManifest, new: &FileManifest) -> Vec<FileChange>
 /// produces a half-written `manifest.json` — readers always observe
 /// either the previous good manifest or the new one.
 pub fn save_manifest(manifest: &FileManifest, path: &Path) -> io::Result<()> {
+    code_explorer_core::storage::repo_manager::ensure_storage_not_linked(path)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

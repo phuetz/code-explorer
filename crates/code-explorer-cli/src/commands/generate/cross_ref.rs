@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use code_explorer_core::graph::types::*;
-use code_explorer_core::graph::KnowledgeGraph;
+use code_explorer_core::{documentation_dir::DocumentationDir, graph::KnowledgeGraph};
 
 use super::utils::sanitize_filename;
 
 /// Post-processing step that adds cross-reference links between documentation pages.
 /// Runs after all pages are generated (and optionally enriched) but before HTML generation.
 pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) -> Result<usize> {
+    let docs = DocumentationDir::open(docs_dir)?;
     // 1. Build a map of known names -> page links
     let mut known_names: Vec<(String, String)> = Vec::new(); // (name, link)
 
@@ -44,8 +45,7 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
                 ));
             }
             NodeLabel::View | NodeLabel::PartialView => {
-                let views_page = docs_dir.join("modules").join("views.md");
-                if views_page.exists() {
+                if docs.read_bytes(Path::new("modules/views.md"))?.is_some() {
                     let anchor = sanitize_for_anchor(&node.properties.name);
                     known_names.push((
                         node.properties.name.clone(),
@@ -54,8 +54,7 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
                 }
             }
             NodeLabel::ViewModel => {
-                let views_page = docs_dir.join("modules").join("views.md");
-                if views_page.exists() {
+                if docs.read_bytes(Path::new("modules/views.md"))?.is_some() {
                     let anchor = sanitize_for_anchor(&node.properties.name);
                     known_names.push((
                         node.properties.name.clone(),
@@ -79,30 +78,19 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
     // backlinks: target_stem -> vec[source_stems]
     let mut backlinks: HashMap<String, Vec<String>> = HashMap::new();
 
-    for entry in std::fs::read_dir(docs_dir)?.flatten() {
-        if entry.path().extension().is_some_and(|e| e == "md") {
-            files_to_process.push(entry.path());
-        }
-    }
-    let modules_dir = docs_dir.join("modules");
-    if modules_dir.exists() {
-        for entry in std::fs::read_dir(&modules_dir)?.flatten() {
-            if entry.path().extension().is_some_and(|e| e == "md") {
-                files_to_process.push(entry.path());
-            }
-        }
-    }
-    let processes_dir = docs_dir.join("processes");
-    if processes_dir.exists() {
-        for entry in std::fs::read_dir(&processes_dir)?.flatten() {
-            if entry.path().extension().is_some_and(|e| e == "md") {
-                files_to_process.push(entry.path());
+    for category in [".", "modules", "processes"] {
+        for name in docs.names(Path::new(category))? {
+            let path = Path::new(category).join(name);
+            if path.extension().is_some_and(|e| e == "md") {
+                files_to_process.push(path);
             }
         }
     }
 
     for file_path in &files_to_process {
-        let content = std::fs::read_to_string(file_path)?;
+        let Some(content) = docs.read_text(file_path)? else {
+            continue;
+        };
         let mut modified = content.clone();
         let mut linked_names: HashSet<String> = HashSet::new();
         let mut page_links = 0;
@@ -193,18 +181,15 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
         }
 
         if page_links > 0 {
-            std::fs::write(file_path, &modified)?;
+            docs.write_file(file_path, modified.as_bytes())?;
             total_links += page_links;
         }
     }
 
     // Write backlinks.json for the HTML site to embed
     if !backlinks.is_empty() {
-        let meta_dir = docs_dir.join("_meta");
-        std::fs::create_dir_all(&meta_dir)?;
-        let backlinks_path = meta_dir.join("backlinks.json");
         let json = serde_json::to_string_pretty(&backlinks)?;
-        std::fs::write(&backlinks_path, json)?;
+        docs.write_file(Path::new("_meta/backlinks.json"), json.as_bytes())?;
     }
 
     Ok(total_links)
@@ -226,4 +211,22 @@ fn sanitize_for_anchor(s: &str) -> String {
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("-")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn cross_references_do_not_read_foreign_markdown() {
+        use std::{fs, os::unix::fs::symlink};
+        let root = std::env::temp_dir().join(format!("ce-xref-{}", uuid::Uuid::new_v4()));
+        let docs = root.join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("legit.md"), "# Legitimate").unwrap();
+        fs::write(root.join("outside.md"), [0xff, 0xfe]).unwrap();
+        symlink(root.join("outside.md"), docs.join("leak.md")).unwrap();
+        let result = apply_cross_references(&docs, &KnowledgeGraph::new());
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.is_ok(), "read the foreign non-UTF8 body: {result:?}");
+    }
 }

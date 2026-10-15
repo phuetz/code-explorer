@@ -94,6 +94,10 @@ enum Commands {
         /// Host address to bind (default: 127.0.0.1)
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
+        /// Run WITHOUT authentication (loopback only). By default `serve`
+        /// refuses to start unless CODE_EXPLORER_HTTP_TOKEN is set.
+        #[arg(long)]
+        insecure_no_auth: bool,
     },
     /// Serve the authenticated, single-repository web chat (V1)
     ServeChat {
@@ -602,7 +606,11 @@ async fn async_main() -> anyhow::Result<()> {
             }
             Err(e) => Err(anyhow::anyhow!("logout failed: {e}")),
         },
-        Commands::Serve { port, host } => commands::serve::run(port, &host).await,
+        Commands::Serve {
+            port,
+            host,
+            insecure_no_auth,
+        } => commands::serve::run(port, &host, insecure_no_auth).await,
         Commands::ServeChat {
             repo,
             host,

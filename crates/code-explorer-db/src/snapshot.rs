@@ -26,6 +26,8 @@ fn snapshot_err(cause: String) -> DbError {
 /// Uses serde_json for full compatibility with enum rename and skip attributes.
 /// Performs atomic write with explicit fsync to ensure durability.
 pub fn save_snapshot(graph: &KnowledgeGraph, path: &Path) -> Result<(), DbError> {
+    code_explorer_core::storage::repo_manager::ensure_storage_not_linked(path)
+        .map_err(|e| snapshot_err(e.to_string()))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| snapshot_err(e.to_string()))?;
     }
@@ -111,6 +113,10 @@ pub fn save_snapshot(graph: &KnowledgeGraph, path: &Path) -> Result<(), DbError>
 
 /// Load a KnowledgeGraph from a JSON snapshot file.
 pub fn load_snapshot(path: &Path) -> Result<KnowledgeGraph, DbError> {
+    // An index behind a linked `.codeexplorer` is not this repository's: refuse
+    // it before any command goes on to write next to it.
+    code_explorer_core::storage::repo_manager::ensure_storage_not_linked(path)
+        .map_err(|e| snapshot_err(e.to_string()))?;
     let file =
         File::open(path).map_err(|e| snapshot_err(format!("Failed to open snapshot: {e}")))?;
     let reader = BufReader::new(file);
@@ -181,5 +187,34 @@ mod tests {
 
         // Cleanup
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_behind_a_linked_storage_is_neither_read_nor_written() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("ce-snapshot-link-{}-{nonce}", std::process::id()));
+        let outside = root.join("outside");
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        save_snapshot(&KnowledgeGraph::new(), &outside.join("graph.bin")).unwrap();
+        let before = std::fs::read(outside.join("graph.bin")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("repo/.codeexplorer")).unwrap();
+        let linked = root.join("repo/.codeexplorer/graph.bin");
+
+        let loaded = load_snapshot(&linked);
+        let saved = save_snapshot(&KnowledgeGraph::new(), &linked);
+        let after = std::fs::read(outside.join("graph.bin")).unwrap();
+        let entries = std::fs::read_dir(&outside).unwrap().count();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(loaded.is_err());
+        assert!(saved.is_err());
+        assert_eq!(before, after);
+        assert_eq!(entries, 1);
     }
 }

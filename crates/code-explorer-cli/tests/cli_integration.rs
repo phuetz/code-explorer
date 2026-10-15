@@ -1008,3 +1008,145 @@ fn default_exclusions_keep_vendored_code_out_of_the_index() {
         "--no-default-excludes must bring all 70 files back:\n{stdout}"
     );
 }
+
+/// A cloned repository can ship `.codeexplorer` as a link, absolute or
+/// relative, to any directory of the user (another project's index, for
+/// instance). Neither `analyze` nor `generate` may then write into, or clean,
+/// the directory it points to.
+#[cfg(unix)]
+#[test]
+fn linked_index_directory_is_refused_before_anything_is_written() {
+    let donor = TestRepo::new("linked-index-donor");
+    fs::write(donor.path().join("src/lib.rs"), "pub fn donor() {}\n").unwrap();
+    let donor_arg = donor.path().display().to_string();
+    assert_success(
+        &donor.explorer(&["analyze", &donor_arg, "--skip-git", "--no-docs"]),
+        "donor analyze",
+    );
+
+    for relative in [false, true] {
+        let repo = TestRepo::new(if relative {
+            "linked-index-rel"
+        } else {
+            "linked-index-abs"
+        });
+        fs::write(repo.path().join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        // The victim: a directory that looks like an existing index.
+        let outside = repo.path().join("outside-index");
+        fs::create_dir_all(outside.join("docs")).unwrap();
+        fs::write(outside.join("docs/secret.md"), "CANARY-DELETE-THIS\n").unwrap();
+        fs::write(outside.join("meta.json"), "BEFORE-META").unwrap();
+        fs::copy(
+            donor.path().join(".codeexplorer/graph.bin"),
+            outside.join("graph.bin"),
+        )
+        .unwrap();
+        let graph_before = fs::read(outside.join("graph.bin")).unwrap();
+        let target = if relative {
+            PathBuf::from("outside-index")
+        } else {
+            outside.clone()
+        };
+        std::os::unix::fs::symlink(&target, repo.path().join(".codeexplorer")).unwrap();
+        let repo_arg = repo.path().display().to_string();
+
+        let analyze = repo.explorer(&["analyze", &repo_arg, "--skip-git", "--force", "--no-docs"]);
+        let generate = repo.explorer(&["generate", "html", "--path", &repo_arg]);
+        let docs = repo.explorer(&["generate", "docs", "--path", &repo_arg]);
+
+        let label = if relative { "relative" } else { "absolute" };
+        assert!(
+            !analyze.status.success(),
+            "{label}: analyze accepted the link"
+        );
+        assert!(
+            !generate.status.success(),
+            "{label}: generate html accepted the link"
+        );
+        assert!(
+            !docs.status.success(),
+            "{label}: generate docs accepted the link"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("meta.json")).unwrap(),
+            "BEFORE-META",
+            "{label}: analyze rewrote the linked index"
+        );
+        assert_eq!(fs::read(outside.join("graph.bin")).unwrap(), graph_before);
+        assert_eq!(
+            fs::read_to_string(outside.join("docs/secret.md")).unwrap_or_default(),
+            "CANARY-DELETE-THIS\n",
+            "{label}: generate cleaned the linked docs directory"
+        );
+        let mut written: Vec<_> = fs::read_dir(&outside)
+            .unwrap()
+            .chain(fs::read_dir(outside.join("docs")).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        written.sort();
+        assert_eq!(
+            written,
+            ["docs", "graph.bin", "meta.json", "secret.md"],
+            "{label}: files written through the link"
+        );
+        assert!(fs::symlink_metadata(repo.path().join(".codeexplorer"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+}
+
+/// `generate context`, `agent-skill`, `wiki` and `skills` write into the
+/// working tree. A repository can plant those names as links (`.codex` to
+/// the user's own `~/.codex`, `AGENTS.md` to a dotfile): the generated files
+/// must replace a linked file or refuse a linked directory, never follow it.
+#[cfg(unix)]
+#[test]
+fn generated_repository_files_never_follow_planted_links() {
+    let repo = TestRepo::new("planted-output-links");
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "pub fn alpha() { beta(); }\npub fn beta() {}\n",
+    )
+    .unwrap();
+    let repo_arg = repo.path().display().to_string();
+    assert_success(
+        &repo.explorer(&["analyze", &repo_arg, "--skip-git", "--no-docs"]),
+        "analyze",
+    );
+    let outside = repo.path().join("outside");
+    for dir in ["codex-home", "agents-home", "wiki", "skills"] {
+        fs::create_dir_all(outside.join(dir)).unwrap();
+    }
+    fs::write(outside.join("dotfile"), "VICTIM-DOTFILE\n").unwrap();
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(outside.join(target), repo.path().join(name)).unwrap()
+    };
+    link("dotfile", "AGENTS.md");
+    link("codex-home", ".codex");
+    link("agents-home", ".agents");
+    link("wiki", "wiki");
+    link("skills", "skills");
+
+    for target in ["context", "agent-skill", "wiki", "skills", "all"] {
+        let _ = repo.explorer(&["generate", target, "--path", &repo_arg]);
+    }
+
+    assert_eq!(
+        fs::read_to_string(outside.join("dotfile")).unwrap(),
+        "VICTIM-DOTFILE\n",
+        "AGENTS.md was written through the link"
+    );
+    for dir in ["codex-home", "agents-home", "wiki", "skills"] {
+        let written: Vec<_> = fs::read_dir(outside.join(dir)).unwrap().collect();
+        assert!(
+            written.is_empty(),
+            "{dir}: generated files written through the link"
+        );
+    }
+    let agents = fs::symlink_metadata(repo.path().join("AGENTS.md")).unwrap();
+    assert!(
+        agents.is_file(),
+        "AGENTS.md should be a regular file of the repository"
+    );
+}

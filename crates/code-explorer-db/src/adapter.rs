@@ -92,7 +92,19 @@ impl DbAdapter {
     }
 
     /// Execute a Cypher query and return JSON results.
+    ///
+    /// Read-only by contract: write and file/extension statements (`CREATE`,
+    /// `DELETE`, `COPY`, `LOAD FROM`...) are refused here, whatever the backend.
+    /// `KuzuDbBackend::execute_query` passes the statement straight to the
+    /// engine, so the guard must sit on the adapter every caller goes through.
     pub fn execute_query(&self, query: &str) -> Result<Vec<Value>> {
+        if !crate::query::is_read_only_query(query) {
+            return Err(DbError::QueryError {
+                query: query.chars().take(100).collect(),
+                cause: "read-only adapter: only provably read-only statements are accepted (write, COPY/LOAD, unreadable or non-read statements are refused)"
+                    .into(),
+            });
+        }
         self.inner.execute_query(query)
     }
 
@@ -567,6 +579,29 @@ mod tests {
 
         adapter.close().unwrap();
         assert!(!adapter.is_open());
+    }
+
+    /// Review 2026-10-08: `KuzuDbBackend::execute_query` handed the statement
+    /// to `conn.query` unchecked. The guard lives on the adapter every caller
+    /// goes through, so it holds for any backend.
+    #[test]
+    fn test_adapter_refuses_write_and_file_statements_on_any_backend() {
+        let mut adapter = DbAdapter::new_stub();
+        adapter.open(&PathBuf::from("/tmp/test.db")).unwrap();
+        for q in [
+            "LOAD FROM '/etc/passwd' RETURN *",
+            "COPY Secret TO '/tmp/out.csv'",
+            "MATCH (n)\rLOAD FROM 'x' RETURN *",
+            "MATCH (n) DETACH DELETE n",
+        ] {
+            let err = adapter.execute_query(q).expect_err(q);
+            assert!(err.to_string().contains("read-only"), "{err}");
+        }
+        // The full-text search template interpolates user text.
+        adapter
+            .execute_query("CALL QUERY_FTS_INDEX('fts_Function', 'load balancer copy import')")
+            .unwrap();
+        adapter.execute_query("MATCH (n) RETURN n LIMIT 1").unwrap();
     }
 
     #[test]

@@ -440,10 +440,11 @@ impl LocalBackend {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Option<String> {
+        if code_explorer_core::llm::is_sensitive_file(std::path::Path::new(file_path)) { return None; }
         let full_path = repo_path.join(file_path);
         let canonical_repo = repo_path.canonicalize().ok()?;
         let canonical_file = full_path.canonicalize().ok()?;
-        if !canonical_file.starts_with(&canonical_repo) {
+        if !canonical_file.starts_with(&canonical_repo) || code_explorer_core::llm::is_sensitive_file(&canonical_file) {
             return None;
         }
         use std::io::Read;
@@ -1364,6 +1365,13 @@ impl LocalBackend {
                 tool: "rename".into(),
                 reason: "Missing required 'new_name' parameter".into(),
             })?;
+
+        if !code_explorer_core::symbol::is_valid_replacement_name(new_name) {
+            return Err(McpError::InvalidArguments {
+                tool: "rename".into(),
+                reason: "new_name must be a single valid identifier, without whitespace or source syntax".into(),
+            });
+        }
 
         // dry_run defaults to true — the tool never mutates files unless the
         // caller explicitly opts in. Apply path is intentionally deferred;
@@ -4786,4 +4794,24 @@ index 1111111..2222222 100644
         assert_eq!(truncate_snippet("  hello  ", 10), "hello");
         assert_eq!(truncate_snippet("abcdef", 3), "abc…");
     }
+    #[tokio::test]
+    async fn rename_rejects_code_injection_before_resolving_repo() {
+        let mut backend = LocalBackend::new();
+        for name in ["Bar();\nmalicious()", "Bar;evil", "../Bar", " Bar", "Bar ", "", "Bar/*x*/", "123Bar"] {
+            let err = backend.tool_rename(&json!({"target":"Foo", "new_name":name, "dry_run":false})).await.unwrap_err();
+            assert!(matches!(err, McpError::InvalidArguments { .. }), "{name:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn read_file_keeps_secret_files_out_of_model_evidence() {
+        let repo = std::env::temp_dir().join(format!("ce-sensitive-read-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join(".env"), "SECRET=hunter2").unwrap();
+        std::fs::write(repo.join("control.rs"), "fn control() {}").unwrap();
+        assert!(LocalBackend::read_code_snippet(&repo, ".env", None, None).is_none());
+        assert!(LocalBackend::read_code_snippet(&repo, "control.rs", None, None).unwrap().contains("control"));
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
 }

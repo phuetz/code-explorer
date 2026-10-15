@@ -21,12 +21,13 @@ mod wiki;
 
 pub(crate) use enrichment::load_llm_config;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use colored::Colorize;
 use tracing::info;
 
+use code_explorer_core::documentation_dir::DocumentationDir;
 use code_explorer_core::storage::repo_manager;
 use code_explorer_db::snapshot;
 
@@ -92,31 +93,35 @@ pub fn run(
 
     let repo_path = Path::new(path.unwrap_or(".")).canonicalize()?;
     let storage = repo_manager::get_storage_paths(&repo_path);
+    repo_manager::ensure_storage_not_linked(&storage.storage_path)?;
     let snap_path = snapshot::snapshot_path(&storage.storage_path);
     let graph = snapshot::load_snapshot(&snap_path)?;
 
     info!("Generating {} for {}", what, repo_path.display());
 
     let default_docs_dir = repo_path.join(".codeexplorer").join("docs");
-    let docs_dir = output_dir
-        .map(std::path::PathBuf::from)
-        .unwrap_or(default_docs_dir);
+    let docs_dir = match output_dir {
+        Some(dir) => user_output_dir(Path::new(dir))?,
+        None => default_docs_dir,
+    };
 
     match what {
-        TARGET_CONTEXT | TARGET_AGENTS => agents::generate_agents_md(&graph, &repo_path)?,
+        TARGET_CONTEXT | TARGET_AGENTS => publish_into_repo(&repo_path, |out| {
+            agents::generate_agents_md(&graph, &repo_path, out)
+        })?,
         TARGET_AGENT_SKILL | TARGET_CODEX_SKILL | TARGET_CLAUDE_SKILL | TARGET_ASSISTANT_SKILL => {
-            agent_skill::generate_agent_skill(&graph, &repo_path)?
+            publish_into_repo(&repo_path, |out| {
+                agent_skill::generate_agent_skill(&graph, &repo_path, out)
+            })?
         }
-        TARGET_WIKI => wiki::generate_wiki(&graph, &repo_path)?,
-        TARGET_SKILLS => skills::generate_skills(&graph, &repo_path)?,
+        TARGET_WIKI => publish_into_repo(&repo_path, |out| {
+            wiki::generate_wiki(&graph, &repo_path, out)
+        })?,
+        TARGET_SKILLS => publish_into_repo(&repo_path, |out| {
+            skills::generate_skills(&graph, &repo_path, out)
+        })?,
         TARGET_DOCS => {
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
-            process_doc::generate_process_docs(
-                &graph,
-                &repo_path,
-                &docs_dir,
-                traces_dir.map(std::path::Path::new),
-            )?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -150,12 +155,15 @@ pub fn run(
             )?;
         }
         TARGET_PROCESS_DOC => {
-            process_doc::generate_process_docs(
-                &graph,
-                &repo_path,
-                &docs_dir,
-                traces_dir.map(std::path::Path::new),
-            )?;
+            publish_generated_docs(&docs_dir, false, |staged| {
+                process_doc::generate_process_docs(
+                    &graph,
+                    &repo_path,
+                    staged,
+                    traces_dir.map(Path::new),
+                )
+                .map(|_| ())
+            })?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -189,13 +197,7 @@ pub fn run(
             )?;
         }
         TARGET_DOCX => {
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
-            process_doc::generate_process_docs(
-                &graph,
-                &repo_path,
-                &docs_dir,
-                traces_dir.map(std::path::Path::new),
-            )?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -249,13 +251,7 @@ pub fn run(
                 )?;
             } else {
                 if !enrich_only {
-                    docs::generate_docs(&graph, &repo_path, &docs_dir)?;
-                    process_doc::generate_process_docs(
-                        &graph,
-                        &repo_path,
-                        &docs_dir,
-                        traces_dir.map(std::path::Path::new),
-                    )?;
+                    regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
                 }
                 enrichment::run_enrichment_if_enabled(
                     enrich,
@@ -316,13 +312,7 @@ pub fn run(
             );
         }
         TARGET_PDF => {
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
-            process_doc::generate_process_docs(
-                &graph,
-                &repo_path,
-                &docs_dir,
-                traces_dir.map(std::path::Path::new),
-            )?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -363,17 +353,13 @@ pub fn run(
             info!("Generated PDF documentation at {}", output_path.display());
         }
         TARGET_ALL => {
-            agents::generate_agents_md(&graph, &repo_path)?;
-            agent_skill::generate_agent_skill(&graph, &repo_path)?;
-            wiki::generate_wiki(&graph, &repo_path)?;
-            skills::generate_skills(&graph, &repo_path)?;
-            docs::generate_docs(&graph, &repo_path, &docs_dir)?;
-            process_doc::generate_process_docs(
-                &graph,
-                &repo_path,
-                &docs_dir,
-                traces_dir.map(std::path::Path::new),
-            )?;
+            publish_into_repo(&repo_path, |out| {
+                agents::generate_agents_md(&graph, &repo_path, out)?;
+                agent_skill::generate_agent_skill(&graph, &repo_path, out)?;
+                wiki::generate_wiki(&graph, &repo_path, out)?;
+                skills::generate_skills(&graph, &repo_path, out)
+            })?;
+            regenerate_docs(&graph, &repo_path, &docs_dir, traces_dir.map(Path::new))?;
             enrichment::run_enrichment_if_enabled(
                 enrich,
                 &graph,
@@ -470,6 +456,116 @@ pub fn run(
     Ok(())
 }
 
+/// The output directory is the user's own choice: resolve links in it once,
+/// so the confined writers below (which refuse any linked component) accept
+/// a directory reached through, say, a linked home.
+fn user_output_dir(dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("Cannot create output directory {}", dir.display()))?;
+    Ok(dir.canonicalize()?)
+}
+
+/// Fresh owner-only directory, removed on drop.
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    fn new(prefix: &str) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&dir)
+            .with_context(|| format!("Cannot create private directory {}", dir.display()))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Build documentation pages in a fresh private directory, then publish them
+/// beneath the retained descriptor of the documentation's parent. A
+/// `.codeexplorer`, `docs` or `processes` that is (or becomes) a link is
+/// refused or replaced, never followed. With `replace`, the previous tree is
+/// swapped out and removed without following any link; otherwise the new
+/// pages are added to it.
+fn publish_generated_docs(
+    docs_dir: &Path,
+    replace: bool,
+    build: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let (Some(parent), Some(name)) = (
+        docs_dir.parent(),
+        docs_dir.file_name().and_then(|n| n.to_str()),
+    ) else {
+        anyhow::bail!("Invalid documentation directory {}", docs_dir.display());
+    };
+    let parent_dir = DocumentationDir::open(parent).with_context(|| {
+        format!(
+            "Refusing to write documentation under {}: missing or linked directory",
+            parent.display()
+        )
+    })?;
+    let stage = PrivateDir::new("code-explorer-docs")?;
+    let staged = stage.0.join(name);
+    std::fs::create_dir(&staged)?;
+    build(&staged)?;
+    if replace {
+        parent_dir.replace_tree(name, &staged)
+    } else {
+        parent_dir.merge_tree(name, &staged)
+    }
+    .with_context(|| format!("Cannot publish documentation to {}", docs_dir.display()))?;
+    println!(
+        "{} Documentation published to {}",
+        "OK".green(),
+        docs_dir.display()
+    );
+    Ok(())
+}
+
+/// Files generated into the working tree (`AGENTS.md`, `wiki/`, `skills/`,
+/// `.codex/…`, `.agents/…`) are built in a private directory, then added
+/// beneath the retained repository descriptor: a file planted as a link is
+/// replaced, a directory planted as a link is refused, neither is followed.
+fn publish_into_repo(repo_path: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let repo = DocumentationDir::open(repo_path).with_context(|| {
+        format!(
+            "Refusing to write into {}: missing or linked directory",
+            repo_path.display()
+        )
+    })?;
+    let stage = PrivateDir::new("code-explorer-out")?;
+    build(&stage.0)?;
+    repo.merge_into(&stage.0)
+        .with_context(|| format!("Cannot write generated files into {}", repo_path.display()))?;
+    Ok(())
+}
+
+/// Full regeneration: pages and process pages replace the previous tree.
+fn regenerate_docs(
+    graph: &code_explorer_core::graph::KnowledgeGraph,
+    repo_path: &Path,
+    docs_dir: &Path,
+    traces_dir: Option<&Path>,
+) -> Result<()> {
+    publish_generated_docs(docs_dir, true, |staged| {
+        docs::generate_docs(graph, repo_path, staged)?;
+        process_doc::generate_process_docs(graph, repo_path, staged, traces_dir).map(|_| ())
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_prompt_audit(
     docs_dir: &Path,
@@ -539,5 +635,52 @@ mod tests {
         assert_eq!(strip_html_tags("no tags here"), "no tags here");
         assert_eq!(strip_html_tags("<a href='x'>link</a> text"), "link text");
         assert_eq!(strip_html_tags(""), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_pages_are_never_written_through_a_linked_directory() {
+        use code_explorer_core::graph::types::{GraphNode, NodeLabel, NodeProperties};
+        let root = std::env::temp_dir().join(format!("ce-process-link-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let docs = repo.join(".codeexplorer/docs");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, docs.join("processes")).unwrap();
+        let mut graph = code_explorer_core::graph::KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "Process:checkout".to_string(),
+            label: NodeLabel::Process,
+            properties: NodeProperties {
+                name: "Checkout".to_string(),
+                step_count: Some(2),
+                ..Default::default()
+            },
+        });
+
+        let published = super::publish_generated_docs(&docs, false, |staged| {
+            super::process_doc::generate_process_docs(&graph, &repo, staged, None).map(|_| ())
+        });
+        let outside_after: Vec<_> = std::fs::read_dir(&outside).unwrap().flatten().collect();
+        let still_link = std::fs::symlink_metadata(docs.join("processes"))
+            .unwrap()
+            .file_type()
+            .is_symlink();
+        // Control: the former direct call writes through the same link.
+        super::process_doc::generate_process_docs(&graph, &repo, &docs, None).unwrap();
+        let old_way_wrote_outside = std::fs::read_dir(&outside).unwrap().next().is_some();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(old_way_wrote_outside, "the fixture must exercise the link");
+        assert!(
+            published.is_err(),
+            "publishing through a linked processes/ must fail"
+        );
+        assert!(
+            outside_after.is_empty(),
+            "process pages written through the link"
+        );
+        assert!(still_link);
     }
 }

@@ -93,7 +93,6 @@ pub async fn get_coupling(
 #[serde(rename_all = "camelCase")]
 pub struct AuthorContribution {
     pub name: String,
-    pub email: String,
     pub commits: u32,
     pub pct: f64,
 }
@@ -131,7 +130,6 @@ pub async fn get_ownership(state: State<'_, AppState>) -> Result<Vec<FileOwnersh
                 .into_iter()
                 .map(|a| AuthorContribution {
                     name: a.name,
-                    email: a.email,
                     commits: a.commits,
                     pct: a.pct,
                 })

@@ -85,12 +85,13 @@ pub fn save_llm_config(config: &LlmConfig) -> io::Result<PathBuf> {
 }
 
 pub fn save_llm_config_at(path: &Path, config: &LlmConfig) -> io::Result<()> {
+    // The file holds the provider API key in clear text: keep it owner-only.
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        code_explorer_core::secret_store::create_private_dir_all(parent)?;
     }
     let raw = serde_json::to_string_pretty(config)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    std::fs::write(path, format!("{raw}\n"))
+    code_explorer_core::secret_store::write_private_file(path, format!("{raw}\n").as_bytes())
 }
 
 fn config_path_candidates() -> Vec<PathBuf> {
@@ -280,5 +281,125 @@ mod tests {
         assert!(raw.contains("\"provider\": \"ollama\""));
         assert!(raw.contains("\"api_key\": \"\""));
         assert!(raw.contains("\"base_url\": \"http://localhost:11434/v1\""));
+    }
+
+    #[cfg(unix)]
+    fn secret_config() -> LlmConfig {
+        LlmConfig {
+            provider: "openai".to_string(),
+            api_key: "sk-test-FACTICE-0123456789".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-test".to_string(),
+            reasoning_effort: None,
+            max_tokens: None,
+            big_context_model: None,
+            big_context_threshold_bytes: None,
+            big_context_max_tokens: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        std::env::temp_dir().join(format!(
+            "code-explorer-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    /// B3 (audit Grok 2026-10-08): the API key must never be readable by other
+    /// local accounts, whatever the process umask is.
+    #[cfg(unix)]
+    #[test]
+    fn save_config_is_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_dir("llm-config-private");
+        let path = root.join(".codeexplorer").join("chat-config.json");
+        save_llm_config_at(&path, &secret_config()).expect("save config");
+
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(file_mode, 0o600, "chat-config.json doit être en 0600");
+        assert_eq!(dir_mode, 0o700, "~/.codeexplorer créé doit être en 0700");
+    }
+
+    /// A config file written by an older version (0644) must be tightened on
+    /// the next save, not keep its permissive mode.
+    #[cfg(unix)]
+    #[test]
+    fn save_config_tightens_an_existing_world_readable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_dir("llm-config-legacy");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("chat-config.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        save_llm_config_at(&path, &secret_config()).expect("save config");
+
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let body = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(file_mode, 0o600);
+        assert!(body.contains("sk-test-FACTICE"), "la clé doit être écrite");
+    }
+
+    /// Review 2026-10-08 (reprise 2): a directory that others can write to lets
+    /// them replace the file (the 0600 mode does not protect against a rename).
+    #[cfg(unix)]
+    #[test]
+    fn save_config_closes_an_open_config_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_dir("llm-config-open-dir");
+        let dir = root.join(".codeexplorer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = dir.join("chat-config.json");
+
+        save_llm_config_at(&path, &secret_config()).expect("save config");
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(dir_mode & 0o022, 0, "répertoire encore inscriptible: {dir_mode:o}");
+        assert_eq!(file_mode, 0o600);
+    }
+
+    /// The config file is written where the program says, never through a link
+    /// that someone else may have put in its place.
+    #[cfg(unix)]
+    #[test]
+    fn save_config_refuses_to_write_through_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_dir("llm-config-symlink");
+        std::fs::create_dir_all(&root).unwrap();
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "BEFORE").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let path = root.join("chat-config.json");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+
+        let result = save_llm_config_at(&path, &secret_config());
+
+        let body = std::fs::read_to_string(&victim).unwrap();
+        let mode = std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_err(), "écriture à travers un lien acceptée");
+        assert_eq!(body, "BEFORE");
+        assert_eq!(mode, 0o666, "le mode de la cible ne doit pas être touché");
     }
 }

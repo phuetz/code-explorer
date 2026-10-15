@@ -24,7 +24,10 @@ pub async fn rename_run(
     request: RenameRequest,
 ) -> Result<RenameResult, String> {
     let target = request.target.trim();
-    let new_name = request.new_name.trim();
+    let new_name = request.new_name.as_str();
+    if !code_explorer_core::symbol::is_valid_replacement_name(new_name) {
+        return Err("new_name must be a single valid identifier, without whitespace or source syntax".into());
+    }
     if target.is_empty() || new_name.is_empty() {
         return Err("target and new_name must be non-empty".into());
     }

@@ -1307,6 +1307,7 @@ fn update_ledger(
         state_path,
         repo_path.or_else(|| document_repo_path(document)),
     );
+    code_explorer_core::storage::repo_manager::ensure_storage_not_linked(&ledger_path)?;
     let mut ledger = load_ledger(&ledger_path)?;
     let entry = WorkdocLedgerEntry::from_document(state_path, document);
     if let Some(existing) = ledger
