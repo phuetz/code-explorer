@@ -67,6 +67,14 @@ pub(super) fn generate_process_docs(
         HashMap::new()
     };
 
+    // Trace coverage only means something when the code is instrumented
+    // (TraceLogger detected) or runtime traces were supplied; otherwise every
+    // page would grade an absent convention as "0% — Faible".
+    let measures_tracing = traces_dir.is_some()
+        || graph
+            .iter_nodes()
+            .any(|n| n.properties.is_traced == Some(true));
+
     // Search for relevant RAG doc chunks via FTS
     let fts_rag_evidence = search_rag_chunks_for_processes(graph, &processes);
 
@@ -106,7 +114,7 @@ pub(super) fn generate_process_docs(
         let filename = format!("processes/process-{}.md", slug);
         let filepath = docs_dir.join(&filename);
 
-        let content = render_process_page(&evidence, &trace_params);
+        let content = render_process_page(&evidence, &trace_params, measures_tracing);
         std::fs::write(&filepath, &content)?;
 
         page_entries.push((
@@ -119,7 +127,7 @@ pub(super) fn generate_process_docs(
 
     // Generate overview page (pass the disambiguated slugs alongside each
     // evidence so the overview links resolve to the same files written above)
-    let overview_content = render_process_overview(&all_evidence);
+    let overview_content = render_process_overview(&all_evidence, measures_tracing);
     std::fs::write(docs_dir.join("process-overview.md"), &overview_content)?;
     page_entries.insert(
         0,
@@ -292,6 +300,7 @@ fn search_rag_chunks_for_processes(
 fn render_process_page(
     ev: &ProcessEvidence,
     trace_params: &HashMap<String, Vec<TraceParam>>,
+    measures_tracing: bool,
 ) -> String {
     let mut md = String::with_capacity(8192);
 
@@ -341,13 +350,15 @@ fn render_process_page(
     if let Some(term) = &ev.terminal_name {
         md.push_str(&format!("| Terminal | `{}` |\n", term));
     }
-    md.push_str(&format!(
-        "| Couverture trace | {:.0}% ({}/{} étapes) — {} |\n",
-        ev.trace_coverage_pct,
-        ev.steps.iter().filter(|s| s.is_traced).count(),
-        ev.steps.len(),
-        trace_assessment
-    ));
+    if measures_tracing {
+        md.push_str(&format!(
+            "| Couverture trace | {:.0}% ({}/{} étapes) — {} |\n",
+            ev.trace_coverage_pct,
+            ev.steps.iter().filter(|s| s.is_traced).count(),
+            ev.steps.len(),
+            trace_assessment
+        ));
+    }
     if !ev.communities.is_empty() {
         md.push_str(&format!(
             "| Communautés | {} |\n",
@@ -366,20 +377,27 @@ fn render_process_page(
 
     // Step-by-step table
     md.push_str("### Déroulé Étape par Étape\n\n");
-    md.push_str("| Étape | Méthode | Classe | Fichier | Tracé |\n");
-    md.push_str("|-------|---------|--------|---------|-------|\n");
+    if measures_tracing {
+        md.push_str("| Étape | Méthode | Classe | Fichier | Tracé |\n");
+        md.push_str("|-------|---------|--------|---------|-------|\n");
+    } else {
+        md.push_str("| Étape | Méthode | Classe | Fichier |\n");
+        md.push_str("|-------|---------|--------|---------|\n");
+    }
     for step in &ev.steps {
         let class = step.class_name.as_deref().unwrap_or("-");
-        let traced = if step.is_traced { "Oui" } else { "Non" };
         md.push_str(&format!(
-            "| {} | `{}` | {} | `{}:L{}` | {} |\n",
+            "| {} | `{}` | {} | `{}:L{}` |",
             step.step_number,
             step.name,
             class,
             step.file_path,
             step.start_line.unwrap_or(0),
-            traced
         ));
+        if measures_tracing {
+            md.push_str(if step.is_traced { " Oui |" } else { " Non |" });
+        }
+        md.push('\n');
     }
     md.push('\n');
 
@@ -554,10 +572,12 @@ fn render_process_page(
     md.push_str("## Qualité du Flux\n\n");
     md.push_str("| Indicateur | Valeur | Lecture |\n");
     md.push_str("|------------|--------|---------|\n");
-    md.push_str(&format!(
-        "| Couverture trace | {:.0}% | {} |\n",
-        ev.trace_coverage_pct, trace_assessment
-    ));
+    if measures_tracing {
+        md.push_str(&format!(
+            "| Couverture trace | {:.0}% | {} |\n",
+            ev.trace_coverage_pct, trace_assessment
+        ));
+    }
     md.push_str(&format!(
         "| Code mort potentiel | {} méthodes | {} |\n",
         ev.dead_code_candidates.len(),
@@ -612,7 +632,10 @@ fn render_process_page(
     md
 }
 
-fn render_process_overview(all_evidence: &[(String, ProcessEvidence)]) -> String {
+fn render_process_overview(
+    all_evidence: &[(String, ProcessEvidence)],
+    measures_tracing: bool,
+) -> String {
     let mut md = String::with_capacity(4096);
 
     md.push_str("# Vue des Processus\n\n");
@@ -633,8 +656,13 @@ fn render_process_overview(all_evidence: &[(String, ProcessEvidence)]) -> String
         total
     ));
 
-    md.push_str("| # | Processus | Étapes | Type | Point d'entrée | Couverture trace |\n");
-    md.push_str("|---|-----------|--------|------|----------------|------------------|\n");
+    if measures_tracing {
+        md.push_str("| # | Processus | Étapes | Type | Point d'entrée | Couverture trace |\n");
+        md.push_str("|---|-----------|--------|------|----------------|------------------|\n");
+    } else {
+        md.push_str("| # | Processus | Étapes | Type | Point d'entrée |\n");
+        md.push_str("|---|-----------|--------|------|----------------|\n");
+    }
     for (i, (slug, ev)) in all_evidence.iter().enumerate() {
         let ptype = ev
             .process_type
@@ -645,17 +673,24 @@ fn render_process_overview(all_evidence: &[(String, ProcessEvidence)]) -> String
             .unwrap_or("-");
         let entry = ev.entry_point_name.as_deref().unwrap_or("-");
         md.push_str(&format!(
-            "| {} | [{}](./processes/process-{}.md) | {} | {} | `{}` | {:.0}% |\n",
+            "| {} | [{}](./processes/process-{}.md) | {} | {} | `{}` |",
             i + 1,
             ev.process_name,
             slug,
             ev.steps.len(),
             ptype,
             entry,
-            ev.trace_coverage_pct
         ));
+        if measures_tracing {
+            md.push_str(&format!(" {:.0}% |", ev.trace_coverage_pct));
+        }
+        md.push('\n');
     }
     md.push('\n');
+
+    if !measures_tracing {
+        return md;
+    }
 
     md.push_str("## Synthèse de la Traçabilité\n\n");
     md.push_str("| Indicateur | Valeur |\n");
@@ -725,18 +760,85 @@ mod tests {
         }
     }
 
+    /// On NexusFile every process page said "Couverture trace 0% — Faible"
+    /// and every step "Tracé : Non", although the project has no tracing
+    /// convention to measure.
+    #[test]
+    fn process_pages_measure_tracing_only_when_the_code_is_traced() {
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-process-trace-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).expect("docs dir");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "Process:p".to_string(),
+            label: NodeLabel::Process,
+            properties: NodeProperties {
+                name: "Open -> Load".to_string(),
+                step_count: Some(3),
+                ..Default::default()
+            },
+        });
+        for (i, name) in ["Open", "Refresh", "Load"].iter().enumerate() {
+            let id = format!("Method:src/Panel.cs:{name}");
+            graph.add_node(GraphNode {
+                id: id.clone(),
+                label: NodeLabel::Method,
+                properties: NodeProperties {
+                    name: name.to_string(),
+                    file_path: "src/Panel.cs".to_string(),
+                    ..Default::default()
+                },
+            });
+            graph.add_relationship(GraphRelationship {
+                id: format!("step_{i}"),
+                source_id: id,
+                target_id: "Process:p".to_string(),
+                rel_type: RelationshipType::StepInProcess,
+                confidence: 1.0,
+                reason: String::new(),
+                step: Some(i as u32 + 1),
+            });
+        }
+
+        generate_process_docs(&graph, &root, &docs, None).expect("process docs");
+
+        let overview = std::fs::read_to_string(docs.join("process-overview.md")).expect("overview");
+        let page = std::fs::read_dir(docs.join("processes"))
+            .expect("processes dir")
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).expect("page"))
+            .next()
+            .expect("one process page");
+        for (name, text) in [("process-overview.md", &overview), ("process page", &page)] {
+            for judged in ["Couverture trace", "Tracé", "Traçabilité", "tracés"] {
+                assert!(
+                    !text.contains(judged),
+                    "{name} judges tracing (`{judged}`) of untraced code:\n{text}"
+                );
+            }
+        }
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
     #[test]
     fn process_overview_hides_internal_markers_and_uses_french_labels() {
-        let overview = render_process_overview(&[
-            (
-                "alpha".to_string(),
-                evidence("alpha", ProcessType::CrossCommunity, 0.0),
-            ),
-            (
-                "beta".to_string(),
-                evidence("beta", ProcessType::IntraCommunity, 100.0),
-            ),
-        ]);
+        let overview = render_process_overview(
+            &[
+                (
+                    "alpha".to_string(),
+                    evidence("alpha", ProcessType::CrossCommunity, 0.0),
+                ),
+                (
+                    "beta".to_string(),
+                    evidence("beta", ProcessType::IntraCommunity, 100.0),
+                ),
+            ],
+            true,
+        );
 
         assert!(!overview.contains("GNX:"));
         assert!(!overview.contains("Business Processes"));
@@ -777,7 +879,7 @@ mod tests {
             staleness_warning: false,
         }]];
 
-        let page = render_process_page(&ev, &HashMap::new());
+        let page = render_process_page(&ev, &HashMap::new(), true);
 
         assert!(!page.contains("GNX:"));
         assert!(!page.contains("# Process:"));

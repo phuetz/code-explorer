@@ -13,4 +13,5 @@ pub mod resolution;
 pub mod secret_store;
 pub mod storage;
 pub mod symbol;
+pub mod test_paths;
 pub mod trace;

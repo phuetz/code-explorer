@@ -7,6 +7,7 @@ use code_explorer_core::id::generate_id;
 use code_explorer_core::resolution::context::ResolutionContext;
 use code_explorer_core::resolution::types::*;
 use code_explorer_core::symbol::SymbolTable;
+use code_explorer_core::test_paths::crosses_into_tests;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::sync::Arc;
@@ -1479,6 +1480,30 @@ pub fn repoint_orphan_call_sources(graph: &mut KnowledgeGraph) -> usize {
     fixed
 }
 
+/// Safety net: remove any `CALLS` edge from production code into test code,
+/// whatever resolution tier produced it (see [`crosses_into_tests`]). A
+/// missing edge is less harmful than a call the code does not make, drawn in
+/// the architecture and sequence diagrams. Returns the number removed.
+pub fn drop_calls_into_tests(graph: &mut KnowledgeGraph) -> usize {
+    let doomed: Vec<String> = graph
+        .iter_relationships()
+        .filter(|r| r.rel_type == RelationshipType::Calls)
+        .filter(
+            |r| match (graph.get_node(&r.source_id), graph.get_node(&r.target_id)) {
+                (Some(src), Some(dst)) => {
+                    crosses_into_tests(&src.properties.file_path, &dst.properties.file_path)
+                }
+                _ => false,
+            },
+        )
+        .map(|r| r.id.clone())
+        .collect();
+    for id in &doomed {
+        graph.remove_relationship(id);
+    }
+    doomed.len()
+}
+
 /// `"{Label}:{filepath}:{name}"` -> `Some("File:{filepath}")` (filepath = everything
 /// between the label and the last `:`). Returns None if the id doesn't fit the shape.
 fn file_id_from_node_id(id: &str) -> Option<String> {
@@ -1760,6 +1785,7 @@ fn select_call_target<'a>(
     let mut candidates: Vec<_> = resolved
         .candidates
         .iter()
+        .filter(|candidate| !crosses_into_tests(&call.file_path, &candidate.file_path))
         .filter(|candidate| {
             !should_skip_ts_call_candidate(
                 call,

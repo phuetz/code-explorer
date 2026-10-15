@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
+use code_explorer_core::test_paths::is_test_path;
 
 /// Maximum depth for BFS trace from entry points.
 const MAX_DEPTH: usize = 10;
@@ -49,10 +50,8 @@ pub fn detect_processes(graph: &mut KnowledgeGraph) -> Result<usize, crate::Inge
         return Ok(0);
     }
 
-    // Build a Function→Function call graph.
-    // Raw CALLS often go File→Function (since source_id = file_node_id in extraction).
-    // We need to infer Function→Function by: if File A calls Function X,
-    // and File A defines Function Y, then Y→X within that file.
+    // Build a Function→Function call graph. File-sourced CALLS (calls that no
+    // enclosing function could be found for) are left out rather than guessed.
     let (func_callees, func_callers) = build_function_call_graph(graph, &raw_callees);
 
     tracing::debug!(
@@ -159,9 +158,7 @@ pub fn detect_processes(graph: &mut KnowledgeGraph) -> Result<usize, crate::Inge
 }
 
 /// Adjacency lists for CALLS edges.
-fn build_call_adjacency(
-    graph: &KnowledgeGraph,
-) -> HashMap<String, Vec<String>> {
+fn build_call_adjacency(graph: &KnowledgeGraph) -> HashMap<String, Vec<String>> {
     let mut callees_of: HashMap<String, Vec<String>> = HashMap::new();
 
     graph.for_each_relationship(|rel| {
@@ -182,7 +179,7 @@ struct EntryPointCandidate {
     score: f64,
 }
 
-/// Build a Function→Function call graph from raw (possibly File→Function) CALLS edges.
+/// Build a Function→Function call graph from raw CALLS edges, ignoring File sources.
 fn build_function_call_graph(
     graph: &KnowledgeGraph,
     raw_callees: &HashMap<String, Vec<String>>,
@@ -190,62 +187,28 @@ fn build_function_call_graph(
     let mut func_callees: HashMap<String, Vec<String>> = HashMap::new();
     let mut func_callers: HashMap<String, Vec<String>> = HashMap::new();
 
-    // Index DEFINES once. Scanning every relationship for each File caller
-    // makes process detection quadratic on repositories with many C/C++ files.
-    let mut functions_by_file: HashMap<&str, Vec<&str>> = HashMap::new();
-    for rel in graph.iter_relationships() {
-        if rel.rel_type == RelationshipType::Defines
-            && graph.get_node(&rel.source_id).is_some_and(|n| n.label == NodeLabel::File)
-            && graph.get_node(&rel.target_id).is_some_and(|n| {
-                matches!(n.label, NodeLabel::Function | NodeLabel::Method | NodeLabel::Constructor)
-            })
-        {
-            functions_by_file
-                .entry(rel.source_id.as_str())
-                .or_default()
-                .push(rel.target_id.as_str());
-        }
-    }
-
     for (source_id, targets) in raw_callees {
-        let source_node = graph.get_node(source_id);
-        let is_file = source_node.is_some_and(|n| n.label == NodeLabel::File);
-
-        if is_file {
-            // Find functions defined in this file (via DEFINES edges)
-            for &func_id in functions_by_file.get(source_id.as_str()).into_iter().flatten() {
-                for target in targets {
-                    let is_func_target = graph.get_node(target).is_some_and(|n| {
-                        matches!(
-                            n.label,
-                            NodeLabel::Function | NodeLabel::Method | NodeLabel::Constructor
-                        )
-                    });
-                    if is_func_target && func_id != target {
-                        func_callees
-                            .entry(func_id.to_string())
-                            .or_default()
-                            .push(target.clone());
-                        func_callers
-                            .entry(target.clone())
-                            .or_default()
-                            .push(func_id.to_string());
-                    }
-                }
-            }
-        } else {
-            // Direct Function→Function
-            for target in targets {
-                if source_id != target {
-                    func_callees
-                        .entry(source_id.clone())
-                        .or_default()
-                        .push(target.clone());
-                    func_callers
-                        .entry(target.clone())
-                        .or_default()
-                        .push(source_id.clone());
-                }
+        // A File-sourced CALLS edge is a call nobody could attribute to an
+        // enclosing function (property accessor, field initialiser, top-level
+        // script). It used to be lent to every function the file defines, which
+        // drew calls that do not exist in sequence diagrams. Its target keeps
+        // zero function callers, so it can still start a process on its own.
+        if graph
+            .get_node(source_id)
+            .is_some_and(|n| n.label == NodeLabel::File)
+        {
+            continue;
+        }
+        for target in targets {
+            if source_id != target {
+                func_callees
+                    .entry(source_id.clone())
+                    .or_default()
+                    .push(target.clone());
+                func_callers
+                    .entry(target.clone())
+                    .or_default()
+                    .push(source_id.clone());
             }
         }
     }
@@ -284,6 +247,12 @@ fn find_entry_points(
         match node.label {
             NodeLabel::Function | NodeLabel::Method | NodeLabel::Constructor => {}
             _ => continue,
+        }
+
+        // Tests have no caller by construction and would otherwise crowd out
+        // every real entry point; a test is not a business flow.
+        if is_test_path(&node.properties.file_path) {
+            continue;
         }
 
         let callee_count = callees.len();
@@ -418,7 +387,12 @@ fn bfs_trace(start_id: &str, callees_of: &HashMap<String, Vec<String>>) -> Vec<P
 /// Deduplicate traces: remove subsets, keep longest per entry->terminal pair.
 fn deduplicate_traces(mut traces: Vec<ProcessTrace>) -> Vec<ProcessTrace> {
     // Sort by length descending so longer traces take priority
-    traces.sort_by(|a, b| b.steps.len().cmp(&a.steps.len()).then_with(|| a.steps.cmp(&b.steps)));
+    traces.sort_by(|a, b| {
+        b.steps
+            .len()
+            .cmp(&a.steps.len())
+            .then_with(|| a.steps.cmp(&b.steps))
+    });
 
     let mut kept: Vec<ProcessTrace> = Vec::new();
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
@@ -596,37 +570,103 @@ mod tests {
         }
     }
 
+    /// A call made at file level (property accessor, field initialiser, top-level
+    /// script) is not made by the functions the file happens to define. Lending it
+    /// to every one of them drew `IsRootedPath -> EnsureChildrenLoaded` in a
+    /// NexusFile sequence diagram although `IsRootedPath` calls nothing.
     #[test]
-    fn file_calls_expand_through_defined_functions() {
+    fn file_level_calls_are_not_lent_to_the_functions_of_the_file() {
         let mut graph = KnowledgeGraph::new();
         graph.add_node(GraphNode {
             id: "file".into(),
             label: NodeLabel::File,
             properties: NodeProperties {
-                name: "entry.ts".into(),
-                file_path: "entry.ts".into(),
+                name: "DirectoryTreeNode.cs".into(),
+                file_path: "src/DirectoryTreeNode.cs".into(),
                 ..Default::default()
             },
         });
-        for (id, name) in [("entry", "entry"), ("middle", "middle"), ("last", "last")] {
-            graph.add_node(make_fn_node(id, name, "entry.ts", id == "entry"));
+        for (id, name) in [
+            ("is_rooted", "IsRootedPath"),
+            ("ensure", "EnsureChildrenLoaded"),
+            ("load", "EnsureChildrenLoadedAsync"),
+            ("enumerate", "EnumerateChildNodes"),
+        ] {
+            graph.add_node(make_fn_node(id, name, "src/DirectoryTreeNode.cs", false));
+            graph.add_relationship(GraphRelationship {
+                id: format!("defines_{id}"),
+                source_id: "file".into(),
+                target_id: id.into(),
+                rel_type: RelationshipType::Defines,
+                confidence: 1.0,
+                reason: "test".into(),
+                step: None,
+            });
         }
-        graph.add_relationship(GraphRelationship {
-            id: "defines".into(),
-            source_id: "file".into(),
-            target_id: "entry".into(),
-            rel_type: RelationshipType::Defines,
-            confidence: 1.0,
-            reason: "test".into(),
-            step: None,
-        });
-        graph.add_relationship(make_calls_edge("file", "middle"));
-        graph.add_relationship(make_calls_edge("middle", "last"));
+        // The only real edges: a file-level call, then a genuine chain.
+        graph.add_relationship(make_calls_edge("file", "ensure"));
+        graph.add_relationship(make_calls_edge("ensure", "load"));
+        graph.add_relationship(make_calls_edge("load", "enumerate"));
 
-        assert!(detect_processes(&mut graph).unwrap() > 0);
+        detect_processes(&mut graph).unwrap();
+
+        let steps_of_is_rooted: Vec<_> = graph
+            .iter_relationships()
+            .filter(|rel| {
+                rel.rel_type == RelationshipType::StepInProcess && rel.source_id == "is_rooted"
+            })
+            .collect();
+        assert!(
+            steps_of_is_rooted.is_empty(),
+            "IsRootedPath calls nothing, yet it is a step of {} process(es)",
+            steps_of_is_rooted.len()
+        );
+        // The genuine chain is still a process.
         assert!(graph.iter_relationships().any(|rel| {
-            rel.rel_type == RelationshipType::StepInProcess && rel.source_id == "entry"
+            rel.rel_type == RelationshipType::StepInProcess && rel.source_id == "ensure"
         }));
+    }
+
+    /// A test method has no caller by construction, so it used to win the
+    /// entry-point ranking: all 75 NexusFile processes started in `tests/`
+    /// and the docs sold them as business flows.
+    #[test]
+    fn test_methods_do_not_open_business_processes() {
+        let chain = |graph: &mut KnowledgeGraph, prefix: &str, entry_path: &str| {
+            let ids: Vec<String> = (0..4).map(|i| format!("{prefix}{i}")).collect();
+            graph.add_node(make_fn_node(
+                &ids[0],
+                "Thumbnail_mode_loads",
+                entry_path,
+                true,
+            ));
+            for id in &ids[1..] {
+                graph.add_node(make_fn_node(id, id, "src/Panel.cs", false));
+            }
+            for pair in ids.windows(2) {
+                graph.add_relationship(make_calls_edge(&pair[0], &pair[1]));
+            }
+        };
+
+        let mut graph = KnowledgeGraph::new();
+        chain(
+            &mut graph,
+            "t",
+            "tests/NexusFile.App.Tests/E2e/E2ePerfTests.cs",
+        );
+        detect_processes(&mut graph).unwrap();
+        let test_steps = graph
+            .iter_relationships()
+            .filter(|rel| rel.rel_type == RelationshipType::StepInProcess && rel.source_id == "t0")
+            .count();
+        assert_eq!(
+            test_steps, 0,
+            "the test method must not open (or be a step of) a process"
+        );
+
+        let mut graph = KnowledgeGraph::new();
+        chain(&mut graph, "p", "src/NexusFile.App/MainWindow.cs");
+        assert!(detect_processes(&mut graph).unwrap() >= 1);
     }
 
     #[test]

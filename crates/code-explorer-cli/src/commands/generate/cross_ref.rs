@@ -88,6 +88,16 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
     }
 
     for file_path in &files_to_process {
+        // Links are written as `./modules/X.md`, which only resolves from the
+        // docs root: rebase them for pages living in `modules/` or `processes/`.
+        let page_dir = file_path.parent();
+        let modules_prefix = if page_dir == Some(Path::new("modules")) {
+            "./"
+        } else if page_dir == Some(Path::new("processes")) {
+            "../modules/"
+        } else {
+            "./modules/"
+        };
         let Some(content) = docs.read_text(file_path)? else {
             continue;
         };
@@ -144,17 +154,25 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
                 let before = &modified[..idx];
 
                 let in_code = before.matches("```").count() % 2 == 1;
-                let in_inline_code = before.ends_with('`');
+                // Inside `inline code` when the current line has an odd number
+                // of backticks before the match — e.g. a file path such as
+                // `src/Services/CompareService.cs`.
+                let current_line = before.rsplit('\n').next().unwrap_or(before);
+                let in_inline_code = current_line.matches('`').count() % 2 == 1;
                 let in_link = before.ends_with('[') || before.ends_with("](");
                 let in_heading = before.lines().last().is_some_and(|l| l.starts_with('#'));
 
                 if !in_code && !in_inline_code && !in_link && !in_heading {
                     // Replace the found occurrence with a link
+                    let page_link = match link.strip_prefix("./modules/") {
+                        Some(rest) => format!("{modules_prefix}{rest}"),
+                        None => link.clone(),
+                    };
                     modified = format!(
                         "{}[{}]({}){}",
                         &modified[..idx],
                         name,
-                        link,
+                        page_link,
                         &modified[idx + name.len()..]
                     );
                     linked_names.insert(name.clone());
@@ -214,7 +232,7 @@ fn sanitize_for_anchor(s: &str) -> String {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+mod security_tests {
     use super::*;
     #[test]
     fn cross_references_do_not_read_foreign_markdown() {
@@ -228,5 +246,90 @@ mod tests {
         let result = apply_cross_references(&docs, &KnowledgeGraph::new());
         fs::remove_dir_all(root).unwrap();
         assert!(result.is_ok(), "read the foreign non-UTF8 body: {result:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(name: &str) -> GraphNode {
+        GraphNode {
+            id: format!("Service:src/{name}.cs:{name}"),
+            label: NodeLabel::Service,
+            properties: NodeProperties {
+                name: name.to_string(),
+                file_path: format!("src/{name}.cs"),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn docs_with(pages: &[(&str, &str)]) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-xref-{}", uuid::Uuid::new_v4()));
+        for (path, content) in pages {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(file, content).expect("page");
+        }
+        root
+    }
+
+    /// NexusFile's architecture.md showed
+    /// `` `external/NexusDiff/src/Services/Compare/[CompareService](./modules/services.md#compareservice).cs` ``:
+    /// the link was injected inside a file path written as inline code.
+    #[test]
+    fn names_inside_inline_code_are_left_alone() {
+        let root = docs_with(&[(
+            "architecture.md",
+            "- `external/NexusDiff/src/Services/Compare/CompareService.cs`\n",
+        )]);
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(service("CompareService"));
+
+        apply_cross_references(&root, &graph).expect("cross refs");
+
+        let page = std::fs::read_to_string(root.join("architecture.md")).expect("page");
+        assert_eq!(
+            page, "- `external/NexusDiff/src/Services/Compare/CompareService.cs`\n",
+            "a link was injected into inline code"
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// All 116 (NexusFile) and 214 (PdfCommander) red `broken_link` issues of
+    /// `validate-docs` were `./modules/X.md` links written into pages that
+    /// already live in `modules/`.
+    #[test]
+    fn links_are_relative_to_the_page_that_holds_them() {
+        let root = docs_with(&[
+            ("overview.md", "Le DialogService ouvre les fenêtres.\n"),
+            ("modules/ai.md", "Le DialogService ouvre les fenêtres.\n"),
+            (
+                "processes/process-open.md",
+                "Le DialogService ouvre les fenêtres.\n",
+            ),
+        ]);
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(service("DialogService"));
+
+        apply_cross_references(&root, &graph).expect("cross refs");
+
+        for (page, link) in [
+            ("overview.md", "(./modules/services.md#dialogservice)"),
+            ("modules/ai.md", "(./services.md#dialogservice)"),
+            (
+                "processes/process-open.md",
+                "(../modules/services.md#dialogservice)",
+            ),
+        ] {
+            let text = std::fs::read_to_string(root.join(page)).expect("page");
+            assert!(
+                text.contains(link),
+                "{page} should link {link}, got: {text}"
+            );
+        }
+        std::fs::remove_dir_all(root).expect("cleanup");
     }
 }
