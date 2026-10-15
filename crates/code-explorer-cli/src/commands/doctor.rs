@@ -803,6 +803,7 @@ mod tests {
             last_commit: commit.to_string(),
             indexed_at: "2026-09-08T00:00:00Z".to_string(),
             stats: files.map(|n| repo_manager::RepoStats {
+                excluded_sources: Default::default(),
                 files: Some(n),
                 nodes: Some(1),
                 edges: Some(0),

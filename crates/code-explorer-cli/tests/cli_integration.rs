@@ -1439,3 +1439,41 @@ fn argon_list_json_is_machine_readable() {
     assert_success(&out, "list --json");
     assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap().is_array());
 }
+
+#[test]
+fn argon_generated_sources_are_excluded_counted_and_explicitly_restored() {
+    let repo = TestRepo::new("argon-generated");
+    fs::write(repo.path().join("src/app.js"), "function own_application() {}\n").unwrap();
+    fs::write(repo.path().join("src/bundle.min.js"), "function bundled_library() {}\n").unwrap();
+    fs::write(repo.path().join("src/client.js"), "// @generated\nfunction generated_client() {}\n").unwrap();
+    fs::create_dir_all(repo.path().join("vendor")).unwrap();
+    fs::write(repo.path().join("vendor/lib.js"), "function vendored_library() {}\n").unwrap();
+    fs::write(repo.path().join("src/compact.js"), format!("function compact_output() {{ return \"{}\"; }}\n", "x".repeat(1100))).unwrap();
+    fs::write(repo.path().join("src/protocol.pb.go"), "package protocol\nfunc GeneratedProto() {}\n").unwrap();
+    fs::write(repo.path().join("src/Adapter.g.cs"), "public class GeneratedAdapter { public void GeneratedCall() {} }\n").unwrap();
+    fs::write(repo.path().join(".git/info/exclude"), ".codeexplorer/\nexplorer-home/\n").unwrap();
+    for name in ["src/app.js", "src/bundle.min.js", "src/client.js", "vendor/lib.js", "src/compact.js", "src/protocol.pb.go", "src/Adapter.g.cs"] {
+        repo.git(&["add", name]);
+    }
+    repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "source fixtures"]);
+    let path = repo.path().to_str().unwrap();
+    let graph = || code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin")).unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "default analyze");
+    for name in ["bundled_library", "generated_client", "vendored_library", "compact_output", "GeneratedProto", "GeneratedCall"] {
+        assert!(!graph().iter_nodes().any(|n| n.properties.name == name), "excluded symbol {name} entered the graph");
+    }
+    assert!(graph().iter_nodes().any(|n| n.properties.name == "own_application"));
+    let meta: serde_json::Value = serde_json::from_slice(&fs::read(repo.path().join(".codeexplorer/meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["stats"]["excluded_sources"]["minified"], 2);
+    assert_eq!(meta["stats"]["excluded_sources"]["generated"], 3);
+    assert_eq!(meta["stats"]["excluded_sources"]["vendored"], 1);
+    fs::write(repo.path().join("src/client.js"), "// @generated\nfunction changed_generated_client() {}\n").unwrap();
+    let mut watched = graph();
+    code_explorer_ingest::incremental::incremental_update(repo.path(), &repo.path().join(".codeexplorer"), &mut watched).unwrap();
+    assert!(!watched.iter_nodes().any(|n| n.properties.name == "changed_generated_client"), "watch must not resurrect excluded symbols");
+    fs::write(repo.path().join("src/client.js"), "// @generated\nfunction generated_client() {}\n").unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git", "--include-generated"]), "explicit source inclusion");
+    for name in ["bundled_library", "generated_client", "vendored_library", "compact_output", "GeneratedProto", "GeneratedCall"] {
+        assert!(graph().iter_nodes().any(|n| n.properties.name == name), "explicit inclusion lost {name}");
+    }
+}

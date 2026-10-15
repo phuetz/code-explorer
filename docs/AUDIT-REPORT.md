@@ -1,5 +1,12 @@
 # Rapport d'audit (`code-explorer report --audit`)
 
+L'indexation exclut désormais les symboles des sources tierces, minifiées et
+générées avant l'analyse AST. Leurs nœuds File restent disponibles pour expliquer
+le périmètre ; `meta.json` compte les candidats exclus par motif. Pour analyser
+aussi leur code, réindexer avec `code-explorer analyze . --include-generated`
+(ou `--include-third-party`). Les options du rapport filtrent les symboles déjà
+indexés ; elles ne recréent pas ceux qui ont été exclus à l'indexation.
+
 Le rapport d'audit est une extension de la commande `report`, pas une commande à part : il réutilise le gabarit de
 `generate pdf` (couverture, sommaire, feuille de style d'impression) pour produire **un seul fichier HTML imprimable**,
 sans script ni ressource externe.

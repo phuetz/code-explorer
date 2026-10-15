@@ -104,6 +104,7 @@ pub async fn analyze_repo(
         indexed_at: chrono_now(),
         schema_version: None,
         stats: Some(repo_manager::RepoStats {
+            excluded_sources: result.excluded_sources.clone(),
             files: Some(file_count),
             nodes: Some(node_count),
             edges: Some(edge_count),

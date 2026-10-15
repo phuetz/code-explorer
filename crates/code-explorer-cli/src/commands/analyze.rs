@@ -10,6 +10,7 @@ use code_explorer_core::storage::{git, repo_manager};
 /// What the caller asked to keep out of (or back into) the walk.
 #[derive(Debug, Default, Clone)]
 pub struct WalkOptions {
+    pub include_generated: bool,
     /// `--exclude` patterns.
     pub exclude: Vec<String>,
     /// `--include` patterns; they win over every exclusion.
@@ -60,6 +61,15 @@ pub async fn run(
     repo_manager::ensure_storage_not_linked(&repo_manager::get_storage_path(&repo_path))?;
 
     let exclusions = walk.resolve(&repo_path);
+    let include_generated = walk.include_generated || walk.third_party.include_third_party;
+    let source_options = serde_json::json!({
+        "include_generated": include_generated,
+        "third_party": format!("{:?}", walk.third_party),
+        "include_file": walk.third_party.include_file,
+        "exclude_file": walk.third_party.exclude_file,
+        "exclusions": format!("{exclusions:?}"),
+        "include_docs": include_docs,
+    });
     if exclusions.is_empty() {
         println!("Exclusions:  none (--no-default-excludes)");
     } else {
@@ -105,7 +115,10 @@ pub async fn run(
         let same_sources = old_manifest.as_ref().is_some_and(|old| {
             code_explorer_ingest::manifest::diff_manifests(old, &current_manifest).is_empty()
         });
-        if same_revision && same_sources && !git::has_uncommitted_changes(&repo_path) {
+        let same_options = std::fs::read(storage.join("analyze.json")).ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .is_some_and(|saved| saved["source_options"] == source_options);
+        if same_revision && same_sources && same_options && !git::has_uncommitted_changes(&repo_path) {
             println!("Repository already indexed and up-to-date.");
             return Ok(());
         }
@@ -183,6 +196,7 @@ pub async fn run(
         include_docs,
         exclusions: Some(exclusions.clone()),
         third_party: walk.third_party.policy(&repo_path)?,
+        include_generated,
     };
 
     let result = code_explorer_ingest::pipeline::run_pipeline(&repo_path, Some(tx), options).await;
@@ -201,6 +215,7 @@ pub async fn run(
                 indexed_at: chrono_now(),
                 schema_version: None,
                 stats: Some(repo_manager::RepoStats {
+                    excluded_sources: result.excluded_sources.clone(),
                     files: Some(result.total_file_count),
                     nodes: Some(result.graph.node_count()),
                     edges: Some(result.graph.relationship_count()),
@@ -290,7 +305,8 @@ pub async fn run(
                     "duration_ms": result.total_duration_ms,
                     "fallback_reason": result.incremental_fallback,
                     "resolution_scope": "repository",
-                    "local_enrichments": result.local_enrichments
+                    "local_enrichments": result.local_enrichments,
+                    "source_options": source_options
                 }))?)?;
             repo_manager::register_repo(&repo_path, &meta)?;
             // Publish freshness only after all required persistence succeeds.

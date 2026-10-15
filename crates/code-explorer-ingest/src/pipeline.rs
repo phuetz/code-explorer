@@ -35,6 +35,8 @@ pub struct PipelineResult {
     pub total_duration_ms: u64,
     /// Per-phase wall-clock breakdown (empty for incremental runs that skip the full pipeline).
     pub phase_timings: Vec<PhaseTiming>,
+    /// Source candidates excluded before parsing, grouped by provenance kind.
+    pub excluded_sources: std::collections::BTreeMap<String, usize>,
 }
 
 /// Options for pipeline execution.
@@ -44,6 +46,8 @@ pub struct PipelineOptions {
     pub embeddings: bool,
     pub verbose: bool,
     pub skip_git: bool,
+    /// Parse generated, minified and vendored sources too (explicit opt-in).
+    pub include_generated: bool,
     /// If true and a manifest exists, use incremental indexing instead of full.
     pub incremental: bool,
     /// If Some, run Phase 8 LLM enrichment with the given config.
@@ -90,14 +94,31 @@ pub async fn run_pipeline(
     let exclusions = options.exclusions.clone().unwrap_or_else(|| {
         code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path)
     });
-    let file_entries = phases::structure::walk_repository_with(repo_path, &exclusions)?;
-    let total_files = file_entries.len();
+    let mut file_entries = phases::structure::walk_repository_with(repo_path, &exclusions)?;
+    let discovered_files = file_entries.len();
 
-    let mut graph = KnowledgeGraph::with_capacity(total_files * 5, total_files * 10);
+    let mut graph = KnowledgeGraph::with_capacity(discovered_files * 5, discovered_files * 10);
 
     // Phase 1b: Create File/Folder nodes
     let manifests = phases::structure::scan_manifests(repo_path, &exclusions);
     phases::structure::create_structure_nodes_with(&mut graph, &file_entries, &manifests);
+    // Retain File metadata as audit provenance, but keep excluded source code
+    // out of AST extraction, calls, communities and business processes.
+    let mut excluded_sources = std::collections::BTreeMap::new();
+    if !options.include_generated && !options.third_party.include_all {
+        let policy = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+            &graph, &options.third_party,
+        );
+        file_entries.retain(|file| {
+            if let Some((kind, _)) = policy.entry_of(&file.path) {
+                *excluded_sources.entry(kind.as_str().to_string()).or_insert(0) += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let total_files = file_entries.len();
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "structure",
@@ -585,6 +606,7 @@ pub async fn run_pipeline(
         doc_stats,
         total_duration_ms,
         phase_timings,
+        excluded_sources,
     })
 }
 

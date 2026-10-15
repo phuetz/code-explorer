@@ -42,6 +42,9 @@ enum Commands {
         /// Skip git operations (index without git context)
         #[arg(long)]
         skip_git: bool,
+        /// Include generated, minified and vendored sources in the index
+        #[arg(long)]
+        include_generated: bool,
         /// Use incremental indexing (only re-parse changed files)
         #[arg(long)]
         incremental: bool,
@@ -618,6 +621,7 @@ async fn async_main() -> anyhow::Result<()> {
             embeddings,
             verbose,
             skip_git,
+            include_generated,
             incremental,
             llm_enrich,
             llm_token_budget,
@@ -652,6 +656,7 @@ async fn async_main() -> anyhow::Result<()> {
                     no_default_excludes,
                     max_files,
                     third_party,
+                    include_generated,
                 },
             )
             .await

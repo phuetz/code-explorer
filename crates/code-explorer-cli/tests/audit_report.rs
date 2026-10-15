@@ -92,11 +92,14 @@ impl Fixture {
     }
 
     fn explorer(&self, args: &[&str]) -> Output {
-        Command::new(test_binary())
-            .args(args)
-            .env("CODE_EXPLORER_HOME", &self.home)
-            .output()
-            .expect("code-explorer should run")
+        let mut command = Command::new(test_binary());
+        command.args(args).env("CODE_EXPLORER_HOME", &self.home);
+        // These fixtures exercise analytical inclusion/exclusion on a complete
+        // graph. Indexing exclusion itself is covered by argon_generated_sources.
+        if args.first() == Some(&"analyze") {
+            command.arg("--include-generated");
+        }
+        command.output().expect("code-explorer should run")
     }
 
     fn explorer_ok(&self, args: &[&str]) -> String {

@@ -259,15 +259,35 @@ fn third_party_tag(
     content: &str,
     manifests: &Manifests,
 ) -> (Option<String>, Option<String>) {
-    // The first 8 KB are enough for banners and for spotting one-line files.
+    // Preserve specific manifest/banner evidence before convention fallbacks.
     let mut end = content.len().min(8192);
-    while !content.is_char_boundary(end) {
-        end -= 1;
+    while !content.is_char_boundary(end) { end -= 1; }
+    if let Some(found) = classify(path, Some(&content[..end]), manifests) {
+        return (Some(found.kind.as_str().into()), Some(found.reason));
     }
-    match classify(path, Some(&content[..end]), manifests) {
-        Some(found) => (Some(found.kind.as_str().to_string()), Some(found.reason)),
-        None => (None, None),
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    let explicit = if normalized.split('/').any(|p| matches!(p, "vendor" | "third_party" | "node_modules")) {
+        Some(("vendored", "répertoire tiers conventionnel"))
+    } else if normalized.ends_with(".min.js") || normalized.ends_with(".min.css") {
+        Some(("minified", "suffixe de fichier minifié"))
+    } else if normalized.ends_with(".pb.go") || normalized.ends_with(".g.cs") {
+        Some(("generated", "suffixe de générateur (.pb.go / .g.cs)"))
+    } else if content.lines().take(30).any(|line| {
+        let line = line.trim_start();
+        ["//", "#", "/*", "*"].iter().any(|prefix| {
+            line.strip_prefix(prefix).is_some_and(|comment| comment.trim_start().starts_with("@generated"))
+        })
+    }) {
+        Some(("generated", "marqueur @generated en commentaire d'en-tête"))
+    } else if content.chars().count() / content.lines().count().max(1) > 1000 {
+        Some(("minified", "longueur moyenne des lignes supérieure à 1000 caractères"))
+    } else {
+        None
+    };
+    if let Some((kind, reason)) = explicit {
+        return (Some(kind.into()), Some(reason.into()));
     }
+    (None, None)
 }
 
 /// Read the dependency manifests (`packages.config`, `libman.json`,

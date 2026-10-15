@@ -33,6 +33,9 @@ pub struct RepoMeta {
 /// Statistics about an indexed repository.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoStats {
+    /// Source candidates excluded before parsing, grouped by provenance kind.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub excluded_sources: std::collections::BTreeMap<String, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
