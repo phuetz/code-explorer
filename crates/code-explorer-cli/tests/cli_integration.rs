@@ -1400,3 +1400,34 @@ fn argon_analyze_refreshes_changed_sources_without_force() {
     analyze();
     assert!(indexed("dirty_version"), "a missing snapshot must be repaired");
 }
+
+#[test]
+fn argon_status_json_and_doctor_report_tracked_local_edits() {
+    let repo = TestRepo::new("argon-status");
+    let source = repo.path().join("src/lib.rs");
+    fs::write(&source, "pub fn version() {}\n").unwrap();
+    fs::write(repo.path().join(".git/info/exclude"), ".codeexplorer/\nexplorer-home/\n").unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "initial analyze");
+    let status = || {
+        let out = repo.explorer(&["status", path, "--json"]);
+        assert_success(&out, "status PATH --json");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(status()["up_to_date"], true);
+    assert_eq!(status()["dirty_working_tree"], false);
+    fs::write(&source, "pub fn edited_version() {}\n").unwrap();
+    let dirty = status();
+    assert_eq!(dirty["up_to_date"], false);
+    assert_eq!(dirty["dirty_working_tree"], true);
+    let doctor = repo.explorer(&["doctor", path, "--json"]);
+    let doctor: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let freshness = doctor["checks"].as_array().unwrap().iter()
+        .find(|check| check["id"] == "freshness").unwrap();
+    assert_eq!(freshness["level"], "warn");
+    assert!(freshness["summary"].as_str().unwrap().contains("working tree"));
+    fs::remove_file(&source).unwrap();
+    assert_eq!(status()["dirty_working_tree"], true, "tracked deletions must be dirty");
+}

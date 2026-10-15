@@ -628,6 +628,11 @@ fn freshness_check(
     };
     let indexed = meta.last_commit.as_str();
     let analyze = format!("code-explorer analyze {}", repo_path.display());
+    if git::has_uncommitted_changes(repo_path) {
+        return Check::new("freshness", Level::Warn, "index is stale (working tree modified)")
+            .detail(format!("HEAD is {}", short(&head)))
+            .fix(analyze);
+    }
 
     if indexed == "unknown" || indexed.is_empty() {
         return Check::new("freshness", Level::Warn, "index records no commit")

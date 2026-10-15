@@ -121,8 +121,12 @@ enum Commands {
     List,
     /// Show index status for the current directory
     Status {
-        #[arg(short, long, help = "Path to the repository to check")]
+        /// Repository path (defaults to the current directory)
+        path: Option<String>,
+        #[arg(short, long, conflicts_with = "path", help = "Repository name or path")]
         repo: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Diagnose an index in one pass: presence, schema, registry coherence,
     /// file coverage by extension, freshness against HEAD — and the command
@@ -678,7 +682,9 @@ async fn async_main() -> anyhow::Result<()> {
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
         Commands::List => commands::list::run(),
-        Commands::Status { repo } => commands::status::run(repo.as_deref()),
+        Commands::Status { path, repo, json } => {
+            commands::status::run(path.as_deref().or(repo.as_deref()), json)
+        }
         Commands::Doctor { path, json } => {
             let code = commands::doctor::run(&path, json)?;
             if code != 0 {
