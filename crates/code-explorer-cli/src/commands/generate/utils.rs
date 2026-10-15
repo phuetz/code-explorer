@@ -14,7 +14,7 @@ pub(super) fn collect_communities(graph: &KnowledgeGraph) -> BTreeMap<String, Co
 
     // First pass: find Community nodes
     for node in graph.iter_nodes() {
-        if node.label == NodeLabel::Community {
+        if node.label == NodeLabel::Community && !code_explorer_core::test_paths::is_test_symbol(&node.properties) {
             let label = node
                 .properties
                 .heuristic_label
@@ -32,15 +32,21 @@ pub(super) fn collect_communities(graph: &KnowledgeGraph) -> BTreeMap<String, Co
         }
     }
 
+    let mut excluded_test_communities = HashSet::new();
     // Second pass: find MEMBER_OF relationships to populate members
     for rel in graph.iter_relationships() {
         if rel.rel_type == RelationshipType::MemberOf {
             if let Some(info) = communities.get_mut(&rel.target_id) {
-                info.member_ids.push(rel.source_id.clone());
+                if graph.get_node(&rel.source_id).is_some_and(|node| code_explorer_core::test_paths::is_test_symbol(&node.properties)) {
+                    excluded_test_communities.insert(rel.target_id.clone());
+                } else {
+                    info.member_ids.push(rel.source_id.clone());
+                }
             }
         }
     }
 
+    communities.retain(|id, info| !info.member_ids.is_empty() || !excluded_test_communities.contains(id));
     communities
 }
 

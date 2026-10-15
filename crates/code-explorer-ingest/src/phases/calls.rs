@@ -1491,7 +1491,8 @@ pub fn drop_calls_into_tests(graph: &mut KnowledgeGraph) -> usize {
         .filter(
             |r| match (graph.get_node(&r.source_id), graph.get_node(&r.target_id)) {
                 (Some(src), Some(dst)) => {
-                    crosses_into_tests(&src.properties.file_path, &dst.properties.file_path)
+                    !code_explorer_core::test_paths::is_test_symbol(&src.properties)
+                        && code_explorer_core::test_paths::is_test_symbol(&dst.properties)
                 }
                 _ => false,
             },

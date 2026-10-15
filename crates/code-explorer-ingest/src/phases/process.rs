@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
-use code_explorer_core::test_paths::is_test_path;
+use code_explorer_core::test_paths::is_test_symbol;
 
 /// Maximum depth for BFS trace from entry points.
 const MAX_DEPTH: usize = 10;
@@ -251,7 +251,7 @@ fn find_entry_points(
 
         // Tests have no caller by construction and would otherwise crowd out
         // every real entry point; a test is not a business flow.
-        if is_test_path(&node.properties.file_path) {
+        if is_test_symbol(&node.properties) {
             continue;
         }
 

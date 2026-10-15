@@ -954,6 +954,87 @@ pub(super) fn is_default_export_statement(node: tree_sitter::Node, content: &[u8
             .unwrap_or(false)
 }
 
+/// Recognize test attributes on this declaration or its enclosing scopes.
+fn definition_is_test(
+    mut node: tree_sitter::Node,
+    content: &[u8],
+    lang: SupportedLanguage,
+) -> bool {
+    loop {
+        if lang == SupportedLanguage::Rust {
+            if node.kind() == "mod_item"
+                && node
+                    .child_by_field_name("name")
+                    .and_then(|n| n.utf8_text(content).ok())
+                    .is_some_and(|name| name == "tests")
+            {
+                return true;
+            }
+            let mut previous = node.prev_named_sibling();
+            while let Some(attribute) = previous {
+                if attribute.kind() == "line_comment" || attribute.kind() == "block_comment" {
+                    previous = attribute.prev_named_sibling();
+                    continue;
+                }
+                if attribute.kind() != "attribute_item" {
+                    break;
+                }
+                let text: String = attribute
+                    .utf8_text(content)
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                let value = text.trim_start_matches("#[").trim_end_matches(']');
+                let name = value.split('(').next().unwrap_or("");
+                if name == "test" || name.ends_with("::test") || value == "cfg(test)" {
+                    return true;
+                }
+                previous = attribute.prev_named_sibling();
+            }
+        }
+        if lang == SupportedLanguage::CSharp {
+            let mut cursor = node.walk();
+            for list in node
+                .named_children(&mut cursor)
+                .filter(|n| n.kind() == "attribute_list")
+            {
+                let mut attributes = list.walk();
+                for attribute in list.named_children(&mut attributes) {
+                    let name = attribute
+                        .child_by_field_name("name")
+                        .or_else(|| attribute.named_child(0))
+                        .and_then(|n| n.utf8_text(content).ok())
+                        .unwrap_or("");
+                    let name = name
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(name)
+                        .trim_end_matches("Attribute");
+                    if matches!(
+                        name,
+                        "Test"
+                            | "TestCase"
+                            | "TestCaseSource"
+                            | "Fact"
+                            | "Theory"
+                            | "TestMethod"
+                            | "DataTestMethod"
+                            | "TestFixture"
+                            | "TestClass"
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+}
+
 /// Create a definition node and a DEFINES edge from the file to it.
 #[allow(clippy::too_many_arguments)]
 fn create_definition_node(
@@ -1032,6 +1113,8 @@ fn create_definition_node(
             end_line: Some(end_line),
             language: Some(lang),
             is_exported: Some(is_exported),
+            is_test: (code_explorer_core::test_paths::is_test_path(&file.path)
+                || definition_is_test(*node, file.content.as_bytes(), lang)).then_some(true),
             parameter_count,
             complexity,
             ..Default::default()

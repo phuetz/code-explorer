@@ -458,6 +458,9 @@ pub struct NodeProperties {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_exported: Option<bool>,
+    /// Syntactic test attribute or enclosing test module/class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_test: Option<bool>,
 
     // AST-derived framework hint
     #[serde(skip_serializing_if = "Option::is_none")]

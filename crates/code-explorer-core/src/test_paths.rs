@@ -1,6 +1,12 @@
 //! Recognise test code from its path, so that generated documentation does not
 //! present tests as business processes, services or integrations.
 
+/// Test scope shared by architecture, process discovery and documentation.
+pub fn is_test_symbol(properties: &crate::graph::types::NodeProperties) -> bool {
+    properties.is_test == Some(true)
+        || is_test_path(&properties.file_path)
+}
+
 /// Directory names that hold tests, compared case-insensitively.
 const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "spec", "specs"];
 

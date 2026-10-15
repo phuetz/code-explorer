@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
-use code_explorer_core::test_paths::is_test_path;
+use code_explorer_core::test_paths::is_test_symbol;
 
 /// Timeout for community detection in milliseconds.
 #[allow(dead_code)]
@@ -71,7 +71,7 @@ pub fn detect_communities(graph: &mut KnowledgeGraph) -> Result<usize, crate::In
     for (i, &community_id) in assignments.iter().enumerate() {
         let in_tests = graph
             .get_node(&node_ids[i])
-            .is_some_and(|n| is_test_path(&n.properties.file_path));
+            .is_some_and(|n| is_test_symbol(&n.properties));
         communities
             .entry(community_id * 2 + usize::from(in_tests))
             .or_default()
@@ -143,7 +143,7 @@ fn build_community_graph(
     let eligible_node_set: HashSet<String> = {
         let mut set = HashSet::new();
         graph.for_each_node(|node| {
-            if eligible_labels.contains(&node.label) {
+            if eligible_labels.contains(&node.label) && !is_test_symbol(&node.properties) {
                 set.insert(node.id.clone());
                 node_ids.push(node.id.clone());
             }
@@ -455,7 +455,7 @@ mod tests {
         for (community, ids) in &members {
             let test_count = ids.iter().filter(|id| id.starts_with('t')).count();
             assert!(
-                test_count == 0 || test_count == ids.len(),
+                test_count == 0,
                 "{community} mixes tests and production code: {ids:?} (label {:?})",
                 graph.get_node(community).map(|n| n.properties.name.clone())
             );

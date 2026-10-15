@@ -1544,3 +1544,19 @@ fn argon_document_exports_preserve_unmanaged_output_files() {
         assert_eq!(fs::read(out.join("documentation.docx")).unwrap(), word);
     }
 }
+
+#[test]
+fn argon_architecture_docs_exclude_test_modules_and_entry_points() {
+    let repo = TestRepo::new("argon-architecture");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn business_entry() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n#[test]\nfn test_inline_entry() { validate(); }\n").unwrap();
+    fs::create_dir_all(repo.path().join("tests/App.Tests")).unwrap();
+    fs::write(repo.path().join("tests/App.Tests/FeatureTests.cs"), "public class FeatureTests { public void TestFlow() { Prepare(); } private void Prepare() { Finish(); } private void Finish() {} }\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze mixed production/test repository");
+    let graph = code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin")).unwrap();
+    assert!(graph.iter_nodes().filter(|n| n.label == code_explorer_core::graph::NodeLabel::Community).all(|n| !n.properties.name.contains("Tests")));
+    assert_success(&repo.explorer(&["generate", "docs", "--path", path]), "generate architecture");
+    let architecture = fs::read_to_string(repo.path().join(".codeexplorer/docs/architecture.md")).unwrap();
+    assert!(!architecture.contains("App.Tests"));
+    assert!(!architecture.contains("test_inline_entry"));
+}

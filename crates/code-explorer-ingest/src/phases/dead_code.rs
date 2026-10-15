@@ -221,7 +221,7 @@ pub fn mark_dead_code_with_policy(graph: &mut KnowledgeGraph, policy: &ThirdPart
                 third_party_skipped += 1;
             }
             let is_entry = entry_point_names.contains(n.properties.name.as_str());
-            let is_test = is_test_file(&n.properties.file_path);
+            let is_test = is_test_file(&n.properties.file_path) || code_explorer_core::test_paths::is_test_symbol(&n.properties);
             let is_interface_method = interface_method_ids.contains(&n.id);
             let is_view_script = n.label == NodeLabel::Function
                 && (is_script_or_view(&n.properties.file_path)
