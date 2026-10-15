@@ -206,7 +206,7 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             for cell in cells {
                 html.push_str(&format!(
                     "<{tag}>{}</{tag}>",
-                    inline_md_with_page_id(cell.trim(), current_page_id)
+                    path_break_hints(&inline_md_with_page_id(cell.trim(), current_page_id))
                 ));
             }
             html.push_str("</tr>\n");
@@ -443,6 +443,41 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
 }
 
 /// Process inline Markdown formatting: bold, italic, code, links.
+/// Let long paths shown as code in a table cell wrap after a `/` or `\`
+/// (`<wbr>`), so a narrow column breaks them at a separator instead of
+/// overflowing the page.
+fn path_break_hints(cell_html: &str) -> String {
+    let mut out = String::with_capacity(cell_html.len() + 16);
+    let mut rest = cell_html;
+    while let Some(start) = rest.find("<code>") {
+        let Some(len) = rest[start..].find("</code>") else {
+            break;
+        };
+        let (before, code) = rest.split_at(start);
+        out.push_str(before);
+        for c in code[..len].chars() {
+            out.push(c);
+            if c == '/' || c == '\\' {
+                out.push_str("<wbr>");
+            }
+        }
+        rest = &code[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The generators write `<br>` inside table cells to stack several values;
+/// after escaping, turn exactly that tag back into a real line break. Every
+/// other tag stays escaped, and code spans (already extracted) keep `<br>`
+/// literal.
+fn restore_line_breaks(escaped: &str) -> String {
+    escaped
+        .replace("&lt;br&gt;", "<br>")
+        .replace("&lt;br/&gt;", "<br>")
+        .replace("&lt;br /&gt;", "<br>")
+}
+
 #[cfg(test)]
 pub(super) fn inline_md(text: &str) -> String {
     inline_md_with_page_id(text, None)
@@ -494,7 +529,7 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
             }
         }
     }
-    s = html_escape(&after_code);
+    s = restore_line_breaks(&html_escape(&after_code));
 
     // Bold: **text**
     while let Some(start) = s.find("**") {
@@ -1434,4 +1469,25 @@ mod review_local_urls {
         }
         assert!(markdown_to_html("[section](#section)").contains("<a href="));
     }
+    #[test]
+    fn test_table_cell_line_breaks_are_rendered_not_printed() {
+        let md =
+            "| Module | Fichiers pivots |\n|---|---|\n| Weaver | `A.cs`<br>`B.cs`<br/>`C.cs` |\n";
+        let html = markdown_to_html(md);
+        assert!(
+            html.contains("<code>A.cs</code><br><code>B.cs</code><br><code>C.cs</code>"),
+            "line breaks must be real <br> tags: {html}"
+        );
+        let html = markdown_to_html("| f |\n|---|\n| `Mr.Weaver/IO/Log.cs` |\n");
+        assert!(
+            html.contains("<code>Mr.Weaver/<wbr>IO/<wbr>Log.cs</code>"),
+            "paths in cells must offer a break after each separator: {html}"
+        );
+        assert!(!html.contains("&lt;br"), "literal <br> printed: {html}");
+        // Other tags stay escaped, and a <br> written as code stays literal.
+        let html = markdown_to_html("| a |\n|---|\n| <b>x</b> `<br>` |\n");
+        assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"));
+        assert!(html.contains("<code>&lt;br&gt;</code>"));
+    }
+
 }

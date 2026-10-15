@@ -1509,6 +1509,9 @@ fn inline_runs(text: &str) -> (String, Vec<(String, String)>) {
     let mut i = 0;
 
     while i < len {
+        if let Some(tag_len) = line_break_tag_len(&chars[i..]) {
+            result.push_str("<w:r><w:br/></w:r>"); i += tag_len; continue;
+        }
         // Bold: **text**
         if i + 1 < len && chars[i] == '*' && chars[i + 1] == '*' {
             if let Some(end) = find_closing_double(&chars, i + 2, '*') {
@@ -1570,7 +1573,7 @@ fn inline_runs(text: &str) -> (String, Vec<(String, String)>) {
 
         // Regular text: accumulate until next special char
         let start = i;
-        while i < len && chars[i] != '*' && chars[i] != '`' && chars[i] != '[' {
+        while i < len && chars[i] != '*' && chars[i] != '`' && chars[i] != '[' && line_break_tag_len(&chars[i..]).is_none() {
             i += 1;
         }
         if i > start {
@@ -1590,6 +1593,13 @@ fn inline_runs(text: &str) -> (String, Vec<(String, String)>) {
     }
 
     (result, links)
+}
+
+fn line_break_tag_len(chars: &[char]) -> Option<usize> {
+    ["<br>", "<br/>", "<br />"].iter().find_map(|tag| {
+        let tag_chars: Vec<char> = tag.chars().collect();
+        chars.starts_with(&tag_chars).then_some(tag_chars.len())
+    })
 }
 
 struct ParsedLink {
@@ -2222,4 +2232,20 @@ mod tests {
         assert!(xml.contains("public void Test()"));
         assert!(xml.contains("    return;"));
     }
+    #[test]
+    fn line_breaks_in_cells_become_word_breaks() {
+        let (runs, _) = super::inline_runs("`A.cs`<br>`B.cs`<br/>`C.cs`<br />fin");
+        assert_eq!(runs.matches("<w:br/>").count(), 3, "{runs}");
+        assert!(!runs.contains("&lt;br"), "literal <br> printed: {runs}");
+        assert!(runs.contains(">fin<"));
+
+        // Wide tables become cards: the break must survive there too.
+        let header =
+            "| Module | Fichiers | Symboles | Entrées | Entrant | Sortant | Fichiers pivots |";
+        let row = "| Weaver | 28 | 113 | 0 | 24 | 27 | `A.cs`<br>`B.cs` |";
+        let (xml, _) = super::table_to_ooxml(&[header, "|---|---|---|---|---|---|---|", row]);
+        assert!(xml.contains("<w:br/>"), "{xml}");
+        assert!(!xml.contains("&lt;br"), "{xml}");
+    }
+
 }

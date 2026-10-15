@@ -778,12 +778,12 @@ const CSS_CORPORATE: &str = r#"
       background: #003366;
       color: white;
       font-weight: 600;
-      padding: 8px 10px;
+      padding: 7px 7px;
       text-align: left;
       border: 1px solid #002244;
     }
     td {
-      padding: 6px 10px;
+      padding: 5px 7px;
       border: 1px solid #ccc;
       vertical-align: top;
     }
@@ -832,6 +832,13 @@ const CSS_CORPORATE: &str = r#"
       padding: 1px 4px;
       border-radius: 2px;
       font-size: 9pt;
+    }
+    /* Long paths wrap inside their cell (preferably after a `/`, see
+       `<wbr>` in markdown.rs) instead of pushing the table past the right
+       margin, where print clips them. */
+    td code {
+      font-size: 8.5pt;
+      overflow-wrap: anywhere;
     }
 
     /* ─── Mermaid diagrams ──────────────────────────────────── */
