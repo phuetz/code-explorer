@@ -68,3 +68,19 @@ fn test_cli_broken_pipe_analyze_help() {
     let bin = env!("CARGO_BIN_EXE_code-explorer");
     run_test(bin, &["analyze", "--help"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn argon_closed_stdout_exits_with_zero() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let (reader, writer) = UnixStream::pair().unwrap();
+    drop(reader); // No reader exists before the child starts, so EPIPE is deterministic.
+    let writer: OwnedFd = writer.into();
+    let output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+        .arg("status")
+        .stdout(Stdio::from(writer))
+        .output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{:?}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
+}

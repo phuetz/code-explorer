@@ -1431,3 +1431,11 @@ fn argon_status_json_and_doctor_report_tracked_local_edits() {
     fs::remove_file(&source).unwrap();
     assert_eq!(status()["dirty_working_tree"], true, "tracked deletions must be dirty");
 }
+
+#[test]
+fn argon_list_json_is_machine_readable() {
+    let repo = TestRepo::new("argon-list");
+    let out = repo.explorer(&["list", "--json"]);
+    assert_success(&out, "list --json");
+    assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap().is_array());
+}

@@ -118,7 +118,10 @@ enum Commands {
         config: Option<std::path::PathBuf>,
     },
     /// List indexed repositories
-    List,
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     /// Show index status for the current directory
     Status {
         /// Repository path (defaults to the current directory)
@@ -559,11 +562,7 @@ enum Commands {
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
-    #[cfg(unix)]
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-    // Windows (et tout cas où SIGPIPE ne tue pas le processus) : voir `closed_pipe`.
+    // Keep Rust's ignored SIGPIPE: the shared handler turns EPIPE into exit 0.
     closed_pipe::install_panic_hook();
 
     let worker = std::thread::Builder::new()
@@ -681,7 +680,7 @@ async fn async_main() -> anyhow::Result<()> {
             ui,
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
-        Commands::List => commands::list::run(),
+        Commands::List { json } => commands::list::run(json),
         Commands::Status { path, repo, json } => {
             commands::status::run(path.as_deref().or(repo.as_deref()), json)
         }

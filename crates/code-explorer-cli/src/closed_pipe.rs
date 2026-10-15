@@ -1,8 +1,8 @@
 //! Sortie silencieuse quand stdout est un tube fermé par le lecteur
 //! (`code-explorer status | head -1`).
 //!
-//! Sous Unix, `main` rétablit SIGPIPE : le noyau termine le processus avant
-//! toute erreur d'écriture. Windows n'a pas de SIGPIPE : l'écriture échoue avec
+//! Sous Unix, `main` conserve SIGPIPE ignoré et traite EPIPE avec le code 0.
+//! Windows n'a pas de SIGPIPE : l'écriture échoue avec
 //! `ERROR_NO_DATA` (232, « The pipe is being closed ») ou `ERROR_BROKEN_PIPE`
 //! (109), et `println!` panique. Plutôt que de remplacer les ~800 `println!`,
 //! on traite le cas à la racine, sur toutes les plateformes :
