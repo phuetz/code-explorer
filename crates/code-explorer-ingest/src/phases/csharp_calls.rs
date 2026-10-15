@@ -158,6 +158,19 @@ struct Binding {
     end: usize,
     declared: usize,
     field: bool,
+    initializer: Option<InitialValue>,
+    inference: Option<(String, f64)>,
+}
+
+#[derive(Clone)]
+enum InitialValue {
+    Call {
+        receiver: String,
+        method: String,
+        awaited: bool,
+        arity: usize,
+    },
+    Alias(String),
 }
 
 #[derive(Clone)]
@@ -181,6 +194,8 @@ struct Member {
     variadic: bool,
     can_implement: bool,
     generic_parameters: Vec<String>,
+    return_type: String,
+    extension: bool,
 }
 
 #[derive(Default)]
@@ -199,6 +214,7 @@ pub(crate) struct CsharpIndex {
     parents: Vec<(String, String, String, usize)>,
     arguments: HashMap<(String, usize), Arguments>,
     imports: HashMap<String, HashSet<String>>,
+    file_namespaces: HashMap<String, String>,
 }
 
 impl CsharpIndex {
@@ -219,10 +235,22 @@ impl CsharpIndex {
                 index.collect(tree.root_node(), &file.path, file.content.as_bytes());
             }
         }
+        index.infer_bindings();
         index
     }
 
     fn collect(&mut self, node: Node<'_>, file: &str, source: &[u8]) {
+        if node.kind() == "compilation_unit" {
+            let mut cursor = node.walk();
+            if let Some(namespace) = node
+                .named_children(&mut cursor)
+                .find(|n| n.kind() == "file_scoped_namespace_declaration")
+            {
+                if let Some(name) = namespace.child_by_field_name("name") {
+                    self.file_namespaces.insert(file.into(), text(name, source));
+                }
+            };
+        }
         if node.kind() == "using_directive" {
             let directive = text(node, source);
             if let Some(namespace) = directive.trim().strip_prefix("using ") {
@@ -264,7 +292,11 @@ impl CsharpIndex {
                     name: name.clone(),
                     start: node.start_byte(),
                     end: node.end_byte(),
-                    namespace: namespace.join("."),
+                    namespace: if namespace.is_empty() {
+                        self.file_namespaces.get(file).cloned().unwrap_or_default()
+                    } else {
+                        namespace.join(".")
+                    },
                     parameters: type_parameters(node, source),
                 };
                 self.types.entry(name).or_default().push(scope.clone());
@@ -342,6 +374,17 @@ impl CsharpIndex {
                             },
                             explicit,
                             generic_parameters: type_parameters(node, source),
+                            return_type: node
+                                .child_by_field_name("returns")
+                                .or_else(|| node.child_by_field_name("type"))
+                                .map(|n| text(n, source))
+                                .unwrap_or_default(),
+                            extension: node.child_by_field_name("parameters").is_some_and(|p| {
+                                text(p, source)
+                                    .trim_start_matches('(')
+                                    .trim_start()
+                                    .starts_with("this ")
+                            }),
                         });
                     }
                 }
@@ -389,6 +432,15 @@ impl CsharpIndex {
                                         var.start_byte()
                                     },
                                     field,
+                                    initializer: {
+                                        let mut c = var.walk();
+                                        let value = var
+                                            .named_children(&mut c)
+                                            .last()
+                                            .and_then(|n| initial_value(n, source, false));
+                                        value
+                                    },
+                                    inference: None,
                                 });
                         }
                     }
@@ -417,6 +469,8 @@ impl CsharpIndex {
                         end: scope.end_byte(),
                         declared: scope.start_byte(),
                         field,
+                        initializer: None,
+                        inference: None,
                     });
             }
         }
@@ -494,22 +548,28 @@ impl CsharpIndex {
             .owner_at(file, byte)
             .map(|s| s.namespace.as_str())
             .unwrap_or("");
-        let matching: Vec<_> = candidates
-            .iter()
-            .copied()
-            .filter(|s| {
-                if base.contains('.') {
-                    format!("{}.{}", s.namespace, s.name) == base
-                } else {
-                    s.namespace == namespace
-                }
-            })
-            .collect();
-        if matching.len() == 1 {
-            return Some(matching[0]);
+        if base.contains('.') {
+            let matching: Vec<_> = candidates
+                .iter()
+                .copied()
+                .filter(|s| format!("{}.{}", s.namespace, s.name) == base)
+                .collect();
+            return (matching.len() == 1).then(|| matching[0]);
         }
-        if !matching.is_empty() || base.contains('.') {
-            return None;
+        let mut enclosing_namespace = namespace;
+        loop {
+            let matching: Vec<_> = candidates
+                .iter()
+                .copied()
+                .filter(|s| s.namespace == enclosing_namespace)
+                .collect();
+            if !matching.is_empty() {
+                return (matching.len() == 1).then(|| matching[0]);
+            }
+            let Some((parent, _)) = enclosing_namespace.rsplit_once('.') else {
+                break;
+            };
+            enclosing_namespace = parent;
         }
         let imported: Vec<_> = candidates
             .iter()
@@ -539,24 +599,27 @@ impl CsharpIndex {
                     .strip_prefix("this.")
                     .map(|s| (s, true))
                     .unwrap_or((raw, false));
-                if let Some(binding) = self.bindings.get(&call.file_path).and_then(|bindings| {
-                    bindings
-                        .iter()
-                        .filter(|b| {
+                if let Some(ty) = self.expression_binding_type(raw, &call.file_path, byte) {
+                    match self.type_at(&ty, &call.file_path, byte) {
+                        Some(ty) => ty,
+                        None => return self.extension_targets(call).or(Some((Vec::new(), false))),
+                    }
+                } else if let Some(ty) = self.type_at(raw, &call.file_path, byte) {
+                    ty
+                } else {
+                    if let Some(targets) = self.extension_targets(call) {
+                        return Some(targets);
+                    }
+                    let bound = self.bindings.get(&call.file_path).is_some_and(|bs| {
+                        bs.iter().any(|b| {
                             b.name == name
                                 && b.start <= byte
                                 && byte < b.end
                                 && b.declared <= byte
                                 && (!fields_only || b.field)
                         })
-                        .min_by_key(|b| (b.end - b.start, usize::MAX - b.declared))
-                }) {
-                    match self.type_at(&binding.ty, &call.file_path, byte) {
-                        Some(ty) => ty,
-                        None => return Some((Vec::new(), false)),
-                    }
-                } else {
-                    self.type_at(raw, &call.file_path, byte)?
+                    });
+                    return bound.then(|| (Vec::new(), false));
                 }
             }
         };
@@ -632,6 +695,225 @@ impl CsharpIndex {
             candidates.into_iter().map(|m| m.id.clone()).collect(),
             ambiguous,
         ))
+    }
+
+    fn infer_bindings(&mut self) {
+        // Dependencies between local initializers are monotone. Unknown values
+        // stay opaque; no bare member-name fallback is permitted.
+        for _ in 0..8 {
+            let mut updates = Vec::new();
+            for (file, bindings) in &self.bindings {
+                for (index, binding) in bindings.iter().enumerate().filter(|(_, b)| b.ty == "var") {
+                    let Some(initializer) = &binding.initializer else {
+                        continue;
+                    };
+                    let result = match initializer {
+                        InitialValue::Alias(name) => self
+                            .expression_binding_type(name, file, binding.declared)
+                            .map(|ty| (ty, "local-alias".into(), 0.9)),
+                        InitialValue::Call {
+                            receiver,
+                            method,
+                            awaited,
+                            arity,
+                        } => self
+                            .expression_binding_type(receiver, file, binding.declared)
+                            .and_then(|ty| {
+                                self.member_return(
+                                    &ty,
+                                    method,
+                                    *arity,
+                                    file,
+                                    binding.declared,
+                                    &mut HashSet::new(),
+                                )
+                            })
+                            .and_then(|(ty, reason, confidence)| {
+                                let ty = if *awaited { awaited_type(&ty)? } else { ty };
+                                Some((
+                                    ty,
+                                    format!("{reason}; initializer={receiver}.{method}"),
+                                    confidence,
+                                ))
+                            }),
+                    };
+                    if let Some((ty, reason, confidence)) = result {
+                        updates.push((file.clone(), index, ty, reason, confidence));
+                    }
+                }
+            }
+            if updates.is_empty() {
+                break;
+            }
+            for (file, index, ty, reason, confidence) in updates {
+                let binding = &mut self.bindings.get_mut(&file).unwrap()[index];
+                binding.ty = ty;
+                binding.inference = Some((reason, confidence));
+            }
+        }
+    }
+
+    fn member_return(
+        &self,
+        ty: &str,
+        method: &str,
+        arity: usize,
+        file: &str,
+        byte: usize,
+        seen: &mut HashSet<String>,
+    ) -> Option<(String, String, f64)> {
+        if !seen.insert(ty.into()) {
+            return None;
+        }
+        let Some(owner) = self.type_at(ty, file, byte) else {
+            // Explicit summary for the external Ardalis.Specification contract.
+            // This is a library convention, published with lower confidence.
+            let name = ty.split('<').next()?.rsplit('.').next()?;
+            if matches!(name, "IRepositoryBase" | "IReadRepositoryBase")
+                && self
+                    .imports
+                    .get(file)
+                    .is_some_and(|i| i.contains("Ardalis.Specification"))
+                && matches!(
+                    method,
+                    "GetByIdAsync" | "FirstOrDefaultAsync" | "SingleOrDefaultAsync" | "AddAsync"
+                )
+            {
+                let arguments = generic_arguments(ty);
+                if arguments.len() == 1 {
+                    return Some((
+                        format!("Task<{}>", arguments[0]),
+                        format!("library-summary:Ardalis.Specification.{ty}.{method}"),
+                        0.75,
+                    ));
+                }
+            }
+            return None;
+        };
+        let substitution: HashMap<_, _> = owner
+            .parameters
+            .iter()
+            .cloned()
+            .zip(generic_arguments(ty))
+            .collect();
+        let members: Vec<_> = self
+            .members
+            .iter()
+            .filter(|m| {
+                m.owner == owner.id
+                    && m.name == method
+                    && arity >= m.required
+                    && (m.variadic || arity <= m.params.len())
+            })
+            .collect();
+        if !members.is_empty() {
+            let returns: HashSet<_> = members
+                .iter()
+                .map(|m| substitute(&m.return_type, &substitution))
+                .filter(|t| !t.is_empty())
+                .collect();
+            if returns.len() == 1 {
+                return Some((
+                    returns.into_iter().next()?,
+                    format!("declared-generic-return:{ty}.{method}"),
+                    0.9,
+                ));
+            }
+            return None;
+        }
+        let mut results = Vec::new();
+        for (_, parent, parent_file, parent_byte) in
+            self.parents.iter().filter(|(c, _, _, _)| c == &owner.id)
+        {
+            if let Some(result) = self.member_return(
+                &substitute(parent, &substitution),
+                method,
+                arity,
+                parent_file,
+                *parent_byte,
+                seen,
+            ) {
+                results.push(result);
+            }
+        }
+        (results.len() == 1).then(|| results.remove(0))
+    }
+
+    pub(crate) fn call_evidence(&self, call: &ExtractedCall) -> (String, f64) {
+        let receiver = call.receiver_name.as_deref().unwrap_or("this");
+        let byte = call.start_byte.unwrap_or(0);
+        let binding = self.bindings.get(&call.file_path).and_then(|bs| {
+            bs.iter()
+                .filter(|b| {
+                    b.name == receiver.trim_start_matches("this.")
+                        && b.start <= byte
+                        && byte < b.end
+                        && b.declared <= byte
+                })
+                .min_by_key(|b| (b.end - b.start, usize::MAX - b.declared))
+        });
+        if let Some(binding) = binding {
+            let (reason, confidence) = binding
+                .inference
+                .clone()
+                .unwrap_or(("declared-or-constructor-type".into(), 0.95));
+            (
+                format!(
+                    "csharp-typed-member; receiver={receiver}; type={}; {reason}",
+                    binding.ty
+                ),
+                confidence,
+            )
+        } else {
+            (
+                format!("csharp-typed-member-or-extension; receiver={receiver}"),
+                0.95,
+            )
+        }
+    }
+
+    fn extension_targets(&self, call: &ExtractedCall) -> Option<(Vec<String>, bool)> {
+        let receiver = call.receiver_name.as_deref()?;
+        let byte = call.start_byte?;
+        let ty = self
+            .expression_binding_type(receiver, &call.file_path, byte)
+            .or_else(|| {
+                (receiver == "Guard.Against"
+                    && self
+                        .imports
+                        .get(&call.file_path)
+                        .is_some_and(|i| i.contains("Ardalis.GuardClauses")))
+                .then(|| "IGuardClause".into())
+            })?;
+        let candidates: Vec<_> = self
+            .members
+            .iter()
+            .filter(|m| {
+                m.extension
+                    && m.name == call.called_name
+                    && m.params.first().is_some_and(|p| p == &ty)
+                    && call.arg_count.is_some_and(|n| {
+                        n as usize + 1 >= m.required
+                            && (m.variadic || n as usize + 1 <= m.params.len())
+                    })
+                    && self
+                        .types
+                        .values()
+                        .flatten()
+                        .find(|s| s.id == m.owner)
+                        .is_some_and(|s| {
+                            self.imports
+                                .get(&call.file_path)
+                                .is_some_and(|i| i.contains(&s.namespace))
+                                || self
+                                    .owner_at(&call.file_path, byte)
+                                    .is_some_and(|o| o.namespace == s.namespace)
+                        })
+            })
+            .map(|m| m.id.clone())
+            .collect();
+        let ambiguous = candidates.len() > 1;
+        Some((candidates, ambiguous))
     }
 
     fn family(&self, id: &str) -> Vec<String> {
@@ -901,6 +1183,45 @@ fn expression_type(node: Node<'_>, source: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+fn initial_value(node: Node<'_>, source: &[u8], awaited: bool) -> Option<InitialValue> {
+    if node.kind() == "await_expression" {
+        let mut c = node.walk();
+        return node
+            .named_children(&mut c)
+            .last()
+            .and_then(|n| initial_value(n, source, true));
+    }
+    if node.kind() == "identifier" {
+        return Some(InitialValue::Alias(text(node, source)));
+    }
+    if node.kind() != "invocation_expression" {
+        return None;
+    }
+    let function = node.child_by_field_name("function")?;
+    let receiver = text(function.child_by_field_name("expression")?, source);
+    let method = text(function.child_by_field_name("name")?, source);
+    let arguments = node.child_by_field_name("arguments")?;
+    let mut c = arguments.walk();
+    let arity = arguments
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "argument")
+        .count();
+    Some(InitialValue::Call {
+        receiver,
+        method,
+        awaited,
+        arity,
+    })
+}
+fn awaited_type(ty: &str) -> Option<String> {
+    let base = ty.split('<').next()?.trim().rsplit('.').next()?;
+    if !matches!(base, "Task" | "ValueTask") {
+        return None;
+    }
+    let args = generic_arguments(ty);
+    (args.len() == 1).then(|| args[0].clone())
 }
 
 fn canonical_type(ty: &str) -> &str {

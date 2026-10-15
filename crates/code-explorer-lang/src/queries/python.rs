@@ -25,6 +25,7 @@ pub const QUERIES: &str = r#"
 
 (call
   function: (attribute
+    object: (_) @call.object
     attribute: (identifier) @call.name)) @call
 
 ; Class attribute type annotations — PEP 526: address: Address or address: Address = Address()
@@ -58,6 +59,7 @@ pub const QUERIES: &str = r#"
 ; Python HTTP clients: requests.get('/path'), httpx.post('/path'), session.get('/path')
 (call
   function: (attribute
+    object: (_) @call.object
     attribute: (identifier) @http_client.method)
   arguments: (argument_list
     (string (string_content) @http_client.url))) @http_client

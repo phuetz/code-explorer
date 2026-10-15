@@ -914,6 +914,8 @@ impl LocalBackend {
                     "rel": rel_type,
                     "target": target_name,
                     "targetId": rel.target_id,
+                    "confidence": rel.confidence,
+                    "reason": rel.reason,
                 }));
             }
             if rel.target_id == node_id && incoming_seen.insert((rel_type, rel.source_id.clone())) {
@@ -925,6 +927,8 @@ impl LocalBackend {
                     "rel": rel_type,
                     "source": source_name,
                     "sourceId": rel.source_id,
+                    "confidence": rel.confidence,
+                    "reason": rel.reason,
                 }));
             }
         }
@@ -969,10 +973,23 @@ impl LocalBackend {
             );
         }
 
+        let dispatches_to: Vec<_> = graph.iter_relationships().filter(|r| r.target_id == node_id && r.rel_type == RelationshipType::Implements)
+            .filter(|r| graph.get_node(&r.source_id).is_some_and(|n| n.label == NodeLabel::Method))
+            .map(|r| {
+                let owners: Vec<_> = graph.iter_relationships().filter(|owner| owner.target_id == r.source_id && owner.rel_type == RelationshipType::HasMethod)
+                    .map(|owner| owner.source_id.as_str()).collect();
+                let registrations: Vec<_> = graph.iter_relationships().filter(|di| owners.contains(&di.target_id.as_str()) && di.rel_type == RelationshipType::DependsOn)
+                    .filter_map(|di| graph.get_node(&di.source_id)).filter(|n| n.properties.framework.as_deref() == Some("aspnet-di"))
+                    .map(|n| json!({"id":n.id,"filePath":n.properties.file_path,"startLine":n.properties.start_line})).collect();
+                json!({"targetId":r.source_id,"confidence":r.confidence,"reason":r.reason,
+                    "kind":"structural-dispatch-candidate", "diRegistrations":registrations})
+            }).collect();
+
         let results = vec![json!({
             "n": node_json,
             "outgoing": outgoing,
             "incoming": incoming,
+            "dispatchesTo": dispatches_to,
         })];
 
         Ok(json!({
@@ -3234,6 +3251,9 @@ impl LocalBackend {
                                 "name": n.properties.name,
                                 "label": format!("{:?}", n.label),
                                 "relType": format!("{:?}", rt),
+                                "edges": graph.iter_relationships().filter(|r| r.rel_type == *rt
+                                    && ((r.source_id == node_id && r.target_id == *nid) || (r.target_id == node_id && r.source_id == *nid)))
+                                    .map(|r| json!({"sourceId":r.source_id,"targetId":r.target_id,"confidence":r.confidence,"reason":r.reason})).collect::<Vec<_>>(),
                                 "filePath": n.properties.file_path,
                                 "startLine": n.properties.start_line,
                                 "endLine": n.properties.end_line,
