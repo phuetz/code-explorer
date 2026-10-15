@@ -9,11 +9,11 @@
 //! - Aggregation: `RETURN count(n)`
 //! - `ORDER BY n.field` / `ORDER BY n.field DESC`
 //! - `LIMIT N`
-//! - `CALL QUERY_FTS_INDEX('table', 'query')` for full-text search
+//! - `CALL QUERY_FTS_INDEX('fts_Label', 'query'[, limit])` for full-text search
 
 use std::collections::HashMap;
 
-use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
+use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use serde_json::Value;
 
@@ -365,6 +365,15 @@ impl CypherParser {
                 }
                 Token::Ident(s) => {
                     args.push(s);
+                    self.advance();
+                    if matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                    }
+                }
+                Token::Int(n)
+                    if func_name.eq_ignore_ascii_case("QUERY_FTS_INDEX") && args.len() == 2 =>
+                {
+                    args.push(n.to_string());
                     self.advance();
                     if matches!(self.peek(), Token::Comma) {
                         self.advance();
@@ -832,18 +841,31 @@ fn execute_call(
     fts_index: &super::fts::FtsIndex,
 ) -> Result<Vec<Value>, DbError> {
     if cq.function_name.eq_ignore_ascii_case("QUERY_FTS_INDEX") {
-        if cq.args.len() < 2 {
+        if !(2..=3).contains(&cq.args.len()) {
             return Err(DbError::QueryError {
                 query: format!("CALL {}(...)", cq.function_name),
-                cause: "QUERY_FTS_INDEX requires 2 arguments: table_name, query".to_string(),
+                cause:
+                    "QUERY_FTS_INDEX requires 2 or 3 arguments: index_name, query, optional limit"
+                        .to_string(),
             });
         }
 
         let table_name = &cq.args[0];
         let query_text = &cq.args[1];
-        let table_filter = super::fts::parse_fts_table_filter(table_name);
+        let table_filter =
+            super::fts::parse_fts_table_filter(table_name).ok_or_else(|| DbError::QueryError {
+                query: format!("CALL {}(...)", cq.function_name),
+                cause: format!("Unknown FTS index: {table_name}"),
+            })?;
+        let limit = match cq.args.get(2) {
+            Some(argument) => argument.parse::<usize>().map_err(|_| DbError::QueryError {
+                query: format!("CALL {}(...)", cq.function_name),
+                cause: format!("Invalid FTS limit '{argument}': expected a non-negative integer"),
+            })?,
+            None => 100,
+        };
 
-        let results = fts_index.search(graph, query_text, table_filter.as_deref(), 100);
+        let results = fts_index.search(graph, query_text, Some(&table_filter), limit);
 
         Ok(results.iter().map(super::fts::fts_result_to_json).collect())
     } else {
@@ -854,14 +876,43 @@ fn execute_call(
     }
 }
 
+struct Binding<'a> {
+    nodes: HashMap<String, String>,
+    relationships: HashMap<String, &'a GraphRelationship>,
+}
+
 fn execute_match(
     mq: &MatchQuery,
     graph: &KnowledgeGraph,
     indexes: &GraphIndexes,
 ) -> Result<Vec<Value>, DbError> {
     // Determine what variables are bound and collect candidate bindings.
-    // A "binding" is a map from variable name -> node ID.
-    let mut bindings: Vec<HashMap<String, String>> = Vec::new();
+    // Keep node and relationship identities separate, even if IDs coincide.
+    let mut bindings: Vec<Binding<'_>> = Vec::new();
+    let mut outgoing_relationships: HashMap<&str, Vec<&GraphRelationship>> = HashMap::new();
+    let mut incoming_relationships: HashMap<&str, Vec<&GraphRelationship>> = HashMap::new();
+    // The public adjacency index contains endpoint/type pairs, but RETURN r
+    // needs the actual edge identity (including parallel edges and metadata).
+    if mq.patterns.iter().any(|p| {
+        matches!(
+            p,
+            Pattern::Relationship {
+                rel_var: Some(_),
+                ..
+            }
+        )
+    }) {
+        for relationship in graph.iter_relationships() {
+            outgoing_relationships
+                .entry(&relationship.source_id)
+                .or_default()
+                .push(relationship);
+            incoming_relationships
+                .entry(&relationship.target_id)
+                .or_default()
+                .push(relationship);
+        }
+    }
 
     for pattern in &mq.patterns {
         match pattern {
@@ -870,17 +921,20 @@ fn execute_match(
                 for node_id in candidates {
                     let mut b = HashMap::new();
                     b.insert(var.clone(), node_id);
-                    bindings.push(b);
+                    bindings.push(Binding {
+                        nodes: b,
+                        relationships: HashMap::new(),
+                    });
                 }
             }
             Pattern::Relationship {
                 src_var,
                 src_label,
+                rel_var,
                 rel_type,
                 dst_var,
                 dst_label,
                 direction,
-                ..
             } => {
                 // Get source candidates
                 let src_candidates = get_label_candidates(src_label.as_deref(), indexes, graph);
@@ -888,6 +942,11 @@ fn execute_match(
                 let rel_type_filter = rel_type
                     .as_deref()
                     .and_then(RelationshipType::from_str_type);
+                // An unknown requested type has no edges, just like an
+                // unknown node label. Only an absent type means no filter.
+                if rel_type.is_some() && rel_type_filter.is_none() {
+                    continue;
+                }
 
                 for src_id in &src_candidates {
                     let neighbors = match direction {
@@ -896,34 +955,53 @@ fn execute_match(
                         Direction::Both => None, // handle below
                     };
 
-                    let mut targets: Vec<String> = Vec::new();
+                    let mut targets: Vec<(String, Option<&GraphRelationship>)> = Vec::new();
 
-                    if *direction == Direction::Both {
+                    if rel_var.is_some() {
+                        if *direction != Direction::Incoming {
+                            if let Some(edges) = outgoing_relationships.get(src_id.as_str()) {
+                                for edge in edges {
+                                    if rel_type_filter.map_or(true, |f| f == edge.rel_type) {
+                                        targets.push((edge.target_id.clone(), Some(edge)));
+                                    }
+                                }
+                            }
+                        }
+                        if *direction != Direction::Outgoing {
+                            if let Some(edges) = incoming_relationships.get(src_id.as_str()) {
+                                for edge in edges {
+                                    if rel_type_filter.map_or(true, |f| f == edge.rel_type) {
+                                        targets.push((edge.source_id.clone(), Some(edge)));
+                                    }
+                                }
+                            }
+                        }
+                    } else if *direction == Direction::Both {
                         // Union of outgoing and incoming
                         if let Some(out) = indexes.outgoing.get(src_id.as_str()) {
                             for (tid, rt) in out {
                                 if rel_type_filter.map_or(true, |f| f == *rt) {
-                                    targets.push(tid.clone());
+                                    targets.push((tid.clone(), None));
                                 }
                             }
                         }
                         if let Some(inc) = indexes.incoming.get(src_id.as_str()) {
                             for (tid, rt) in inc {
                                 if rel_type_filter.map_or(true, |f| f == *rt) {
-                                    targets.push(tid.clone());
+                                    targets.push((tid.clone(), None));
                                 }
                             }
                         }
                     } else if let Some(edges) = neighbors {
                         for (tid, rt) in edges {
                             if rel_type_filter.map_or(true, |f| f == *rt) {
-                                targets.push(tid.clone());
+                                targets.push((tid.clone(), None));
                             }
                         }
                     }
 
                     // Filter targets by dst_label
-                    for tid in targets {
+                    for (tid, relationship) in targets {
                         if let Some(dl) = dst_label.as_deref() {
                             if let Some(node) = graph.get_node(&tid) {
                                 if node.label.as_str() != dl {
@@ -936,7 +1014,14 @@ fn execute_match(
                         let mut b = HashMap::new();
                         b.insert(src_var.clone(), src_id.clone());
                         b.insert(dst_var.clone(), tid);
-                        bindings.push(b);
+                        let mut relationships = HashMap::new();
+                        if let (Some(var), Some(relationship)) = (rel_var, relationship) {
+                            relationships.insert(var.clone(), relationship);
+                        }
+                        bindings.push(Binding {
+                            nodes: b,
+                            relationships,
+                        });
                     }
                 }
             }
@@ -945,7 +1030,7 @@ fn execute_match(
 
     // Apply WHERE clause filter
     if let Some(where_expr) = &mq.where_clause {
-        bindings.retain(|b| eval_where(where_expr, b, graph));
+        bindings.retain(|b| eval_where(where_expr, &b.nodes, graph));
     }
 
     // Special case: count aggregation (BEFORE ORDER BY and LIMIT, per SQL semantics)
@@ -968,8 +1053,14 @@ fn execute_match(
                 .items
                 .iter()
                 .map(|item| match item {
-                    ReturnItem::Var(var) => b.get(var).cloned().unwrap_or_default(),
+                    ReturnItem::Var(var) => b
+                        .relationships
+                        .get(var)
+                        .map(|relationship| relationship.id.clone())
+                        .or_else(|| b.nodes.get(var).cloned())
+                        .unwrap_or_default(),
                     ReturnItem::Field(var, field) => b
+                        .nodes
                         .get(var)
                         .and_then(|id| get_field_str(graph, id, field))
                         .unwrap_or_default(),
@@ -995,23 +1086,29 @@ fn execute_match(
         //   cmp(b,c) = Less    (lexical: '0' < 'a')
         //   cmp(a,c) = Greater (lexical: '9' > '1')
         // Transitivity requires a < c, but we got a > c. Rust's sort_by
-        // considers this UB and may panic in newer versions.
+        // requires a total order and may panic for an invalid comparator.
         //
         // Fix: put every value into one of two classes (numeric, string)
         // and compare classes first. Within a class the comparison is
-        // always homogeneous and therefore transitive. Numeric values
+        // homogeneous; total_cmp also orders NaN and signed zero. Numeric values
         // sort together numerically; non-numeric values sort together
         // lexicographically; numerics come first so `ORDER BY` on a
         // column of mostly-numbers keeps numeric semantics.
         bindings.sort_by(|a, b| {
-            let va = a.get(var).and_then(|id| get_field_str(graph, id, field));
-            let vb = b.get(var).and_then(|id| get_field_str(graph, id, field));
+            let va = a
+                .nodes
+                .get(var)
+                .and_then(|id| get_field_str(graph, id, field));
+            let vb = b
+                .nodes
+                .get(var)
+                .and_then(|id| get_field_str(graph, id, field));
             let a_str = va.as_deref().unwrap_or("");
             let b_str = vb.as_deref().unwrap_or("");
             let a_num = a_str.parse::<f64>().ok();
             let b_num = b_str.parse::<f64>().ok();
             let cmp = match (a_num, b_num) {
-                (Some(na), Some(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
+                (Some(na), Some(nb)) => na.total_cmp(&nb),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => a_str.cmp(b_str),
@@ -1037,7 +1134,13 @@ fn execute_match(
         for item in &mq.return_clause.items {
             match item {
                 ReturnItem::Var(var) => {
-                    if let Some(node_id) = binding.get(var) {
+                    if let Some(relationship) = binding.relationships.get(var) {
+                        row.insert(
+                            var.clone(),
+                            serde_json::to_value(relationship)
+                                .expect("GraphRelationship is JSON serializable"),
+                        );
+                    } else if let Some(node_id) = binding.nodes.get(var) {
                         if let Some(node) = graph.get_node(node_id) {
                             let node_json = node_to_json(node);
                             row.insert(var.clone(), node_json);
@@ -1046,7 +1149,7 @@ fn execute_match(
                 }
                 ReturnItem::Field(var, field) => {
                     let key = format!("{}.{}", var, field);
-                    if let Some(node_id) = binding.get(var) {
+                    if let Some(node_id) = binding.nodes.get(var) {
                         let val = get_field_value(graph, node_id, field);
                         row.insert(key, val);
                     } else {
