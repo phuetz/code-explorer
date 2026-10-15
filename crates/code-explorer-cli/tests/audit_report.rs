@@ -939,7 +939,7 @@ fn status_does_not_call_an_index_without_a_graph_snapshot_indexed() {
     assert!(status(f.path()).contains("Status: INDEXED"));
     fs::remove_file(f.path().join(".codeexplorer/graph.bin")).unwrap();
     let after = status(f.path());
-    assert!(after.contains("INCOMPLETE"), "{after}");
+    assert!(after.contains("Status: NOT INDEXED"), "{after}");
     assert!(!after.contains("Status: INDEXED"), "{after}");
 }
 

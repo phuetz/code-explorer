@@ -1,4 +1,5 @@
 mod auth;
+mod closed_pipe;
 mod commands;
 
 use clap::{Parser, Subcommand};
@@ -119,7 +120,10 @@ enum Commands {
     /// List indexed repositories
     List,
     /// Show index status for the current directory
-    Status,
+    Status {
+        #[arg(short, long, help = "Path to the repository to check")]
+        repo: Option<String>,
+    },
     /// Diagnose an index in one pass: presence, schema, registry coherence,
     /// file coverage by extension, freshness against HEAD — and the command
     /// that repairs each problem. Exits with code 1 if the index is unusable.
@@ -548,6 +552,13 @@ enum Commands {
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    // Windows (et tout cas où SIGPIPE ne tue pas le processus) : voir `closed_pipe`.
+    closed_pipe::install_panic_hook();
+
     let worker = std::thread::Builder::new()
         .name("code-explorer-main".to_string())
         .stack_size(MAIN_STACK_BYTES)
@@ -558,6 +569,9 @@ fn main() -> anyhow::Result<()> {
             runtime.block_on(Box::pin(async_main()))
         })?;
     match worker.join() {
+        Ok(Err(err)) if closed_pipe::is_closed_pipe_anyhow(&err) => {
+            std::process::exit(closed_pipe::EXIT_CODE)
+        }
         Ok(result) => result,
         Err(payload) => std::panic::resume_unwind(payload),
     }
@@ -661,7 +675,7 @@ async fn async_main() -> anyhow::Result<()> {
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
         Commands::List => commands::list::run(),
-        Commands::Status => commands::status::run(),
+        Commands::Status { repo } => commands::status::run(repo.as_deref()),
         Commands::Doctor { path, json } => {
             let code = commands::doctor::run(&path, json)?;
             if code != 0 {
