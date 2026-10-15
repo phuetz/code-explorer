@@ -1504,3 +1504,43 @@ fn argon_serve_default_http_boundary() {
         assert_eq!(client.post(format!("{base}{path}")).json(&serde_json::json!({})).send().unwrap().status(), reqwest::StatusCode::NOT_FOUND);
     }
 }
+
+#[test]
+fn argon_document_exports_preserve_unmanaged_output_files() {
+    let repo = TestRepo::new("argon-output-dir");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn handle() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+    let out = repo.path().join("deliverables");
+    fs::create_dir_all(out.join("personal")).unwrap();
+    fs::write(out.join("temoin.txt"), "KEEP-TEXT").unwrap();
+    fs::write(out.join("rapport.pdf"), "KEEP-PDF").unwrap();
+    fs::write(out.join("personal/notes.md"), "KEEP-NOTES").unwrap();
+    fs::write(out.join("documentation.docx"), "PREVIOUS-DOCX").unwrap();
+    let directory = out.to_str().unwrap();
+    let preserved = || {
+        assert_eq!(fs::read(out.join("temoin.txt")).unwrap(), b"KEEP-TEXT");
+        assert_eq!(fs::read(out.join("rapport.pdf")).unwrap(), b"KEEP-PDF");
+        assert_eq!(fs::read(out.join("personal/notes.md")).unwrap(), b"KEEP-NOTES");
+    };
+    assert_success(&repo.explorer(&["generate", "docs", "--path", path, "--output-dir", directory]), "generate docs");
+    preserved();
+    assert_eq!(fs::read(out.join("documentation.docx")).unwrap(), b"PREVIOUS-DOCX");
+    let docx = code_explorer().args(["generate", "docx", "--path", path, "--output-dir", directory])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home).env("CODE_EXPLORER_MERMAID_PLACEHOLDER", "1")
+        .output().unwrap();
+    assert_success(&docx, "generate docx (explicit placeholder for this filesystem regression)");
+    preserved();
+    let word = fs::read(out.join("documentation.docx")).unwrap();
+    assert!(word.starts_with(b"PK"));
+    #[cfg(unix)] {
+        // Renderer failure after regeneration must also preserve every existing file.
+        let pdf = code_explorer().args(["generate", "pdf", "--path", path, "--output-dir", directory])
+            .env("CODE_EXPLORER_HOME", &repo.explorer_home).env("PATH", "")
+            .output().unwrap();
+        assert!(!pdf.status.success(), "Node is deliberately unavailable");
+        assert!(String::from_utf8_lossy(&pdf.stderr).contains("Node.js not found"));
+        preserved();
+        assert_eq!(fs::read(out.join("documentation.docx")).unwrap(), word);
+    }
+}

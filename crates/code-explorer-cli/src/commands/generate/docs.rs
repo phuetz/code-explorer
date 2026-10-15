@@ -25,14 +25,8 @@ pub(super) fn generate_docs(
     docs_dir: &Path,
     include_authors: bool,
 ) -> Result<()> {
-    // Clean old generated files to avoid stale duplicates. Propagate the
-    // remove error so callers know the directory wasn't actually cleared
-    // (otherwise stale files mix with newly generated ones, producing a
-    // corrupt output state with no diagnostic).
-    if docs_dir.exists() {
-        std::fs::remove_dir_all(docs_dir)
-            .with_context(|| format!("Failed to clean docs dir {}", docs_dir.display()))?;
-    }
+    // The destination may contain user documents or previous exports.
+    // Publication replaces generated paths individually, preserving other files.
     std::fs::create_dir_all(docs_dir)?;
     let modules_dir = docs_dir.join("modules");
     std::fs::create_dir_all(&modules_dir)?;

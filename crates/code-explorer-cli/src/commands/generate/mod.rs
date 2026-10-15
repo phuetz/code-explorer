@@ -563,7 +563,7 @@ fn regenerate_docs(
     traces_dir: Option<&Path>,
     include_authors: bool,
 ) -> Result<()> {
-    publish_generated_docs(docs_dir, true, |staged| {
+    publish_generated_docs(docs_dir, false, |staged| {
         docs::generate_docs(graph, repo_path, staged, include_authors)?;
         process_doc::generate_process_docs(graph, repo_path, staged, traces_dir).map(|_| ())
     })
