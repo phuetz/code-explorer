@@ -86,10 +86,30 @@ pub async fn run(
         );
     }
 
-    // Check if already indexed
+    // Reuse an index only when both its revision and source contents still match.
+    // A dirty tree, an older HEAD or an interrupted run must be refreshable
+    // without requiring the caller to know about --force.
     if !force && !incremental && repo_manager::has_index(&repo_path) {
-        println!("Repository already indexed. Use --force to re-index.");
-        return Ok(());
+        let storage = repo_manager::get_storage_path(&repo_path);
+        let meta = repo_manager::load_meta(&storage)?;
+        let head = git::current_commit(&repo_path);
+        let same_revision = meta.as_ref().zip(head.as_ref())
+            .is_some_and(|(meta, head)| meta.last_commit == *head);
+        let old_manifest = code_explorer_ingest::manifest::load_manifest(
+            &code_explorer_ingest::manifest::manifest_path(&storage),
+        ).ok().flatten();
+        let entries = code_explorer_ingest::phases::structure::walk_repository_with(
+            &repo_path, &exclusions,
+        )?;
+        let current_manifest = code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
+        let same_sources = old_manifest.as_ref().is_some_and(|old| {
+            code_explorer_ingest::manifest::diff_manifests(old, &current_manifest).is_empty()
+        });
+        if same_revision && same_sources && !git::has_uncommitted_changes(&repo_path) {
+            println!("Repository already indexed and up-to-date.");
+            return Ok(());
+        }
+        println!("Refreshing the existing index (revision or working tree changed).");
     }
 
     if incremental && !force {

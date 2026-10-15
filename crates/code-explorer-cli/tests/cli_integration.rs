@@ -1371,3 +1371,32 @@ fn cli_persistence_failed_reindex_preserves_the_previous_commit() {
     assert_eq!(after.last_commit, previous.last_commit,
         "a failed reindex must not publish the new commit before graph persistence");
 }
+
+#[test]
+fn argon_analyze_refreshes_changed_sources_without_force() {
+    let repo = TestRepo::new("argon-refresh");
+    let source = repo.path().join("src/lib.rs");
+    fs::write(&source, "pub fn first_version() {}\n").unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+    let path = repo.path().to_str().unwrap();
+    let analyze = || assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze without force");
+    let indexed = |name: &str| {
+        code_explorer_db::snapshot::load_snapshot(&repo.path().join(".codeexplorer/graph.bin"))
+            .unwrap().iter_nodes().any(|n| n.properties.name == name)
+    };
+    analyze();
+    fs::write(&source, "pub fn committed_version() {}\n").unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "new version"]);
+    analyze();
+    assert!(indexed("committed_version"), "a new HEAD must refresh the snapshot");
+    assert!(!indexed("first_version"));
+    fs::write(&source, "pub fn dirty_version() {}\n").unwrap();
+    analyze();
+    assert!(indexed("dirty_version"), "a tracked local edit must refresh the snapshot");
+    assert!(!indexed("committed_version"));
+    fs::remove_file(repo.path().join(".codeexplorer/graph.bin")).unwrap();
+    analyze();
+    assert!(indexed("dirty_version"), "a missing snapshot must be repaired");
+}
