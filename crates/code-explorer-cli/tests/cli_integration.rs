@@ -1314,6 +1314,12 @@ fn cli_persistence_success_summary_follows_writes() {
     assert!(!failed.status.success());
     assert!(!String::from_utf8_lossy(&failed.stdout).contains("Indexing complete!"),
         "success must not be announced when registry writing fails");
+    assert!(!repo.path().join(".codeexplorer/meta.json").exists(),
+        "failed first indexing must not publish metadata");
+    let status = repo.explorer(&["status", repo.path().to_str().unwrap(), "--json"]);
+    assert_success(&status, "status after registry failure");
+    let state: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(state["indexed"], false);
     fs::remove_dir_all(&blocker).unwrap();
     let graph = repo.path().join(".codeexplorer/graph.bin");
     if graph.is_file() { fs::remove_file(&graph).unwrap(); }
