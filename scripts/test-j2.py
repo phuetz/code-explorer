@@ -7,6 +7,7 @@ bwrap (network namespace without privileges) and strace. A missing tool skips
 the tests that need it, with the reason: never a silent pass.
 """
 import argparse
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -193,10 +194,55 @@ def require(*tools):
         raise unittest.SkipTest('NOT RUN: missing ' + ', '.join(missing))
 
 
-def inet_connects(trace):
-    """connect() calls to an IP address (AF_INET/AF_INET6) in an strace log."""
-    return [line for line in trace.splitlines()
-            if 'connect(' in line and re.search(r'sa_family=AF_INET6?\b', line)]
+def external_network_operations(trace):
+    """Reject external TCP connections and outgoing data, including connected UDP.
+
+    Chromium probes its IPv6 route with UDP connect()+getsockname(), without
+    transmitting a datagram. Permit only this exact probe; sending data on that
+    socket still fails. The owned loopback deny proxy is allowed.
+    strace -yy is essential to identify connected UDP writes.
+    """
+    violations = []
+    for line in trace.splitlines():
+        is_connect = 'connect(' in line
+        is_send = re.search(r'\b(?:write|writev|sendto|sendmsg|sendmmsg)\(', line)
+        if not (is_connect or is_send):
+            continue
+        destinations = re.findall(r'inet_addr\("([^"\n]+)"\)', line)
+        destinations += re.findall(r'inet_pton\(AF_INET6, "([^"\n]+)"', line)
+        for ipv6, ipv4 in re.findall(r'->(?:\[([^]\n]+)\]|([0-9.]+)):\d+', line):
+            destinations.append(ipv6 or ipv4)
+        external = [ip for ip in destinations if not ipaddress.ip_address(ip).is_loopback]
+        if not external:
+            continue
+        route_probe = (is_connect and '<UDPv6:[' in line
+                       and external == ['2001:4860:4860::8888']
+                       and 'sin6_port=htons(443)' in line)
+        if not route_probe:
+            violations.append(line)
+    return violations
+
+
+class NetworkTrace(unittest.TestCase):
+    probe = '1 connect(21<UDPv6:[42]>, {sa_family=AF_INET6, sin6_port=htons(443), inet_pton(AF_INET6, "2001:4860:4860::8888", &sin6_addr)}, 28) = 0'
+
+    def test_route_probe_without_data_is_not_a_packet(self):
+        self.assertEqual(external_network_operations(self.probe), [])
+
+    def test_tcp_attempt_to_same_address_is_rejected(self):
+        self.assertEqual(len(external_network_operations(self.probe.replace('UDPv6', 'TCPv6'))), 1)
+
+    def test_data_sent_on_connected_probe_socket_is_rejected(self):
+        trace = self.probe + '\n1 write(21<UDPv6:[[::1]:123->[2001:4860:4860::8888]:443]>, "secret", 6) = 6'
+        self.assertEqual(len(external_network_operations(trace)), 1)
+
+    def test_unconnected_external_udp_is_rejected(self):
+        trace = '1 sendto(4<UDP:[42]>, "secret", 6, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("8.8.8.8")}, 16) = 6'
+        self.assertEqual(len(external_network_operations(trace)), 1)
+
+    def test_owned_loopback_proxy_is_allowed(self):
+        trace = '1 connect(4<TCP:[42]>, {sa_family=AF_INET, sin_port=htons(12345), sin_addr=inet_addr("127.0.0.1")}, 16) = 0'
+        self.assertEqual(external_network_operations(trace), [])
 
 
 class J2(unittest.TestCase):
@@ -224,7 +270,7 @@ class J2(unittest.TestCase):
 
     def traced(self, *argv, cwd=None):
         trace = self.root / 'connect.trace'
-        result = self.run_cli(*argv, cwd=cwd, wrap=['strace', '-f', '-qq', '-e', 'trace=connect',
+        result = self.run_cli(*argv, cwd=cwd, wrap=['strace', '-f', '-qq', '-yy', '-e', 'trace=network,write,writev',
                                                     '-o', str(trace)])
         return result, trace.read_text()
 
@@ -271,13 +317,13 @@ class J2(unittest.TestCase):
         self.assertNotIn('flowchart TD', text, 'raw Mermaid was printed instead of a diagram')
         self.assertNotIn('sequenceDiagram', text)
 
-    def test_B4_pdf_opens_no_network_connection(self):
+    def test_B4_pdf_sends_no_external_traffic(self):
         require('strace')
         md = self.root / 'diagrams.md'
         md.write_text(DIAGRAMS_MD)
         result, trace = self.traced('generate', 'pdf', '--input', str(md))
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(inet_connects(trace), [], 'PDF generation opened network connections')
+        self.assertEqual(external_network_operations(trace), [], 'PDF generation attempted external TCP traffic or sent a datagram')
 
     # ── B5: DOCX diagrams rendered locally ─────────────────────────────────
 
@@ -296,12 +342,12 @@ class J2(unittest.TestCase):
         self.assertNotIn('Diagram not rendered', document)
         self.assertNotRegex(document, r'>\s*(flowchart|graph) (TD|LR)\b', 'raw Mermaid source in the DOCX')
 
-    def test_B5_docx_opens_no_network_connection(self):
+    def test_B5_docx_sends_no_external_traffic(self):
         require('strace')
         repo = self.fixture_repo()
         result, trace = self.traced('generate', 'docx', '--path', str(repo))
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(inet_connects(trace), [], 'DOCX generation opened network connections')
+        self.assertEqual(external_network_operations(trace), [], 'DOCX generation attempted external TCP traffic or sent a datagram')
         _, images = self.docx_parts(repo / '.codeexplorer/docs/documentation.docx')
         self.assertGreater(len(images), 0)
 

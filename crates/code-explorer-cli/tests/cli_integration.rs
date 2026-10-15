@@ -2011,7 +2011,10 @@ exports.chromium = { launch: async options => {
     assert_eq!(observed["htmlMode"], 0o600);
     assert_eq!(observed["scriptMode"], 0o600);
     assert_eq!(observed["options"]["chromiumSandbox"], true);
-    assert_eq!(observed["options"]["args"], serde_json::json!([]));
+    assert_eq!(
+        observed["options"]["args"],
+        serde_json::json!(["--host-resolver-rules=MAP * ~NOTFOUND"])
+    );
     let html = observed["html"].as_str().unwrap();
     assert!(!html.contains("https://cdn.jsdelivr.net/"));
     assert!(html.contains("window.mermaid = { fixture: true }"));

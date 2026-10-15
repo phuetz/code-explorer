@@ -16,6 +16,8 @@ exports.launchOfflineBrowser = async (chromium, options) => {
   };
   try {
     const browser = await chromium.launch({ ...options,
+      // Deny hostname resolution as well as URL requests (no DNS traffic).
+      args: [...(options.args || []), '--host-resolver-rules=MAP * ~NOTFOUND'],
       proxy: {server: `http://127.0.0.1:${deny.address().port}`, bypass: '<-loopback>'},
     });
     const close = browser.close.bind(browser);

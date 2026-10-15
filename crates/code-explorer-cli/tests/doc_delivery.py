@@ -2,7 +2,7 @@
 """Black-box regressions: python doc_delivery.py /path/to/code-explorer.
 No external AI calls. Requires installed local Node/Playwright/Chromium.
 Set NODE_PATH and PLAYWRIGHT_BROWSERS_PATH for those installations if needed.
-TMPDIR defaults to cwd/_qa/doc-delivery. Unshare is used when available. Otherwise the production offline browser context
+TMPDIR defaults to cwd/_qa/doc-delivery. Bubblewrap or unshare cut the network when available. Otherwise the production offline browser context
 and local deny proxy are exercised, with no claim of OS network-namespace isolation.
 """
 import zipfile, contextlib, hashlib, http.server, json, os, pathlib, subprocess, sys, tempfile, threading, unittest
@@ -37,12 +37,13 @@ class Delivery(unittest.TestCase):
     def run_ce(self,*args, offline=False):
         cmd = [BINARY]+list(args)
         if offline:
-            probe=subprocess.run(['unshare','-rn','true'],capture_output=True)
-            if probe.returncode == 0:
+            bwrap=__import__('shutil').which('bwrap')
+            cut=[bwrap,'--dev-bind','/','/','--unshare-net','--'] if bwrap else None
+            if cut and subprocess.run([*cut,'true'],capture_output=True).returncode == 0:
+                cmd=cut+cmd
+            elif subprocess.run(['unshare','-rn','true'],capture_output=True).returncode == 0:
                 cmd=['unshare','-rn']+cmd
             else:
-                # Chromium's setuid sandbox cannot be traced. Keep its protection,
-                # and explicitly identify the narrower application-level isolation.
                 print('OS network namespace unavailable; testing offline context + local deny proxy', flush=True)
 
         return subprocess.run(cmd, env=self.env, text=True, capture_output=True, timeout=150)
