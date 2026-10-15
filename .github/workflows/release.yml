@@ -40,6 +40,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The Rust output crate embeds the existing locked Mermaid dependency.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
+
+      - name: Prepare embedded Mermaid
+        working-directory: crates/code-explorer-desktop/ui
+        run: npm ci --ignore-scripts
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
