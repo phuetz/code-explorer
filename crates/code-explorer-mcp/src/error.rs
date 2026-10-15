@@ -73,7 +73,9 @@ impl McpError {
             McpError::MethodNotFound(_) => "METHOD_NOT_FOUND",
             McpError::Internal(_) => "INTERNAL_ERROR",
             McpError::AmbiguousSymbol(_) => "AMBIGUOUS_SYMBOL",
-            McpError::Db(code_explorer_db::error::DbError::QueryError { .. }) => "CYPHER_QUERY_ERROR",
+            McpError::Db(code_explorer_db::error::DbError::QueryError { .. }) => {
+                "CYPHER_QUERY_ERROR"
+            }
             McpError::Db(_) => "DATABASE_ERROR",
             McpError::Core(_) => "CORE_ERROR",
             McpError::Json(_) => "JSON_ERROR",
@@ -167,7 +169,8 @@ mod tests {
     #[test]
     fn cypher_syntax_error_does_not_recommend_reindexing() {
         let error = McpError::Db(code_explorer_db::error::DbError::QueryError {
-            query: "parse".into(), cause: "Expected comparison operator".into(),
+            query: "parse".into(),
+            cause: "Expected comparison operator".into(),
         });
         assert_eq!(error.slug(), "CYPHER_QUERY_ERROR");
         assert!(!error.hint().contains("doctor"));
@@ -189,6 +192,9 @@ mod tests {
         let error = McpError::RepoNotFound("/repos/thing".into());
         let data = error.error_data();
         assert_eq!(data["code"], "REPO_NOT_FOUND");
-        assert!(data["hint"].as_str().unwrap().contains("code-explorer analyze"));
+        assert!(data["hint"]
+            .as_str()
+            .unwrap()
+            .contains("code-explorer analyze"));
     }
 }

@@ -121,30 +121,58 @@ impl std::fmt::Display for SymbolAmbiguity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Ambiguous symbol '{}'; use an exact ID:", self.input)?;
         for candidate in &self.candidates {
-            write!(f, "\n  {} ({}, {}:{})", candidate.id, candidate.label,
-                candidate.file_path, candidate.start_line.unwrap_or(0))?;
+            write!(
+                f,
+                "\n  {} ({}, {}:{})",
+                candidate.id,
+                candidate.label,
+                candidate.file_path,
+                candidate.start_line.unwrap_or(0)
+            )?;
         }
         Ok(())
     }
 }
 impl std::error::Error for SymbolAmbiguity {}
 
-pub fn unique_symbol<'a>(input: &str, candidates: Vec<&'a GraphNode>)
-    -> Result<Option<&'a GraphNode>, SymbolAmbiguity>
-{
-    if candidates.len() <= 1 { return Ok(candidates.into_iter().next()); }
-    Err(SymbolAmbiguity { input: input.into(), candidates: candidates.into_iter().map(|node| SymbolCandidate {
-        id: node.id.clone(), name: node.properties.name.clone(), label: node.label.as_str().into(),
-        file_path: node.properties.file_path.clone(), start_line: node.properties.start_line,
-    }).collect() })
+pub fn unique_symbol<'a>(
+    input: &str,
+    candidates: Vec<&'a GraphNode>,
+) -> Result<Option<&'a GraphNode>, SymbolAmbiguity> {
+    if candidates.len() <= 1 {
+        return Ok(candidates.into_iter().next());
+    }
+    Err(SymbolAmbiguity {
+        input: input.into(),
+        candidates: candidates
+            .into_iter()
+            .map(|node| SymbolCandidate {
+                id: node.id.clone(),
+                name: node.properties.name.clone(),
+                label: node.label.as_str().into(),
+                file_path: node.properties.file_path.clone(),
+                start_line: node.properties.start_line,
+            })
+            .collect(),
+    })
 }
 
-pub fn select_symbol<'a>(graph: &'a KnowledgeGraph, input: &str, file: Option<&str>)
-    -> Result<Option<&'a GraphNode>, SymbolAmbiguity>
-{
-    unique_symbol(input, find_symbols(graph, input).into_iter().filter(|node| {
-        file.map_or(true, |path| node.properties.file_path.replace('\\', "/") == path.replace('\\', "/"))
-    }).collect())
+pub fn select_symbol<'a>(
+    graph: &'a KnowledgeGraph,
+    input: &str,
+    file: Option<&str>,
+) -> Result<Option<&'a GraphNode>, SymbolAmbiguity> {
+    unique_symbol(
+        input,
+        find_symbols(graph, input)
+            .into_iter()
+            .filter(|node| {
+                file.map_or(true, |path| {
+                    node.properties.file_path.replace('\\', "/") == path.replace('\\', "/")
+                })
+            })
+            .collect(),
+    )
 }
 
 fn is_test_path(path: &str) -> bool {
@@ -181,8 +209,14 @@ mod tests {
     fn symbol_identity_is_case_sensitive_without_fuzzy_fallback() {
         let mut graph = KnowledgeGraph::new();
         for name in ["IsFQDN", "isFQDN"] {
-            graph.add_node(GraphNode { id: name.into(), label: NodeLabel::Function,
-                properties: NodeProperties { name: name.into(), ..Default::default() } });
+            graph.add_node(GraphNode {
+                id: name.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    ..Default::default()
+                },
+            });
         }
         assert_eq!(find_symbols(&graph, "isFQDN").len(), 1);
         assert_eq!(find_symbols(&graph, "isFQDN")[0].id, "isFQDN");

@@ -28,7 +28,7 @@ use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
 
 use crate::error::{McpError, Result};
 use crate::hints;
-use code_explorer_core::symbol::selection::{find_symbols, select_symbol, unique_symbol};
+use code_explorer_core::symbol::selection::select_symbol;
 
 /// Local MCP backend: manages connections and dispatches tool calls.
 pub struct LocalBackend {
@@ -191,24 +191,39 @@ impl LocalBackend {
             return Ok(());
         }
         let denied = || McpError::InvalidArguments {
-            tool: "source".into(), reason: "Source unavailable in chat scope".into(),
+            tool: "source".into(),
+            reason: "Source unavailable in chat scope".into(),
         };
         let normalized = path.replace('\\', "/");
         let entry = self.resolve_repo(Some(repo))?.clone();
-        let root = std::path::Path::new(&entry.path).canonicalize().map_err(|_| denied())?;
-        let canonical = root.join(&normalized).canonicalize().map_err(|_| denied())?;
+        let root = std::path::Path::new(&entry.path)
+            .canonicalize()
+            .map_err(|_| denied())?;
+        let canonical = root
+            .join(&normalized)
+            .canonicalize()
+            .map_err(|_| denied())?;
         let relative = canonical.strip_prefix(&root).map_err(|_| denied())?;
         let resolved = relative.to_string_lossy().replace('\\', "/");
-        let graph = self.load_cached_snapshot(&std::path::Path::new(&entry.storage_path).join("graph.bin"))?;
+        let graph = self
+            .load_cached_snapshot(&std::path::Path::new(&entry.storage_path).join("graph.bin"))?;
         for candidate in [&normalized, &resolved] {
-            if candidate.starts_with('/') || candidate.contains(':') || candidate.split('/').any(|part|
-                matches!(part, ".." | ".git" | ".codeexplorer" | ".env") || part.starts_with(".env.")) {
+            if candidate.starts_with('/')
+                || candidate.contains(':')
+                || candidate.split('/').any(|part| {
+                    matches!(part, ".." | ".git" | ".codeexplorer" | ".env")
+                        || part.starts_with(".env.")
+                })
+            {
                 return Err(denied());
             }
-            let indexed = graph.nodes_by_file(candidate)
+            let indexed = graph
+                .nodes_by_file(candidate)
                 .or_else(|| graph.nodes_by_file(&candidate.replace('/', "\\")))
                 .is_some_and(|nodes| !nodes.is_empty());
-            if !indexed { return Err(denied()); }
+            if !indexed {
+                return Err(denied());
+            }
         }
         Ok(())
     }
@@ -330,19 +345,33 @@ impl LocalBackend {
     }
 
     fn browse_index(&mut self, path: &std::path::Path, graph: &KnowledgeGraph) -> Arc<BrowseIndex> {
-        self.browse_cache.entry(path.to_path_buf()).or_insert_with(|| {
-            let mut browse = BrowseIndex::default();
-            let mut files: Vec<String> = graph.iter_nodes().filter(|n| n.label == NodeLabel::File)
-                .map(|n| n.properties.file_path.replace('\\', "/")).filter(|p| !p.is_empty()).collect();
-            files.sort();
-            files.dedup();
-            browse.files = Arc::new(files);
-            for rel in graph.iter_relationships().filter(|r| r.rel_type == RelationshipType::StepInProcess) {
-                browse.processes.entry(rel.source_id.clone()).or_default().push((rel.target_id.clone(), rel.step));
-                *browse.step_counts.entry(rel.target_id.clone()).or_default() += 1;
-            }
-            Arc::new(browse)
-        }).clone()
+        self.browse_cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let mut browse = BrowseIndex::default();
+                let mut files: Vec<String> = graph
+                    .iter_nodes()
+                    .filter(|n| n.label == NodeLabel::File)
+                    .map(|n| n.properties.file_path.replace('\\', "/"))
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                files.sort();
+                files.dedup();
+                browse.files = Arc::new(files);
+                for rel in graph
+                    .iter_relationships()
+                    .filter(|r| r.rel_type == RelationshipType::StepInProcess)
+                {
+                    browse
+                        .processes
+                        .entry(rel.source_id.clone())
+                        .or_default()
+                        .push((rel.target_id.clone(), rel.step));
+                    *browse.step_counts.entry(rel.target_id.clone()).or_default() += 1;
+                }
+                Arc::new(browse)
+            })
+            .clone()
     }
 
     pub fn indexed_file_paths(&mut self, repo: &str) -> Result<Arc<Vec<String>>> {
@@ -384,7 +413,11 @@ impl LocalBackend {
             "description": p.description,
             "enrichedBy": p.enriched_by,
             "complexity": p.complexity,
-            "isDeadCandidate": p.is_dead_candidate,
+            "isDeadCandidate": if p.liveness_status.is_some() { p.is_dead_candidate } else { None },
+            "livenessStatus": p.liveness_status.as_deref().unwrap_or("unknown"),
+            "livenessReason": p.liveness_reason.as_deref().unwrap_or("legacy index has no liveness provenance; reindex to assess static references"),
+            "runtimeCoverage": "unknown",
+            "traceEvidence": "static-instrumentation-only",
             "isTraced": p.is_traced,
             "traceCallCount": p.trace_call_count,
             "entryPointScore": p.entry_point_score,
@@ -416,10 +449,16 @@ impl LocalBackend {
         use std::io::Read;
         let file = std::fs::File::open(&canonical_file).ok()?;
         const MAX_SOURCE_BYTES: u64 = 1_048_576;
-        if file.metadata().ok()?.len() > MAX_SOURCE_BYTES { return None; }
+        if file.metadata().ok()?.len() > MAX_SOURCE_BYTES {
+            return None;
+        }
         let mut content = String::new();
-        file.take(MAX_SOURCE_BYTES + 1).read_to_string(&mut content).ok()?;
-        if content.len() as u64 > MAX_SOURCE_BYTES { return None; }
+        file.take(MAX_SOURCE_BYTES + 1)
+            .read_to_string(&mut content)
+            .ok()?;
+        if content.len() as u64 > MAX_SOURCE_BYTES {
+            return None;
+        }
         let lines: Vec<&str> = content.lines().collect();
         let s = start.unwrap_or(1).saturating_sub(1) as usize;
         if s >= lines.len() {
@@ -879,7 +918,8 @@ impl LocalBackend {
         let query_start = Instant::now();
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        let node_id = select_symbol(&graph, uid.unwrap_or(name), file_filter)?.map(|n| n.id.clone());
+        let node_id =
+            select_symbol(&graph, uid.unwrap_or(name), file_filter)?.map(|n| n.id.clone());
 
         let Some(node_id) = node_id else {
             let duration = query_start.elapsed();
@@ -961,6 +1001,8 @@ impl LocalBackend {
             "filePath": p.file_path,
             "startLine": p.start_line,
             "endLine": p.end_line,
+            "livenessStatus":p.liveness_status.as_deref().unwrap_or("unknown"),
+            "livenessReason":p.liveness_reason,
         });
 
         let enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
@@ -1687,8 +1729,12 @@ impl LocalBackend {
 
         let result = if let Some(target_name) = target {
             // Single class coverage
-            let class_node = unique_symbol(target_name, find_symbols(&graph, target_name).into_iter()
-                .filter(|n| matches!(n.label, NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller)).collect())?;
+            let class_node = select_symbol(&graph, target_name, None)?.filter(|n| {
+                matches!(
+                    n.label,
+                    NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller
+                )
+            });
 
             if let Some(cn) = class_node {
                 let methods = class_methods.get(&cn.id).cloned().unwrap_or_default();
@@ -1708,10 +1754,10 @@ impl LocalBackend {
                 let dead = methods
                     .iter()
                     .filter(|mid| {
-                        graph
-                            .get_node(mid)
-                            .and_then(|n| n.properties.is_dead_candidate)
-                            .unwrap_or(false)
+                        graph.get_node(mid).is_some_and(|n| {
+                            n.properties.liveness_status.is_some()
+                                && n.properties.is_dead_candidate == Some(true)
+                        })
                     })
                     .count();
 
@@ -1720,6 +1766,9 @@ impl LocalBackend {
                     "totalMethods": total,
                     "tracedMethods": traced,
                     "deadCodeCandidates": dead,
+                    "unknownUsage": methods.iter().filter(|id| graph.get_node(id).is_some_and(|n| n.properties.liveness_status.as_deref().unwrap_or("unknown") == "unknown")).count(),
+                    "runtimeCoverage": "unknown", "traceEvidence": "static-instrumentation-only",
+                    "methods": methods.iter().filter_map(|id| graph.get_node(id)).map(|n| json!({"id":n.id,"name":n.properties.name,"livenessStatus":n.properties.liveness_status.as_deref().unwrap_or("unknown"),"livenessReason":n.properties.liveness_reason})).collect::<Vec<_>>(),
                     "coveragePct": if total > 0 { (traced as f64 / total as f64 * 100.0).round() } else { 0.0 }
                 })
             } else {
@@ -1740,13 +1789,18 @@ impl LocalBackend {
             // dead-code phase, which respects entry-point/test/interface exclusions.
             let dead = all_methods
                 .iter()
-                .filter(|n| n.properties.is_dead_candidate == Some(true))
+                .filter(|n| {
+                    n.properties.liveness_status.is_some()
+                        && n.properties.is_dead_candidate == Some(true)
+                })
                 .count();
 
             json!({
                 "totalMethods": total,
                 "tracedMethods": traced,
                 "deadCodeCandidates": dead,
+                "unknownUsage": all_methods.iter().filter(|n| n.properties.liveness_status.as_deref().unwrap_or("unknown") == "unknown").count(),
+                "runtimeCoverage": "unknown", "traceEvidence": "static-instrumentation-only",
                 "coveragePct": if total > 0 { (traced as f64 / total as f64 * 100.0).round() } else { 0.0 }
             })
         };
@@ -2274,7 +2328,10 @@ impl LocalBackend {
                 continue;
             }
             if let Some(node) = graph.get_node(&hit.node_id) {
-                if self.check_source_access(&entry.path, &node.properties.file_path).is_err() {
+                if self
+                    .check_source_access(&entry.path, &node.properties.file_path)
+                    .is_err()
+                {
                     continue;
                 }
                 let snippet = Self::read_code_snippet(
@@ -2316,10 +2373,13 @@ impl LocalBackend {
                 }
                 if node.properties.name.to_lowercase().contains(&query_lower) {
                     seen.insert(node.id.clone());
-                    if self.check_source_access(&entry.path, &node.properties.file_path).is_err() {
-                    continue;
-                }
-                let snippet = Self::read_code_snippet(
+                    if self
+                        .check_source_access(&entry.path, &node.properties.file_path)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let snippet = Self::read_code_snippet(
                         &repo_path,
                         &node.properties.file_path,
                         node.properties.start_line,
@@ -2627,7 +2687,9 @@ impl LocalBackend {
         let (graph, indexes, _fts) = self.load_cached_indexes(&snap_path)?;
 
         let node_id = select_symbol(&graph, symbol, None)?
-            .ok_or_else(|| McpError::Internal(format!("Symbol not found: {symbol}")))?.id.clone();
+            .ok_or_else(|| McpError::Internal(format!("Symbol not found: {symbol}")))?
+            .id
+            .clone();
 
         let node = graph
             .get_node(&node_id)
@@ -2765,6 +2827,7 @@ impl LocalBackend {
         let graph = self.load_cached_snapshot(&snap_path)?;
 
         let mut cycles = find_cycles(&graph, scope);
+        let total_cycles = cycles.len();
         cycles.truncate(limit);
         let results: Vec<Value> = cycles
             .iter()
@@ -2779,7 +2842,8 @@ impl LocalBackend {
             "_meta": {
                 "hint": hints::hint_for("find_cycles"),
                 "scope": scope_str,
-                "resultCount": results.len(),
+                "resultCount": results.len(), "totalCount":total_cycles, "truncated": total_cycles > results.len(),
+                "interpretation":"Static SCCs, including possible interface dispatch; not runtime execution paths or deletion advice.",
             }
         }))
     }
@@ -3854,24 +3918,55 @@ mod tests {
             ("lower", NodeLabel::Function, "isFQDN", "src/check.ts"),
             ("prod", NodeLabel::Class, "Basket", "src/Basket.cs"),
             ("test", NodeLabel::Class, "Basket", "tests/Basket.cs"),
-        ] { graph.add_node(test_node(id, label, name, path)); }
+        ] {
+            graph.add_node(test_node(id, label, name, path));
+        }
         code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
         let mut backend = LocalBackend::new();
         backend.registry.push(RegistryEntry {
-            name: "symbols".into(), path: temp.path().to_string_lossy().into(),
-            storage_path: storage.to_string_lossy().into(), indexed_at: String::new(), last_commit: String::new(), stats: None,
+            name: "symbols".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
         });
-        for tool in ["context", "impact", "rename", "coverage", "diagram", "get_insights"] {
+        for tool in [
+            "context",
+            "impact",
+            "rename",
+            "coverage",
+            "diagram",
+            "get_insights",
+        ] {
             let result = backend.call_tool(tool, &json!({"repo":"symbols", "name":"Basket", "target":"Basket", "symbol":"Basket", "new_name":"Cart"})).await;
             let error = result.expect_err(tool);
             assert_eq!(error.slug(), "AMBIGUOUS_SYMBOL", "{tool}: {error}");
-            assert_eq!(error.error_data()["candidates"].as_array().unwrap().len(), 2, "{tool}");
+            assert_eq!(
+                error.error_data()["candidates"].as_array().unwrap().len(),
+                2,
+                "{tool}"
+            );
         }
-        let result = backend.call_tool("context", &json!({"repo":"symbols", "name":"isFQDN", "file":"src/check.ts"})).await.unwrap();
-        let rows: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let result = backend
+            .call_tool(
+                "context",
+                &json!({"repo":"symbols", "name":"isFQDN", "file":"src/check.ts"}),
+            )
+            .await
+            .unwrap();
+        let rows: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(rows[0]["n"]["id"], "lower");
-        let result = backend.call_tool("context", &json!({"repo":"symbols", "name":"Basket", "uid":"prod"})).await.unwrap();
-        let rows: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let result = backend
+            .call_tool(
+                "context",
+                &json!({"repo":"symbols", "name":"Basket", "uid":"prod"}),
+            )
+            .await
+            .unwrap();
+        let rows: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(rows[0]["n"]["id"], "prod");
     }
 

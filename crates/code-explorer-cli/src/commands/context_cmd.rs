@@ -31,6 +31,17 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
     if let (Some(s), Some(e)) = (node.properties.start_line, node.properties.end_line) {
         println!("Lines:  {}-{}", s, e);
     }
+    println!(
+        "Usage: {} ({})",
+        node.properties
+            .liveness_status
+            .as_deref()
+            .unwrap_or("unknown"),
+        node.properties
+            .liveness_reason
+            .as_deref()
+            .unwrap_or("legacy index; reindex for provenance")
+    );
     if let Some(notes) = &node.properties.ambiguous_calls {
         println!("\nAmbiguous calls ({}):", notes.len());
         for note in notes {
@@ -224,7 +235,6 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
             }
         }
     }
-
 
     Ok(())
 }

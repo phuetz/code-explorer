@@ -64,7 +64,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Symbol name to look up (function, class, method, etc.)"
+                        "description": "Case-sensitive symbol name, Type.member, file:member or exact node ID. Ambiguity returns explicit candidates."
                     },
                     "repo": {
                         "type": "string",
@@ -248,7 +248,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "coverage",
-            description: "Analyze tracing coverage and dead code: shows which methods have tracing instrumentation and which have zero incoming calls (dead code candidates).",
+            description: "Analyze static instrumentation and liveness provenance. Zero incoming calls means unknown usage; runtime coverage is not measured.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -409,7 +409,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_insights",
-            description: "Get enrichment insights for a symbol: complexity, dead code status, tracing coverage, code smells, design patterns, risk score, refactoring suggestions, and community context.",
+            description: "Get enrichment insights for an exact case-sensitive symbol: liveness provenance, call evidence, complexity, instrumentation and community context. Ambiguous names return candidates.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -454,7 +454,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         // ── Code Quality Suite (Theme A) ───────────────────────────
         ToolDefinition {
             name: "find_cycles",
-            description: "Detect circular dependencies via strongly connected components (Tarjan). Scope: 'imports' (File→File) or 'calls' (Method→Method). Returns ordered node lists with severity (low/medium/high).",
+            description: "Detect circular dependencies via strongly connected components (Tarjan). Scope: 'imports' (File→File) or 'calls' (Method→Method). Returns sorted component members and edge evidence, confidence and possible interface dispatch. Severity describes size, not runtime risk.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

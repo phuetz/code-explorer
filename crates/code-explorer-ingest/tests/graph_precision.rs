@@ -43,3 +43,53 @@ async fn inherited_calls_use_file_namespace_and_generic_return_types() {
     assert!(calls(&g, "Endpoint.ConcreteTest", "Service.Add"));
     assert!(!calls(&g, "Endpoint.ConcreteTest", "IService.Add"));
 }
+
+#[tokio::test]
+async fn zero_incoming_is_unknown_and_reanalysis_clears_stale_dead_flags() {
+    use code_explorer_core::graph::{GraphNode, GraphRelationship, NodeLabel, NodeProperties};
+    use code_explorer_ingest::phases::dead_code::mark_dead_code;
+    let mut g = KnowledgeGraph::new();
+    g.add_node(GraphNode {
+        id: "f".into(),
+        label: NodeLabel::Function,
+        properties: NodeProperties {
+            name: "public_api".into(),
+            file_path: "src/api.py".into(),
+            is_dead_candidate: Some(true),
+            ..Default::default()
+        },
+    });
+    mark_dead_code(&mut g);
+    assert_ne!(
+        g.get_node("f").unwrap().properties.is_dead_candidate,
+        Some(true),
+        "zero incoming edges cannot prove dead code"
+    );
+    let p = serde_json::to_value(&g.get_node("f").unwrap().properties).unwrap();
+    assert_eq!(p["livenessStatus"], "unknown");
+    g.add_node(GraphNode {
+        id: "caller".into(),
+        label: NodeLabel::Function,
+        properties: NodeProperties::default(),
+    });
+    g.add_relationship(GraphRelationship {
+        id: "call".into(),
+        source_id: "caller".into(),
+        target_id: "f".into(),
+        rel_type: RelationshipType::Calls,
+        confidence: 0.9,
+        reason: "typed receiver at api.py:1".into(),
+        step: None,
+    });
+    mark_dead_code(&mut g);
+    let p = serde_json::to_value(&g.get_node("f").unwrap().properties).unwrap();
+    assert_eq!(p["livenessStatus"], "referenced");
+    assert!(p["livenessReason"].as_str().unwrap().contains("call"));
+}
+
+#[tokio::test]
+async fn python_builtin_set_is_not_an_implicit_bound_method() {
+    let g = fixture().await;
+    assert!(!calls(&g, "builtin_sets", "BuiltinHomonym.set"),
+        "a bare builtin call cannot invoke an instance method without a receiver");
+}

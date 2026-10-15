@@ -13,3 +13,10 @@ def ordinary_updates():
     data.update({})
     headers.update({})
     environment.update({})
+
+class BuiltinHomonym:
+    def set(self, value):
+        pass
+
+def builtin_sets():
+    return set([])

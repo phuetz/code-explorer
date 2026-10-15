@@ -894,7 +894,7 @@ impl CsharpIndex {
                     && m.params.first().is_some_and(|p| p == &ty)
                     && call.arg_count.is_some_and(|n| {
                         n as usize + 1 >= m.required
-                            && (m.variadic || n as usize + 1 <= m.params.len())
+                            && (m.variadic || (n as usize) < m.params.len())
                     })
                     && self
                         .types

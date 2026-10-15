@@ -1367,9 +1367,14 @@ pub fn resolve_calls(
 
             if let Some(target_def) = target {
                 if call.file_path.ends_with(".py") {
+                    let member = graph.iter_relationships().any(|r| r.target_id == target_def.node_id && r.rel_type == RelationshipType::HasMethod);
+                    if member {
+                        note_ambiguous_call(graph, &call.source_id, &call.file_path,
+                            &format!("unresolved-python-bound-member-without-type:{}", call.called_name));
+                        continue;
+                    }
                     if let Some(receiver) = &call.receiver_name {
-                        let member = graph.iter_relationships().any(|r| r.target_id == target_def.node_id && r.rel_type == RelationshipType::HasMethod);
-                        if member || !python_index.module_receiver(&call.file_path, receiver, &target_def.file_path) {
+                        if !python_index.module_receiver(&call.file_path, receiver, &target_def.file_path) {
                             note_ambiguous_call(graph, &call.source_id, &call.file_path,
                                 &format!("unresolved-python-receiver:{receiver}.{}", call.called_name));
                             continue;
