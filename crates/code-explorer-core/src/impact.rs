@@ -91,7 +91,7 @@ pub fn is_impact_traversal_edge(rel_type: RelationshipType) -> bool {
 }
 
 fn resolve_impact_target(graph: &KnowledgeGraph, target: &str) -> Option<ImpactTarget> {
-    let node = find_symbols(graph, target).into_iter().next()?;
+    let node = crate::symbol::selection::unique_symbol(target, find_symbols(graph, target)).ok()??;
     Some(ImpactTarget {
         id: node.id.clone(),
         name: node.properties.name.clone(),

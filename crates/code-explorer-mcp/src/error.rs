@@ -22,6 +22,9 @@ pub enum McpError {
     #[error("Method not found: {0}")]
     MethodNotFound(String),
 
+    #[error(transparent)]
+    AmbiguousSymbol(#[from] code_explorer_core::symbol::selection::SymbolAmbiguity),
+
     #[error("Internal error: {0}")]
     Internal(String),
 
@@ -43,6 +46,7 @@ impl McpError {
     pub fn error_code(&self) -> i64 {
         match self {
             McpError::MethodNotFound(_) => -32601,
+            McpError::AmbiguousSymbol(_) => -32602,
             McpError::InvalidArguments { .. } => -32602,
             McpError::Db(code_explorer_db::error::DbError::QueryError { .. }) => -32602,
             McpError::UnknownTool(_) => -32602,
@@ -68,6 +72,7 @@ impl McpError {
             McpError::RepoNotFound(_) => "REPO_NOT_FOUND",
             McpError::MethodNotFound(_) => "METHOD_NOT_FOUND",
             McpError::Internal(_) => "INTERNAL_ERROR",
+            McpError::AmbiguousSymbol(_) => "AMBIGUOUS_SYMBOL",
             McpError::Db(code_explorer_db::error::DbError::QueryError { .. }) => "CYPHER_QUERY_ERROR",
             McpError::Db(_) => "DATABASE_ERROR",
             McpError::Core(_) => "CORE_ERROR",
@@ -99,6 +104,7 @@ impl McpError {
             }
             McpError::Core(_) => "Run `code-explorer doctor <path>` to check the index and registry.",
             McpError::Json(_) => "The payload was not valid JSON; check the request body.",
+            McpError::AmbiguousSymbol(_) => "Choose a candidate by its exact ID, or qualify the name with its file and owner.",
             McpError::Internal(_) => "Retry; if it persists, run `code-explorer doctor <path>`.",
         }
     }
@@ -110,6 +116,9 @@ impl McpError {
             "message": self.to_string(),
             "hint": self.hint(),
         });
+        if let McpError::AmbiguousSymbol(ambiguity) = self {
+            data["candidates"] = serde_json::to_value(&ambiguity.candidates).unwrap_or_default();
+        }
         if let McpError::InvalidArguments { tool, .. } = self {
             data["tool"] = serde_json::Value::String(tool.clone());
         }

@@ -5,7 +5,8 @@ use crate::graph::KnowledgeGraph;
 use std::collections::HashMap;
 
 /// Resolve a node ID, a `Type.member`, a `path/file.ext:member`, or a bare name.
-/// Exact matches always precede substring matches; ties have a stable order.
+/// Names and owners are case sensitive. Ties have a stable order; callers
+/// must use `unique_symbol` before selecting a single target.
 pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a GraphNode> {
     if let Some(node) = graph.get_node(input) {
         return vec![node];
@@ -32,7 +33,7 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
                     return false;
                 }
             }
-            if !node.properties.name.eq_ignore_ascii_case(name) {
+            if node.properties.name != name {
                 return false;
             }
             owner.map_or(true, |owner| {
@@ -43,7 +44,7 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
                             RelationshipType::HasMethod | RelationshipType::Defines
                         )
                         && graph.get_node(&rel.source_id).is_some_and(|parent| {
-                            parent.properties.name.eq_ignore_ascii_case(owner)
+                            parent.properties.name == owner
                                 && matches!(
                                     parent.label,
                                     NodeLabel::Class
@@ -57,18 +58,6 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
             })
         })
         .collect();
-
-    if matches.is_empty() && owner.is_none() && file.is_none() {
-        matches = graph
-            .iter_nodes()
-            .filter(|node| {
-                node.properties
-                    .name
-                    .to_lowercase()
-                    .contains(&name.to_lowercase())
-            })
-            .collect();
-    }
 
     let owners: HashMap<&str, (u8, &str)> = graph
         .iter_relationships()
@@ -112,6 +101,52 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
     matches
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolCandidate {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub file_path: String,
+    pub start_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SymbolAmbiguity {
+    pub input: String,
+    pub candidates: Vec<SymbolCandidate>,
+}
+
+impl std::fmt::Display for SymbolAmbiguity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Ambiguous symbol '{}'; use an exact ID:", self.input)?;
+        for candidate in &self.candidates {
+            write!(f, "\n  {} ({}, {}:{})", candidate.id, candidate.label,
+                candidate.file_path, candidate.start_line.unwrap_or(0))?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for SymbolAmbiguity {}
+
+pub fn unique_symbol<'a>(input: &str, candidates: Vec<&'a GraphNode>)
+    -> Result<Option<&'a GraphNode>, SymbolAmbiguity>
+{
+    if candidates.len() <= 1 { return Ok(candidates.into_iter().next()); }
+    Err(SymbolAmbiguity { input: input.into(), candidates: candidates.into_iter().map(|node| SymbolCandidate {
+        id: node.id.clone(), name: node.properties.name.clone(), label: node.label.as_str().into(),
+        file_path: node.properties.file_path.clone(), start_line: node.properties.start_line,
+    }).collect() })
+}
+
+pub fn select_symbol<'a>(graph: &'a KnowledgeGraph, input: &str, file: Option<&str>)
+    -> Result<Option<&'a GraphNode>, SymbolAmbiguity>
+{
+    unique_symbol(input, find_symbols(graph, input).into_iter().filter(|node| {
+        file.map_or(true, |path| node.properties.file_path.replace('\\', "/") == path.replace('\\', "/"))
+    }).collect())
+}
+
 fn is_test_path(path: &str) -> bool {
     path.starts_with("tests/")
         || path.contains("/__tests__/")
@@ -141,6 +176,19 @@ fn priority(label: NodeLabel) -> u8 {
 mod tests {
     use super::*;
     use crate::graph::types::{GraphRelationship, NodeProperties};
+
+    #[test]
+    fn symbol_identity_is_case_sensitive_without_fuzzy_fallback() {
+        let mut graph = KnowledgeGraph::new();
+        for name in ["IsFQDN", "isFQDN"] {
+            graph.add_node(GraphNode { id: name.into(), label: NodeLabel::Function,
+                properties: NodeProperties { name: name.into(), ..Default::default() } });
+        }
+        assert_eq!(find_symbols(&graph, "isFQDN").len(), 1);
+        assert_eq!(find_symbols(&graph, "isFQDN")[0].id, "isFQDN");
+        assert!(find_symbols(&graph, "isfqdn").is_empty());
+        assert!(find_symbols(&graph, "FQDN").is_empty());
+    }
 
     #[test]
     fn qualified_name_file_and_id_select_the_same_homonym() {

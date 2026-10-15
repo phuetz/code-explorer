@@ -5,7 +5,7 @@ use colored::Colorize;
 use std::collections::HashMap;
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
-use code_explorer_core::symbol::selection::find_symbols;
+use code_explorer_core::symbol::selection::{find_symbols, unique_symbol};
 use code_explorer_db::snapshot;
 
 pub fn run(target: Option<&str>, path: Option<&str>, json: bool, trace: bool) -> Result<()> {
@@ -90,8 +90,8 @@ fn run_single_class(
         .filter(|n| matches!(n.label, NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller))
         .collect();
 
-    let class_node = match candidates.first() {
-        Some(n) => *n,
+    let class_node = match unique_symbol(target_name, candidates)? {
+        Some(n) => n,
         None => {
             println!("{} Class '{}' not found.", "ERROR".red(), target_name);
             return Ok(());
@@ -437,8 +437,8 @@ fn run_flow_trace(
         .filter(|n| matches!(n.label, NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller))
         .collect();
 
-    let start_node = match candidates.first() {
-        Some(n) => *n,
+    let start_node = match unique_symbol(target_name, candidates)? {
+        Some(n) => n,
         None => {
             println!("{} Class '{}' not found.", "ERROR".red(), target_name);
             return Ok(());

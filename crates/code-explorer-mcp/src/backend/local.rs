@@ -28,6 +28,7 @@ use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
 
 use crate::error::{McpError, Result};
 use crate::hints;
+use code_explorer_core::symbol::selection::{find_symbols, select_symbol, unique_symbol};
 
 /// Local MCP backend: manages connections and dispatches tool calls.
 pub struct LocalBackend {
@@ -878,25 +879,7 @@ impl LocalBackend {
         let query_start = Instant::now();
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve the target node id. Priority: explicit uid → exact name
-        // (+ optional file filter) → case-insensitive exact name.
-        let node_id: Option<String> = if let Some(uid_val) = uid {
-            graph.get_node(uid_val).map(|n| n.id.clone())
-        } else {
-            let name_lower = name.to_lowercase();
-            graph
-                .iter_nodes()
-                .find(|n| {
-                    let name_match =
-                        n.properties.name == name || n.properties.name.to_lowercase() == name_lower;
-                    let file_match = match file_filter {
-                        Some(f) => n.properties.file_path == f,
-                        None => true,
-                    };
-                    name_match && file_match
-                })
-                .map(|n| n.id.clone())
-        };
+        let node_id = select_symbol(&graph, uid.unwrap_or(name), file_filter)?.map(|n| n.id.clone());
 
         let Some(node_id) = node_id else {
             let duration = query_start.elapsed();
@@ -1029,7 +1012,9 @@ impl LocalBackend {
             std::path::Path::new(&entry.storage_path).join("graph.bin")
         };
         let graph = self.load_cached_snapshot(&snap_path)?;
-        let impact = analyze_impact(graph.as_ref(), target, max_depth)
+        let target_node = select_symbol(&graph, target, None)?
+            .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
+        let impact = analyze_impact(graph.as_ref(), &target_node.id, max_depth)
             .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found in graph", target)))?;
 
         let format_rows = |rows: &[ImpactNode]| -> Vec<Value> {
@@ -1340,19 +1325,10 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve target nodes by id, then by exact name (case-insensitive).
-        let target_lower = target.to_lowercase();
-        let target_ids: std::collections::HashSet<String> = graph
-            .iter_nodes()
-            .filter(|n| n.id == target || n.properties.name.to_lowercase() == target_lower)
-            .map(|n| n.id.clone())
-            .collect();
-
-        if target_ids.is_empty() {
-            return Err(McpError::Internal(format!(
-                "Symbol '{target}' not found in graph"
-            )));
-        }
+        let target_node = select_symbol(&graph, target, None)?
+            .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
+        let target_ids = std::collections::HashSet::from([target_node.id.clone()]);
+        let target = target_node.properties.name.as_str();
 
         // Collect source node ids of every edge pointing AT the target.
         // We restrict to edges that semantically imply a textual name use.
@@ -1694,14 +1670,8 @@ impl LocalBackend {
 
         let result = if let Some(target_name) = target {
             // Single class coverage
-            let target_lower = target_name.to_lowercase();
-            let class_node = graph.iter_nodes().find(|n| {
-                n.properties.name.to_lowercase() == target_lower
-                    && matches!(
-                        n.label,
-                        NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller
-                    )
-            });
+            let class_node = unique_symbol(target_name, find_symbols(&graph, target_name).into_iter()
+                .filter(|n| matches!(n.label, NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller)).collect())?;
 
             if let Some(cn) = class_node {
                 let methods = class_methods.get(&cn.id).cloned().unwrap_or_default();
@@ -1810,23 +1780,8 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Find the target symbol
-        let target_lower = target.to_lowercase();
-        let mut candidates: Vec<_> = graph
-            .iter_nodes()
-            .filter(|n| n.properties.name.to_lowercase() == target_lower)
-            .collect();
-        candidates.sort_by_key(|n| match n.label {
-            NodeLabel::Controller => 0,
-            NodeLabel::Class => 1,
-            NodeLabel::Service => 2,
-            NodeLabel::Interface => 3,
-            _ => 10,
-        });
-
-        let start_node = candidates
-            .first()
-            .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found", target)))?;
+        let start_node = select_symbol(&graph, target, None)?
+            .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
 
         // Generate simple flowchart showing calls from this symbol's methods
         let mut lines = Vec::new();
@@ -2654,23 +2609,8 @@ impl LocalBackend {
         ));
         let (graph, indexes, _fts) = self.load_cached_indexes(&snap_path)?;
 
-        // Try exact node ID first, then name match
-        let node_id = if graph.get_node(symbol).is_some() {
-            symbol.to_string()
-        } else {
-            // Search by name
-            let sym_lower = symbol.to_lowercase();
-            graph
-                .iter_nodes()
-                .find(|n| n.properties.name.to_lowercase() == sym_lower)
-                .or_else(|| {
-                    graph
-                        .iter_nodes()
-                        .find(|n| n.properties.name.to_lowercase().contains(&sym_lower))
-                })
-                .map(|n| n.id.clone())
-                .ok_or_else(|| McpError::Internal(format!("Symbol not found: {symbol}")))?
-        };
+        let node_id = select_symbol(&graph, symbol, None)?
+            .ok_or_else(|| McpError::Internal(format!("Symbol not found: {symbol}")))?.id.clone();
 
         let node = graph
             .get_node(&node_id)
@@ -3882,6 +3822,37 @@ mod tests {
             reason: "test".to_string(),
             step: None,
         }
+    }
+
+    #[tokio::test]
+    async fn symbol_tools_share_exact_identity_and_report_every_ambiguity() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for (id, label, name, path) in [
+            ("upper", NodeLabel::Function, "IsFQDN", "src/check.ts"),
+            ("lower", NodeLabel::Function, "isFQDN", "src/check.ts"),
+            ("prod", NodeLabel::Class, "Basket", "src/Basket.cs"),
+            ("test", NodeLabel::Class, "Basket", "tests/Basket.cs"),
+        ] { graph.add_node(test_node(id, label, name, path)); }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "symbols".into(), path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(), indexed_at: String::new(), last_commit: String::new(), stats: None,
+        });
+        for tool in ["context", "impact", "rename", "coverage", "diagram", "get_insights"] {
+            let result = backend.call_tool(tool, &json!({"repo":"symbols", "name":"Basket", "target":"Basket", "symbol":"Basket", "new_name":"Cart"})).await;
+            let error = result.expect_err(tool);
+            assert_eq!(error.slug(), "AMBIGUOUS_SYMBOL", "{tool}: {error}");
+            assert_eq!(error.error_data()["candidates"].as_array().unwrap().len(), 2, "{tool}");
+        }
+        let result = backend.call_tool("context", &json!({"repo":"symbols", "name":"isFQDN", "file":"src/check.ts"})).await.unwrap();
+        let rows: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows[0]["n"]["id"], "lower");
+        let result = backend.call_tool("context", &json!({"repo":"symbols", "name":"Basket", "uid":"prod"})).await.unwrap();
+        let rows: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows[0]["n"]["id"], "prod");
     }
 
     #[test]

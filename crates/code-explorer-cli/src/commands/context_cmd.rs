@@ -5,7 +5,7 @@ use std::path::Path;
 
 use code_explorer_core::graph::types::RelationshipType;
 use code_explorer_core::storage::repo_manager;
-use code_explorer_core::symbol::selection::find_symbols;
+use code_explorer_core::symbol::selection::select_symbol;
 
 pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
     let repo_path = resolve_repo_path(repo)?;
@@ -19,14 +19,10 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
-    let matches = find_symbols(&graph, name);
-
-    if matches.is_empty() {
+    let Some(node) = select_symbol(&graph, name, None)? else {
         println!("Symbol '{}' not found.", name);
         return Ok(());
-    }
-
-    let node = matches[0];
+    };
     let node_id = &node.id;
 
     println!("Symbol: {} ({})", node.properties.name, node.label.as_str());
@@ -229,17 +225,6 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
         }
     }
 
-    if matches.len() > 1 {
-        println!("\nOther matches (use ID, Type.member or file:member):");
-        for alternative in matches.iter().skip(1) {
-            println!(
-                "  {}  {}:{}",
-                alternative.id,
-                alternative.properties.file_path,
-                alternative.properties.start_line.unwrap_or(0)
-            );
-        }
-    }
 
     Ok(())
 }
