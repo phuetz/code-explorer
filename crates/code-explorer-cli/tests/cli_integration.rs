@@ -1731,3 +1731,20 @@ fn reprise_pdf_renders_embedded_mermaid() {
     assert!(pdf.starts_with(b"%PDF-"));
     assert!(start.elapsed().as_secs_f64() < 15.0);
 }
+
+#[test]
+fn reprise_document_language_is_explicit_and_consistent() {
+    let repo = TestRepo::new("reprise-language");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn entry() { save(); }\nfn save() {}\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+    for (lang, title, absent) in [("en", "Overview", "Vue d'ensemble"), ("fr", "Vue d'ensemble", "Overview")] {
+        let output = repo.path().join(lang);
+        assert_success(&repo.explorer(&["generate", "docs", "--path", path, "--lang", lang, "--output-dir", output.to_str().unwrap()]), "generate with explicit document language");
+        let index = fs::read_to_string(output.join("_index.json")).unwrap();
+        let page = fs::read_to_string(output.join("overview.md")).unwrap();
+        assert!(index.contains(title), "{index}");
+        assert!(page.contains(title), "{page}");
+        assert!(!page.contains(absent), "mixed language: {page}");
+    }
+}

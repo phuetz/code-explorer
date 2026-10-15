@@ -26,6 +26,9 @@ use serde_json::Value;
 use zip::write::{FileOptions, SimpleFileOptions};
 use zip::ZipWriter;
 
+use super::doc_lang::{self, tr, DocLang};
+use crate::trf;
+
 /// Export all documentation as a single DOCX file.
 /// Reads `_index.json` to determine page order, then converts all Markdown files.
 pub fn export_docs_as_docx(docs_dir: &Path, output_path: &Path, project_name: &str) -> Result<()> {
@@ -389,7 +392,7 @@ fn title_page(
 }
 
 fn documentation_title_page(project_name: &str, stats: &DocStats, brand: &BrandConfig) -> String {
-    let date = chrono::Local::now().format("%d/%m/%Y").to_string();
+    let date = document_date();
     let display_project = brand.client_name.as_deref().unwrap_or(project_name);
     let mut s = format!(
         r#"
@@ -405,12 +408,16 @@ fn documentation_title_page(project_name: &str, stats: &DocStats, brand: &BrandC
     </w:p>
     <w:p><w:pPr><w:spacing w:before="120"/><w:jc w:val="center"/></w:pPr>
       <w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI"/><w:sz w:val="22"/><w:color w:val="888888"/></w:rPr>
-        <w:t xml:space="preserve">Audit de code automatise — {date}</w:t>
+        <w:t xml:space="preserve">{audit_line}</w:t>
       </w:r>
     </w:p>"#,
         project = xml_escape(display_project),
         subtitle = xml_escape(brand.document_title()),
-        date = date
+        audit_line = xml_escape(&trf!(
+            "Audit de code automatisé — {}",
+            "Automated code audit — {}",
+            date
+        )),
     );
 
     // Stats summary table on title page
@@ -447,22 +454,26 @@ fn documentation_title_page(project_name: &str, stats: &DocStats, brand: &BrandC
         {cell_modules}
       </w:tr>
     </w:tbl>"#,
-            cell_fichiers = stat_cell("Fichiers", stats.files),
-            cell_noeuds = stat_cell("Noeuds", stats.nodes),
-            cell_relations = stat_cell("Relations", stats.edges),
-            cell_modules = stat_cell("Modules", stats.modules),
+            cell_fichiers = stat_cell(tr("Fichiers", "Files"), stats.files),
+            cell_noeuds = stat_cell(tr("Nœuds", "Nodes"), stats.nodes),
+            cell_relations = stat_cell(tr("Relations", "Relationships"), stats.edges),
+            cell_modules = stat_cell(tr("Modules", "Modules"), stats.modules),
         ));
     }
 
     // Generator branding
-    s.push_str(
+    s.push_str(&format!(
         r#"
     <w:p><w:pPr><w:spacing w:before="800"/><w:jc w:val="center"/></w:pPr>
       <w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI"/><w:sz w:val="18"/><w:color w:val="AAAAAA"/></w:rPr>
-        <w:t xml:space="preserve">Genere automatiquement par Code Explorer — Code Intelligence Engine</w:t>
+        <w:t xml:space="preserve">{}</w:t>
       </w:r>
     </w:p>"#,
-    );
+        tr(
+            "Généré automatiquement par Code Explorer",
+            "Generated automatically by Code Explorer"
+        )
+    ));
 
     s
 }
@@ -536,9 +547,23 @@ fn workdoc_title_page(project_name: &str, metrics: &WorkdocCoverMetrics) -> Stri
 }
 
 fn toc_field() -> String {
-    r#"
+    TOC_FIELD
+        .replace(
+            "__TOC_TITLE__",
+            tr("Table des matières", "Table of Contents"),
+        )
+        .replace(
+            "__TOC_HINT__",
+            tr(
+                "Ouvrez ce document dans Word et appuyez sur Ctrl+A, F9 pour actualiser la table des matières.",
+                "Open this document in Word and press Ctrl+A, F9 to update the table of contents.",
+            ),
+        )
+}
+
+const TOC_FIELD: &str = r#"
     <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
-      <w:r><w:t>Table des matieres</w:t></w:r>
+      <w:r><w:t>__TOC_TITLE__</w:t></w:r>
     </w:p>
     <w:p>
       <w:r>
@@ -552,15 +577,13 @@ fn toc_field() -> String {
       </w:r>
       <w:r>
         <w:rPr><w:i/><w:color w:val="999999"/></w:rPr>
-        <w:t>Ouvrez ce document dans Word et appuyez sur Ctrl+A, F9 pour actualiser la table des matieres.</w:t>
+        <w:t>__TOC_HINT__</w:t>
       </w:r>
       <w:r>
         <w:fldChar w:fldCharType="end"/>
       </w:r>
     </w:p>
-"#
-    .to_string()
-}
+"#;
 
 // ─── Markdown to OOXML Conversion ────────────────────────────────────────
 
@@ -1034,17 +1057,17 @@ fn parse_markdown_data_image(line: &str) -> Option<MarkdownDataImage> {
 /// Diagram type label, used in fallback placeholder and as alt-text.
 fn mermaid_diagram_label(code: &str) -> &'static str {
     if code.starts_with("sequenceDiagram") {
-        "Diagramme de Sequence"
+        tr("Diagramme de séquence", "Sequence diagram")
     } else if code.starts_with("erDiagram") {
-        "Diagramme Entite-Relation"
+        tr("Diagramme entité-relation", "Entity-relationship diagram")
     } else if code.starts_with("graph TD") || code.starts_with("graph LR") {
-        "Diagramme de Dependances"
+        tr("Diagramme de dépendances", "Dependency diagram")
     } else if code.starts_with("classDiagram") {
-        "Diagramme de Classes"
+        tr("Diagramme de classes", "Class diagram")
     } else if code.starts_with("flowchart") {
-        "Diagramme de Flux"
+        tr("Diagramme de flux", "Flow diagram")
     } else {
-        "Diagramme Mermaid"
+        tr("Diagramme", "Diagram")
     }
 }
 
@@ -1167,9 +1190,13 @@ fn mermaid_placeholder_xml(code: &str, label: &str) -> String {
     result.push_str(&format!(
         r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/><w:spacing w:after="60"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="4472C4"/><w:bottom w:val="single" w:sz="4" w:space="4" w:color="4472C4"/></w:pBdr></w:pPr><w:r><w:rPr><w:b/><w:color w:val="1B3A6B"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">  {label}</w:t></w:r></w:p>"#,
     ));
-    result.push_str(
-        r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/><w:spacing w:after="60"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="666666"/></w:rPr><w:t xml:space="preserve">Rendu local indisponible : source Mermaid conservée.</w:t></w:r></w:p>"#,
-    );
+    result.push_str(&format!(
+        r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/><w:spacing w:after="60"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="666666"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+        xml_escape(tr(
+            "Diagramme non rendu sur ce poste (le rendu local demande Node.js et Playwright). Source Mermaid ci-dessous.",
+            "Diagram not rendered on this machine (local rendering needs Node.js and Playwright). Mermaid source below.",
+        ))
+    ));
     for line in code.lines() {
         result.push_str(&format!(
             r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/><w:spacing w:after="0"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="16"/><w:color w:val="3366AA"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
@@ -1178,6 +1205,15 @@ fn mermaid_placeholder_xml(code: &str, label: &str) -> String {
     }
     result.push_str(r#"<w:p><w:pPr><w:spacing w:after="120"/></w:pPr></w:p>"#);
     result
+}
+
+/// Date shown on the title page, in the document language's usual format.
+fn document_date() -> String {
+    let format = match doc_lang::current() {
+        DocLang::Fr => "%d/%m/%Y",
+        DocLang::En => "%Y-%m-%d",
+    };
+    chrono::Local::now().format(format).to_string()
 }
 
 fn figure_caption_xml(index: usize, label: &str) -> String {
@@ -1380,6 +1416,12 @@ fn should_render_table_as_cards(header: &[String], rows: &[Vec<String>]) -> bool
             || normalized.contains("rôle")
             || normalized.contains("role")
             || normalized.contains("fichier")
+            // Same headers in English documents (`--lang en`)
+            || normalized.contains("answer")
+            || normalized.contains("comment")
+            || normalized.contains("location")
+            || normalized.contains("channel")
+            || normalized.contains("file")
     });
 
     col_count >= 5
@@ -1460,7 +1502,7 @@ fn table_card_title(header: &[String], row: &[String]) -> String {
     row.iter()
         .find(|cell| !cell.trim().is_empty())
         .map(|cell| truncate_for_title(cell.trim(), 90))
-        .unwrap_or_else(|| "Entrée".to_string())
+        .unwrap_or_else(|| tr("Entrée", "Entry").to_string())
 }
 
 fn truncate_for_title(value: &str, max_chars: usize) -> String {
@@ -1752,15 +1794,16 @@ impl BrandConfig {
     }
     /// Effective document subtitle, shown on the title page and in the header.
     fn document_title(&self) -> &str {
-        self.document_title
-            .as_deref()
-            .unwrap_or("Documentation Technique et Fonctionnelle")
+        self.document_title.as_deref().unwrap_or(tr(
+            "Documentation technique et fonctionnelle",
+            "Technical and Functional Documentation",
+        ))
     }
     /// Effective footer text on the left side of every page.
     fn footer_text(&self) -> String {
         match &self.footer_text {
             Some(t) => t.clone(),
-            None => format!("{} — Confidentiel", self.company()),
+            None => trf!("{} — Confidentiel", "{} — Confidential", self.company()),
         }
     }
 }

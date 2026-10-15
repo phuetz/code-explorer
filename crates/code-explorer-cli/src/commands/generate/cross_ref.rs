@@ -383,4 +383,40 @@ mod tests {
             "broken links: {result:?}"
         );
     }
+
+    /// Cross-references only wrap names in links: they write no text of
+    /// their own, so an English document stays English.
+    #[test]
+    fn cross_references_add_no_text_of_their_own_with_lang_en() {
+        let _en = crate::commands::doc_lang::set(crate::commands::doc_lang::DocLang::En);
+        let dir = std::env::temp_dir().join(format!("ce-xref-en-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("modules")).unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "ExternalService:RemoteClient".into(),
+            label: NodeLabel::ExternalService,
+            properties: NodeProperties {
+                name: "RemoteClient".into(),
+                ..Default::default()
+            },
+        });
+        std::fs::write(
+            dir.join("modules/external-services.md"),
+            "# External services\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("overview.md"),
+            "# Overview\n\nRemoteClient is called here.\n",
+        )
+        .unwrap();
+        let links = apply_cross_references(&dir, &graph).unwrap();
+        let text = std::fs::read_to_string(dir.join("overview.md")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(links, 1);
+        assert_eq!(
+            text,
+            "# Overview\n\n[RemoteClient](./modules/external-services.md) is called here.\n"
+        );
+    }
 }

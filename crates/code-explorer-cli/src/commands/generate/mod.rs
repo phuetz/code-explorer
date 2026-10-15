@@ -32,6 +32,8 @@ use code_explorer_core::documentation_dir::DocumentationDir;
 use code_explorer_core::storage::repo_manager;
 use code_explorer_db::snapshot;
 
+use super::doc_lang::{self, DocLang};
+
 // ─── Constants ──────────────────────────────────────────────────────────
 const TARGET_CONTEXT: &str = "context";
 const TARGET_AGENTS: &str = "agents";
@@ -58,7 +60,8 @@ pub fn run(
     enrich: bool,
     include_authors: bool,
     enrich_profile: &str,
-    enrich_lang: &str,
+    lang: &str,
+    enrich_lang: Option<&str>,
     enrich_citations: bool,
     enrich_only: bool,
     retry_queue: bool,
@@ -66,6 +69,12 @@ pub fn run(
     traces_dir: Option<&str>,
     input: Option<&str>,
 ) -> Result<()> {
+    // One language per document: every fixed text written below follows it,
+    // and the LLM prose too unless --enrich-lang says otherwise.
+    let doc_lang = DocLang::parse(lang)?;
+    let _doc_lang = doc_lang::set(doc_lang);
+    let enrich_lang = enrich_lang.unwrap_or(doc_lang.code());
+
     // Standalone PDF mode: no knowledge graph needed
     if what == TARGET_PDF {
         if let Some(input_path) = input {

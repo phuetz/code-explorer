@@ -303,7 +303,12 @@ code-explorer generate --path D:\chemin\vers\projet html
 # Générer avec enrichissement LLM (nécessite un LLM configuré)
 code-explorer generate --path D:\chemin\vers\projet html --enrich
 code-explorer generate --path D:\chemin\vers\projet html --enrich --enrich-profile strict
-code-explorer generate --path D:\chemin\vers\projet html --enrich --enrich-lang en
+code-explorer generate --path D:\chemin\vers\projet html --enrich --lang en
+
+# Langue des documents : une seule par document (fr par défaut, ou en).
+# Titres, tableaux, légendes, couverture PDF et page de garde DOCX suivent --lang ;
+# la prose de l'enrichissement aussi, sauf --enrich-lang explicite (auto, fr ou en).
+code-explorer generate --path D:\chemin\vers\projet pdf --lang en
 
 # Tout générer (AGENTS.md, wiki, skills, docs, DOCX, HTML)
 code-explorer generate --path D:\chemin\vers\projet all
@@ -311,7 +316,7 @@ code-explorer generate --path D:\chemin\vers\projet all
 # Générer des formats spécifiques
 code-explorer generate --path D:\chemin\vers\projet docs     # Pages Markdown
 code-explorer generate --path D:\chemin\vers\projet docx     # Document Word (header + footer + brand)
-code-explorer generate --path D:\chemin\vers\projet pdf      # PDF (basé Puppeteer, depuis l'HTML)
+code-explorer generate --path D:\chemin\vers\projet pdf      # PDF (Playwright/Chromium, Mermaid embarqué, hors ligne)
 code-explorer generate --path D:\chemin\vers\projet context  # AGENTS.md uniquement
 code-explorer generate --path D:\chemin\vers\projet wiki     # Pages wiki
 code-explorer generate --path D:\chemin\vers\projet skills   # Fichiers skills

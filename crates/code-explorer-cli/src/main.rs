@@ -310,9 +310,12 @@ enum Commands {
         /// Enrichment profile: fast, quality, or strict
         #[arg(long, default_value = "quality")]
         enrich_profile: String,
-        /// Documentation language: auto, fr, or en
+        /// Language of the generated documents, one per document: fr or en
         #[arg(long, default_value = "fr")]
-        enrich_lang: String,
+        lang: String,
+        /// Language of the LLM prose (auto, fr or en); defaults to --lang
+        #[arg(long)]
+        enrich_lang: Option<String>,
         /// Include source citations in enriched pages
         #[arg(long, default_value_t = true)]
         enrich_citations: bool,
@@ -767,6 +770,7 @@ async fn async_main() -> anyhow::Result<()> {
             enrich,
             include_authors,
             enrich_profile,
+            lang,
             enrich_lang,
             enrich_citations,
             enrich_only,
@@ -783,7 +787,8 @@ async fn async_main() -> anyhow::Result<()> {
             enrich,
             include_authors,
             &enrich_profile,
-            &enrich_lang,
+            &lang,
+            enrich_lang.as_deref(),
             enrich_citations,
             enrich_only,
             retry_queue,

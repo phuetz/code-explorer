@@ -16,12 +16,17 @@ use tracing::info;
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::process_doc::{
-    self, collect_full_evidence, generate_component_diagram, generate_sequence_diagram, Evidence,
-    EvidenceSource, ProcessEvidence, TraceParam,
+    self, collect_full_evidence, ComponentInfo, Evidence, EvidenceSource, ProcessEvidence,
+    ProcessStep, TraceParam,
 };
 use code_explorer_core::trace;
 
-use super::utils::sanitize_filename;
+use super::utils::{
+    community_display, count_noun, escape_mermaid_label, node_label_display, sanitize_filename,
+    sanitize_mermaid_id,
+};
+use crate::commands::doc_lang::tr;
+use crate::trf;
 
 /// Generate process documentation pages.
 /// Returns (id, title, filename) tuples for `_index.json` integration.
@@ -119,7 +124,7 @@ pub(super) fn generate_process_docs(
 
         page_entries.push((
             format!("process-{}", slug),
-            format!("Processus : {}", process_name),
+            trf!("Processus : {}", "Process: {}", process_name),
             filename,
         ));
         all_evidence.push((slug, evidence));
@@ -133,7 +138,7 @@ pub(super) fn generate_process_docs(
         0,
         (
             "process-overview".to_string(),
-            "Vue des Processus".to_string(),
+            tr("Vue des processus", "Process overview").to_string(),
             "process-overview.md".to_string(),
         ),
     );
@@ -297,6 +302,157 @@ fn search_rag_chunks_for_processes(
 
 // ─── Page rendering (Axes 3+4) ─────────────────────────────────────────
 
+/// "Intra-module" / "Cross-module" label of a process type.
+fn process_type_label(process_type: Option<ProcessType>) -> &'static str {
+    match process_type {
+        Some(ProcessType::IntraCommunity) => tr("Intra-module", "Intra-module"),
+        Some(ProcessType::CrossCommunity) => tr("Inter-modules", "Cross-module"),
+        None => tr("Inconnu", "Unknown"),
+    }
+}
+
+/// Trace coverage reading, as in the glossary: low / medium / high.
+fn trace_assessment(coverage_pct: f64) -> &'static str {
+    if coverage_pct >= 80.0 {
+        tr("Élevée", "High")
+    } else if coverage_pct >= 40.0 {
+        tr("Moyenne", "Medium")
+    } else {
+        tr("Faible", "Low")
+    }
+}
+
+/// Participant shown for a step that has no enclosing class.
+const NO_CLASS_PARTICIPANT: &str = "System";
+
+/// Mermaid sequence diagram of the process steps. Same structure as
+/// `code_explorer_core::process_doc::generate_sequence_diagram`, whose labels
+/// ("System", "Traced (N calls)", "No steps detected") are English only.
+fn sequence_diagram(steps: &[ProcessStep]) -> String {
+    let system_label = tr("Système", "System");
+    if steps.is_empty() {
+        return format!(
+            "sequenceDiagram\n    participant {} as {}\n    Note over {}: {}",
+            NO_CLASS_PARTICIPANT,
+            system_label,
+            NO_CLASS_PARTICIPANT,
+            tr("Aucune étape détectée", "No steps detected")
+        );
+    }
+
+    let mut lines = vec![String::from("sequenceDiagram")];
+
+    // Declare participants in order of first appearance
+    let mut seen_participants: Vec<&str> = Vec::new();
+    for step in steps {
+        let participant = step.class_name.as_deref().unwrap_or(NO_CLASS_PARTICIPANT);
+        if !seen_participants.contains(&participant) {
+            seen_participants.push(participant);
+            let label = if step.class_name.is_some() {
+                escape_mermaid_label(participant)
+            } else {
+                system_label.to_string()
+            };
+            lines.push(format!(
+                "    participant {} as {}",
+                sanitize_mermaid_id(participant),
+                label
+            ));
+        }
+    }
+
+    // Arrows between consecutive steps
+    for window in steps.windows(2) {
+        let from = window[0]
+            .class_name
+            .as_deref()
+            .unwrap_or(NO_CLASS_PARTICIPANT);
+        let to = window[1]
+            .class_name
+            .as_deref()
+            .unwrap_or(NO_CLASS_PARTICIPANT);
+        let label = escape_mermaid_label(&window[1].name);
+        let separator = if from == to { ":  " } else { ": " };
+        lines.push(format!(
+            "    {}->>{}{}{}()",
+            sanitize_mermaid_id(from),
+            sanitize_mermaid_id(to),
+            separator,
+            label
+        ));
+
+        if window[1].is_traced {
+            lines.push(format!(
+                "    Note right of {}: {}",
+                sanitize_mermaid_id(to),
+                trf!(
+                    "Tracé ({} appels)",
+                    "Traced ({} calls)",
+                    window[1].trace_call_count
+                )
+            ));
+        }
+    }
+
+    // A single step calls itself
+    if let [step] = steps {
+        let participant =
+            sanitize_mermaid_id(step.class_name.as_deref().unwrap_or(NO_CLASS_PARTICIPANT));
+        lines.push(format!(
+            "    {}->>{}:  {}()",
+            participant,
+            participant,
+            escape_mermaid_label(&step.name)
+        ));
+    }
+
+    lines.join("\n")
+}
+
+/// Mermaid component diagram. Same structure as
+/// `code_explorer_core::process_doc::generate_component_diagram`, with the
+/// node type in the document language instead of `NodeLabel::as_str()`.
+fn component_diagram(components: &[ComponentInfo]) -> String {
+    if components.is_empty() {
+        return format!(
+            "graph LR\n    NoComponents[\"{}\"]",
+            tr("Aucun composant détecté", "No components detected")
+        );
+    }
+
+    let mut lines = vec![String::from("graph LR")];
+
+    for comp in components {
+        let label = format!(
+            "{}\\n({})",
+            escape_mermaid_label(&comp.name),
+            node_label_display(&comp.label)
+        );
+        lines.push(format!(
+            "    {}[\"{}\" ]",
+            sanitize_mermaid_id(&comp.name),
+            label
+        ));
+    }
+
+    // Dependency edges
+    let comp_names: std::collections::HashSet<&str> =
+        components.iter().map(|c| c.name.as_str()).collect();
+    for comp in components {
+        for dep in &comp.dependencies {
+            if comp_names.contains(dep.as_str()) {
+                lines.push(format!(
+                    "    {} --> {}",
+                    sanitize_mermaid_id(&comp.name),
+                    sanitize_mermaid_id(dep)
+                ));
+            }
+        }
+    }
+
+    lines.join("\n")
+}
+
 fn render_process_page(
     ev: &ProcessEvidence,
     trace_params: &HashMap<String, Vec<TraceParam>>,
@@ -305,14 +461,21 @@ fn render_process_page(
     let mut md = String::with_capacity(8192);
 
     // Header
-    md.push_str(&format!("# Processus : {}\n\n", ev.process_name));
+    md.push_str(&trf!(
+        "# Processus : {}\n\n",
+        "# Process: {}\n\n",
+        ev.process_name
+    ));
 
     // Source files
     let mut files: Vec<&str> = ev.steps.iter().map(|s| s.file_path.as_str()).collect();
     files.sort();
     files.dedup();
     if !files.is_empty() {
-        md.push_str("<details>\n<summary>Fichiers source pertinents</summary>\n\n");
+        md.push_str(&format!(
+            "<details>\n<summary>{}</summary>\n\n",
+            tr("Fichiers source pertinents", "Relevant source files")
+        ));
         for f in &files {
             md.push_str(&format!("- `{}`\n", f));
         }
@@ -320,68 +483,72 @@ fn render_process_page(
     }
 
     // Properties table
-    let process_type = ev
-        .process_type
-        .map(|t| match t {
-            ProcessType::IntraCommunity => "Intra-module",
-            ProcessType::CrossCommunity => "Inter-modules",
-        })
-        .unwrap_or("Inconnu");
+    let process_type = process_type_label(ev.process_type);
+    let assessment = trace_assessment(ev.trace_coverage_pct);
+    
 
-    let trace_assessment = if ev.trace_coverage_pct >= 80.0 {
-        "Bonne"
-    } else if ev.trace_coverage_pct >= 40.0 {
-        "Partielle"
-    } else {
-        "Faible"
-    };
-
-    md.push_str("| Propriété | Valeur |\n");
+    md.push_str(tr("| Propriété | Valeur |\n", "| Property | Value |\n"));
     md.push_str("|-----------|--------|\n");
     md.push_str(&format!("| Type | {} |\n", process_type));
-    md.push_str(&format!("| Étapes | {} |\n", ev.steps.len()));
+    md.push_str(&trf!(
+        "| Étapes | {} |\n",
+        "| Steps | {} |\n",
+        ev.steps.len()
+    ));
     if let Some(entry) = &ev.entry_point_name {
         let file = ev.entry_point_file.as_deref().unwrap_or("");
-        md.push_str(&format!(
+        md.push_str(&trf!(
             "| Point d'entrée | `{}` dans `{}` |\n",
-            entry, file
+            "| Entry point | `{}` in `{}` |\n",
+            entry,
+            file
         ));
     }
     if let Some(term) = &ev.terminal_name {
-        md.push_str(&format!("| Terminal | `{}` |\n", term));
+        md.push_str(&trf!(
+            "| Étape finale | `{}` |\n",
+            "| Final step | `{}` |\n",
+            term
+        ));
     }
     if measures_tracing {
-        md.push_str(&format!(
-            "| Couverture trace | {:.0}% ({}/{} étapes) — {} |\n",
+        md.push_str(&trf!(
+            "| Couverture de trace | {:.0}% ({}/{} étapes) — {} |\n", "| Trace coverage | {:.0}% ({}/{} steps) — {} |\n",
             ev.trace_coverage_pct,
             ev.steps.iter().filter(|s| s.is_traced).count(),
             ev.steps.len(),
-            trace_assessment
+            assessment
         ));
     }
     if !ev.communities.is_empty() {
-        md.push_str(&format!(
+        let communities: Vec<String> = ev
+            .communities
+            .iter()
+            .map(|c| community_display(c))
+            .collect();
+        md.push_str(&trf!(
             "| Communautés | {} |\n",
-            ev.communities.join(", ")
+            "| Communities | {} |\n",
+            communities.join(", ")
         ));
     }
     md.push('\n');
 
     // Process Flow
-    md.push_str("## Flux d'Exécution\n\n");
+    md.push_str(tr("## Flux d'exécution\n\n", "## Execution flow\n\n"));
 
-    let seq_diagram = generate_sequence_diagram(&ev.steps);
+    let seq_diagram = sequence_diagram(&ev.steps);
     md.push_str("```mermaid\n");
     md.push_str(&seq_diagram);
     md.push_str("\n```\n\n");
 
     // Step-by-step table
-    md.push_str("### Déroulé Étape par Étape\n\n");
+    md.push_str(tr("### Déroulé étape par étape\n\n", "### Step-by-step walkthrough\n\n"));
     if measures_tracing {
-        md.push_str("| Étape | Méthode | Classe | Fichier | Tracé |\n");
+        md.push_str(tr("| Étape | Méthode | Classe | Fichier | Tracé |\n", "| Step | Method | Class | File | Traced |\n"));
         md.push_str("|-------|---------|--------|---------|-------|\n");
     } else {
-        md.push_str("| Étape | Méthode | Classe | Fichier |\n");
+        md.push_str(tr("| Étape | Méthode | Classe | Fichier |\n", "| Step | Method | Class | File |\n"));
         md.push_str("|-------|---------|--------|---------|\n");
     }
     for step in &ev.steps {
@@ -395,7 +562,7 @@ fn render_process_page(
             step.start_line.unwrap_or(0),
         ));
         if measures_tracing {
-            md.push_str(if step.is_traced { " Oui |" } else { " Non |" });
+            md.push_str(if step.is_traced { tr(" Oui |", " Yes |") } else { tr(" Non |", " No |") });
         }
         md.push('\n');
     }
@@ -403,16 +570,19 @@ fn render_process_page(
 
     // Detailed step evidence
     for (i, step) in ev.steps.iter().enumerate() {
-        md.push_str(&format!(
+        md.push_str(&trf!(
             "#### Étape {} : `{}`\n\n",
-            step.step_number, step.name
+            "#### Step {}: `{}`\n\n",
+            step.step_number,
+            step.name
         ));
 
         if let Some(class) = &step.class_name {
-            md.push_str(&format!(
+            md.push_str(&trf!(
                 "**Composant** : {} ({})\n\n",
+                "**Component**: {} ({})\n\n",
                 class,
-                step.label.as_str()
+                node_label_display(&step.label)
             ));
         }
 
@@ -423,25 +593,40 @@ fn render_process_page(
                     .language
                     .map(|l| l.as_str().to_lowercase())
                     .unwrap_or_else(|| detect_lang_from_path(&step.file_path));
-                md.push_str(&format!("**Code source** `[{}]`\n\n", evidence.id));
+                md.push_str(&trf!(
+                    "**Code source** `[{}]`\n\n",
+                    "**Source code** `[{}]`\n\n",
+                    evidence.id
+                ));
                 md.push_str(&format!("```{}\n{}\n```\n\n", lang, evidence.content));
             }
 
-            // Trace evidence from graph
+            // Trace evidence from graph. The core writes its sentence in
+            // English, so it is rebuilt here from the step itself.
             for evidence in step_ev.iter().filter(|e| e.source == EvidenceSource::Trace) {
-                md.push_str(&format!("**Données d'exécution** `[{}]`\n\n", evidence.id));
-                md.push_str(&format!("{}\n\n", evidence.content));
+                md.push_str(&trf!(
+                    "**Données d'exécution** `[{}]`\n\n",
+                    "**Runtime data** `[{}]`\n\n",
+                    evidence.id
+                ));
+                md.push_str(&trf!(
+                    "La méthode `{}` est instrumentée pour le traçage. Nombre d'appels : {}.\n\n",
+                    "Method `{}` is instrumented with tracing. Call count: {}.\n\n",
+                    step.name,
+                    step.trace_call_count
+                ));
             }
         }
 
         // Axe 4: Raw trace parameters (from --traces-dir)
         if let Some(params) = trace_params.get(&step.name) {
             if !params.is_empty() {
-                md.push_str(&format!(
-                    "**Paramètres runtime** `[TRACE:step_{}]`\n\n",
+                md.push_str(&trf!(
+                    "**Paramètres d'exécution** `[TRACE:step_{}]`\n\n",
+                    "**Runtime parameters** `[TRACE:step_{}]`\n\n",
                     step.step_number
                 ));
-                md.push_str("| Paramètre | Valeur |\n");
+                md.push_str(tr("| Paramètre | Valeur |\n", "| Parameter | Value |\n"));
                 md.push_str("|-----------|--------|\n");
                 // Deduplicate params by name, keep first occurrence
                 let mut seen = std::collections::HashSet::new();
@@ -463,7 +648,11 @@ fn render_process_page(
                 }
                 // Check for return_value
                 if let Some(ret) = params.iter().find(|p| p.name == "return_value") {
-                    md.push_str(&format!("\n**Valeur de retour** : `{}`\n", ret.value));
+                    md.push_str(&trf!(
+                        "\n**Valeur de retour** : `{}`\n",
+                        "\n**Return value**: `{}`\n",
+                        ret.value
+                    ));
                 }
                 md.push('\n');
             }
@@ -472,7 +661,10 @@ fn render_process_page(
         // RAG evidence (show at first step + any step that has specific RAG)
         if i == 0 && !ev.global_rag_evidence.is_empty() {
             md.push_str("> [!NOTE]\n");
-            md.push_str("> Ces informations viennent d'une documentation externe et peuvent ne pas refléter le code actuel.\n\n");
+            md.push_str(tr(
+                "> Ces informations viennent d'une documentation externe et peuvent ne pas refléter le code actuel.\n\n",
+                "> This information comes from external documentation and may not reflect the current code.\n\n",
+            ));
             for evidence in ev.global_rag_evidence.iter().take(3) {
                 // Char-based truncation: `evidence.content` is RAG text
                 // pulled from arbitrary documentation and may contain
@@ -491,7 +683,7 @@ fn render_process_page(
 
     // Data Flow
     if !ev.entities.is_empty() {
-        md.push_str("## Flux de Données\n\n");
+        md.push_str(tr("## Flux de données\n\n", "## Data flow\n\n"));
 
         let reads: Vec<_> = ev
             .entities
@@ -514,30 +706,30 @@ fn render_process_page(
             })
             .collect();
 
-        if !reads.is_empty() {
-            md.push_str("### Entités lues\n\n");
-            md.push_str("| Entité | Table | Étape |\n");
-            md.push_str("|--------|-------|-------|\n");
-            for entity in reads {
-                let table = entity.db_table_name.as_deref().unwrap_or("-");
-                let step = entity
-                    .accessed_by_step
-                    .map(|s| format!("Étape {}", s))
-                    .unwrap_or_else(|| "-".to_string());
-                md.push_str(&format!("| {} | {} | {} |\n", entity.name, table, step));
+        for (entities, title) in [
+            (reads, tr("### Entités lues\n\n", "### Entities read\n\n")),
+            (
+                writes,
+                tr(
+                    "### Entités écrites et effets de bord\n\n",
+                    "### Entities written and side effects\n\n",
+                ),
+            ),
+        ] {
+            if entities.is_empty() {
+                continue;
             }
-            md.push('\n');
-        }
-
-        if !writes.is_empty() {
-            md.push_str("### Entités écrites et effets de bord\n\n");
-            md.push_str("| Entité | Table | Étape |\n");
+            md.push_str(title);
+            md.push_str(tr(
+                "| Entité | Table | Étape |\n",
+                "| Entity | Table | Step |\n",
+            ));
             md.push_str("|--------|-------|-------|\n");
-            for entity in writes {
+            for entity in entities {
                 let table = entity.db_table_name.as_deref().unwrap_or("-");
                 let step = entity
                     .accessed_by_step
-                    .map(|s| format!("Étape {}", s))
+                    .map(|s| trf!("Étape {}", "Step {}", s))
                     .unwrap_or_else(|| "-".to_string());
                 md.push_str(&format!("| {} | {} | {} |\n", entity.name, table, step));
             }
@@ -547,20 +739,26 @@ fn render_process_page(
 
     // Component Architecture
     if !ev.components.is_empty() {
-        md.push_str("## Architecture des Composants\n\n");
+        md.push_str(tr(
+            "## Architecture des composants\n\n",
+            "## Component architecture\n\n",
+        ));
 
-        let comp_diagram = generate_component_diagram(&ev.components);
+        let comp_diagram = component_diagram(&ev.components);
         md.push_str("```mermaid\n");
         md.push_str(&comp_diagram);
         md.push_str("\n```\n\n");
 
-        md.push_str("| Composant | Type | Fichier | Étapes |\n");
+        md.push_str(tr(
+            "| Composant | Type | Fichier | Étapes |\n",
+            "| Component | Type | File | Steps |\n",
+        ));
         md.push_str("|-----------|------|---------|--------|\n");
         for comp in &ev.components {
             md.push_str(&format!(
                 "| {} | {} | `{}` | {} |\n",
                 comp.name,
-                comp.label.as_str(),
+                node_label_display(&comp.label),
                 comp.file_path,
                 comp.step_count
             ));
@@ -569,32 +767,39 @@ fn render_process_page(
     }
 
     // Quality Metrics
-    md.push_str("## Qualité du Flux\n\n");
-    md.push_str("| Indicateur | Valeur | Lecture |\n");
+    md.push_str(tr("## Qualité du flux\n\n", "## Flow quality\n\n"));
+    md.push_str(tr("| Indicateur | Valeur | Lecture |\n", "| Signal | Value | Assessment |\n"));
     md.push_str("|------------|--------|---------|\n");
     if measures_tracing {
-        md.push_str(&format!(
-            "| Couverture trace | {:.0}% | {} |\n",
-            ev.trace_coverage_pct, trace_assessment
+        md.push_str(&trf!(
+            "| Couverture de trace | {:.0}% | {} |\n", "| Trace coverage | {:.0}% | {} |\n",
+            ev.trace_coverage_pct, assessment
         ));
     }
-    md.push_str(&format!(
-        "| Code mort potentiel | {} méthodes | {} |\n",
-        ev.dead_code_candidates.len(),
+    md.push_str(&trf!(
+        "| Code mort potentiel | {} | {} |\n", "| Potential dead code | {} | {} |\n",
+        count_noun(ev.dead_code_candidates.len(), "méthode", "méthodes", "method", "methods"),
         if ev.dead_code_candidates.is_empty() {
-            "Rien à signaler"
+            tr("Rien à signaler", "Nothing to report")
         } else {
-            "À vérifier"
+            tr("À vérifier", "To review")
         }
     ));
-    md.push_str(&format!("| Type de processus | {} | |\n", process_type));
+    md.push_str(&trf!(
+        "| Type de processus | {} | |\n",
+        "| Process type | {} | |\n",
+        process_type
+    ));
     md.push('\n');
 
     // References
-    md.push_str("## Références\n\n");
+    md.push_str(tr("## Références\n\n", "## References\n\n"));
 
-    md.push_str("### Fichiers source\n\n");
-    md.push_str("| Fichier | Lignes | Composant |\n");
+    md.push_str(tr("### Fichiers source\n\n", "### Source files\n\n"));
+    md.push_str(tr(
+        "| Fichier | Lignes | Composant |\n",
+        "| File | Lines | Component |\n",
+    ));
     md.push_str("|---------|--------|-----------|\n");
     for step in &ev.steps {
         let class = step.class_name.as_deref().unwrap_or("-");
@@ -610,9 +815,15 @@ fn render_process_page(
     md.push('\n');
 
     if !ev.global_rag_evidence.is_empty() {
-        md.push_str("### Documentation liée\n\n");
+        md.push_str(tr(
+            "### Documentation liée\n\n",
+            "### Related documentation\n\n",
+        ));
         md.push_str("> [!NOTE]\n");
-        md.push_str("> La documentation externe peut ne pas refléter le code actuel.\n\n");
+        md.push_str(tr(
+            "> La documentation externe peut ne pas refléter le code actuel.\n\n",
+            "> External documentation may not reflect the current code.\n\n",
+        ));
         md.push_str("| Document | Source |\n");
         md.push_str("|----------|--------|\n");
         for rag in &ev.global_rag_evidence {
@@ -620,7 +831,7 @@ fn render_process_page(
                 .content
                 .lines()
                 .next()
-                .unwrap_or("Untitled")
+                .unwrap_or(tr("Sans titre", "Untitled"))
                 .chars()
                 .take(60)
                 .collect::<String>();
@@ -638,7 +849,7 @@ fn render_process_overview(
 ) -> String {
     let mut md = String::with_capacity(4096);
 
-    md.push_str("# Vue des Processus\n\n");
+    md.push_str(tr("# Vue des processus\n\n", "# Process overview\n\n"));
 
     let total = all_evidence.len();
     let fully_traced = all_evidence
@@ -651,26 +862,32 @@ fn render_process_overview(
         .count();
     let untraced = total - fully_traced - partially_traced;
 
-    md.push_str(&format!(
-        "> Cette section documente les {} flux d'exécution détectés dans le codebase.\n\n",
-        total
-    ));
+    md.push_str(&if total == 1 {
+        tr(
+            "> Cette section documente le flux d'exécution détecté dans la base de code.\n\n",
+            "> This section documents the execution flow detected in the codebase.\n\n",
+        )
+        .to_string()
+    } else {
+        trf!(
+            "> Cette section documente les {} flux d'exécution détectés dans la base de code.\n\n",
+            "> This section documents the {} execution flows detected in the codebase.\n\n",
+            total
+        )
+    });
 
     if measures_tracing {
-        md.push_str("| # | Processus | Étapes | Type | Point d'entrée | Couverture trace |\n");
+        md.push_str(tr("| # | Processus | Étapes | Type | Point d'entrée | Couverture de trace |\n", "| # | Process | Steps | Type | Entry point | Trace coverage |\n"));
         md.push_str("|---|-----------|--------|------|----------------|------------------|\n");
     } else {
-        md.push_str("| # | Processus | Étapes | Type | Point d'entrée |\n");
+        md.push_str(tr("| # | Processus | Étapes | Type | Point d'entrée |\n", "| # | Process | Steps | Type | Entry point |\n"));
         md.push_str("|---|-----------|--------|------|----------------|\n");
     }
     for (i, (slug, ev)) in all_evidence.iter().enumerate() {
-        let ptype = ev
-            .process_type
-            .map(|t| match t {
-                ProcessType::IntraCommunity => "Intra",
-                ProcessType::CrossCommunity => "Inter-modules",
-            })
-            .unwrap_or("-");
+        let ptype = match ev.process_type {
+            Some(_) => process_type_label(ev.process_type),
+            None => "-",
+        };
         let entry = ev.entry_point_name.as_deref().unwrap_or("-");
         md.push_str(&format!(
             "| {} | [{}](./processes/process-{}.md) | {} | {} | `{}` |",
@@ -692,19 +909,29 @@ fn render_process_overview(
         return md;
     }
 
-    md.push_str("## Synthèse de la Traçabilité\n\n");
-    md.push_str("| Indicateur | Valeur |\n");
+    md.push_str(tr("## Synthèse de la traçabilité\n\n", "## Traceability summary\n\n"));
+    md.push_str(tr("| Indicateur | Valeur |\n", "| Signal | Value |\n"));
     md.push_str("|------------|--------|\n");
-    md.push_str(&format!("| Processus total | {} |\n", total));
-    md.push_str(&format!(
+    md.push_str(&trf!(
+        "| Total des processus | {} |\n",
+        "| Total processes | {} |\n",
+        total
+    ));
+    md.push_str(&trf!(
         "| Entièrement tracés (100 %) | {} |\n",
+        "| Fully traced (100%) | {} |\n",
         fully_traced
     ));
-    md.push_str(&format!(
+    md.push_str(&trf!(
         "| Partiellement tracés | {} |\n",
+        "| Partially traced | {} |\n",
         partially_traced
     ));
-    md.push_str(&format!("| Non tracés | {} |\n", untraced));
+    md.push_str(&trf!(
+        "| Non tracés | {} |\n",
+        "| Not traced | {} |\n",
+        untraced
+    ));
     md.push('\n');
     md
 }
@@ -739,7 +966,6 @@ fn detect_lang_from_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use code_explorer_core::process_doc::ProcessStep;
 
     fn evidence(process_name: &str, process_type: ProcessType, coverage: f64) -> ProcessEvidence {
         ProcessEvidence {
@@ -844,10 +1070,10 @@ mod tests {
         assert!(!overview.contains("Business Processes"));
         assert!(!overview.contains("Trace Coverage Summary"));
         assert!(!overview.contains("Entry Point"));
-        assert!(overview.contains("# Vue des Processus"));
+        assert!(overview.contains("# Vue des processus"));
         assert!(overview.contains("Point d'entrée"));
         assert!(overview.contains("Inter-modules"));
-        assert!(overview.contains("Synthèse de la Traçabilité"));
+        assert!(overview.contains("Synthèse de la traçabilité"));
     }
 
     #[test]
@@ -892,11 +1118,160 @@ mod tests {
         assert!(!page.contains("Trace Coverage"));
         assert!(page.contains("# Processus : start -> finish"));
         assert!(page.contains("| Propriété | Valeur |"));
-        assert!(page.contains("## Flux d'Exécution"));
-        assert!(page.contains("### Déroulé Étape par Étape"));
+        assert!(page.contains("## Flux d'exécution"));
+        assert!(page.contains("### Déroulé étape par étape"));
         assert!(page.contains("**Code source**"));
-        assert!(page.contains("## Qualité du Flux"));
+        assert!(page.contains("## Qualité du flux"));
         assert!(page.contains("## Références"));
-        assert!(page.contains("| Couverture trace | 0% | Faible |"));
+        assert!(page.contains("| Couverture de trace | 0% | Faible |"));
+        assert!(page.contains("**Composant** : Runner (Fonction)"));
+    }
+
+    fn step(number: u32, name: &str, class: Option<&str>, traced: bool) -> ProcessStep {
+        ProcessStep {
+            step_number: number,
+            node_id: format!("Method:{name}"),
+            name: name.to_string(),
+            class_name: class.map(str::to_string),
+            file_path: "src/Orders.cs".to_string(),
+            start_line: Some(number * 10),
+            end_line: Some(number * 10 + 5),
+            return_type: None,
+            parameter_count: None,
+            is_traced: traced,
+            trace_call_count: if traced { 7 } else { 0 },
+            label: NodeLabel::Method,
+            language: None,
+        }
+    }
+
+    fn rich_evidence() -> ProcessEvidence {
+        let mut ev = evidence("Place -> Save", ProcessType::CrossCommunity, 50.0);
+        ev.communities = vec![
+            "Community:community_0".to_string(),
+            "Community:community_4".to_string(),
+        ];
+        ev.steps = vec![
+            step(1, "Place", Some("OrderService"), false),
+            step(2, "Save", Some("OrderStore"), true),
+            step(3, "Log", None, false),
+        ];
+        ev.step_evidence = vec![
+            Vec::new(),
+            vec![Evidence {
+                id: "TRACE:step_2".to_string(),
+                source: EvidenceSource::Trace,
+                content: "Method `Save` is instrumented with tracing.".to_string(),
+                file_path: "src/Orders.cs".to_string(),
+                start_line: Some(20),
+                end_line: Some(25),
+                confidence: 0.9,
+                staleness_warning: false,
+            }],
+            Vec::new(),
+        ];
+        ev.components = vec![ComponentInfo {
+            node_id: "Class:OrderService".to_string(),
+            name: "OrderService".to_string(),
+            label: NodeLabel::Class,
+            file_path: "src/Orders.cs".to_string(),
+            step_count: 1,
+            dependencies: Vec::new(),
+        }];
+        ev.entities = vec![process_doc::EntityInfo {
+            node_id: "DbEntity:Order".to_string(),
+            name: "Order".to_string(),
+            db_table_name: None,
+            access_type: process_doc::EntityAccessType::Write,
+            accessed_by_step: Some(2),
+        }];
+        ev.dead_code_candidates = vec!["Log".to_string()];
+        ev
+    }
+
+    #[test]
+    fn process_page_shows_readable_communities_and_localized_node_types_in_french() {
+        let page = render_process_page(&rich_evidence(), &HashMap::new(), true);
+        assert!(page.contains("| Communautés | Communauté 0, Communauté 4 |"));
+        assert!(!page.contains("Community:"));
+        assert!(page.contains("**Composant** : OrderService (Méthode)"));
+        assert!(page.contains("\"OrderService\\n(Classe)\" ]"));
+        assert!(page.contains("| OrderService | Classe |"));
+        assert!(page.contains("participant System as Système"));
+        assert!(page.contains("Note right of OrderStore: Tracé (7 appels)"));
+        assert!(page
+            .contains("La méthode `Save` est instrumentée pour le traçage. Nombre d'appels : 7."));
+        assert!(page.contains("| Code mort potentiel | 1 méthode | À vérifier |"));
+        assert!(page.contains("| Order | - | Étape 2 |"));
+    }
+
+    #[test]
+    fn process_pages_are_entirely_english_with_lang_en() {
+        let _en = crate::commands::doc_lang::set(crate::commands::doc_lang::DocLang::En);
+        let page = render_process_page(&rich_evidence(), &HashMap::new(), true);
+        for expected in [
+            "# Process: Place -> Save",
+            "<summary>Relevant source files</summary>",
+            "| Property | Value |",
+            "| Type | Cross-module |",
+            "| Steps | 3 |",
+            "| Entry point | `start` in `src/lib.rs` |",
+            "| Trace coverage | 50% (1/3 steps) — Medium |",
+            "| Communities | Community 0, Community 4 |",
+            "## Execution flow",
+            "participant System as System",
+            "Note right of OrderStore: Traced (7 calls)",
+            "| Step | Method | Class | File | Traced |",
+            "#### Step 1: `Place`",
+            "**Component**: OrderService (Method)",
+            "**Runtime data** `[TRACE:step_2]`",
+            "Method `Save` is instrumented with tracing. Call count: 7.",
+            "## Data flow",
+            "### Entities written and side effects",
+            "| Order | - | Step 2 |",
+            "## Component architecture",
+            "\"OrderService\\n(Class)\" ]",
+            "| OrderService | Class |",
+            "## Flow quality",
+            "| Potential dead code | 1 method | To review |",
+            "| Process type | Cross-module | |",
+            "## References",
+            "### Source files",
+        ] {
+            assert!(page.contains(expected), "missing {expected:?} in:\n{page}");
+        }
+        let overview = render_process_overview(&[("place".to_string(), rich_evidence())], true);
+        for expected in [
+            "# Process overview",
+            "> This section documents the execution flow detected in the codebase.",
+            "| # | Process | Steps | Type | Entry point | Trace coverage |",
+            "## Traceability summary",
+            "| Total processes | 1 |",
+        ] {
+            assert!(
+                overview.contains(expected),
+                "missing {expected:?} in:\n{overview}"
+            );
+        }
+        for text in [&page, &overview] {
+            for french in [
+                "Étape",
+                "Processus",
+                "Fichier",
+                "Composant",
+                "Communauté",
+                "Méthode",
+                "Classe",
+                "Couverture",
+                "Système",
+                "Tracé",
+                "Oui",
+                "Non ",
+                "dans",
+                "Valeur",
+            ] {
+                assert!(!text.contains(french), "French {french:?} in:\n{text}");
+            }
+        }
     }
 }
