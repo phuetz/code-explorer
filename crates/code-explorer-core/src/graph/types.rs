@@ -613,6 +613,16 @@ pub struct NodeProperties {
     pub liveness_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liveness_reason: Option<String>,
+    /// Set on `File` nodes that are not the application's own code:
+    /// `"vendored"`, `"minified"` or `"generated"` (see
+    /// `config::third_party`). Analyses leave these files out by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_party: Option<String>,
+
+    /// The proof behind `third_party` (the banner, manifest or header that
+    /// established it), so a report can show why the file was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_party_reason: Option<String>,
 
     /// Cyclomatic complexity (CC) for Method/Function/Constructor nodes
     #[serde(default, skip_serializing_if = "Option::is_none")]

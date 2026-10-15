@@ -78,6 +78,8 @@ enum Commands {
         /// for an unbounded time. 0 removes the guard.
         #[arg(long, default_value = "50000", value_name = "N")]
         max_files: usize,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Start MCP server (stdio transport)
     Mcp,
@@ -329,18 +331,25 @@ enum Commands {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Show temporally coupled file pairs
     Coupling {
         /// Minimum number of shared commits
         #[arg(long, default_value = "3")]
         min: u32,
+        /// Only consider commits from the last N days
+        #[arg(long, default_value = "180")]
+        since: u32,
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Show file ownership by author
     Ownership {
@@ -350,6 +359,8 @@ enum Commands {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Ask a question about the codebase using the knowledge graph + LLM
     #[command(
@@ -362,17 +373,44 @@ enum Commands {
         #[arg(short, long)]
         path: Option<String>,
     },
-    /// Generate a combined code health report (hotspots + coupling + ownership + graph stats)
+    /// Generate a combined code health report (hotspots + coupling + ownership + graph stats),
+    /// or, with --audit / --format html, the consultant's audit report
     #[command(
-        after_help = "Examples:\n  code-explorer report\n  code-explorer report --path D:\\taf\\MyProject\n  code-explorer report --json"
+        after_help = "Examples:\n  code-explorer report\n  code-explorer report --json\n  code-explorer report --format html --output rapport-audit.html\n  code-explorer report --audit --format json --since 730\n  code-explorer report --format html --annotations audit-annotations.json"
     )]
     Report {
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
-        /// Output as JSON
+        /// Output as JSON (same as --format json)
         #[arg(long)]
         json: bool,
+        /// Output format: text (default), json, md, html or pdf.
+        /// html, md and pdf produce the audit report.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+        /// Build the audit report (scope, findings with file:line and the
+        /// command that reproduces each, confirmed / to-confirm sections).
+        /// Implied by --format html|md|pdf.
+        #[arg(long)]
+        audit: bool,
+        /// File to write the audit to (default rapport-audit-<repo>.<ext>)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<String>,
+        /// Git history window in days for the audit (default 365)
+        #[arg(long, value_name = "DAYS")]
+        since: Option<u32>,
+        /// Annotations file read at generation (the consultant's verdicts).
+        /// Default .codeexplorer/audit-annotations.json; a skeleton is written
+        /// there on the first run.
+        #[arg(long, value_name = "FILE")]
+        annotations: Option<String>,
+        /// Replace web and e-mail addresses written in annotation notes by
+        /// "(adresse retirée)" so the report carries none.
+        #[arg(long)]
+        redact_notes: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Test LLM configuration (validate API key and connectivity)
     #[command(after_help = "Examples:\n  code-explorer config test")]
@@ -472,6 +510,8 @@ enum Commands {
         /// Trace the full call flow and show coverage along the chain
         #[arg(long)]
         trace: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Lint generated documentation before delivery (residual TODOs, broken
     /// links, unfilled GNX anchors, missing §4 Algorithmes per Sample méthodo).
@@ -568,6 +608,7 @@ async fn async_main() -> anyhow::Result<()> {
             include,
             no_default_excludes,
             max_files,
+            third_party,
         } => {
             let docs = match (include_docs, no_docs) {
                 (true, _) => Some(true),
@@ -590,6 +631,7 @@ async fn async_main() -> anyhow::Result<()> {
                     include,
                     no_default_excludes,
                     max_files,
+                    third_party,
                 },
             )
             .await
@@ -716,15 +758,46 @@ async fn async_main() -> anyhow::Result<()> {
         ),
         Commands::Watch { path } => commands::watch::run(path.as_deref()).await,
         Commands::Dashboard { path } => commands::dashboard::run(path.as_deref()),
-        Commands::Hotspots { since, path, json } => {
-            commands::hotspots::run(since, path.as_deref(), json)
-        }
-        Commands::Coupling { min, path, json } => {
-            commands::coupling_cmd::run(min, path.as_deref(), json)
-        }
-        Commands::Ownership { path, json } => commands::ownership_cmd::run(path.as_deref(), json),
+        Commands::Hotspots {
+            since,
+            path,
+            json,
+            third_party,
+        } => commands::hotspots::run(since, path.as_deref(), json, &third_party),
+        Commands::Coupling {
+            min,
+            since,
+            path,
+            json,
+            third_party,
+        } => commands::coupling_cmd::run(min, since, path.as_deref(), json, &third_party),
+        Commands::Ownership {
+            path,
+            json,
+            third_party,
+        } => commands::ownership_cmd::run(path.as_deref(), json, &third_party),
         Commands::Ask { question, path } => commands::ask::run(&question, path.as_deref()).await,
-        Commands::Report { path, json } => commands::report::run(path.as_deref(), json),
+        Commands::Report {
+            path,
+            json,
+            format,
+            audit,
+            output,
+            since,
+            annotations,
+            redact_notes,
+            third_party,
+        } => commands::report::run(commands::report::ReportArgs {
+            path,
+            json,
+            format,
+            audit,
+            output,
+            since,
+            annotations,
+            redact_notes,
+            third_party,
+        }),
         Commands::Config { action } => match action.as_str() {
             "test" => tokio::task::spawn_blocking(commands::config_cmd::run_test)
                 .await
@@ -768,7 +841,14 @@ async fn async_main() -> anyhow::Result<()> {
             path,
             json,
             trace,
-        } => commands::coverage::run(target.as_deref(), path.as_deref(), json, trace),
+            third_party,
+        } => commands::coverage::run(
+            target.as_deref(),
+            path.as_deref(),
+            json,
+            trace,
+            &third_party,
+        ),
         Commands::ValidateDocs {
             repo,
             docs_dir,

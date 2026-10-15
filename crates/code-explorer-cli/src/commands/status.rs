@@ -20,6 +20,16 @@ pub fn run() -> anyhow::Result<()> {
     // Load and display metadata
     match repo_manager::load_meta(&storage_paths.storage_path)? {
         Some(meta) => {
+            // A snapshot-less index (an interrupted `analyze`) is not an index:
+            // `query` and `report` cannot read it.
+            let snapshot = code_explorer_db::snapshot::snapshot_path(&storage_paths.storage_path);
+            if !snapshot.exists() {
+                println!("  Status: INCOMPLETE (the graph snapshot is missing)");
+                println!("  Indexed at: {}", meta.indexed_at);
+                println!();
+                println!("Run `code-explorer analyze --force` to rebuild the index.");
+                return Ok(());
+            }
             println!("  Status: INDEXED");
             println!("  Indexed at: {}", meta.indexed_at);
             println!("  Commit: {}", meta.last_commit);

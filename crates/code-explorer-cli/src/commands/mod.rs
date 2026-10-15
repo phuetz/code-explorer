@@ -27,6 +27,7 @@ pub mod serve;
 pub mod setup;
 pub mod shell;
 pub mod status;
+pub mod third_party;
 pub mod trace_doc;
 pub mod trace_files;
 pub mod trace_import;

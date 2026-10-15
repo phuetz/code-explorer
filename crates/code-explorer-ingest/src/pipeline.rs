@@ -55,6 +55,9 @@ pub struct PipelineOptions {
     /// Directories to keep out of the walk. `None` resolves the repository's
     /// own rules (defaults + `.codeexplorer/config` + `code-explorer.toml`).
     pub exclusions: Option<code_explorer_core::config::exclusions::ExclusionRules>,
+    /// What the dead-code analysis does with proven third-party files
+    /// (`analyze --include-third-party`, `--include-file`, `--exclude-file`).
+    pub third_party: code_explorer_core::config::third_party::ThirdPartyPolicy,
 }
 
 /// Run the full ingestion pipeline on a repository.
@@ -93,7 +96,8 @@ pub async fn run_pipeline(
     let mut graph = KnowledgeGraph::with_capacity(total_files * 5, total_files * 10);
 
     // Phase 1b: Create File/Folder nodes
-    phases::structure::create_structure_nodes(&mut graph, &file_entries);
+    let manifests = phases::structure::scan_manifests(repo_path, &exclusions);
+    phases::structure::create_structure_nodes_with(&mut graph, &file_entries, &manifests);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "structure",
@@ -505,7 +509,7 @@ pub async fn run_pipeline(
 
     // Phase 7: Dead code detection
     let phase_start = Instant::now();
-    phases::dead_code::mark_dead_code(&mut graph);
+    phases::dead_code::mark_dead_code_with_policy(&mut graph, &options.third_party);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "dead_code",

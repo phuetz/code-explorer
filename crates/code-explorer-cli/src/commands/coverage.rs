@@ -8,7 +8,13 @@ use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::symbol::selection::select_symbol;
 use code_explorer_db::snapshot;
 
-pub fn run(target: Option<&str>, path: Option<&str>, json: bool, trace: bool) -> Result<()> {
+pub fn run(
+    target: Option<&str>,
+    path: Option<&str>,
+    json: bool,
+    trace: bool,
+    third_party_args: &super::third_party::ThirdPartyArgs,
+) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
     } else {
@@ -26,8 +32,11 @@ pub fn run(target: Option<&str>, path: Option<&str>, json: bool, trace: bool) ->
         return Ok(());
     }
 
-    let graph = snapshot::load_snapshot(&snap_path)
+    let mut graph = snapshot::load_snapshot(&snap_path)
         .map_err(|e| anyhow::anyhow!("Failed to load graph: {}", e))?;
+    // Dead-code flags are recomputed for the requested setting: vendored,
+    // minified and generated files are left out unless asked for.
+    let third_party = super::third_party::apply(&mut graph, &third_party_args.policy(&repo_path)?);
 
     // Build incoming Calls index: method_id -> set of caller IDs
     let mut incoming_calls: HashMap<String, Vec<String>> = HashMap::new();
@@ -72,7 +81,14 @@ pub fn run(target: Option<&str>, path: Option<&str>, json: bool, trace: bool) ->
         }
     } else {
         // Global mode
-        run_global(&graph, &incoming_calls, &class_methods, &method_class, json)
+        run_global(
+            &graph,
+            &incoming_calls,
+            &class_methods,
+            &method_class,
+            json,
+            &third_party,
+        )
     }
 }
 
@@ -179,6 +195,7 @@ fn run_global(
     class_methods: &HashMap<String, Vec<String>>,
     _method_class: &HashMap<String, String>,
     json: bool,
+    third_party: &super::third_party::ThirdPartySummary,
 ) -> Result<()> {
     // Collect all classes with their coverage stats
     let mut class_stats: Vec<ClassStats> = Vec::new();
@@ -258,6 +275,11 @@ fn run_global(
             "unknownUsage":graph.iter_nodes().filter(|n| matches!(n.label, NodeLabel::Function | NodeLabel::Method)
                 && n.properties.liveness_status.as_deref().unwrap_or("unknown") == "unknown").count(),
             "coveragePct": if total_methods > 0 { (total_traced as f64 / total_methods as f64) * 100.0 } else { 0.0 },
+            "thirdParty": {
+                "included": third_party.included,
+                "excludedFiles": third_party.excluded_count(),
+                "mention": third_party.mention(),
+            },
             "classes": class_stats.iter().map(|c| serde_json::json!({
                 "name": c.name,
                 "filePath": c.file_path,
@@ -284,6 +306,7 @@ fn run_global(
             "  Global: {}/{} methods traced ({:.1}%), {} dead code candidates",
             total_traced, total_methods, global_pct, total_dead
         );
+        println!("  {}", third_party.mention());
         println!();
 
         // Show classes with worst coverage first (those with methods but 0% traced)

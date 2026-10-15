@@ -18,6 +18,9 @@ pub struct WalkOptions {
     pub no_default_excludes: bool,
     /// `--max-files`: refuse a repository bigger than this. 0 disables.
     pub max_files: usize,
+    /// `--include-third-party` / `--include-file` / `--exclude-file`: what the
+    /// dead-code analysis does with third-party files (those a lexical hint marks).
+    pub third_party: super::third_party::ThirdPartyArgs,
 }
 
 impl WalkOptions {
@@ -158,6 +161,7 @@ pub async fn run(
         llm_enrich: llm_config,
         include_docs,
         exclusions: Some(exclusions.clone()),
+        third_party: walk.third_party.policy(&repo_path)?,
     };
 
     let result = code_explorer_ingest::pipeline::run_pipeline(&repo_path, Some(tx), options).await;
@@ -215,7 +219,10 @@ pub async fn run(
             };
 
             let storage_paths = repo_manager::get_storage_paths(&repo_path);
-            repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
+            // `meta.json` (commit, date) is what `status` reads to call an index
+            // up to date: it is written LAST, once the snapshot, the manifest,
+            // the CSVs and the registry are in place. Written first, a run that
+            // died on the way left a fresh date on top of an old graph.
             std::fs::write(storage_paths.storage_path.join("analyze.json"),
                 serde_json::to_vec_pretty(&serde_json::json!({
                     "parsed_files": result.parsed_files,
@@ -225,7 +232,6 @@ pub async fn run(
                     "resolution_scope": "repository",
                     "local_enrichments": result.local_enrichments
                 }))?)?;
-            repo_manager::register_repo(&repo_path, &meta)?;
 
             // Persist the detailed performance metrics (per-phase breakdown + throughput).
             {
@@ -296,6 +302,10 @@ pub async fn run(
                 db.close()?;
                 println!("  KuzuDB loaded successfully.");
             }
+
+            // Everything is saved: now the index may call itself current.
+            repo_manager::register_repo(&repo_path, &meta)?;
+            repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
 
             println!("  Done! Run 'code-explorer mcp' to start the MCP server.");
             Ok(())

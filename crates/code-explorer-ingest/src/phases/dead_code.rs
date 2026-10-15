@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use code_explorer_core::config::third_party::{ThirdPartyIndex, ThirdPartyPolicy};
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 
@@ -15,7 +16,24 @@ use code_explorer_core::graph::KnowledgeGraph;
 /// - JS functions in views/scripts (event handlers bound in markup)
 /// - Methods that correspond to a ControllerAction (dual-node pattern)
 /// - Code in compiled output directories (obj/, bin/)
+///
+/// Vendored libraries, minified bundles and generated files (see
+/// `config::third_party`) are skipped **when proven**, so an embedded jQuery
+/// does not drown the application's own candidates; `policy` carries the
+/// consultant's overrides (`--include-third-party`, `--include-file`,
+/// `--exclude-file`).
 pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
+    mark_dead_code_with_policy(graph, &ThirdPartyPolicy::default());
+}
+
+pub fn mark_dead_code_with_policy(graph: &mut KnowledgeGraph, policy: &ThirdPartyPolicy) {
+    let third_party = ThirdPartyIndex::from_graph(graph, policy);
+    // Also clears flags left by an earlier run, so the report can recompute
+    // with the other setting without re-indexing.
+    for node in graph.iter_nodes_mut() {
+        node.properties.is_dead_candidate = None;
+    }
+
     // Build set of method IDs that have at least one incoming Calls edge
     let mut has_incoming_call: HashSet<String> = HashSet::new();
     let mut evidence: HashMap<String, Vec<String>> = HashMap::new();
@@ -193,10 +211,15 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
 
     // Collect method IDs to evaluate — exclude Constructors entirely since
     // they are typically instantiated via DI containers or reflection.
+    let mut third_party_skipped = 0u32;
     let method_ids: Vec<(String, Option<String>)> = graph
         .iter_nodes()
         .filter(|n| matches!(n.label, NodeLabel::Method | NodeLabel::Function))
         .map(|n| {
+            let is_third_party = third_party.is_third_party(&n.properties.file_path);
+            if is_third_party {
+                third_party_skipped += 1;
+            }
             let is_entry = entry_point_names.contains(n.properties.name.as_str());
             let is_test = is_test_file(&n.properties.file_path);
             let is_interface_method = interface_method_ids.contains(&n.id);
@@ -208,7 +231,9 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
                 && action_signatures
                     .contains(&(n.properties.file_path.clone(), n.properties.name.clone()));
 
-            let reason = if is_entry || has_action {
+            let reason = if is_third_party {
+                Some("third-party/generated code excluded from application assessment".into())
+            } else if is_entry || has_action {
                 Some("framework/API entry point".to_string())
             } else if is_test {
                 Some("test framework entry point".into())
@@ -232,7 +257,9 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
     let mut referenced_count = 0u32;
     let mut entry_count = 0u32;
     for (method_id, entry_reason) in &method_ids {
-        let (status, reason) = if has_incoming_call.contains(method_id) {
+        let (status, reason) = if entry_reason.as_deref() == Some("third-party/generated code excluded from application assessment") {
+            ("excluded", entry_reason.clone().unwrap())
+        } else if has_incoming_call.contains(method_id) {
             referenced_count += 1;
             let mut reasons = evidence.remove(method_id).unwrap_or_default();
             if let Some(entry) = entry_reason {
@@ -257,10 +284,125 @@ pub fn mark_dead_code(graph: &mut KnowledgeGraph) {
         }
     }
     tracing::info!(
+        third_party_skipped,
         unknown_methods = unknown_count,
         referenced_methods = referenced_count,
         entry_methods = entry_count,
         total_methods = method_ids.len(),
         "Static liveness assessment complete"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use code_explorer_core::graph::types::{GraphNode, NodeProperties};
+
+    fn node(label: NodeLabel, path: &str, name: &str, tag: Option<&str>) -> GraphNode {
+        GraphNode {
+            id: format!("{}:{path}:{name}", label.as_str()),
+            label,
+            properties: NodeProperties {
+                name: name.to_string(),
+                file_path: path.to_string(),
+                third_party: tag.map(str::to_string),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn sample() -> KnowledgeGraph {
+        let mut g = KnowledgeGraph::new();
+        g.add_node(node(NodeLabel::File, "src/Orders.cs", "Orders.cs", None));
+        // Proven (tagged at indexing time).
+        g.add_node(node(
+            NodeLabel::File,
+            "Scripts/jquery-1.10.2.js",
+            "jquery-1.10.2.js",
+            Some("vendored"),
+        ));
+        g.add_node(node(
+            NodeLabel::File,
+            "src/Api.cs",
+            "Api.cs",
+            Some("generated"),
+        ));
+        // Name that looks like a library, no proof: application code.
+        g.add_node(node(
+            NodeLabel::File,
+            "Scripts/bootstrap-customer.js",
+            "bootstrap-customer.js",
+            None,
+        ));
+        g.add_node(node(NodeLabel::Method, "src/Orders.cs", "Unused", None));
+        g.add_node(node(NodeLabel::Method, "src/Api.cs", "GenUnused", None));
+        g.add_node(node(
+            NodeLabel::Function,
+            "Scripts/jquery-1.10.2.js",
+            "Callbacks",
+            None,
+        ));
+        g.add_node(node(
+            NodeLabel::Function,
+            "Scripts/bootstrap-customer.js",
+            "StartCustomerProcess",
+            None,
+        ));
+        g
+    }
+
+    fn dead_names(g: &KnowledgeGraph) -> Vec<String> {
+        let mut v: Vec<String> = g
+            .iter_nodes()
+            .filter(|n| n.properties.liveness_status.as_deref() == Some("unknown"))
+            .map(|n| n.properties.name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn include_all() -> ThirdPartyPolicy {
+        ThirdPartyPolicy {
+            include_all: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_proven_third_party_files_are_left_out() {
+        let mut g = sample();
+        mark_dead_code_with_policy(&mut g, &ThirdPartyPolicy::default());
+        // `StartCustomerProcess` lives in a file merely named like a library.
+        assert_eq!(dead_names(&g), vec!["StartCustomerProcess", "Unused"]);
+    }
+
+    #[test]
+    fn include_third_party_restores_every_candidate() {
+        let mut g = sample();
+        mark_dead_code_with_policy(&mut g, &include_all());
+        assert_eq!(
+            dead_names(&g),
+            vec!["Callbacks", "GenUnused", "StartCustomerProcess", "Unused"]
+        );
+    }
+
+    #[test]
+    fn rerun_with_the_other_setting_clears_old_flags() {
+        let mut g = sample();
+        mark_dead_code_with_policy(&mut g, &include_all());
+        mark_dead_code_with_policy(&mut g, &ThirdPartyPolicy::default());
+        assert_eq!(dead_names(&g), vec!["StartCustomerProcess", "Unused"]);
+    }
+
+    #[test]
+    fn the_consultant_can_keep_a_file_or_set_one_aside() {
+        let mut g = sample();
+        let policy = ThirdPartyPolicy {
+            keep: vec!["src/Api.cs".into()],
+            drop: vec!["Scripts/bootstrap-customer.js".into()],
+            ..Default::default()
+        };
+        mark_dead_code_with_policy(&mut g, &policy);
+        assert_eq!(dead_names(&g), vec!["GenUnused", "Unused"]);
+    }
 }

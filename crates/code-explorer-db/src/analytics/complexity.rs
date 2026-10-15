@@ -89,6 +89,16 @@ impl Default for ComplexityOptions {
 
 /// Compute the repo's complexity report.
 pub fn get_complexity(graph: &KnowledgeGraph, opts: ComplexityOptions) -> ComplexityReport {
+    get_complexity_filtered(graph, opts, |_| true)
+}
+
+/// Like [`get_complexity`], over the symbols for which `keep` returns `true`
+/// (the audit report leaves vendored, minified and generated files out).
+pub fn get_complexity_filtered(
+    graph: &KnowledgeGraph,
+    opts: ComplexityOptions,
+    keep: impl Fn(&code_explorer_core::graph::types::GraphNode) -> bool,
+) -> ComplexityReport {
     // 1. Collect every Method/Function/Constructor with a measured CC.
     let all: Vec<&code_explorer_core::graph::types::GraphNode> = graph
         .iter_nodes()
@@ -98,6 +108,7 @@ pub fn get_complexity(graph: &KnowledgeGraph, opts: ComplexityOptions) -> Comple
                 NodeLabel::Method | NodeLabel::Function | NodeLabel::Constructor
             )
         })
+        .filter(|n| keep(n))
         .collect();
 
     let total_symbols = all.len();
@@ -240,6 +251,21 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    #[test]
+    fn filtered_report_ignores_excluded_symbols() {
+        let mut g = KnowledgeGraph::new();
+        g.add_node(make_fn("own", "src/a.cs", Some(4)));
+        g.add_node(make_fn("lib", "Scripts/jquery-1.10.2.js", Some(90)));
+        let all = get_complexity(&g, ComplexityOptions::default());
+        assert_eq!(all.max_complexity, 90);
+        let own = get_complexity_filtered(&g, ComplexityOptions::default(), |n| {
+            !n.properties.file_path.starts_with("Scripts/")
+        });
+        assert_eq!(own.total_symbols, 1);
+        assert_eq!(own.max_complexity, 4);
+        assert_eq!(own.top_symbols[0].name, "own");
     }
 
     #[test]

@@ -25,6 +25,12 @@ impl Sandbox {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
+        // An empty `.git` makes the sandbox its own repository root. Without
+        // it, a stray `.git` + `.gitignore` in a parent of the temp dir
+        // (`/tmp/.git`, `/tmp/.gitignore` listing `node_modules/`) makes the
+        // sandbox part of that repository and its ignore rules apply: the walk
+        // saw 46 files instead of 5 046. `.git` itself is never walked.
+        std::fs::create_dir_all(root.join(".git")).unwrap();
         Self { root }
     }
 }

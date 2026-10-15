@@ -2,6 +2,7 @@ use std::path::Path;
 
 use code_explorer_core::config::exclusions::ExclusionRules;
 use code_explorer_core::config::languages::SupportedLanguage;
+use code_explorer_core::config::third_party::{classify, is_manifest_name, Manifests};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
@@ -164,6 +165,37 @@ pub fn scan_candidates(
     Ok(scan)
 }
 
+/// The repository's indexable files (a supported language, at most 2 MB) as
+/// the indexer would see them now, relative with forward slashes. Compared
+/// with the manifest of the indexing run, it tells which files were added.
+pub fn list_indexable_files(
+    repo_path: &Path,
+    rules: &ExclusionRules,
+) -> Result<Vec<String>, crate::IngestError> {
+    let mut out = Vec::new();
+    for result in build_walker(repo_path, rules) {
+        let entry = result.map_err(|e| crate::IngestError::PhaseError {
+            phase: "structure".to_string(),
+            message: e.to_string(),
+        })?;
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let abs_path = entry.path();
+        let rel_path = abs_path
+            .strip_prefix(repo_path)
+            .unwrap_or(abs_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if size <= 2 * 1024 * 1024 && detect_language_for_path(abs_path, &rel_path).is_some() {
+            out.push(rel_path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Walk repository and discover all source files under explicit rules.
 pub fn walk_repository_with(
     repo_path: &Path,
@@ -220,14 +252,66 @@ pub fn walk_repository_with(
     Ok(entries)
 }
 
-/// Create File and Folder nodes with CONTAINS edges.
+/// `File`-node tag (kind, proof) for a vendored, minified or generated file.
+/// Only proven files get one: see `code_explorer_core::config::third_party`.
+fn third_party_tag(
+    path: &str,
+    content: &str,
+    manifests: &Manifests,
+) -> (Option<String>, Option<String>) {
+    // The first 8 KB are enough for banners and for spotting one-line files.
+    let mut end = content.len().min(8192);
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    match classify(path, Some(&content[..end]), manifests) {
+        Some(found) => (Some(found.kind.as_str().to_string()), Some(found.reason)),
+        None => (None, None),
+    }
+}
+
+/// Read the dependency manifests (`packages.config`, `libman.json`,
+/// `package.json`, `bower.json`, composer / Go `vendor/` markers) of a
+/// repository: the evidence that makes a vendored library provable.
+pub fn scan_manifests(repo_path: &Path, rules: &ExclusionRules) -> Manifests {
+    let mut files: Vec<String> = Vec::new();
+    for entry in build_walker(repo_path, rules).flatten() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(repo_path) {
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let name = rel.rsplit('/').next().unwrap_or(&rel);
+            let marker = rel.ends_with("composer/installed.json")
+                || rel.ends_with("vendor/modules.txt")
+                || rel.ends_with("vendor/autoload.php");
+            if is_manifest_name(name) || marker {
+                files.push(rel);
+            }
+        }
+    }
+    Manifests::scan_dir(repo_path, &files)
+}
+
+/// Create File and Folder nodes with CONTAINS edges (no manifest evidence).
 pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
+    create_structure_nodes_with(graph, files, &Manifests::default());
+}
+
+/// Create File and Folder nodes with CONTAINS edges; `File` nodes carry the
+/// third-party tag when the file, or the manifests, prove it.
+pub fn create_structure_nodes_with(
+    graph: &mut KnowledgeGraph,
+    files: &[FileEntry],
+    manifests: &Manifests,
+) {
     let mut created_folders: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for file in files {
         let parts: Vec<&str> = file.path.split('/').collect();
         let mut current_path = String::new();
         let mut parent_id: Option<String> = None;
+        let tag = third_party_tag(&file.path, &file.content, manifests);
 
         for (i, part) in parts.iter().enumerate() {
             if !current_path.is_empty() {
@@ -252,6 +336,8 @@ pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
                         name: part.to_string(),
                         file_path: current_path.clone(),
                         language: if is_file { file.language } else { None },
+                        third_party: tag.0.clone().filter(|_| is_file),
+                        third_party_reason: tag.1.clone().filter(|_| is_file),
                         ..Default::default()
                     },
                 };
