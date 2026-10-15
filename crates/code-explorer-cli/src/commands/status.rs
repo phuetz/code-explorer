@@ -8,19 +8,29 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
     let indexed = repo_manager::has_index(&cwd);
     let dirty = git::has_uncommitted_changes(&cwd);
     if json {
-        let meta = if indexed { repo_manager::load_meta(&storage_paths.storage_path)? } else { None };
+        let meta = if indexed {
+            repo_manager::load_meta(&storage_paths.storage_path)?
+        } else {
+            None
+        };
         let current_commit = git::current_commit(&cwd);
-        let up_to_date = !dirty && meta.as_ref().zip(current_commit.as_ref())
-            .is_some_and(|(meta, head)| meta.last_commit == *head);
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-            "directory": cwd,
-            "indexed": indexed && meta.is_some(),
-            "status": if !indexed { "NOT INDEXED" } else if up_to_date { "INDEXED" } else { "STALE" },
-            "up_to_date": up_to_date,
-            "dirty_working_tree": dirty,
-            "current_commit": current_commit,
-            "meta": meta,
-        }))?);
+        let up_to_date = !dirty
+            && meta
+                .as_ref()
+                .zip(current_commit.as_ref())
+                .is_some_and(|(meta, head)| meta.last_commit == *head);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "directory": cwd,
+                "indexed": indexed && meta.is_some(),
+                "status": if !indexed { "NOT INDEXED" } else if up_to_date { "INDEXED" } else { "STALE" },
+                "up_to_date": up_to_date,
+                "dirty_working_tree": dirty,
+                "current_commit": current_commit,
+                "meta": meta,
+            }))?
+        );
         return Ok(());
     }
 
@@ -48,7 +58,12 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                 println!("Run `code-explorer analyze --force` to rebuild the index.");
                 return Ok(());
             }
-            println!("  Status: INDEXED");
+            let current_commit = git::current_commit(&cwd);
+            let up_to_date = !dirty
+                && current_commit
+                    .as_ref()
+                    .is_some_and(|head| head == &meta.last_commit);
+            println!("  Status: {}", if up_to_date { "INDEXED" } else { "STALE" });
             println!("  Indexed at: {}", meta.indexed_at);
             println!("  Commit: {}", meta.last_commit);
             println!("  Storage: {}", storage_paths.storage_path.display());
@@ -57,7 +72,6 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
             }
 
             // Check if index is stale
-            let current_commit = git::current_commit(&cwd);
             match current_commit {
                 Some(ref commit) if commit != &meta.last_commit => {
                     println!();
@@ -70,7 +84,7 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                     println!("  Git: not available or not a git repo");
                 }
                 _ => {
-                    if git::has_uncommitted_changes(&cwd) {
+                    if dirty {
                         println!();
                         println!("  WARNING: Index is stale!");
                         println!("    Indexed commit: {}", meta.last_commit);

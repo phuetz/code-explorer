@@ -2244,3 +2244,55 @@ fn reprise_utf16_sources_are_indexed_without_losing_symbols() {
         "UTF-16 source disappeared from the index"
     );
 }
+
+#[test]
+fn reprise_status_text_matches_json_for_dirty_and_committed_changes() {
+    let repo = TestRepo::new("reprise-status-consistency");
+    let source = repo.path().join("src/lib.rs");
+    fs::write(&source, "pub fn first() {}\n").unwrap();
+    fs::write(
+        repo.path().join(".git/info/exclude"),
+        ".codeexplorer/\nexplorer-home/\n",
+    )
+    .unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+    let path = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "index baseline",
+    );
+    let check = |expected: &str, dirty: bool| {
+        let plain = repo.explorer(&["status", path]);
+        assert_success(&plain, "status text");
+        let json = repo.explorer(&["status", path, "--json"]);
+        assert_success(&json, "status json");
+        let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(json["status"], expected);
+        assert_eq!(json["dirty_working_tree"], dirty);
+        assert!(
+            String::from_utf8_lossy(&plain.stdout)
+                .lines()
+                .any(|line| line.trim() == format!("Status: {expected}")),
+            "{}",
+            String::from_utf8_lossy(&plain.stdout)
+        );
+    };
+    check("INDEXED", false);
+    fs::write(&source, "pub fn second() {}\n").unwrap();
+    check("STALE", true);
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "revision suivante",
+    ]);
+    check("STALE", false);
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "refresh index",
+    );
+    check("INDEXED", false);
+}
