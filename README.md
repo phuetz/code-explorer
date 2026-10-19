@@ -40,23 +40,33 @@ Code Explorer is a Rust engine that parses your repository into a **knowledge gr
 
 ## 🚀 Why it pays off for your LLM
 
-**Code Explorer cuts the context an AI agent burns to answer a structural question by ~40× — and makes the answer instant and reusable.**
+**Ask for calling functions by name and file, using a persistent local graph.**
 
-Measured on [ollama](https://github.com/ollama/ollama) — the question *"what's affected if I change `GenerateHandler`?"*:
+One question measured on [ollama](https://github.com/ollama/ollama/tree/36a6e994d2f6c4ab94b3555185154d069e5dba87):
+*“Who calls `ClientFromEnvironment`?”* Code Explorer's official 0.2.1 release returned
+48 calling functions, matching a separate source oracle.
 
-| | 🐌 Without Code Explorer | ⚡ With Code Explorer |
-|---|--:|--:|
-| **Context the agent consumes** | ~730,000 tokens (must read 174 files) | **~18,000 tokens** (one query) |
-| **Latency** | seconds of file-reading, hop by hop | **~25 ms** |
-| **Whole repo** | ~2.5M tokens — exceeds *every* model's context window | one **22,982-node graph**, queryable in a single command |
+| Text counted with `o200k_base` | Tokens | What it gives |
+|---|--:|---|
+| MCP `context` answer | **2,071** | 48 calling functions and their files |
+| Reading all 26 files found by grep | **153,705** | Source text to inspect for those functions |
+| grep alone | **1,100** | 58 matching lines, without enclosing function names |
 
-That's the difference between an agent that *re-reads your codebase every session* and one that *already knows it*. Reproduce these exact numbers on any repo:
+The launch candidate adds resolution evidence: the same 48 callers cost **3,739 MCP
+tokens** (**1,890 CLI tokens**), measured separately with the same script and corpus.
+The 2,071-token result above belongs to the official 0.2.1 release.
+
+**No agent session was measured.** Reading whole files is one possible workflow;
+grep alone or selected excerpts can cost less than the MCP answer. This is one
+question on one Go repository, not a general savings factor.
+
+[Exact commands, pinned corpus, tokenizer and limitations](docs/bench/ollama-callers.md).
+The replay script saves and counts the actual CLI, MCP, grep and file texts.
 
 ```bash
-code-explorer demo /path/to/ollama        # or just: code-explorer demo  (in any repo)
+code-explorer analyze /path/to/repo
+code-explorer context ClientFromEnvironment --repo /path/to/repo
 ```
-
-<sub>Tokens ≈ chars/4. The "without" figure sums the files the affected symbols live in — what an agent must read to trace the same impact (a conservative floor; the transitive chain has no cheap non-graph equivalent).</sub>
 
 ---
 
@@ -93,55 +103,21 @@ Code Explorer fixes that. It **pre-indexes your whole codebase** into a graph of
 
 ## Benchmarks: with vs without
 
-Real numbers, reproducible on a public repo. Test machine: 24-core workstation, Code Explorer release binary, [ollama](https://github.com/ollama/ollama) checked out (863 files indexed).
+The [callers benchmark](docs/bench/ollama-callers.md) records **2,071** tokens for the
+MCP answer, **153,705** for reading the 26 source files and **1,100** for grep alone.
+It uses a pinned public corpus, the official 0.2.1 release and `tiktoken` 0.12.0
+(`o200k_base`). The calling-function sets match: 48 functions, 56 call sites.
 
-### 1. The whole codebase can't fit in a context window — the graph can
+No agent session was measured. These are sizes of alternative texts, with different
+information content. The graph can avoid opening whole files for a structural question;
+reading a few excerpts may be cheaper. Dynamic calls and general recall are outside this example.
 
-| | Without Code Explorer | With Code Explorer |
-|---|---|---|
-| ollama's source | **~2.5 M tokens** — exceeds *every* model's context window | One `analyze` → **~23,000-node graph** in **~3.4 s**, persisted (33 MB on disk), queryable forever |
+`code-explorer demo` remains an exploratory comparison: its tokens are **estimates
+(bytes/4)** and its baseline assumes reading complete files. Its automatically chosen
+example favors strong production call evidence and skips tests and common logging/assertion helpers; use `--symbol` to choose your own.
+It is not a tokenizer benchmark or an agent cost measurement.
 
-An agent literally cannot load ollama into context. Code Explorer distills it into a graph you query in one command.
-
-### 2. Answering one structural question: *"What's the blast radius of `GenerateHandler`?"*
-
-| | Without Code Explorer | With Code Explorer |
-|---|---|---|
-| **How** | open every file the affected code lives in, recurse by hand | `code-explorer impact GenerateHandler` |
-| **Context consumed** | **~730,000 tokens** (174 files to read) | **~18,000 tokens** (one query) |
-| **Latency** | seconds of file-reading per hop | **~25 ms** |
-| **Completeness** | 174 files of raw text to interpret | **1,370 affected symbols**, full transitive chain |
-| **Reusable?** | No — next question starts over | Yes — graph persists across sessions |
-
-➡️ **~40× less context** for a *more complete, instant, reusable* answer — reproduce with `code-explorer demo`.
-
-### 3. Measured across real repositories (11 projects, 10 languages)
-
-Each row is `code-explorer demo <repo>` on a representative hub symbol — the context an agent consumes to answer *"what's affected if I change this?"*, with vs without Code Explorer. Every repo's full source already exceeds any model's context window.
-
-**The bigger the codebase, the bigger the win.** Large repos overflow the context window by more and have longer dependency chains, so the graph saves proportionally more — Kubernetes, the largest here, tops the table at **164×**. (The exact per-query ratio also depends on how connected the symbol you ask about is.)
-
-| Repo | Lang | Files | 🐌 Without | ⚡ With | Saved | Repo size |
-|---|---|--:|--:|--:|:--:|--:|
-| [**kubernetes**](https://github.com/kubernetes/kubernetes) | Go | **17,280** | 3.88M tok | 24K tok | **164×** | **42.8M tok** |
-| [TypeScript](https://github.com/microsoft/TypeScript)* | TypeScript | 707 | 821K tok | 12K tok | **67×** | 3.9M tok |
-| [mastodon](https://github.com/mastodon/mastodon) | Ruby | 4,055 | 266K tok | 5K tok | **54×** | 2.1M tok |
-| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | C++ | 887 | 526K tok | 11K tok | **49×** | 4.8M tok |
-| [django](https://github.com/django/django) | Python | 3,031 | 3.04M tok | 79K tok | **39×** | 5.1M tok |
-| [ollama](https://github.com/ollama/ollama) | Go | 863 | 1.93M tok | 53K tok | **36×** | 2.5M tok |
-| [okhttp](https://github.com/square/okhttp) | Kotlin | 640 | 731K tok | 21K tok | **35×** | 1.1M tok |
-| [tokio](https://github.com/tokio-rs/tokio) | Rust | 781 | 39K tok | 1.3K tok | **29×** | 1.4M tok |
-| [langchain4j](https://github.com/langchain4j/langchain4j) | Java | 2,869 | 248K tok | 12K tok | **20×** | 3.7M tok |
-| [laravel](https://github.com/laravel/framework) | PHP | 2,960 | 1.84M tok | 100K tok | **18×** | 4.3M tok |
-| [jellyfin](https://github.com/jellyfin/jellyfin) | C# | 2,095 | 12K tok | 2K tok | **6×** | 3.0M tok |
-
-<sub>* TypeScript = the compiler's `src/` (its 20k-file test corpus excluded). The per-query ratio depends on the hub symbol's reach — jellyfin's pick had a small blast radius (6×); the corpus-can't-fit point holds regardless.</sub>
-
-**Scale check — Kubernetes:** **3.6M lines** of Go (~42.8M tokens ≈ 20 full context windows) distilled into a **296,358-node graph**. A blast-radius query then costs **24K tokens in <1 s** instead of an agent reading 3.9M tokens of source — **164× less context**. (Indexing a graph this size is a one-time batch step — ~38 min for Kubernetes on a 24-core box; every query afterwards stays sub-second.)
-
-*"Without" = tokens of the files the affected symbols live in (what an agent must read to trace the same impact); "With" = tokens of the graph's answer. Median **~36×**, up to **164×** at scale. Tokens ≈ chars/4. These are the same real-world codebases the 14 language parsers are continuously validated against.*
-
-### 4. Indexing speed across languages
+### Indexing speed across languages
 
 | Repo | Language | Files | Lines | Index time | Nodes | Edges |
 |---|---|---:|---:|---:|---:|---:|
@@ -159,18 +135,19 @@ Each row is `code-explorer demo <repo>` on a representative hub symbol — the c
 
 Indexing is mostly linear in file count up to a few thousand files (3–30 s); Kubernetes (17k files, a 1.1M-edge graph) is the outlier where community/process detection dominates — a one-time cost, then queries stay sub-second.
 
-<details>
-<summary>Reproduce it</summary>
+For a reproducible token comparison, follow [the pinned callers benchmark](docs/bench/ollama-callers.md).
+For a local exploratory estimate:
 
 ```bash
-git clone https://github.com/ollama/ollama && cd ollama
-code-explorer demo                                    # measures the LLM context savings, end to end
-# or step by step:
-code-explorer analyze . --force                       # build the graph
-code-explorer impact GenerateHandler --direction both # the blast-radius query, in ~25 ms
+code-explorer analyze /path/to/repo
+code-explorer demo /path/to/repo --symbol GenerateHandler
+code-explorer impact GenerateHandler --repo /path/to/repo --direction upstream
 ```
-*Token figures use the common ~4 chars/token approximation; the "without" baseline sums the files the affected symbols live in — what an agent must read to trace the same impact (a conservative floor).*
-</details>
+
+`impact` shows all symbols reached within five graph hops, with names and locations.
+Upstream means called by / potentially impacted if modified; downstream means calls /
+dependencies. Static reachability is evidence to inspect, not proof of a runtime failure.
+
 
 ---
 
@@ -261,7 +238,11 @@ code-explorer mcp-install --client claude --scope project
 # writes .mcp.json for Claude Code, then restart Claude Code
 ```
 
-**What Claude gains:** instead of reading dozens of files — and filling its context window — to answer *"what calls `PaymentService`?"* or *"what breaks if I change this?"*, Claude calls one tool and gets the answer in **~990 tokens (~40× less context — [see benchmarks](#benchmarks-with-vs-without))**. The graph persists on disk, so Claude doesn't re-learn your codebase every session, and the freed-up context goes to actual reasoning instead of file-reading. Same applies to Codex, Cursor, and any MCP agent.
+**What Claude gains:** a structural lookup can return calling functions and files without
+opening each complete source file. In the [measured example](docs/bench/ollama-callers.md),
+the official 0.2.1 MCP answer costs 2,071 tokens, compared with 153,705 for whole-file reading and
+1,100 for grep alone. The graph persists across sessions. The same lookup is available
+to Codex, Cursor and other MCP agents.
 
 **Codex**
 

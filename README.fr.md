@@ -37,6 +37,15 @@ Code Explorer résout ce problème en pré-indexant **l'intégralité** de votre
 
 C'est la différence entre demander à quelqu'un de **lire un livre** et lui donner **l'index et le sommaire**.
 
+## Une question mesurée
+
+Sur le dépôt public Ollama figé, la release officielle 0.2.1 retrouve les **48 fonctions**
+qui appellent `ClientFromEnvironment`, avec leurs fichiers. Le texte MCP coûte **2 071 jetons**
+(`o200k_base`), contre **153 705** pour lire les 26 fichiers entiers et **1 100** pour grep seul.
+Le candidat de lancement, qui ajoute les preuves de résolution, produit **3 739 jetons MCP**
+(**1 890 CLI**) pour les mêmes 48 appelants. Grep est donc parfois moins cher. Aucune session d'agent n'a été mesurée ; ce résultat ciblé
+n'est pas un facteur universel de gain. [Commandes et limites du rejeu](docs/bench/ollama-callers.md).
+
 ## Fonctionnalités
 
 - **Graphe de connaissances** — Parse le code source en un graphe riche de symboles (fonctions, classes, modules, imports, appels, héritage) avec 50+ types de nœuds et relations typées

@@ -229,14 +229,14 @@ enum Commands {
         #[arg(short, long)]
         repo: Option<String>,
     },
-    /// Measure (and show) the context an LLM agent saves by using Code Explorer
+    /// Estimate graph output vs whole-file context (not a measured agent session)
     #[command(
         after_help = "Examples:\n  code-explorer demo\n  code-explorer demo /path/to/repo --symbol PaymentService"
     )]
     Demo {
         /// Repository path to demo on (defaults to the current directory)
         path: Option<String>,
-        /// Symbol to demonstrate on (defaults to the most-called function)
+        /// Symbol to demonstrate on (defaults to a non-test application function)
         #[arg(short, long)]
         symbol: Option<String>,
     },
@@ -250,8 +250,8 @@ enum Commands {
         /// Repository name or path
         #[arg(short, long)]
         repo: Option<String>,
-        /// Analysis direction: upstream, downstream, or both
-        #[arg(short, long, default_value = "both")]
+        /// upstream: called by / potentially impacted; downstream: calls / dependencies
+        #[arg(short, long, default_value = "both", value_parser = ["upstream", "downstream", "both"])]
         direction: String,
     },
     /// Execute a raw Cypher query
