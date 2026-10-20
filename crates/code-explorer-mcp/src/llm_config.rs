@@ -260,12 +260,19 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or_default();
-        let path = std::env::temp_dir().join(format!(
-            "code-explorer-llm-config-test-{}-{}.json",
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-llm-config-test-{}-{}",
             std::process::id(),
             nanos
         ));
-        let _ = std::fs::remove_file(&path);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&root).expect("private test directory");
+        let path = root.join("config.json");
         let cfg = LlmConfig {
             provider: "ollama".to_string(),
             api_key: String::new(),
@@ -281,7 +288,7 @@ mod tests {
 
         save_llm_config_at(&path, &cfg).expect("save config");
         let raw = std::fs::read_to_string(&path).expect("read config");
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_dir_all(root).expect("remove private test directory");
 
         assert!(raw.contains("\"provider\": \"ollama\""));
         assert!(raw.contains("\"api_key\": \"\""));
