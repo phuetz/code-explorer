@@ -706,8 +706,10 @@ mod tests {
             "where is markdown converted to HTML",
             "Where is Markdown converted to HTML?",
             "convert Markdown to HTML",
+            "where are documents converted",
         ] {
             let results = index.search(&graph, question, None, 10);
+            assert!(!results.is_empty(), "{question}");
             assert_eq!(results[0].node_id, "convert", "{question}: {results:?}");
         }
         assert_eq!(

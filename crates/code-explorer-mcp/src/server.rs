@@ -281,6 +281,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_profile_dispatches_each_published_tool() {
+        for (all_tools, sfd_tools, count) in [
+            (false, false, 7),
+            (false, true, 10),
+            (true, false, 27),
+            (true, true, 30),
+        ] {
+            let mut backend = LocalBackend::new()
+                .with_all_tools(all_tools)
+                .with_sfd_tools(sfd_tools);
+            let response =
+                handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+            let catalogue = response.result.unwrap();
+            let tools = catalogue["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), count);
+            for tool in tools {
+                let name = tool["name"].as_str().unwrap();
+                let response = handle_request(
+                    &make_request("tools/call", json!({"name": name, "arguments": {}})),
+                    &mut backend,
+                )
+                .await;
+                // Missing arguments/repository are legitimate here; an absent
+                // dispatcher arm or a contradictory profile is not.
+                if let Some(error) = response.error {
+                    assert_ne!(error.message, format!("Unknown tool: {name}"));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn test_handle_resources_list() {
         let mut backend = LocalBackend::new();
         let req = make_request("resources/list", json!({}));

@@ -2385,3 +2385,55 @@ fn prelaunch_class_context_does_not_misdiagnose_fresh_index_as_legacy() {
     assert!(stdout.contains("liveness is not assessed for this symbol kind"));
     assert!(stdout.contains("App"));
 }
+
+#[test]
+fn mcp_install_manages_both_instruction_files_without_losing_user_guidance() {
+    let repo = TestRepo::new("mcp-instructions");
+    fs::write(
+        repo.path().join("CLAUDE.md"),
+        "# Claude\nConsigne locale.\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("AGENTS.md"),
+        "# Agents\n<!-- code-explorer:start -->\nAncienne consigne CE.\n<!-- code-explorer:end -->\nFin locale.\n",
+    )
+    .unwrap();
+    let install = || {
+        let output = code_explorer()
+            .args(["mcp-install", "--client", "claude", "--scope", "project"])
+            .current_dir(repo.path())
+            .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+            .output()
+            .unwrap();
+        assert_success(&output, "mcp-install project instructions");
+    };
+    install();
+    let claude = fs::read_to_string(repo.path().join("CLAUDE.md")).unwrap();
+    let agents = fs::read_to_string(repo.path().join("AGENTS.md")).unwrap();
+    assert!(claude.starts_with("# Claude\nConsigne locale.\n"));
+    assert!(agents.starts_with("# Agents\n"));
+    assert!(agents.ends_with("\nFin locale.\n"));
+    assert!(!agents.contains("Ancienne consigne CE."));
+    let section = |text: &str| {
+        let start = text.find("<!-- code-explorer:start -->").unwrap();
+        let end = text.find("<!-- code-explorer:end -->").unwrap();
+        text[start..end].to_string()
+    };
+    assert_eq!(section(&claude), section(&agents));
+    for text in [&claude, &agents] {
+        assert_eq!(text.matches("<!-- code-explorer:start -->").count(), 1);
+        for instruction in ["query", "context", "impact", "Verify", "tests and examples"] {
+            assert!(text.contains(instruction), "missing {instruction}: {text}");
+        }
+    }
+    install();
+    assert_eq!(
+        claude,
+        fs::read_to_string(repo.path().join("CLAUDE.md")).unwrap()
+    );
+    assert_eq!(
+        agents,
+        fs::read_to_string(repo.path().join("AGENTS.md")).unwrap()
+    );
+}

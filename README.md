@@ -74,7 +74,7 @@ code-explorer context ClientFromEnvironment --repo /path/to/repo
 
 AI coding assistants read files **one at a time, on demand**. On a real-world project (800+ files) they must read dozens of files to follow a single call chain, they start from scratch every conversation, and they fill their context window with raw source code that leaves no room to think.
 
-Code Explorer fixes that. It **pre-indexes your whole codebase** into a graph of relationships — 50+ node types, typed edges, persisted to disk — and exposes it through **27 MCP tools by default**. Your agent asks a question; Code Explorer returns just the relevant relationships. The agent gets a "brain" that already knows the structure, instead of rebuilding it from raw text every time.
+Code Explorer fixes that. It **pre-indexes your whole codebase** into a graph of relationships — 50+ node types, typed edges, persisted to disk — and exposes it through **7 essential MCP tools by default** (27 with `--all-tools`). Your agent asks a question; Code Explorer returns just the relevant relationships. The agent gets a "brain" that already knows the structure, instead of rebuilding it from raw text every time.
 
 > It's the difference between asking someone to **read a book** versus handing them the **index and table of contents**.
 
@@ -231,6 +231,16 @@ map first, then filter the noisy output.
 ## Use it with your agent
 
 Code Explorer is an **MCP server** — connect it once and your agent gains seven essential tools by default: `list_repos`, `query`, `context`, `impact`, `cypher` (including file paths), `search_code` and `read_file`.
+
+`code-explorer mcp --all-tools` and `code-explorer serve --all-tools` opt into the complete catalog. `--sfd-tools` adds three documentation tools to either profile. The read-only `serve-chat` scope publishes only tools it can accept.
+
+To replay the stdio catalog contract and measure its fixed schema budget without an agent:
+
+```bash
+python3 scripts/check-mcp-catalogue.py --binary target/debug/code-explorer --output _qa/mcp-catalogue
+```
+
+Use an isolated `HOME`. The script saves the actual `tools/list` results as compact UTF-8 JSON with sorted keys, calls every published tool, and estimates schema tokens with `utf8-4-v1` (one token per four bytes, rounded up). This deterministic approximation excludes provider framing and does not measure Claude's actual context usage.
 
 **Claude Code**
 
