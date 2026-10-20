@@ -807,6 +807,7 @@ pub fn resolve_calls(
         module_alias_map,
     );
 
+    let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
     let python_index = super::python_calls::PythonIndex::build(file_entries);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
     let ts_external_imported_type_names = build_ts_external_imported_type_names(extracted);
@@ -867,6 +868,38 @@ pub fn resolve_calls(
     for call in &extracted.calls {
         ctx.enable_cache(&call.file_path);
         let evidence = call_site_evidence(call, &content_by_path, &mut line_offsets, graph);
+
+        if call.file_path.ends_with(".go") {
+            let (candidates, confidence, reason) = go_index.resolve(call, symbol_table, graph);
+            let candidates: Vec<_> = candidates
+                .into_iter()
+                .filter(|d| !crosses_into_tests(&call.file_path, &d.file_path))
+                .collect();
+            if candidates.len() == 1 {
+                let target = &candidates[0];
+                let edge_id = format!("calls_{}_{}", call.source_id, target.node_id);
+                if graph.get_relationship(&edge_id).is_none() {
+                    graph.add_relationship(GraphRelationship {
+                        id: edge_id,
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence,
+                        reason: format!("{reason} @ {evidence}"),
+                        step: None,
+                    });
+                    edge_count += 1;
+                }
+            } else if call.receiver_name.is_some() || candidates.len() > 1 {
+                note_ambiguous_call(
+                    graph,
+                    &call.source_id,
+                    &call.file_path,
+                    &format!("{reason}:{} ({} candidates) @ {evidence}", call.called_name, candidates.len()),
+                );
+            }
+            continue;
+        }
 
         if call.file_path.ends_with(".rs") {
             let content = content_by_path

@@ -12,6 +12,7 @@ pub mod dead_code;
 pub mod file_type;
 pub mod heritage;
 pub mod imports;
+pub(crate) mod go_calls;
 pub mod llm_enrichment;
 pub mod local_enrichment;
 pub mod parsing;
