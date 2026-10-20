@@ -153,7 +153,7 @@ impl FtsIndex {
         file_type: Option<&str>,
         limit: usize,
     ) -> Vec<FtsResult> {
-        let query_tokens = tokenize(query);
+        let query_tokens = tokenize_query(query);
         if query_tokens.is_empty() {
             return Vec::new();
         }
@@ -405,6 +405,125 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Filter question scaffolding only on queries. Keep the index intact and
+/// preserve one-token lookups such as `Where`, `Is`, or `To`.
+fn tokenize_query(text: &str) -> Vec<String> {
+    let tokens = tokenize(text);
+    if tokens.len() <= 1 {
+        return tokens;
+    }
+    tokens
+        .into_iter()
+        .filter(|token| !is_query_stopword(token))
+        .collect()
+}
+
+fn is_query_stopword(token: &str) -> bool {
+    matches!(
+        token,
+        "a" | "an"
+            | "the"
+            | "and"
+            | "or"
+            | "of"
+            | "in"
+            | "on"
+            | "at"
+            | "to"
+            | "for"
+            | "from"
+            | "with"
+            | "by"
+            | "as"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "been"
+            | "being"
+            | "do"
+            | "does"
+            | "did"
+            | "how"
+            | "what"
+            | "which"
+            | "where"
+            | "when"
+            | "why"
+            | "who"
+            | "can"
+            | "could"
+            | "would"
+            | "should"
+            | "will"
+            | "we"
+            | "i"
+            | "you"
+            | "it"
+            | "its"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+            | "le"
+            | "la"
+            | "les"
+            | "l"
+            | "un"
+            | "une"
+            | "des"
+            | "du"
+            | "de"
+            | "d"
+            | "à"
+            | "au"
+            | "aux"
+            | "et"
+            | "ou"
+            | "où"
+            | "est"
+            | "sont"
+            | "été"
+            | "être"
+            | "dans"
+            | "sur"
+            | "sous"
+            | "pour"
+            | "par"
+            | "avec"
+            | "sans"
+            | "ce"
+            | "cet"
+            | "cette"
+            | "ces"
+            | "c"
+            | "quel"
+            | "quelle"
+            | "quels"
+            | "quelles"
+            | "que"
+            | "qu"
+            | "qui"
+            | "quoi"
+            | "comment"
+            | "quand"
+            | "pourquoi"
+            | "je"
+            | "tu"
+            | "il"
+            | "elle"
+            | "nous"
+            | "vous"
+            | "ils"
+            | "elles"
+            | "fait"
+            | "faire"
+            | "peut"
+            | "peux"
+    )
+}
+
 /// Extract an indexed label from FTS table names like `"fts_Function"`.
 /// Unknown labels and labels without an FTS index are rejected.
 pub fn parse_fts_table_filter(table_name: &str) -> Option<String> {
@@ -492,6 +611,67 @@ mod tests {
             },
         });
         g
+    }
+
+    #[test]
+    fn natural_questions_ignore_english_and_french_stopwords() {
+        let mut graph = make_test_graph();
+        for (id, name, path) in [
+            ("noise", "isObject", "src/is.ts"),
+            ("where", "Where", "src/where.rs"),
+        ] {
+            graph.add_node(GraphNode {
+                id: id.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: path.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        for question in [
+            "where do we verify auth",
+            "où est le code pour auth",
+            "dans quel fichier est auth",
+            "what is the auth",
+            "qu'est-ce qui fait auth",
+        ] {
+            let results = index.search(&graph, question, None, 10);
+            assert!(!results.is_empty(), "{question}");
+            assert!(
+                results.iter().all(|r| r.file_path == "src/auth.ts"),
+                "{question}: {results:?}"
+            );
+        }
+        // Indexing and explicit symbol lookups retain meaningful short names.
+        for symbol in ["Where", "is"] {
+            assert!(!index.search(&graph, symbol, None, 10).is_empty());
+        }
+        assert!(index.search(&graph, "où est le", None, 10).is_empty());
+        assert!(index.search(&graph, "", None, 10).is_empty());
+    }
+
+    #[test]
+    fn query_filter_keeps_exact_stopword_symbols() {
+        let mut graph = KnowledgeGraph::new();
+        for name in ["Where", "Is", "To", "Ou", "Est"] {
+            graph.add_node(GraphNode {
+                id: name.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: "src/operators.rs".into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        for name in ["Where", "Is", "To", "Ou", "Est"] {
+            let results = index.search(&graph, name, None, 10);
+            assert_eq!(results[0].name, name);
+        }
     }
 
     #[test]

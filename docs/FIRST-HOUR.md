@@ -27,3 +27,17 @@ Banc public du 20 octobre : Hugo `87bf5858e6`, `New` de `tpl/transform/transform
 retrouve `init.go:27` et 12 appels des tests, sans les trois faux appels via
 `errors.New`. `AddLeadingSlash` garde ses 15 appelants. Les 307 tests existants
 d’ingestion et le test `go_first_hour` passent.
+
+## Recherche en phrase
+
+Les mots vides anglais et français sont retirés de la requête seulement. Les noms
+indexés restent intacts, et une requête d’un seul mot (`Where`, `Is`, `To`, etc.)
+reste cherchable. Les questions ne contenant que des mots vides ne produisent pas
+de faux résultats. Aucun réindexage n’est nécessaire pour ce filtre.
+
+Le moteur reste lexical : le filtre ne réalise ni traduction, ni synonymie, ni
+lemmatisation. Sur le banc, Q1 retrouve `getRetryTimingHeader` au rang 6 au lieu
+des fonctions de `is.ts` ; Q9 cesse de remonter `Where`/`Is`/`To`, mais ne retrouve
+pas `goldmarkConverter.Convert` dans les dix premiers résultats. La requête
+`goldmark convert` reste adaptée à ce cas. Ce correctif ne suffit donc pas à
+qualifier Q9 de réponse juste en langage naturel.
