@@ -201,7 +201,7 @@ impl<'a> ResolutionContext<'a> {
         None
     }
 
-    fn resolve_module_export(
+    pub fn resolve_module_export(
         &self,
         module_file: &str,
         name: &str,

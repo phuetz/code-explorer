@@ -153,13 +153,34 @@ impl FtsIndex {
         file_type: Option<&str>,
         limit: usize,
     ) -> Vec<FtsResult> {
-        let query_tokens = tokenize_query(query);
+        let mut query_tokens = tokenize_query(query);
+        // Natural questions often inflect identifiers: "converted" vs Convert,
+        // "parsed" vs Parse. Only use a base form actually present in this
+        // index, and preserve exact one-token symbol lookups.
+        if query_tokens.len() > 1 {
+            for token in &mut query_tokens {
+                if !self.inverted.contains_key(token.as_str()) {
+                    let base = token.strip_suffix("ed").or_else(|| token.strip_suffix('s'));
+                    if let Some(base) = base.filter(|base| base.len() >= 3) {
+                        let restored_e = format!("{base}e");
+                        if self.inverted.contains_key(base) {
+                            *token = base.to_string();
+                        } else if self.inverted.contains_key(&restored_e) {
+                            *token = restored_e;
+                        }
+                    }
+                }
+            }
+            query_tokens.sort();
+            query_tokens.dedup();
+        }
         if query_tokens.is_empty() {
             return Vec::new();
         }
 
         // Accumulate BM25 scores per document
         let mut scores: HashMap<&str, f64> = HashMap::new();
+        let mut matched_terms: HashMap<&str, usize> = HashMap::new();
 
         for token in &query_tokens {
             if let Some(postings) = self.inverted.get(token.as_str()) {
@@ -177,6 +198,7 @@ impl FtsIndex {
                     let bm25 = idf * numerator / denominator;
 
                     *scores.entry(doc_id.as_str()).or_insert(0.0) += bm25;
+                    *matched_terms.entry(doc_id.as_str()).or_insert(0) += 1;
                 }
             }
         }
@@ -207,6 +229,9 @@ impl FtsIndex {
                     }
                 }
                 let weighted_score = score
+                    * (matched_terms.get(node_id).copied().unwrap_or(0) as f64
+                        / query_tokens.len() as f64)
+                        .powi(2)
                     * path_weight(&node.properties.file_path)
                     * test_intent_weight(&node.properties.file_path, &query_tokens)
                     * label_weight(node.label)
@@ -651,6 +676,44 @@ mod tests {
         }
         assert!(index.search(&graph, "où est le", None, 10).is_empty());
         assert!(index.search(&graph, "", None, 10).is_empty());
+    }
+
+    #[test]
+    fn natural_conversion_question_prefers_documented_converter_to_html_escape() {
+        let mut graph = KnowledgeGraph::new();
+        for (id, name, description) in [
+            (
+                "convert",
+                "Convert",
+                "Package documentation: converts Markdown to HTML",
+            ),
+            ("escape", "EscapeHTML", "HTML HTML HTML HTML HTML"),
+            ("parse", "Parse", "Parses request headers"),
+        ] {
+            graph.add_node(GraphNode {
+                id: id.into(),
+                label: NodeLabel::Method,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: format!("src/{id}.go"),
+                    description: Some(description.into()),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        for question in [
+            "where is markdown converted to HTML",
+            "Where is Markdown converted to HTML?",
+            "convert Markdown to HTML",
+        ] {
+            let results = index.search(&graph, question, None, 10);
+            assert_eq!(results[0].node_id, "convert", "{question}: {results:?}");
+        }
+        assert_eq!(
+            index.search(&graph, "where are headers parsed", None, 1)[0].node_id,
+            "parse"
+        );
     }
 
     #[test]

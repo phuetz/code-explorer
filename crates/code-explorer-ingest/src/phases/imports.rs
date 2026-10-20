@@ -102,7 +102,11 @@ pub fn resolve_imports(
 
                 // Extract named bindings
                 let binding_text = imp.binding_text.as_deref().unwrap_or(&imp.raw_import_path);
-                let is_re_export = is_re_export_statement(binding_text);
+                // Python imports bind attributes on their containing module,
+                // including package __init__.py reexports (and aliased chains).
+                let is_re_export = is_re_export_statement(binding_text)
+                    || (lang == SupportedLanguage::Python
+                        && binding_text.trim_start().starts_with("from "));
                 if let Some(bindings) = provider.extract_named_bindings(binding_text) {
                     for binding in bindings {
                         if let Some(first_file) = resolved_files.first() {

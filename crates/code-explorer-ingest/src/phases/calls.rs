@@ -1058,6 +1058,47 @@ pub fn resolve_calls(
         }
 
         if call.file_path.ends_with(".py") && call.receiver_name.is_some() {
+            let receiver = call.receiver_name.as_deref().unwrap();
+            if let Some(module) = module_alias_map
+                .get(&call.file_path)
+                .and_then(|aliases| aliases.get(receiver))
+            {
+                // A lexically shadowed module binding is not evidence for an
+                // imported function. Never fall back to a global homonym.
+                let targets = if python_index.module_binding_visible(call) {
+                    ctx.resolve_module_export(module, &call.called_name, &mut HashSet::new())
+                } else {
+                    Vec::new()
+                };
+                if targets.len() == 1 {
+                    let target = &targets[0];
+                    graph.add_relationship(GraphRelationship {
+                        id: format!("calls_python_module_{}_{}", call.source_id, target.node_id),
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.95,
+                        reason: format!(
+                            "python-module-export:{receiver}.{} @ {evidence}",
+                            call.called_name
+                        ),
+                        step: None,
+                    });
+                    edge_count += 1;
+                } else {
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!(
+                            "unresolved-python-module-export:{receiver}.{} ({} candidates)",
+                            call.called_name,
+                            targets.len()
+                        ),
+                    );
+                }
+                continue;
+            }
             if let Some(targets) = python_index.resolve(call, graph) {
                 for target in targets {
                     graph.add_relationship(GraphRelationship {

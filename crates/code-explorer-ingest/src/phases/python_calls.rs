@@ -20,6 +20,40 @@ fn parent_kind<'a>(mut node: Node<'a>, kind: &str) -> Option<Node<'a>> {
     }
 }
 impl PythonIndex {
+    /// Reject function-local parameters and assignments shadowing an imported
+    /// module. Python determines local bindings for the whole function scope.
+    pub(crate) fn module_binding_visible(&self, call: &ExtractedCall) -> bool {
+        let Some(receiver) = call.receiver_name.as_deref() else {
+            return false;
+        };
+        let Some((tree, source)) = self.trees.get(&call.file_path) else {
+            return false;
+        };
+        let Some(byte) = call.start_byte else {
+            return false;
+        };
+        let Some(node) = tree.root_node().descendant_for_byte_range(byte, byte) else {
+            return false;
+        };
+        let Some(scope) = parent_kind(node, "function_definition") else {
+            return true;
+        };
+        let root = receiver.split('.').next().unwrap_or(receiver);
+        if let Some(parameters) = scope.child_by_field_name("parameters") {
+            let mut stack = vec![parameters];
+            while let Some(node) = stack.pop() {
+                if node.kind() == "identifier" && text(node, source) == root {
+                    return false;
+                }
+                let mut c = node.walk();
+                stack.extend(node.named_children(&mut c));
+            }
+        }
+        let mut assignments = Vec::new();
+        collect_assignments(scope, root, usize::MAX, source, &mut assignments);
+        assignments.is_empty()
+    }
+
     pub(crate) fn build(files: &[FileEntry]) -> Self {
         let mut trees = HashMap::new();
         let mut parser = Parser::new();

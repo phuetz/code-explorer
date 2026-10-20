@@ -14,6 +14,52 @@ static RE_GO_METHOD: Lazy<Regex> = Lazy::new(|| {
         .expect("go method regex compiles")
 });
 
+/// Go package documentation is source evidence for otherwise generic method
+/// names (Convert, Parse, Render). Keep its origin explicit and its size bounded.
+pub(super) fn add_package_documentation(
+    root: tree_sitter::Node,
+    file: &FileEntry,
+    nodes: &mut [GraphNode],
+) {
+    let mut cursor = root.walk();
+    let Some(package) = root
+        .named_children(&mut cursor)
+        .find(|n| n.kind() == "package_clause")
+    else {
+        return;
+    };
+    let mut previous = package.prev_named_sibling();
+    let mut lines = Vec::new();
+    let mut next_line = package.start_position().row;
+    while let Some(comment) = previous {
+        if comment.kind() != "comment" || comment.end_position().row + 1 < next_line {
+            break;
+        }
+        lines.push(comment.utf8_text(file.content.as_bytes()).unwrap_or(""));
+        next_line = comment.start_position().row;
+        previous = comment.prev_named_sibling();
+    }
+    lines.reverse();
+    let doc = lines.join(" ");
+    if doc.is_empty() {
+        return;
+    }
+    let doc: String = doc.chars().take(512).collect();
+    for node in nodes {
+        if matches!(
+            node.label,
+            NodeLabel::Function | NodeLabel::Method | NodeLabel::Struct | NodeLabel::Interface
+        ) {
+            let description = node.properties.description.get_or_insert_with(String::new);
+            if !description.is_empty() {
+                description.push('\n');
+            }
+            description.push_str("Package documentation: ");
+            description.push_str(&doc);
+        }
+    }
+}
+
 /// Go-specific post-pass: nest methods and struct fields under their owning type.
 ///
 /// Go breaks the generic lexical-nesting model twice (both are 0 in a fresh index):

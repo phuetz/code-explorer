@@ -93,3 +93,37 @@ async fn python_builtin_set_is_not_an_implicit_bound_method() {
     assert!(!calls(&g, "builtin_sets", "BuiltinHomonym.set"),
         "a bare builtin call cannot invoke an instance method without a receiver");
 }
+
+#[tokio::test]
+async fn python_package_reexports_follow_aliases_without_global_homonyms() {
+    let g = fixture().await;
+    let helper = "pyexports/helpers.py:url_for";
+    for caller in ["via_package", "via_alias", "via_dotted_module", "via_named"] {
+        assert!(
+            calls(&g, caller, helper),
+            "{caller} must follow the explicit import/reexport chain"
+        );
+        assert!(!calls(&g, caller, "pyother/__init__.py:url_for"));
+    }
+    assert!(calls(&g, "via_other", "pyother/__init__.py:url_for"));
+    for caller in [
+        "shadow_parameter",
+        "shadow_assignment",
+        "no_global_fallback",
+        "cyclic_missing",
+    ] {
+        assert!(
+            !calls(&g, caller, helper),
+            "{caller} must not resolve through a global homonym"
+        );
+    }
+}
+
+#[tokio::test]
+async fn go_package_documentation_explains_generic_conversion_methods() {
+    let g = fixture().await;
+    let node = g.get_node(&id(&g, "Converter.Convert")).unwrap();
+    let desc = node.properties.description.as_deref().unwrap();
+    assert!(desc.contains("Package documentation: // Package goldmark converts Markdown to HTML."));
+    assert!(!desc.contains("Copyright"));
+}

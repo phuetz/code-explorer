@@ -460,6 +460,7 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     // See `go::post_parse`.
     if lang == SupportedLanguage::Go {
         go::post_parse(tree.root_node(), file, &nodes, &mut relationships);
+        go::add_package_documentation(tree.root_node(), file, &mut nodes);
     }
 
     // ── Ruby-specific post-processing ──────────────────────────────────
