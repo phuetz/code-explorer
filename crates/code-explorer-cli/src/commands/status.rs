@@ -14,11 +14,17 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
             None
         };
         let current_commit = git::current_commit(&cwd);
+        let integration_only =
+            meta.as_ref()
+                .zip(current_commit.as_ref())
+                .is_some_and(|(meta, head)| {
+                    super::utils::only_agent_integration_committed(&cwd, &meta.last_commit, head)
+                });
         let up_to_date = !dirty
             && meta
                 .as_ref()
                 .zip(current_commit.as_ref())
-                .is_some_and(|(meta, head)| meta.last_commit == *head);
+                .is_some_and(|(meta, head)| meta.last_commit == *head || integration_only);
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -28,6 +34,7 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                 "up_to_date": up_to_date,
                 "dirty_working_tree": git::has_uncommitted_changes(&cwd),
                 "indexed_sources_changed": dirty,
+                "agent_integration_only_commit_change": integration_only,
                 "current_commit": current_commit,
                 "meta": meta,
             }))?
@@ -60,10 +67,13 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                 return Ok(());
             }
             let current_commit = git::current_commit(&cwd);
+            let integration_only = current_commit.as_ref().is_some_and(|head| {
+                super::utils::only_agent_integration_committed(&cwd, &meta.last_commit, head)
+            });
             let up_to_date = !dirty
                 && current_commit
                     .as_ref()
-                    .is_some_and(|head| head == &meta.last_commit);
+                    .is_some_and(|head| head == &meta.last_commit || integration_only);
             println!("  Status: {}", if up_to_date { "INDEXED" } else { "STALE" });
             println!("  Indexed at: {}", meta.indexed_at);
             println!("  Commit: {}", meta.last_commit);
@@ -74,7 +84,7 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
 
             // Check if index is stale
             match current_commit {
-                Some(ref commit) if commit != &meta.last_commit => {
+                Some(ref commit) if commit != &meta.last_commit && !integration_only => {
                     println!();
                     println!("  WARNING: Index is stale!");
                     println!("    Indexed commit: {}", meta.last_commit);
@@ -93,6 +103,9 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                         println!("    Run `code-explorer analyze` to update.");
                     } else {
                         println!("  Index is up-to-date.");
+                        if integration_only {
+                            println!("  Only agent integration files were committed; indexed Git history is unchanged.");
+                        }
                     }
                 }
             }

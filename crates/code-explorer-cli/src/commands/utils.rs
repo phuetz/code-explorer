@@ -1,6 +1,29 @@
 use code_explorer_core::storage::{git, repo_manager};
 use std::path::Path;
 
+/// A commit of agent integration files alone does not change the code graph.
+/// Keep the indexed Git revision intact: history-based reports may still need
+/// reanalysis. Unknown revisions or any other changed path stay conservative.
+pub fn only_agent_integration_committed(repo_path: &Path, indexed: &str, head: &str) -> bool {
+    if indexed == head {
+        return false;
+    }
+    let Ok(output) = git::command(repo_path)
+        .args(["diff", "--name-only", "-z", indexed, head, "--"])
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() || output.stdout.is_empty() {
+        return false;
+    }
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .all(|path| matches!(path, b"CLAUDE.md" | b"AGENTS.md" | b".mcp.json"))
+}
+
 /// Freshness concerns indexed sources, not the integration files installed
 /// after `analyze`. Compare contents, including added and removed sources;
 /// an already-dirty tree can be freshly indexed too.
@@ -43,7 +66,9 @@ pub fn check_and_warn_stale_index(repo_path: &Path) {
     if let Ok(Some(meta)) = repo_manager::load_meta(&storage_paths.storage_path) {
         let dirty = indexed_sources_changed(repo_path);
         if let Some(current_commit) = git::current_commit(repo_path) {
-            if current_commit != meta.last_commit || dirty {
+            let integration_only =
+                only_agent_integration_committed(repo_path, &meta.last_commit, &current_commit);
+            if (current_commit != meta.last_commit && !integration_only) || dirty {
                 let reason = if dirty {
                     "; sources modifiees depuis indexation"
                 } else {

@@ -1364,6 +1364,37 @@ fn test_stale_index_warning() {
         1
     );
     assert!(repo.join("AGENTS.md").exists());
+    let snapshot = fs::read(repo.join(".codeexplorer/graph.bin")).unwrap();
+    for path in ["CLAUDE.md", "AGENTS.md", ".mcp.json"] {
+        git(&["add", "--", path]);
+    }
+    git(&["commit", "-qm", "Consignes et integration MCP"]);
+    check(false, false);
+    let output = explorer(&["status", "--json"]);
+    assert_success(&output, "status after committing integration metadata");
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["up_to_date"], true);
+    assert_eq!(status["indexed_sources_changed"], false);
+    assert_eq!(status["agent_integration_only_commit_change"], true);
+    assert_ne!(status["current_commit"], status["meta"]["lastCommit"]);
+    assert_eq!(
+        snapshot,
+        fs::read(repo.join(".codeexplorer/graph.bin")).unwrap()
+    );
+    let output = explorer(&["doctor", ".", "--json"]);
+    let doctor: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let freshness = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "freshness")
+        .unwrap();
+    assert_eq!(freshness["level"], "ok", "{freshness}");
+    // The metadata-only commit must not hide a subsequent source modification.
+    fs::write(repo.join("o.rs"), "fn old_fn(){}\nfn changed(){}\n").unwrap();
+    check(true, true);
+    git(&["checkout", "--", "o.rs"]);
+    check(false, false);
     fs::write(repo.join("t.rs"), "fn third(){}\n").unwrap();
     git(&["add", "t.rs"]);
     git(&["commit", "-qm", "change"]);
