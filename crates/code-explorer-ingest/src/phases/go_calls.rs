@@ -80,6 +80,31 @@ impl GoIndex {
                             info.imports.insert(alias.to_string(), local);
                         }
                     }
+                    "range_clause" => {
+                        let mut cursor = node.walk();
+                        let declares = node.children(&mut cursor).any(|child| child.kind() == ":=");
+                        if declares {
+                            if let (Some(left), Some(body)) = (
+                                node.child_by_field_name("left"),
+                                node.parent()
+                                    .and_then(|parent| parent.child_by_field_name("body")),
+                            ) {
+                                // Range variables are in scope only in the loop body:
+                                // the import still applies in the range expression and
+                                // after the loop, including when a block follows it.
+                                let mut cursor = left.walk();
+                                for name in left.named_children(&mut cursor).filter(|name| {
+                                    name.kind() == "identifier" && text(*name, src) != "_"
+                                }) {
+                                    info.locals.push((
+                                        body.start_byte(),
+                                        body.end_byte(),
+                                        text(name, src).to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     "parameter_declaration" | "var_spec" | "short_var_declaration" => {
                         let mut scope = node.parent();
                         while let Some(parent) = scope {

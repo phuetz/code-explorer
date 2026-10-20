@@ -3,7 +3,12 @@ use code_explorer_ingest::pipeline::{run_pipeline, PipelineOptions};
 use std::{fs, path::PathBuf};
 
 async fn fixture() -> (PathBuf, KnowledgeGraph) {
-    let dir = std::env::temp_dir().join(format!("ce-go-qualified-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ce-go-qualified-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     fs::create_dir_all(dir.join("paths")).unwrap();
     fs::create_dir_all(dir.join("other")).unwrap();
     fs::write(dir.join("go.mod"), "module example.org/demo\n\ngo 1.22\n").unwrap();
@@ -31,6 +36,23 @@ type Other struct {}
 func (o *Other) Only() {}
 func Unknown(x interface{ Only() }) { x.Only() }
 func Shadow(route interface{ AddLeadingSlash(string) string }) { route.AddLeadingSlash("x") }
+type Router interface { AddLeadingSlash(string) string }
+func Loop(items []Router) {
+    for _, route := range items { route.AddLeadingSlash("shadowed value") }
+}
+func RangeKey(items map[Router]int) {
+    for route := range items { route.AddLeadingSlash("shadowed key") }
+}
+func AfterLoop(items []Router) {
+    for _, route := range items { _ = route }
+    route.AddLeadingSlash("package visible after loop")
+}
+func RangeExpression() {
+    for _, route := range route.Routes() { _ = route }
+}
+func RangeAssigned(items []Router, route Router) {
+    for _, route = range items { route.AddLeadingSlash("existing parameter") }
+}
 "#,
     )
     .unwrap();
@@ -40,8 +62,18 @@ func Shadow(route interface{ AddLeadingSlash(string) string }) { route.AddLeadin
     )
     .unwrap();
     fs::write(
+        dir.join("more.go"),
+        r#"package transform
+import route "example.org/demo/paths"
+func RangeCall(items []Router) {
+    for _, route := range items { route.AddLeadingSlash("another file") }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
         dir.join("paths/paths.go"),
-        "package paths\nfunc AddLeadingSlash(s string) string { return s }\n",
+        "package paths\nfunc AddLeadingSlash(s string) string { return s }\nfunc Routes() []any { return nil }\n",
     )
     .unwrap();
     fs::write(dir.join("other/other.go"), "package other\nfunc New() {}\n").unwrap();
@@ -109,5 +141,41 @@ async fn go_first_hour_qualified_calls() {
                 && r.target_id == "Function:paths/paths.go:AddLeadingSlash"),
         "a parameter shadows a package alias"
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn go_range_shadowing_respects_loop_scope() {
+    let (dir, graph) = fixture().await;
+    let calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|r| r.rel_type == RelationshipType::Calls)
+        .collect();
+    for caller in [
+        "Function:main.go:Loop",
+        "Function:main.go:RangeKey",
+        "Function:more.go:RangeCall",
+        "Function:main.go:RangeAssigned",
+    ] {
+        assert!(
+            !calls.iter().any(|r| r.source_id == caller
+                && r.target_id == "Function:paths/paths.go:AddLeadingSlash"),
+            "range binding shadows imported package: {caller}"
+        );
+    }
+    for (caller, target) in [
+        (
+            "Function:main.go:AfterLoop",
+            "Function:paths/paths.go:AddLeadingSlash",
+        ),
+        (
+            "Function:main.go:RangeExpression",
+            "Function:paths/paths.go:Routes",
+        ),
+    ] {
+        let edge = calls.iter().find(|r| r.source_id == caller && r.target_id == target).unwrap_or_else(|| panic!("package must remain visible outside the range variable scope: {caller} -> {target}"));
+        assert_eq!(edge.confidence, 0.95);
+        assert!(edge.reason.contains("go-qualified-package"));
+    }
     fs::remove_dir_all(dir).unwrap();
 }
