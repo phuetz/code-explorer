@@ -1312,7 +1312,7 @@ fn test_stale_index_warning() {
     git(&["add", "o.rs"]);
     git(&["commit", "-qm", "base"]);
     assert_success(&explorer(&["analyze", "."]), "analyze");
-    let check = |stale: bool| {
+    let check = |stale: bool, dirty: bool| {
         for args in [
             vec!["query", "old_fn"],
             vec!["context", "old_fn"],
@@ -1326,6 +1326,8 @@ fn test_stale_index_warning() {
                 stale,
                 "{args:?}: {stderr}"
             );
+            assert_eq!(stderr.contains("arbre de travail modifie"), dirty,
+                "the warning must explain equal commit hashes when the working tree changed: {stderr}");
         }
         let output = explorer(&["status", "--repo", "."]);
         assert_success(&output, "status");
@@ -1337,23 +1339,27 @@ fn test_stale_index_warning() {
         );
         assert_eq!(stdout.contains("Index is up-to-date."), !stale, "{stdout}");
     };
-    check(false);
+    check(false, false);
+    fs::write(repo.join(".mcp.json"), "{}\n").unwrap();
+    check(true, true);
+    fs::remove_file(repo.join(".mcp.json")).unwrap();
+    check(false, false);
     fs::write(repo.join("t.rs"), "fn third(){}\n").unwrap();
     git(&["add", "t.rs"]);
     git(&["commit", "-qm", "change"]);
-    check(true);
+    check(true, false);
     assert_success(&explorer(&["analyze", "--force", "."]), "reindex");
-    check(false);
+    check(false, false);
     fs::write(repo.join("o.rs"), "fn zzz(){}\nfn old_fn(){}\n").unwrap();
     assert!(code_explorer_core::storage::git::has_uncommitted_changes(
         &repo
     ));
-    check(true);
+    check(true, true);
     git(&["checkout", "--", "o.rs"]);
-    check(false);
+    check(false, false);
     // A source name containing the index directory name is still a real change.
     fs::write(repo.join("source.codeexplorer.rs"), "fn extra(){}\n").unwrap();
-    check(true);
+    check(true, true);
 }
 
 #[test]
