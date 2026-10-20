@@ -121,7 +121,10 @@ pub async fn handle_request(
         }
         "tools/list" => JsonRpcResponse::success(
             id,
-            tools::definitions::tools_list_json_with_sfd(backend.sfd_tools_enabled()),
+            tools::definitions::tools_list_json_for_profile(
+                backend.sfd_tools_enabled(),
+                backend.all_tools_enabled(),
+            ),
         ),
         "tools/call" => {
             let tool_name = request
@@ -129,6 +132,19 @@ pub async fn handle_request(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if !tools::definitions::tool_enabled(
+                tool_name,
+                backend.sfd_tools_enabled(),
+                backend.all_tools_enabled(),
+            ) {
+                let error = crate::error::McpError::UnknownTool(tool_name.to_string());
+                return JsonRpcResponse::error(
+                    id,
+                    error.error_code(),
+                    error.to_string(),
+                    Some(error.error_data()),
+                );
+            }
             let arguments = request
                 .params
                 .get("arguments")
@@ -219,7 +235,7 @@ mod tests {
         let resp = handle_request(&req, &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 7);
     }
 
     #[tokio::test]
@@ -228,7 +244,7 @@ mod tests {
         let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 7);
         assert!(!tools.iter().any(|t| t["name"] == "write_sfd_draft"));
         let call = handle_request(
             &make_request(
@@ -247,7 +263,7 @@ mod tests {
         let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 10);
         for name in ["list_sfd_pages", "write_sfd_draft", "validate_sfd"] {
             assert!(tools.iter().any(|t| t["name"] == name));
             let result = backend.call_tool(name, &json!({})).await;
@@ -256,6 +272,22 @@ mod tests {
                 Err(crate::error::McpError::UnknownTool(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn full_catalog_is_explicit_and_hidden_tools_are_rejected() {
+        let mut backend = LocalBackend::new();
+        let request = make_request("tools/call", json!({"name": "rename", "arguments": {}}));
+        let response = handle_request(&request, &mut backend).await;
+        assert_eq!(response.error.unwrap().message, "Unknown tool: rename");
+        backend = backend.with_all_tools(true);
+        let response = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+        assert_eq!(
+            response.result.unwrap()["tools"].as_array().unwrap().len(),
+            27
+        );
+        let response = handle_request(&request, &mut backend).await;
+        assert_ne!(response.error.unwrap().message, "Unknown tool: rename");
     }
 
     #[tokio::test]

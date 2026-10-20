@@ -37,6 +37,7 @@ pub struct LocalBackend {
     default_repo: Option<String>,
     current_dir: Option<PathBuf>,
     sfd_tools: bool,
+    all_tools: bool,
     pool: ConnectionPool,
     registry: Vec<RegistryEntry>,
     /// Registry file this backend mirrors. Overridable so tests (and embedders)
@@ -164,6 +165,7 @@ impl LocalBackend {
             default_repo: None,
             current_dir: None,
             sfd_tools: false,
+            all_tools: false,
             pool: ConnectionPool::new(),
             registry: Vec::new(),
             registry_path,
@@ -191,6 +193,16 @@ impl LocalBackend {
     pub fn with_sfd_tools(mut self, enabled: bool) -> Self {
         self.sfd_tools = enabled;
         self
+    }
+
+    /// Opt into the full catalog for MCP clients. Internal consumers keep direct dispatch.
+    pub fn with_all_tools(mut self, enabled: bool) -> Self {
+        self.all_tools = enabled;
+        self
+    }
+
+    pub fn all_tools_enabled(&self) -> bool {
+        self.all_tools
     }
 
     pub fn sfd_tools_enabled(&self) -> bool {
@@ -441,7 +453,11 @@ impl LocalBackend {
             "complexity": p.complexity,
             "isDeadCandidate": if p.liveness_status.is_some() { p.is_dead_candidate } else { None },
             "livenessStatus": p.liveness_status.as_deref().unwrap_or("unknown"),
-            "livenessReason": p.liveness_reason.as_deref().unwrap_or("legacy index has no liveness provenance; reindex to assess static references"),
+            "livenessReason": p.liveness_reason.as_deref().unwrap_or(if matches!(node.label, NodeLabel::Function | NodeLabel::Method) {
+                "no liveness provenance recorded; reindex to assess static references"
+            } else {
+                "liveness is not assessed for this symbol kind"
+            }),
             "runtimeCoverage": "unknown",
             "traceEvidence": "static-instrumentation-only",
             "isTraced": p.is_traced,

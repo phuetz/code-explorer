@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use code_explorer_core::graph::types::RelationshipType;
+use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::storage::repo_manager;
 use code_explorer_core::symbol::selection::select_symbol;
 
@@ -38,10 +38,13 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
             .liveness_status
             .as_deref()
             .unwrap_or("unknown"),
-        node.properties
-            .liveness_reason
-            .as_deref()
-            .unwrap_or("legacy index; reindex for provenance")
+        node.properties.liveness_reason.as_deref().unwrap_or(
+            if matches!(node.label, NodeLabel::Function | NodeLabel::Method) {
+                "no liveness provenance recorded; reindex to assess static references"
+            } else {
+                "liveness is not assessed for this symbol kind"
+            }
+        )
     );
     if let Some(notes) = &node.properties.ambiguous_calls {
         println!("\nAmbiguous calls ({}):", notes.len());

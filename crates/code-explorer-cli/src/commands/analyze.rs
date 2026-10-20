@@ -68,6 +68,8 @@ pub async fn run(
         "include_file": walk.third_party.include_file,
         "exclude_file": walk.third_party.exclude_file,
         "exclusions": format!("{exclusions:?}"),
+        "exclude_patterns": exclusions.patterns(),
+        "include_patterns": exclusions.includes(),
         "include_docs": include_docs,
     });
     if exclusions.is_empty() {
@@ -118,7 +120,7 @@ pub async fn run(
         let same_options = std::fs::read(storage.join("analyze.json")).ok()
             .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
             .is_some_and(|saved| saved["source_options"] == source_options);
-        if same_revision && same_sources && same_options && !git::has_uncommitted_changes(&repo_path) {
+        if same_revision && same_sources && same_options {
             println!("Repository already indexed and up-to-date.");
             return Ok(());
         }

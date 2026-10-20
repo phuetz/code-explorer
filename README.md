@@ -11,7 +11,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-BSL_1.1-3b82f6?style=flat-square" alt="License: Business Source License 1.1"/></a>
   <img src="https://img.shields.io/badge/Rust-1.75+-ce422b?style=flat-square&logo=rust" alt="Rust"/>
   <img src="https://img.shields.io/badge/languages-14-22c55e?style=flat-square" alt="14 languages"/>
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-27_tools-a855f7?style=flat-square" alt="MCP server"/></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-7_essential_tools-a855f7?style=flat-square" alt="MCP server"/></a>
   <img src="https://img.shields.io/badge/tests-1007-16a34a?style=flat-square" alt="1007 tests"/>
   <img src="https://img.shields.io/badge/runs-100%25_local-0ea5e9?style=flat-square" alt="100% local"/>
 </p>
@@ -230,7 +230,7 @@ map first, then filter the noisy output.
 
 ## Use it with your agent
 
-Code Explorer is an **MCP server** — connect it once and your agent gains 27 code-intelligence tools by default.
+Code Explorer is an **MCP server** — connect it once and your agent gains seven essential tools by default: `list_repos`, `query`, `context`, `impact`, `cypher` (including file paths), `search_code` and `read_file`.
 
 **Claude Code**
 
@@ -238,7 +238,7 @@ Code Explorer is an **MCP server** — connect it once and your agent gains 27 c
 cd /path/to/your/project
 code-explorer analyze .
 code-explorer mcp-install --client claude --scope project
-# writes .mcp.json for Claude Code, then restart Claude Code
+# writes .mcp.json and a short managed section in CLAUDE.md / AGENTS.md; restart Claude Code
 ```
 
 **What Claude gains:** a structural lookup can return calling functions and files without
@@ -274,7 +274,11 @@ code-explorer mcp-install --client all --scope project             # Claude Code
 
 The stdio server uses the indexed repository in its launch directory (or the nearest indexed parent) when a tool call omits `repo`. An explicit per-call `repo` takes precedence. To pin a different default, use `code-explorer mcp --repo /path/to/project`. Outside an indexed directory, the single-repository fallback still works; multiple repositories require a selection.
 
-The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). For HTTP, use `code-explorer serve --sfd-tools`; for the desktop shared chat backend, launch with `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop`. They are absent from the default catalogue and cannot be called until enabled.
+Project-scope installation adds guidance to call Code Explorer first for code location, structure, callers and impact, then verify the cited source. Existing project instructions are preserved; rerunning installation updates only the delimited Code Explorer section. An empty result is a reason to inspect tests and examples, not proof that no caller exists.
+
+The full catalog is opt-in: use `code-explorer mcp --all-tools` (MCP client `args`: `["mcp", "--all-tools"]`) or `code-explorer serve --all-tools` for HTTP. This restores the 27 analysis tools; hidden tools cannot be called through MCP. Smaller schemas reduce the fixed context overhead; end-to-end token savings depend on the task and agent and must be measured.
+
+The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). For HTTP, use `code-explorer serve --sfd-tools`; for the desktop shared chat backend, launch with `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop`. They add three tools to either catalog and cannot be called until enabled.
 
 For a narrower upstream impact, use `impact <symbol> --direction upstream --no-owner-expansion` (MCP: `expand_owners: false`). This can omit constructor-mediated callers; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
 
@@ -329,7 +333,7 @@ The skill checks `code-explorer status`, indexes if needed, then answers with `c
 
 ```
 code-explorer (CLI)
- ├── code-explorer-mcp        MCP server — 27 base tools, stdio/HTTP, JSON-RPC 2.0
+ ├── code-explorer-mcp        MCP server — 7 essential tools (27 with --all-tools), stdio/HTTP, JSON-RPC 2.0
  ├── code-explorer-search     Hybrid search: BM25 + ONNX semantic + RRF
  ├── code-explorer-db         Storage: in-memory (Cypher + FTS) or KuzuDB
  ├── code-explorer-ingest     Parallel ingestion pipeline (rayon) + 14 language post-passes

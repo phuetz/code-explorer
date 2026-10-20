@@ -30,6 +30,58 @@ pub fn run(scope: &str, client: &str) -> anyhow::Result<()> {
         other => Err(anyhow::anyhow!(
             "unsupported client '{other}'. Use --client claude, codex, claude-desktop, cursor, vscode, both, or all"
         )),
+    }?;
+    if scope == "project" {
+        for name in ["CLAUDE.md", "AGENTS.md"] {
+            let path = PathBuf::from(name);
+            let existing = if path.exists() {
+                std::fs::read_to_string(&path)?
+            } else {
+                String::new()
+            };
+            std::fs::write(&path, project_instructions(&existing)?)?;
+            println!("  Updated agent instructions: {name}");
+        }
+    }
+    Ok(())
+}
+
+const INSTRUCTION_START: &str = "<!-- code-explorer:start -->";
+const INSTRUCTION_END: &str = "<!-- code-explorer:end -->";
+const PROJECT_INSTRUCTIONS: &str = "<!-- code-explorer:start -->\n\
+## Code Explorer\n\
+For code location, structure, callers, inheritance or change impact, call Code Explorer before broad grep or file reads.\n\
+Use `query` to locate code, `context` for a symbol, and `impact` for transitive callers (`direction: upstream`, `expand_owners: false` for call-only chains).\n\
+Verify the cited source before answering or editing. An empty graph result does not prove absence: check tests and examples too.\n\
+<!-- code-explorer:end -->";
+
+/// Replace only our delimited section; preserve the project's own guidance.
+fn project_instructions(existing: &str) -> anyhow::Result<String> {
+    match (
+        existing.find(INSTRUCTION_START),
+        existing.find(INSTRUCTION_END),
+    ) {
+        (Some(start), Some(end)) if end >= start => Ok(format!(
+            "{}{}{}",
+            &existing[..start],
+            PROJECT_INSTRUCTIONS,
+            &existing[end + INSTRUCTION_END.len()..]
+        )),
+        (None, None) => Ok(format!(
+            "{}{}{}\n",
+            existing,
+            if existing.is_empty() {
+                ""
+            } else if existing.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            },
+            PROJECT_INSTRUCTIONS
+        )),
+        _ => anyhow::bail!(
+            "Incomplete Code Explorer instruction markers; repair them before installing"
+        ),
     }
 }
 
@@ -335,6 +387,17 @@ fn claude_desktop_config_path() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instructions_preserve_user_text_and_are_idempotent() {
+        let original = "# Project\nKeep this instruction.\n";
+        let once = project_instructions(original).unwrap();
+        assert!(once.starts_with(original));
+        assert_eq!(once, project_instructions(&once).unwrap());
+        let with_tail = format!("{once}\n## User section\nAlso keep this.\n");
+        assert_eq!(with_tail, project_instructions(&with_tail).unwrap());
+        assert!(project_instructions(INSTRUCTION_START).is_err());
+    }
 
     #[test]
     fn test_build_claude_mcp_config_new() {

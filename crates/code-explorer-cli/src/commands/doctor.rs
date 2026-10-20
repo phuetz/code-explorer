@@ -628,8 +628,13 @@ fn freshness_check(
     };
     let indexed = meta.last_commit.as_str();
     let analyze = format!("code-explorer analyze {}", repo_path.display());
-    if git::has_uncommitted_changes(repo_path) {
-        return Check::new("freshness", Level::Warn, "index is stale (working tree modified)")
+    if indexed == head && super::utils::indexed_sources_changed(repo_path) {
+        let summary = if git::has_uncommitted_changes(repo_path) {
+            "index is stale (working tree sources modified)"
+        } else {
+            "index is stale (indexed sources changed)"
+        };
+        return Check::new("freshness", Level::Warn, summary)
             .detail(format!("HEAD is {}", short(&head)))
             .fix(analyze);
     }

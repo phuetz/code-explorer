@@ -575,7 +575,13 @@ fn static_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
     }
 }
 
-pub async fn run(port: u16, host: &str, insecure_no_auth: bool, sfd_tools: bool) -> anyhow::Result<()> {
+pub async fn run(
+    port: u16,
+    host: &str,
+    insecure_no_auth: bool,
+    sfd_tools: bool,
+    all_tools: bool,
+) -> anyhow::Result<()> {
     let configured_token = http_auth_token();
     let generated_token = configured_token.is_none() && !insecure_no_auth;
     let auth_token = match resolve_auth_policy(host, configured_token, insecure_no_auth)
@@ -596,7 +602,9 @@ pub async fn run(port: u16, host: &str, insecure_no_auth: bool, sfd_tools: bool)
         }
     }
 
-    let mut backend = LocalBackend::new().with_sfd_tools(sfd_tools);
+    let mut backend = LocalBackend::new()
+        .with_sfd_tools(sfd_tools)
+        .with_all_tools(all_tools);
     if let Err(e) = backend.init() {
         eprintln!("Warning: failed to initialize backend: {e}");
     }

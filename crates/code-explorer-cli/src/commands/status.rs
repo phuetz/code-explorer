@@ -6,7 +6,7 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
     let cwd = crate::commands::query_cmd::resolve_repo_path(repo)?;
     let storage_paths = repo_manager::get_storage_paths(&cwd);
     let indexed = repo_manager::has_index(&cwd);
-    let dirty = git::has_uncommitted_changes(&cwd);
+    let dirty = super::utils::indexed_sources_changed(&cwd);
     if json {
         let meta = if indexed {
             repo_manager::load_meta(&storage_paths.storage_path)?
@@ -26,7 +26,8 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                 "indexed": indexed && meta.is_some(),
                 "status": if !indexed { "NOT INDEXED" } else if up_to_date { "INDEXED" } else { "STALE" },
                 "up_to_date": up_to_date,
-                "dirty_working_tree": dirty,
+                "dirty_working_tree": git::has_uncommitted_changes(&cwd),
+                "indexed_sources_changed": dirty,
                 "current_commit": current_commit,
                 "meta": meta,
             }))?
@@ -68,7 +69,7 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
             println!("  Commit: {}", meta.last_commit);
             println!("  Storage: {}", storage_paths.storage_path.display());
             if dirty {
-                println!("  Working tree: DIRTY (working tree modified)");
+                println!("  Sources: MODIFIED (indexed sources changed)");
             }
 
             // Check if index is stale

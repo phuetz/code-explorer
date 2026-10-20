@@ -93,6 +93,9 @@ enum Commands {
         /// Include the three SFD document authoring tools
         #[arg(long)]
         sfd_tools: bool,
+        /// Expose the full MCP catalog instead of the seven essential tools
+        #[arg(long)]
+        all_tools: bool,
     },
     /// Authenticate with ChatGPT (Codex OAuth) so the chat can use your
     /// ChatGPT Pro / Plus subscription instead of a separate API key.
@@ -114,6 +117,9 @@ enum Commands {
         /// Include the three SFD document authoring tools in the HTTP MCP API
         #[arg(long)]
         sfd_tools: bool,
+        /// Expose the full MCP catalog instead of the seven essential tools
+        #[arg(long)]
+        all_tools: bool,
     },
     /// Serve the authenticated, single-repository web chat (V1)
     ServeChat {
@@ -689,7 +695,11 @@ async fn async_main() -> anyhow::Result<()> {
             )
             .await
         }
-        Commands::Mcp { repo, sfd_tools } => commands::mcp::run(repo.as_deref(), sfd_tools).await,
+        Commands::Mcp {
+            repo,
+            sfd_tools,
+            all_tools,
+        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools).await,
         Commands::Login => match auth::login().await {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("login failed: {e}")),
@@ -706,7 +716,8 @@ async fn async_main() -> anyhow::Result<()> {
             host,
             insecure_no_auth,
             sfd_tools,
-        } => commands::serve::run(port, &host, insecure_no_auth, sfd_tools).await,
+            all_tools,
+        } => commands::serve::run(port, &host, insecure_no_auth, sfd_tools, all_tools).await,
         Commands::ServeChat {
             repo,
             host,

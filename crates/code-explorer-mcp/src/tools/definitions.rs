@@ -732,13 +732,37 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
 
 /// Convert tool definitions to the JSON format expected by MCP tools/list.
 pub fn tools_list_json() -> Value {
-    tools_list_json_with_sfd(false)
+    tools_list_json_for_profile(false, false)
 }
 
 pub fn tools_list_json_with_sfd(sfd_tools: bool) -> Value {
+    tools_list_json_for_profile(sfd_tools, false)
+}
+
+pub fn is_essential_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_repos" | "query" | "context" | "impact" | "cypher" | "search_code" | "read_file"
+    )
+}
+
+pub fn tool_enabled(name: &str, sfd_tools: bool, all_tools: bool) -> bool {
+    if is_sfd_tool(name) {
+        sfd_tools
+    } else {
+        all_tools || is_essential_tool(name)
+    }
+}
+
+/// Keep the complete catalog opt-in. Compact essential descriptions retain all arguments.
+pub fn tools_list_json_for_profile(sfd_tools: bool, all_tools: bool) -> Value {
     let tools: Vec<Value> = tool_definitions_with_sfd(sfd_tools)
         .into_iter()
-        .map(|t| {
+        .filter(|t| tool_enabled(t.name, sfd_tools, all_tools))
+        .map(|mut t| {
+            if !all_tools {
+                compact_essential(&mut t);
+            }
             json!({
                 "name": t.name,
                 "description": t.description,
@@ -748,6 +772,43 @@ pub fn tools_list_json_with_sfd(sfd_tools: bool) -> Value {
         .collect();
 
     json!({ "tools": tools })
+}
+
+fn compact_essential(tool: &mut ToolDefinition) {
+    tool.description = match tool.name {
+        "list_repos" => "List indexed repositories.",
+        "query" => "Find code by natural language. Returns symbols and execution flows.",
+        "context" => {
+            "Symbol context: callers, callees, inheritance. Ambiguous names return candidates."
+        }
+        "impact" => "Transitive callers/callees. Set expand_owners=false for call-only chains.",
+        "cypher" => "Read-only Cypher over the graph; use File nodes for paths.",
+        "search_code" => {
+            "Search code with snippets. Optional hybrid/rerank need configured models."
+        }
+        "read_file" => "Read source lines with symbol context.",
+        _ => return,
+    };
+    if let Some(props) = tool.input_schema["properties"].as_object_mut() {
+        for (name, schema) in props {
+            let description = match name.as_str() {
+                "repo" => Some("Repository name/path; defaults to launch directory."),
+                "name" | "target" => Some("Symbol, Type.member, file:member or node ID."),
+                "expand_owners" => Some("Include owning classes/structs."),
+                "group_by_process" => Some("Group by execution flow."),
+                "uid" => Some("Exact node ID."),
+                "file" => Some("File path filter."),
+                "hybrid" => Some("Fuse embeddings with BM25."),
+                "rerank" => Some("LLM reranking."),
+                _ => None,
+            };
+            if let Some(description) = description {
+                schema["description"] = json!(description);
+            } else if let Some(object) = schema.as_object_mut() {
+                object.remove("description");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -801,12 +862,47 @@ mod tests {
     fn test_tools_list_json() {
         let json = tools_list_json();
         let tools = json["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 7);
         for tool in tools {
             assert!(tool.get("name").is_some());
             assert!(tool.get("description").is_some());
             assert!(tool.get("inputSchema").is_some());
         }
+    }
+
+    #[test]
+    fn essential_catalog_budget_and_full_opt_in() {
+        let essential = tools_list_json();
+        let names: Vec<_> = essential["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 7);
+        assert!(names.iter().all(|name| is_essential_tool(name)));
+        assert!(serde_json::to_vec(&essential).unwrap().len() < 4_000);
+        assert_eq!(
+            tools_list_json_for_profile(false, true)["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            27
+        );
+        assert_eq!(
+            tools_list_json_for_profile(true, true)["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            30
+        );
+        assert_eq!(
+            tools_list_json_with_sfd(true)["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
     }
 
     #[test]

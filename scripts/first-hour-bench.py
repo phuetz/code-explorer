@@ -121,7 +121,7 @@ def main():
                              ['--sfd-tools'] if enabled else [])
         request_count += len(requests)
         names = {t['name'] for t in rows[0]['result']['tools']}
-        assert len(names) == (30 if enabled else 27)
+        assert len(names) == (10 if enabled else 7)
         assert ('write_sfd_draft' in names) == enabled
         (out / ('sfd-catalogue.json' if enabled else 'base-catalogue.json')).write_text(
             json.dumps(rows[0], indent=2) + '\n')

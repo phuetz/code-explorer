@@ -1326,8 +1326,11 @@ fn test_stale_index_warning() {
                 stale,
                 "{args:?}: {stderr}"
             );
-            assert_eq!(stderr.contains("arbre de travail modifie"), dirty,
-                "the warning must explain equal commit hashes when the working tree changed: {stderr}");
+            assert_eq!(
+                stderr.contains("sources modifiees depuis indexation"),
+                dirty,
+                "the warning must explain changes relative to the indexed sources: {stderr}"
+            );
         }
         let output = explorer(&["status", "--repo", "."]);
         assert_success(&output, "status");
@@ -1341,13 +1344,30 @@ fn test_stale_index_warning() {
     };
     check(false, false);
     fs::write(repo.join(".mcp.json"), "{}\n").unwrap();
-    check(true, true);
+    check(false, false);
     fs::remove_file(repo.join(".mcp.json")).unwrap();
     check(false, false);
+    // Follow the README installation after indexing. Agent instructions and
+    // MCP settings must not invalidate the source index, including reruns.
+    fs::write(repo.join("CLAUDE.md"), "Project guidance.\n").unwrap();
+    for _ in 0..2 {
+        assert_success(
+            &explorer(&["mcp-install", "--client", "claude", "--scope", "project"]),
+            "mcp-install",
+        );
+        check(false, false);
+    }
+    let instructions = fs::read_to_string(repo.join("CLAUDE.md")).unwrap();
+    assert!(instructions.starts_with("Project guidance.\n"));
+    assert_eq!(
+        instructions.matches("<!-- code-explorer:start -->").count(),
+        1
+    );
+    assert!(repo.join("AGENTS.md").exists());
     fs::write(repo.join("t.rs"), "fn third(){}\n").unwrap();
     git(&["add", "t.rs"]);
     git(&["commit", "-qm", "change"]);
-    check(true, false);
+    check(true, true);
     assert_success(&explorer(&["analyze", "--force", "."]), "reindex");
     check(false, false);
     fs::write(repo.join("o.rs"), "fn zzz(){}\nfn old_fn(){}\n").unwrap();
@@ -1355,7 +1375,11 @@ fn test_stale_index_warning() {
         &repo
     ));
     check(true, true);
+    assert_success(&explorer(&["analyze", "."]), "index dirty sources");
+    check(false, false);
     git(&["checkout", "--", "o.rs"]);
+    check(true, true); // Reverting sources differs from the dirty snapshot.
+    assert_success(&explorer(&["analyze", "."]), "index reverted sources");
     check(false, false);
     // A source name containing the index directory name is still a real change.
     fs::write(repo.join("source.codeexplorer.rs"), "fn extra(){}\n").unwrap();
@@ -2304,4 +2328,29 @@ fn reprise_status_text_matches_json_for_dirty_and_committed_changes() {
         "refresh index",
     );
     check("INDEXED", false);
+}
+
+#[test]
+fn prelaunch_class_context_does_not_misdiagnose_fresh_index_as_legacy() {
+    let repo = TestRepo::new("prelaunch-class-provenance");
+    fs::write(
+        repo.path().join("src/model.py"),
+        "class Scaffold:\n    pass\n\nclass App(Scaffold):\n    pass\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap(), "--skip-git"]),
+        "analyze class",
+    );
+    let output = repo.explorer(&[
+        "context",
+        "Scaffold",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "context class");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("legacy"), "{stdout}");
+    assert!(stdout.contains("liveness is not assessed for this symbol kind"));
+    assert!(stdout.contains("App"));
 }
