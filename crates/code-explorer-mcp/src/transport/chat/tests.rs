@@ -245,6 +245,86 @@ async fn jsonrpc_errors_and_catalogue() {
     assert!(!payload.contains("write_sfd_draft"));
     assert!(!payload.contains("rename"));
 }
+
+#[tokio::test]
+async fn every_published_mcp_tool_is_callable_in_chat_scope() {
+    for all_tools in [false, true] {
+        let (dir, state) = fixture();
+        *state.backend.lock().await = LocalBackend::for_repo(dir.path())
+            .unwrap()
+            .with_all_tools(all_tools);
+        let app = router(state);
+        let catalogue: Value = serde_json::from_str(
+            &body(
+                app.clone()
+                    .oneshot(request(
+                        "POST",
+                        "/mcp",
+                        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                    ))
+                    .await
+                    .unwrap(),
+            )
+            .await,
+        )
+        .unwrap();
+        let tools = catalogue["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), if all_tools { 10 } else { 7 });
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let arguments = match name {
+                "query" | "search_code" => json!({"query": "route"}),
+                "context" => json!({"name": "route"}),
+                "impact" => json!({"target": "route"}),
+                "cypher" => json!({"query": "MATCH (n:Function) RETURN n.name LIMIT 1"}),
+                "read_file" => json!({"path": "src/app.py", "start_line": 1, "end_line": 2}),
+                "list_repos" | "find_cycles" | "get_complexity" | "list_endpoints" => json!({}),
+                other => panic!("unexpected chat tool: {other}"),
+            };
+            let payload = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}})
+            .to_string();
+            let result: Value = serde_json::from_str(
+                &body(
+                    app.clone()
+                        .oneshot(request("POST", "/mcp", &payload))
+                        .await
+                        .unwrap(),
+                )
+                .await,
+            )
+            .unwrap();
+            assert!(
+                result.get("error").is_none(),
+                "{name}, all_tools={all_tools}: {result}"
+            );
+            assert_ne!(result["result"]["isError"], true, "{name}: {result}");
+        }
+        for name in ["find_cycles", "get_complexity", "list_endpoints"] {
+            assert_eq!(tools.iter().any(|tool| tool["name"] == name), all_tools);
+            if !all_tools {
+                let payload = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {"name": name, "arguments": {}}})
+                .to_string();
+                let result: Value = serde_json::from_str(
+                    &body(
+                        app.clone()
+                            .oneshot(request("POST", "/mcp", &payload))
+                            .await
+                            .unwrap(),
+                    )
+                    .await,
+                )
+                .unwrap();
+                assert!(result["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Unknown tool"));
+            }
+        }
+        assert!(!tools.iter().any(|tool| tool["name"] == "rename"));
+    }
+}
 #[tokio::test]
 async fn rejects_invalid_history_and_foreign_repo() {
     let (_dir, state) = fixture();

@@ -6,7 +6,7 @@ use tracing::{error, info};
 use crate::backend::local::LocalBackend;
 use crate::jsonrpc::{JsonRpcRequest, JsonRpcResponse};
 use crate::transport::stdio::StdioTransport;
-use crate::{prompts, resources, tools};
+use crate::{prompts, resources};
 
 /// MCP protocol version.
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -119,24 +119,14 @@ pub async fn handle_request(
             // but since this came as a request, send empty success
             JsonRpcResponse::success(id, json!({}))
         }
-        "tools/list" => JsonRpcResponse::success(
-            id,
-            tools::definitions::tools_list_json_for_profile(
-                backend.sfd_tools_enabled(),
-                backend.all_tools_enabled(),
-            ),
-        ),
+        "tools/list" => JsonRpcResponse::success(id, backend.mcp_tools_list()),
         "tools/call" => {
             let tool_name = request
                 .params
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !tools::definitions::tool_enabled(
-                tool_name,
-                backend.sfd_tools_enabled(),
-                backend.all_tools_enabled(),
-            ) {
+            if !backend.mcp_tool_allowed(tool_name) {
                 let error = crate::error::McpError::UnknownTool(tool_name.to_string());
                 return JsonRpcResponse::error(
                     id,

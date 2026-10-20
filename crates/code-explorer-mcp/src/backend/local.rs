@@ -209,6 +209,26 @@ impl LocalBackend {
         self.sfd_tools
     }
 
+    /// MCP publication and dispatch share both the selected profile and scope.
+    /// Internal chat/desktop consumers still use their direct tool surface.
+    pub fn mcp_tool_allowed(&self, name: &str) -> bool {
+        self.tool_allowed(name)
+            && crate::tools::definitions::tool_enabled(name, self.sfd_tools, self.all_tools)
+    }
+
+    pub fn mcp_tools_list(&self) -> Value {
+        let mut catalogue =
+            crate::tools::definitions::tools_list_json_for_profile(self.sfd_tools, self.all_tools);
+        if let Some(tools) = catalogue["tools"].as_array_mut() {
+            tools.retain(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(|name| self.mcp_tool_allowed(name))
+            });
+        }
+        catalogue
+    }
+
     pub fn for_repo(path: &std::path::Path) -> Result<Self> {
         let entry = entry_from_disk(&path.to_string_lossy())
             .filter(index_is_present)

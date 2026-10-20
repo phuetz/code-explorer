@@ -247,11 +247,9 @@ async fn mcp(State(state): State<ChatState>, body: Bytes) -> Response {
     let mut backend = state.backend.lock().await;
     // Only the read-only tool surface is published; no resource or prompt backdoors.
     let response = match request.method.as_str() {
-        "tools/list" => JsonRpcResponse::success(
-            id,
-            json!({"tools": tool_definitions().into_iter().filter(|t|backend.tool_allowed(t.name)).map(|t|json!({"name":t.name,"description":t.description,"inputSchema":t.input_schema})).collect::<Vec<_>>() }),
-        ),
-        "initialize" | "ping" | "tools/call" => handle_request(&request, &mut backend).await,
+        "initialize" | "ping" | "tools/list" | "tools/call" => {
+            handle_request(&request, &mut backend).await
+        }
         _ => JsonRpcResponse::error(id, -32601, "Method not available in chat mode".into(), None),
     };
     Json(response).into_response()
