@@ -14,7 +14,7 @@ arêtes des index existants. La capture conserve maintenant le receveur de `x.M(
 Les appels libres sont cherchés dans le même paquet (répertoire et déclaration
 `package`), les appels qualifiés dans le paquet importé ; les imports externes ne
 retombent pas sur un homonyme local. Les alias et les paramètres/variables qui les
-masquent sont pris en compte. Un receveur de méthode explicitement déclaré est
+masquent sont pris en compte, y compris les clés/valeurs déclarées par `for ... := range`. Leur portée reste bornée au corps de la boucle ; le paquet importé demeure visible dans l’expression `range` et après la boucle. Un receveur de méthode explicitement déclaré est
 résolu dans son type ; la vraie récursion est conservée.
 
 Sans type concret, une méthode unique est un **candidat à confiance 0,35**, jamais
@@ -52,6 +52,14 @@ inscrit est conservé. Le chat web garde son périmètre de dépôt unique.
 
 Le catalogue par défaut contient 27 outils. `mcp --sfd-tools` rétablit les trois
 outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) et leur exécution.
+L’API HTTP accepte la même activation explicite : `code-explorer serve --sfd-tools`.
+L’authentification et l’écoute locale gardent leurs réglages existants.
+Pour le desktop, lancer `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop` :
+ce réglage de démarrage active les trois outils sur le backend partagé avec le
+chat. Sans la variable (ou avec `0`), ils sont désactivés et absents du catalogue
+des outils du chat. Pour revenir au mode de base, retirer la variable et relancer.
+Les accès SFD déjà présents dans l’interface doivent utiliser une session ainsi activée.
+
 Dans `.mcp.json`, ajouter `--sfd-tools` dans `args` si cette rédaction est voulue.
 Les configurations projet existantes avec `args: ["mcp"]` bénéficient du défaut
 de répertoire sans réinstallation.

@@ -274,7 +274,7 @@ code-explorer mcp-install --client all --scope project             # Claude Code
 
 The stdio server uses the indexed repository in its launch directory (or the nearest indexed parent) when a tool call omits `repo`. An explicit per-call `repo` takes precedence. To pin a different default, use `code-explorer mcp --repo /path/to/project`. Outside an indexed directory, the single-repository fallback still works; multiple repositories require a selection.
 
-The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). They are absent from the default catalogue and cannot be called until enabled.
+The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). For HTTP, use `code-explorer serve --sfd-tools`; for the desktop shared chat backend, launch with `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop`. They are absent from the default catalogue and cannot be called until enabled.
 
 For a narrower upstream impact, use `impact <symbol> --direction upstream --no-owner-expansion` (MCP: `expand_owners: false`). This can omit constructor-mediated callers; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
 

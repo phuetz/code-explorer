@@ -1484,7 +1484,7 @@ pub async fn chat_ask(
     // `LlmProvider::stream_completion` accepts a request struct — today the
     // anti-stall heuristic at L1117+ catches "I'll search…" announcements as
     // a fallback, but `tool_choice` would let the API enforce it server-side.
-    let tools: Vec<ToolDefinition> = descriptors_to_llm_tools(&build_tool_descriptors());
+    let tools: Vec<ToolDefinition> = descriptors_to_llm_tools(&enabled_tool_descriptors(&state).await);
 
     let mut final_answer = String::new();
     let mut iteration = 0;
@@ -2365,8 +2365,16 @@ fn build_tool_descriptors() -> Vec<ChatToolDescriptor> {
 /// the desktop Tools panel to show capabilities to the user; does not
 /// touch the graph so it is cheap and can be called at any time.
 #[tauri::command]
-pub async fn list_chat_tools() -> Result<Vec<ChatToolDescriptor>, String> {
-    Ok(build_tool_descriptors())
+pub async fn list_chat_tools(state: State<'_, AppState>) -> Result<Vec<ChatToolDescriptor>, String> {
+    Ok(enabled_tool_descriptors(&state).await)
+}
+
+/// Keep the displayed and advertised tools consistent with the shared backend.
+async fn enabled_tool_descriptors(state: &AppState) -> Vec<ChatToolDescriptor> {
+    let enabled = state.mcp_backend.lock().await.sfd_tools_enabled();
+    let mut tools = build_tool_descriptors();
+    tools.retain(|tool| enabled || !code_explorer_mcp::tools::definitions::is_sfd_tool(&tool.name));
+    tools
 }
 
 /// Surface the 6 MCP prompts (`detect_impact`, `generate_map`,

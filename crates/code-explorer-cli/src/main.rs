@@ -111,6 +111,9 @@ enum Commands {
         /// is generated when CODE_EXPLORER_HTTP_TOKEN is not set.
         #[arg(long = "no-auth", alias = "insecure-no-auth")]
         insecure_no_auth: bool,
+        /// Include the three SFD document authoring tools in the HTTP MCP API
+        #[arg(long)]
+        sfd_tools: bool,
     },
     /// Serve the authenticated, single-repository web chat (V1)
     ServeChat {
@@ -702,7 +705,8 @@ async fn async_main() -> anyhow::Result<()> {
             port,
             host,
             insecure_no_auth,
-        } => commands::serve::run(port, &host, insecure_no_auth).await,
+            sfd_tools,
+        } => commands::serve::run(port, &host, insecure_no_auth, sfd_tools).await,
         Commands::ServeChat {
             repo,
             host,
