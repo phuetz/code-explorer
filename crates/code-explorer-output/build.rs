@@ -4,7 +4,7 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let package = env::var_os("CODE_EXPLORER_MERMAID_PACKAGE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("../code-explorer-desktop/ui/node_modules/mermaid"));
+        .unwrap_or_else(|| root.join("assets/mermaid"));
     let js = package.join("dist/mermaid.min.js");
     let license = package.join("LICENSE");
     let manifest = package.join("package.json");
@@ -12,7 +12,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", p.display());
     }
     let metadata: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).expect(
-        "Run npm ci in crates/code-explorer-desktop/ui before building the embedded Mermaid asset",
+        "Missing vendored Mermaid asset; restore crates/code-explorer-output/assets/mermaid or set CODE_EXPLORER_MERMAID_PACKAGE",
     ))
     .unwrap();
     let version = metadata["version"].as_str().unwrap();

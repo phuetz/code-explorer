@@ -78,7 +78,7 @@ Code Explorer fixes that. It **pre-indexes your whole codebase** into a graph of
 
 > It's the difference between asking someone to **read a book** versus handing them the **index and table of contents**.
 
-- **Written in Rust** — a 64 MB static binary, no runtime; indexes thousands of files in seconds (the very largest repos in minutes).
+- **Written in Rust** — a ~77 MB release binary, no runtime; indexes thousands of files in seconds (the very largest repos in minutes).
 - **14 languages** via tree-sitter — JavaScript, TypeScript, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Razor.
 - **MCP-native** — drops straight into Claude Code, Codex, Cursor, VS Code, or any MCP client.
 - **100% local & offline** — your code never leaves your machine. No API key required to index or query.
@@ -166,7 +166,7 @@ The chat is **bring-your-own-LLM** (Ollama for free/local, or OpenAI, Anthropic,
 ```bash
 # 1. Get the binary — either grab a prebuilt one (no Rust toolchain needed):
 #      https://github.com/phuetz/code-explorer/releases   (Linux / macOS / Windows)
-#    …or build from source (release: ~64 MB static binary):
+#    …or build from source (release: ~77 MB release binary):
 git clone https://github.com/phuetz/code-explorer.git
 cd code-explorer
 cargo build --release -p code-explorer-cli
@@ -186,6 +186,9 @@ code-explorer impact   PaymentService       # blast radius, upstream + downstrea
 code-explorer query    "where do we verify auth"   # full-text + symbol search
 code-explorer cypher   "MATCH (n:Function) RETURN n.name LIMIT 10"
 ```
+
+The CLI builds with Rust alone; Node/npm are not required. The pinned Mermaid bundle is included in the source tree. Node and Playwright are only needed at runtime for local PDF/DOCX diagram rendering.
+
 
 No internet, no API key needed for indexing or graph queries. (LLM features like `ask` and `--enrich` are optional and bring-your-own-key.) By default, Code Explorer selects parsers from file extensions. The optional `magika-detect` feature adds Magika-backed ONNX detection for extensionless files while keeping the normal extension path as the fast default.
 
@@ -336,7 +339,7 @@ See [CLAUDE.md](CLAUDE.md) for the full architecture and design notes.
 ## Why these technical choices
 
 **Rust.** Indexing a large repo means parsing thousands of files and walking millions of graph edges — the work is CPU- and memory-bound, exactly where Rust pays off. It gives:
-- a **single ~64 MB static binary** with no runtime or interpreter — drop it on `PATH` and it just runs (CI, a teammate's laptop, a server);
+- a **single ~77 MB release binary** with no runtime or interpreter — drop it on `PATH` and it just runs (CI, a teammate's laptop, a server);
 - **fearless parallelism** — file parsing fans out across cores with [rayon](https://github.com/rayon-rs/rayon) under a fixed memory budget (20 MB chunks + an LRU AST cache), so a 3,000-file repo indexes in seconds;
 - **predictable speed & memory** (no GC pauses), `opt-level 3` + thin LTO in release;
 - memory safety, so the parser never segfaults on weird input — it degrades gracefully.
