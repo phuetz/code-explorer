@@ -111,6 +111,11 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "description": "Analysis direction (default: both)",
                         "default": "both"
                     },
+                    "expand_owners": {
+                        "type": "boolean",
+                        "description": "Expand upstream through owning classes/structs (default: true). False reduces ownership noise but can omit constructor-mediated callers.",
+                        "default": true
+                    },
                     "max_depth": {
                         "type": "number",
                         "description": "Maximum traversal depth (default: 5)",

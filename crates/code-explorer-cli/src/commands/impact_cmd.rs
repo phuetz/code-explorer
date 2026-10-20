@@ -2,14 +2,21 @@
 
 use std::path::Path;
 
-use code_explorer_core::impact::{analyze_impact, ImpactDirectionResult};
+use code_explorer_core::impact::{
+    analyze_impact_with_options, ImpactDirectionResult, ImpactOptions,
+};
 use code_explorer_core::storage::repo_manager;
 
 pub(super) const DEPENDENCIES_HEADING: &str = "Downstream (calls / dependencies)";
 pub(super) const DEPENDENTS_HEADING: &str =
     "Upstream (called by / potentially impacted if modified)";
 
-pub async fn run(target: &str, repo: Option<&str>, direction: &str) -> anyhow::Result<()> {
+pub async fn run(
+    target: &str,
+    repo: Option<&str>,
+    direction: &str,
+    no_owner_expansion: bool,
+) -> anyhow::Result<()> {
     let repo_path = resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
     let storage = repo_manager::get_storage_paths(&repo_path);
@@ -24,7 +31,14 @@ pub async fn run(target: &str, repo: Option<&str>, direction: &str) -> anyhow::R
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
     code_explorer_core::symbol::selection::select_symbol(&graph, target, None)?;
     let max_depth = 5;
-    let Some(impact) = analyze_impact(&graph, target, max_depth) else {
+    let Some(impact) = analyze_impact_with_options(
+        &graph,
+        target,
+        max_depth,
+        ImpactOptions {
+            expand_owners: !no_owner_expansion,
+        },
+    ) else {
         println!("Symbol '{}' not found.", target);
         return Ok(());
     };
@@ -37,6 +51,9 @@ pub async fn run(target: &str, repo: Option<&str>, direction: &str) -> anyhow::R
         impact.target.name, direction
     );
     println!("ID: {}", impact.target.id);
+    if no_owner_expansion {
+        println!("Owner expansion: disabled");
+    }
     println!("{}", "-".repeat(50));
 
     if use_downstream {

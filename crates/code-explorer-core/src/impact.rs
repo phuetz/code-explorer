@@ -47,14 +47,38 @@ pub struct ImpactAnalysis {
     pub upstream: ImpactDirectionResult,
 }
 
+/// Membership expansion is retained by default for compatibility: a caller
+/// can choose a narrower call impact without losing the broader class use view.
+#[derive(Debug, Clone, Copy)]
+pub struct ImpactOptions {
+    pub expand_owners: bool,
+}
+
+impl Default for ImpactOptions {
+    fn default() -> Self {
+        Self {
+            expand_owners: true,
+        }
+    }
+}
+
 pub fn analyze_impact(
     graph: &KnowledgeGraph,
     target: &str,
     max_depth: usize,
 ) -> Option<ImpactAnalysis> {
+    analyze_impact_with_options(graph, target, max_depth, ImpactOptions::default())
+}
+
+pub fn analyze_impact_with_options(
+    graph: &KnowledgeGraph,
+    target: &str,
+    max_depth: usize,
+    options: ImpactOptions,
+) -> Option<ImpactAnalysis> {
     let target_node = resolve_impact_target(graph, target)?;
     let seed_ids = collect_impact_seed_ids(graph, &target_node);
-    let (forward, reverse) = build_impact_adjacency(graph);
+    let (forward, reverse) = build_impact_adjacency(graph, options);
 
     Some(ImpactAnalysis {
         downstream: bfs_impact(graph, &seed_ids, &forward, max_depth),
@@ -91,7 +115,8 @@ pub fn is_impact_traversal_edge(rel_type: RelationshipType) -> bool {
 }
 
 fn resolve_impact_target(graph: &KnowledgeGraph, target: &str) -> Option<ImpactTarget> {
-    let node = crate::symbol::selection::unique_symbol(target, find_symbols(graph, target)).ok()??;
+    let node =
+        crate::symbol::selection::unique_symbol(target, find_symbols(graph, target)).ok()??;
     Some(ImpactTarget {
         id: node.id.clone(),
         name: node.properties.name.clone(),
@@ -139,6 +164,7 @@ fn collect_impact_seed_ids(graph: &KnowledgeGraph, target: &ImpactTarget) -> Vec
 
 fn build_impact_adjacency(
     graph: &KnowledgeGraph,
+    options: ImpactOptions,
 ) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) {
     let mut forward: HashMap<String, Vec<String>> = HashMap::new();
     let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
@@ -150,15 +176,36 @@ fn build_impact_adjacency(
         // Method-level IMPLEMENTS represents runtime dispatch from the
         // contract to its implementation. Type heritage keeps its direction.
         let method_dispatch = rel.rel_type == RelationshipType::Implements
-            && graph.get_node(&rel.source_id).is_some_and(|n| n.label == NodeLabel::Method)
-            && graph.get_node(&rel.target_id).is_some_and(|n| n.label == NodeLabel::Method);
+            && graph
+                .get_node(&rel.source_id)
+                .is_some_and(|n| n.label == NodeLabel::Method)
+            && graph
+                .get_node(&rel.target_id)
+                .is_some_and(|n| n.label == NodeLabel::Method);
         let (source, target) = if method_dispatch {
             (&rel.target_id, &rel.source_id)
         } else {
             (&rel.source_id, &rel.target_id)
         };
-        forward.entry(source.clone()).or_default().push(target.clone());
-        reverse.entry(target.clone()).or_default().push(source.clone());
+        forward
+            .entry(source.clone())
+            .or_default()
+            .push(target.clone());
+        // Restrict only the reverse walk. Downstream traversal and class
+        // target member seeds retain their existing behavior.
+        if options.expand_owners
+            || !matches!(
+                rel.rel_type,
+                RelationshipType::HasMethod
+                    | RelationshipType::HasProperty
+                    | RelationshipType::HasAction
+            )
+        {
+            reverse
+                .entry(target.clone())
+                .or_default()
+                .push(source.clone());
+        }
     }
 
     (forward, reverse)
@@ -332,6 +379,67 @@ mod tests {
         assert!(downstream_ids.contains(&"Method:src/planner.ts:createPlan"));
         assert_eq!(impact.upstream.total(), 2);
         assert_eq!(impact.downstream.total(), 2);
+    }
+
+    #[test]
+    fn first_hour_method_impact_does_not_require_owner() {
+        let mut graph = KnowledgeGraph::new();
+        for (id, label, name) in [
+            ("owner", NodeLabel::Class, "Owner"),
+            ("method", NodeLabel::Method, "run"),
+            ("caller", NodeLabel::Function, "caller"),
+            ("consumer", NodeLabel::Function, "consumer"),
+        ] {
+            graph.add_node(node(id, label, name, "src/app.ts"));
+        }
+        graph.add_relationship(rel(
+            "membership",
+            "owner",
+            "method",
+            RelationshipType::HasMethod,
+        ));
+        graph.add_relationship(rel(
+            "direct-call",
+            "caller",
+            "method",
+            RelationshipType::Calls,
+        ));
+        graph.add_relationship(rel(
+            "type-use",
+            "consumer",
+            "owner",
+            RelationshipType::Calls,
+        ));
+        let impact = analyze_impact_with_options(
+            &graph,
+            "run",
+            5,
+            ImpactOptions {
+                expand_owners: false,
+            },
+        )
+        .unwrap();
+        let ids: Vec<_> = impact
+            .upstream
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["caller"]);
+        let legacy = analyze_impact(&graph, "run", 5).unwrap();
+        assert_eq!(legacy.upstream.total(), 3);
+        assert_eq!(impact.downstream, legacy.downstream);
+        let owner = analyze_impact_with_options(
+            &graph,
+            "Owner",
+            5,
+            ImpactOptions {
+                expand_owners: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(owner.seed_ids.len(), 2);
+        assert!(owner.upstream.nodes.iter().any(|n| n.id == "caller"));
     }
 
     #[test]

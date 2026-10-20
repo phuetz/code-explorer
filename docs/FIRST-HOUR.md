@@ -55,3 +55,56 @@ outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) et leur exécut
 Dans `.mcp.json`, ajouter `--sfd-tools` dans `args` si cette rédaction est voulue.
 Les configurations projet existantes avec `args: ["mcp"]` bénéficient du défaut
 de répertoire sans réinstallation.
+
+## Impact amont : option sans expansion du propriétaire
+
+```bash
+code-explorer impact 'Function:src/flask/app.py:make_response' --direction upstream --no-owner-expansion
+code-explorer impact TrimShortHTML --direction upstream --no-owner-expansion
+```
+
+En MCP : `impact` avec `"expand_owners": false`. Le défaut reste `true`.
+Seules les arêtes d’appartenance (`HasMethod`, `HasProperty`, `HasAction`) vers
+l’amont sont retirées du parcours. Le parcours aval et les méthodes utilisées
+comme points de départ d’une requête de classe restent identiques.
+
+La suppression systématique a fait échouer le test existant
+`impact_walks_membership_edges_in_both_directions`. Le banc réel montre aussi une
+perte : Q3, `mergeHeaders`, passe de six symboles utiles à son seul constructeur.
+Le chemin constructeur → classe Ky → create est nécessaire à ce cas. La correction
+est donc livrée uniquement comme option.
+
+Mesures sur les mêmes graphes, après correction Go, profondeur 5 :
+
+| Cas | Mode | Résultats | Témoins retrouvés | Rappel sur témoins | Précision confirmée minimale |
+|---|---|---:|---:|---:|---:|
+| Q6 Flask | défaut | 81 | 5/5 | 100 % | ≥ 6,17 % |
+| Q6 Flask | sans propriétaire | 5 | 5/5 | 100 % | 100 % |
+| Q10 Hugo | défaut | 55 | 22/30 | 73,33 % | ≥ 40 % |
+| Q10 Hugo | sans propriétaire | 19 | 19/30 | 63,33 % | 100 % |
+| Q3 ky | défaut | 6 | 6/6 | 100 % | 100 % |
+| Q3 ky | sans propriétaire | 1 | 1/6 | 16,67 % | 100 % |
+
+Le rappel est mesuré sur un oracle figé de témoins lus dans le code, **pas sur
+l’ensemble des appels dynamiques possibles**. La précision minimale est le nombre
+de témoins confirmés divisé par tous les résultats : les résultats hors oracle ne
+sont pas déclarés faux. Q10 inclut explicitement onze wrappers de
+`page__per_output.go` pour rendre visible la perte de rappel liée aux interfaces.
+Les cinq appelants directs de `TrimShortHTML` restent présents dans les deux modes.
+Le mode sans propriétaire perd trois wrappers vrais trouvés par le défaut.
+
+Oracle et preuves de lecture : [public-oracle.json](../tests/first-hour/public-oracle.json).
+Rejeu sans clone, téléchargement ni LLM, sur les clones publics déjà présents :
+
+```bash
+python3 scripts/first-hour-bench.py \
+  --binary target/release/code-explorer \
+  --repos-root /chemin/vers/les/clones-existants \
+  --output /chemin/vers/les/preuves \
+  --reindex
+```
+
+Le script vérifie les révisions du banc, rejoue les dix questions CLI/MCP, compare
+les deux modes d’impact, contrôle la parité CLI/MCP, le dépôt par défaut et les
+catalogues avec/sans SFD. Il écrit les réponses brutes et `summary.json` ; Q9 reste
+une limite observée, pas un test annoncé vert.

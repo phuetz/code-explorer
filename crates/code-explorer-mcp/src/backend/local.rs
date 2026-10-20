@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
-use code_explorer_core::impact::{analyze_impact, ImpactNode};
+use code_explorer_core::impact::{analyze_impact_with_options, ImpactNode, ImpactOptions};
 use code_explorer_core::storage::repo_manager::{self, registry_entry_id, RegistryEntry};
 use code_explorer_db::inmemory::cypher::GraphIndexes;
 use code_explorer_db::inmemory::fts::{fts_result_to_json, FtsIndex, FtsResult};
@@ -1119,7 +1119,8 @@ impl LocalBackend {
         let graph = self.load_cached_snapshot(&snap_path)?;
         let target_node = select_symbol(&graph, target, None)?
             .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
-        let impact = analyze_impact(graph.as_ref(), &target_node.id, max_depth)
+        let expand_owners = args.get("expand_owners").and_then(Value::as_bool).unwrap_or(true);
+        let impact = analyze_impact_with_options(graph.as_ref(), &target_node.id, max_depth, ImpactOptions { expand_owners })
             .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found in graph", target)))?;
 
         let format_rows = |rows: &[ImpactNode]| -> Vec<Value> {
@@ -1168,6 +1169,7 @@ impl LocalBackend {
                 "target": target,
                 "direction": direction,
                 "maxDepth": max_depth,
+                "expandOwners": expand_owners,
                 "matchedTargetId": impact.target.id,
                 "counts": {
                     "upstream": impact.upstream.total(),
@@ -4673,6 +4675,12 @@ mod tests {
         assert_eq!(result["_meta"]["counts"]["upstream"], 2);
         assert_eq!(result["_meta"]["counts"]["downstream"], 2);
         assert_eq!(result["_meta"]["counts"]["total"], 4);
+        let narrow = backend.call_tool("impact", &json!({
+            "repo": "test-impact", "target": "executePlan", "direction": "both", "expand_owners": false
+        })).await.unwrap();
+        assert_eq!(narrow["_meta"]["counts"]["upstream"], 0);
+        assert_eq!(narrow["_meta"]["counts"]["downstream"], 2);
+        assert_eq!(narrow["_meta"]["expandOwners"], false);
 
         std::fs::remove_dir_all(repo_dir).unwrap();
     }

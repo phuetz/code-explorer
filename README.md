@@ -276,6 +276,8 @@ The stdio server uses the indexed repository in its launch directory (or the nea
 
 The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). They are absent from the default catalogue and cannot be called until enabled.
 
+For a narrower upstream impact, use `impact <symbol> --direction upstream --no-owner-expansion` (MCP: `expand_owners: false`). This can omit constructor-mediated callers; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
+
 **Any MCP client** — point it at `code-explorer mcp` (stdio), or `CODE_EXPLORER_HTTP_TOKEN=<secret> code-explorer serve --port 3010` for the HTTP transport (a fresh session token is generated when none is configured; `--no-auth` opts out on loopback only).
 
 Full setup guide: [docs/agent-install.md](docs/agent-install.md).

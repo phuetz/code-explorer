@@ -260,6 +260,9 @@ enum Commands {
         /// upstream: called by / potentially impacted; downstream: calls / dependencies
         #[arg(short, long, default_value = "both", value_parser = ["upstream", "downstream", "both"])]
         direction: String,
+        /// Do not expand upstream through the owning class or struct
+        #[arg(long)]
+        no_owner_expansion: bool,
     },
     /// Execute a raw Cypher query
     Cypher {
@@ -771,7 +774,8 @@ async fn async_main() -> anyhow::Result<()> {
             target,
             repo,
             direction,
-        } => commands::impact_cmd::run(&target, repo.as_deref(), &direction).await,
+            no_owner_expansion,
+        } => commands::impact_cmd::run(&target, repo.as_deref(), &direction, no_owner_expansion).await,
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }
