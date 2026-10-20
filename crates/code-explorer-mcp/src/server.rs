@@ -24,6 +24,7 @@ fn server_info() -> Value {
 /// Reads JSON-RPC messages from stdin, dispatches them, and writes
 /// responses to stdout. Handles graceful shutdown on ctrl+c.
 pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result<()> {
+    backend.use_current_repo();
     // Initialize backend (load registry)
     if let Err(e) = backend.init() {
         error!("Failed to initialize backend: {e}");
@@ -118,7 +119,10 @@ pub async fn handle_request(
             // but since this came as a request, send empty success
             JsonRpcResponse::success(id, json!({}))
         }
-        "tools/list" => JsonRpcResponse::success(id, tools::definitions::tools_list_json()),
+        "tools/list" => JsonRpcResponse::success(
+            id,
+            tools::definitions::tools_list_json_with_sfd(backend.sfd_tools_enabled()),
+        ),
         "tools/call" => {
             let tool_name = request
                 .params
@@ -133,12 +137,9 @@ pub async fn handle_request(
 
             match backend.call_tool(tool_name, &arguments).await {
                 Ok(result) => JsonRpcResponse::success(id, result),
-                Err(e) => JsonRpcResponse::error(
-                    id,
-                    e.error_code(),
-                    e.to_string(),
-                    Some(e.error_data()),
-                ),
+                Err(e) => {
+                    JsonRpcResponse::error(id, e.error_code(), e.to_string(), Some(e.error_data()))
+                }
             }
         }
         "resources/list" => JsonRpcResponse::success(id, resources::resource_definitions()),
@@ -218,7 +219,43 @@ mod tests {
         let resp = handle_request(&req, &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 27);
+    }
+
+    #[tokio::test]
+    async fn first_hour_default_tools_exclude_sfd() {
+        let mut backend = LocalBackend::new();
+        let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+        let result = resp.result.unwrap();
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 27);
+        assert!(!tools.iter().any(|t| t["name"] == "write_sfd_draft"));
+        let call = handle_request(
+            &make_request(
+                "tools/call",
+                json!({"name": "write_sfd_draft", "arguments": {}}),
+            ),
+            &mut backend,
+        )
+        .await;
+        assert_eq!(call.error.unwrap().message, "Unknown tool: write_sfd_draft");
+    }
+
+    #[tokio::test]
+    async fn first_hour_sfd_option_adds_exactly_three_tools() {
+        let mut backend = LocalBackend::new().with_sfd_tools(true);
+        let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+        let result = resp.result.unwrap();
+        let tools = result["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 30);
+        for name in ["list_sfd_pages", "write_sfd_draft", "validate_sfd"] {
+            assert!(tools.iter().any(|t| t["name"] == name));
+            let result = backend.call_tool(name, &json!({})).await;
+            assert!(!matches!(
+                result,
+                Err(crate::error::McpError::UnknownTool(_))
+            ));
+        }
     }
 
     #[tokio::test]
@@ -255,7 +292,10 @@ mod tests {
         let mut backend = LocalBackend::new();
 
         let unknown = handle_request(
-            &make_request("tools/call", json!({"name": "no_such_tool", "arguments": {}})),
+            &make_request(
+                "tools/call",
+                json!({"name": "no_such_tool", "arguments": {}}),
+            ),
             &mut backend,
         )
         .await;

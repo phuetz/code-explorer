@@ -11,7 +11,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-BSL_1.1-3b82f6?style=flat-square" alt="License: Business Source License 1.1"/></a>
   <img src="https://img.shields.io/badge/Rust-1.75+-ce422b?style=flat-square&logo=rust" alt="Rust"/>
   <img src="https://img.shields.io/badge/languages-14-22c55e?style=flat-square" alt="14 languages"/>
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-30_tools-a855f7?style=flat-square" alt="MCP server"/></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-27_tools-a855f7?style=flat-square" alt="MCP server"/></a>
   <img src="https://img.shields.io/badge/tests-1007-16a34a?style=flat-square" alt="1007 tests"/>
   <img src="https://img.shields.io/badge/runs-100%25_local-0ea5e9?style=flat-square" alt="100% local"/>
 </p>
@@ -74,7 +74,7 @@ code-explorer context ClientFromEnvironment --repo /path/to/repo
 
 AI coding assistants read files **one at a time, on demand**. On a real-world project (800+ files) they must read dozens of files to follow a single call chain, they start from scratch every conversation, and they fill their context window with raw source code that leaves no room to think.
 
-Code Explorer fixes that. It **pre-indexes your whole codebase** into a graph of relationships — 50+ node types, typed edges, persisted to disk — and exposes it through **30 MCP tools**. Your agent asks a question; Code Explorer returns just the relevant relationships. The agent gets a "brain" that already knows the structure, instead of rebuilding it from raw text every time.
+Code Explorer fixes that. It **pre-indexes your whole codebase** into a graph of relationships — 50+ node types, typed edges, persisted to disk — and exposes it through **27 MCP tools by default**. Your agent asks a question; Code Explorer returns just the relevant relationships. The agent gets a "brain" that already knows the structure, instead of rebuilding it from raw text every time.
 
 > It's the difference between asking someone to **read a book** versus handing them the **index and table of contents**.
 
@@ -230,7 +230,7 @@ map first, then filter the noisy output.
 
 ## Use it with your agent
 
-Code Explorer is an **MCP server** — connect it once and your agent gains 30 code-intelligence tools.
+Code Explorer is an **MCP server** — connect it once and your agent gains 27 code-intelligence tools by default.
 
 **Claude Code**
 
@@ -272,6 +272,10 @@ code-explorer mcp-install --client both --scope project            # Claude Code
 code-explorer mcp-install --client all --scope project             # Claude Code + Cursor + VS Code project configs, Codex user config
 ```
 
+The stdio server uses the indexed repository in its launch directory (or the nearest indexed parent) when a tool call omits `repo`. An explicit per-call `repo` takes precedence. To pin a different default, use `code-explorer mcp --repo /path/to/project`. Outside an indexed directory, the single-repository fallback still works; multiple repositories require a selection.
+
+The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). They are absent from the default catalogue and cannot be called until enabled.
+
 **Any MCP client** — point it at `code-explorer mcp` (stdio), or `CODE_EXPLORER_HTTP_TOKEN=<secret> code-explorer serve --port 3010` for the HTTP transport (a fresh session token is generated when none is configured; `--no-auth` opts out on loopback only).
 
 Full setup guide: [docs/agent-install.md](docs/agent-install.md).
@@ -308,7 +312,7 @@ The skill checks `code-explorer status`, indexes if needed, then answers with `c
 |---|---|
 | **Knowledge Graph** | 50+ node types, 27 typed relationship kinds (calls, imports, inheritance, ownership), O(1) lookup, persisted snapshots |
 | **14 Languages** | JS, TS, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Razor — tree-sitter parsers with per-language structural nesting & call resolution |
-| **MCP Server** | 30 tools, stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
+| **MCP Server** | 27 tools by default (30 with SFD), stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
 | **Hybrid Search** | BM25 lexical + optional ONNX semantic embeddings, fused via Reciprocal Rank Fusion; optional LLM reranker |
 | **Impact / Blast Radius** | Upstream callers, downstream callees, transitive reach of any symbol |
 | **Git Analytics** | Hotspots (churn), temporal coupling, ownership, single-score health report (A–E) |
@@ -323,7 +327,7 @@ The skill checks `code-explorer status`, indexes if needed, then answers with `c
 
 ```
 code-explorer (CLI)
- ├── code-explorer-mcp        MCP server — 30 tools, stdio/HTTP, JSON-RPC 2.0
+ ├── code-explorer-mcp        MCP server — 27 base tools, stdio/HTTP, JSON-RPC 2.0
  ├── code-explorer-search     Hybrid search: BM25 + ONNX semantic + RRF
  ├── code-explorer-db         Storage: in-memory (Cypher + FTS) or KuzuDB
  ├── code-explorer-ingest     Parallel ingestion pipeline (rayon) + 14 language post-passes

@@ -86,7 +86,14 @@ enum Commands {
         third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Start MCP server (stdio transport)
-    Mcp,
+    Mcp {
+        /// Default repository name or path (otherwise use the launch directory)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Include the three SFD document authoring tools
+        #[arg(long)]
+        sfd_tools: bool,
+    },
     /// Authenticate with ChatGPT (Codex OAuth) so the chat can use your
     /// ChatGPT Pro / Plus subscription instead of a separate API key.
     Login,
@@ -618,7 +625,7 @@ async fn async_main() -> anyhow::Result<()> {
     let log_level = match &cli.command {
         Commands::Analyze { verbose, .. } if *verbose => tracing::Level::DEBUG,
         Commands::Analyze { .. } => tracing::Level::WARN,
-        Commands::Mcp => tracing::Level::WARN, // Quiet for stdio MCP
+        Commands::Mcp { .. } => tracing::Level::WARN, // Quiet for stdio MCP
         _ => tracing::Level::INFO,
     };
 
@@ -676,7 +683,7 @@ async fn async_main() -> anyhow::Result<()> {
             )
             .await
         }
-        Commands::Mcp => commands::mcp::run().await,
+        Commands::Mcp { repo, sfd_tools } => commands::mcp::run(repo.as_deref(), sfd_tools).await,
         Commands::Login => match auth::login().await {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("login failed: {e}")),

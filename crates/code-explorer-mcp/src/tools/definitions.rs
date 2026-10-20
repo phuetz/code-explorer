@@ -13,7 +13,15 @@ pub struct ToolDefinition {
 
 /// Return definitions for all MCP tools.
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    tool_definitions_with_sfd(false)
+}
+
+pub fn is_sfd_tool(name: &str) -> bool {
+    matches!(name, "list_sfd_pages" | "write_sfd_draft" | "validate_sfd")
+}
+
+pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
+    let mut definitions = vec![
         ToolDefinition {
             name: "list_repos",
             description: "List all indexed repositories with their stats and last-indexed timestamps.",
@@ -712,12 +720,18 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
         },
-    ]
+    ];
+    definitions.retain(|tool| sfd_tools || !is_sfd_tool(tool.name));
+    definitions
 }
 
 /// Convert tool definitions to the JSON format expected by MCP tools/list.
 pub fn tools_list_json() -> Value {
-    let tools: Vec<Value> = tool_definitions()
+    tools_list_json_with_sfd(false)
+}
+
+pub fn tools_list_json_with_sfd(sfd_tools: bool) -> Value {
+    let tools: Vec<Value> = tool_definitions_with_sfd(sfd_tools)
         .into_iter()
         .map(|t| {
             json!({
@@ -737,7 +751,7 @@ mod tests {
 
     #[test]
     fn test_tool_definitions_count() {
-        assert_eq!(tool_definitions().len(), 30);
+        assert_eq!(tool_definitions().len(), 27);
     }
 
     #[test]
@@ -773,16 +787,16 @@ mod tests {
         assert!(names.contains(&"list_env_vars"));
         assert!(names.contains(&"get_endpoint_handler"));
         // SFD doc-authoring workflow (P1.1)
-        assert!(names.contains(&"list_sfd_pages"));
-        assert!(names.contains(&"write_sfd_draft"));
-        assert!(names.contains(&"validate_sfd"));
+        assert!(!names.contains(&"list_sfd_pages"));
+        assert!(!names.contains(&"write_sfd_draft"));
+        assert!(!names.contains(&"validate_sfd"));
     }
 
     #[test]
     fn test_tools_list_json() {
         let json = tools_list_json();
         let tools = json["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 27);
         for tool in tools {
             assert!(tool.get("name").is_some());
             assert!(tool.get("description").is_some());

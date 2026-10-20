@@ -41,3 +41,17 @@ des fonctions de `is.ts` ; Q9 cesse de remonter `Where`/`Is`/`To`, mais ne retro
 pas `goldmarkConverter.Convert` dans les dix premiers résultats. La requête
 `goldmark convert` reste adaptée à ce cas. Ce correctif ne suffit donc pas à
 qualifier Q9 de réponse juste en langage naturel.
+
+## Serveur MCP
+
+Le serveur stdio prend le dépôt indexé du répertoire de lancement (ou son parent
+indexé le plus proche) quand l’appel omet `repo`, même si plusieurs dépôts sont
+inscrits au registre. `mcp --repo <nom-ou-chemin>` fixe un défaut explicite ; le
+`repo` de chaque appel reste prioritaire. Hors dépôt, le repli sur un unique dépôt
+inscrit est conservé. Le chat web garde son périmètre de dépôt unique.
+
+Le catalogue par défaut contient 27 outils. `mcp --sfd-tools` rétablit les trois
+outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) et leur exécution.
+Dans `.mcp.json`, ajouter `--sfd-tools` dans `args` si cette rédaction est voulue.
+Les configurations projet existantes avec `args: ["mcp"]` bénéficient du défaut
+de répertoire sans réinstallation.

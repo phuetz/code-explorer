@@ -34,6 +34,9 @@ use code_explorer_core::symbol::selection::select_symbol;
 pub struct LocalBackend {
     /// HTTP chat mode never follows the global registry or discovers other repos.
     scoped: bool,
+    default_repo: Option<String>,
+    current_dir: Option<PathBuf>,
+    sfd_tools: bool,
     pool: ConnectionPool,
     registry: Vec<RegistryEntry>,
     /// Registry file this backend mirrors. Overridable so tests (and embedders)
@@ -158,6 +161,9 @@ impl LocalBackend {
     pub fn with_registry_path(registry_path: PathBuf) -> Self {
         Self {
             scoped: false,
+            default_repo: None,
+            current_dir: None,
+            sfd_tools: false,
             pool: ConnectionPool::new(),
             registry: Vec::new(),
             registry_path,
@@ -169,6 +175,26 @@ impl LocalBackend {
             fts_cache: HashMap::new(),
             browse_cache: HashMap::new(),
         }
+    }
+
+    /// Explicit default for a stdio MCP session; per-call `repo` still wins.
+    pub fn with_default_repo(mut self, repo: String) -> Self {
+        self.default_repo = Some(repo);
+        self
+    }
+
+    /// Capture the launch directory once, without changing process-wide cwd.
+    pub fn use_current_repo(&mut self) {
+        self.current_dir = std::env::current_dir().ok();
+    }
+
+    pub fn with_sfd_tools(mut self, enabled: bool) -> Self {
+        self.sfd_tools = enabled;
+        self
+    }
+
+    pub fn sfd_tools_enabled(&self) -> bool {
+        self.sfd_tools
     }
 
     pub fn for_repo(path: &std::path::Path) -> Result<Self> {
@@ -542,6 +568,18 @@ impl LocalBackend {
     pub fn resolve_repo(&self, repo: Option<&str>) -> Result<RegistryEntry> {
         match repo {
             None => {
+                if !self.scoped {
+                    if let Some(repo) = &self.default_repo {
+                        return self.resolve_repo(Some(repo));
+                    }
+                    if let Some(cwd) = &self.current_dir {
+                        for path in cwd.ancestors() {
+                            if let Some(entry) = entry_from_disk(&path.to_string_lossy()).filter(index_is_present) {
+                                return Ok(entry);
+                            }
+                        }
+                    }
+                }
                 if self.registry.len() == 1 {
                     Ok(self.registry[0].clone())
                 } else if self.registry.is_empty() {
@@ -680,6 +718,9 @@ impl LocalBackend {
                 tool: name.into(),
                 reason: "Tool unavailable in read-only chat mode".into(),
             });
+        }
+        if crate::tools::definitions::is_sfd_tool(name) && !self.sfd_tools {
+            return Err(McpError::UnknownTool(name.to_string()));
         }
         // Pick up repositories indexed since the server started (defect D1).
         self.refresh_registry_if_changed();
@@ -4428,6 +4469,36 @@ mod tests {
             }
         }
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn first_hour_default_repo_priorities_and_scope() {
+        let dir = sandbox("default-repo");
+        let project = dir.join("project");
+        std::fs::create_dir_all(project.join("subdir")).unwrap();
+        write_index_meta(&project);
+        std::fs::write(project.join(".codeexplorer/graph.bin"), b"{}").unwrap();
+        let other = entry_for(&dir.join("other"));
+        let third = entry_for(&dir.join("third"));
+        let mut backend = LocalBackend::with_registry_path(dir.join("registry.json"));
+        backend.registry = vec![entry_for(&project), other.clone(), third.clone()];
+        // Simulate a captured launch cwd without changing the process cwd.
+        backend.current_dir = Some(project.join("subdir"));
+        assert_eq!(backend.resolve_repo(None).unwrap().path, project.display().to_string());
+        backend = backend.with_default_repo("other".into());
+        assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
+        assert_eq!(backend.resolve_repo(Some("third")).unwrap().path, third.path);
+        backend.default_repo = None;
+        backend.current_dir = Some(dir.clone());
+        assert!(backend.resolve_repo(None).is_err());
+        backend.registry = vec![other.clone()];
+        assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
+        // Web chat keeps its existing single-repository boundary.
+        backend.scoped = true;
+        backend.current_dir = Some(project);
+        backend.default_repo = Some(third.path);
+        assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
