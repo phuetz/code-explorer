@@ -1,0 +1,920 @@
+# BFS par cypher (1 saut) depuis Function:django/contrib/auth/__init__.py:login vers get_random_string (django/utils/crypto.py)
+# résultat : {"id": "D-P1", "trouve": true, "chemin": ["Function:django/contrib/auth/__init__.py:login", "Function:django/middleware/csrf.py:rotate_token", "Function:django/middleware/csrf.py:_add_new_csrf_cookie", "Function:django/middleware/csrf.py:_get_new_csrf_string", "Function:django/utils/crypto.py:get_random_string"], "appels_cypher": 55, "noeuds_visites": 105, "secondes": 81.275, "caracteres": 20955, "jetons_approx": 5239}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/__init__.py:login' RETURN b.id, b.name, b.filePath"
+OK 10 results
+
+[
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:get",
+    "b.name": "get"
+  },
+  {
+    "b.filePath": "django/contrib/auth/__init__.py",
+    "b.id": "Function:django/contrib/auth/__init__.py:_get_backend_from_user",
+    "b.name": "_get_backend_from_user"
+  },
+  {
+    "b.filePath": "django/contrib/auth/__init__.py",
+    "b.id": "Function:django/contrib/auth/__init__.py:_get_user_session_key",
+    "b.name": "_get_user_session_key"
+  },
+  {
+    "b.filePath": "django/contrib/auth/base_user.py",
+    "b.id": "Function:django/contrib/auth/base_user.py:get_session_auth_hash",
+    "b.name": "get_session_auth_hash"
+  },
+  {
+    "b.filePath": "django/contrib/contenttypes/fields.py",
+    "b.id": "Function:django/contrib/contenttypes/fields.py:value_to_string",
+    "b.name": "value_to_string"
+  },
+  {
+    "b.filePath": "django/contrib/sessions/backends/base.py",
+    "b.id": "Function:django/contrib/sessions/backends/base.py:cycle_key",
+    "b.name": "cycle_key"
+  },
+  {
+    "b.filePath": "django/contrib/sessions/backends/base.py",
+    "b.id": "Function:django/contrib/sessions/backends/base.py:flush",
+    "b.name": "flush"
+  },
+  {
+    "b.filePath": "django/core/mail/message.py",
+    "b.id": "Function:django/core/mail/message.py:send",
+    "b.name": "send"
+  },
+  {
+    "b.filePath": "django/middleware/csrf.py",
+    "b.id": "Function:django/middleware/csrf.py:rotate_token",
+    "b.name": "rotate_token"
+  },
+  {
+    "b.filePath": "django/utils/crypto.py",
+    "b.id": "Function:django/utils/crypto.py:constant_time_compare",
+    "b.name": "constant_time_compare"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/views/autocomplete.py:get' RETURN b.id, b.name, b.filePath"
+OK 7 results
+
+[
+  {
+    "b.filePath": "django/http/response.py",
+    "b.id": "Class:django/http/response.py:JsonResponse",
+    "b.name": "JsonResponse"
+  },
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:get_queryset",
+    "b.name": "get_queryset"
+  },
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:has_perm",
+    "b.name": "has_perm"
+  },
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:process_request",
+    "b.name": "process_request"
+  },
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:serialize_result",
+    "b.name": "serialize_result"
+  },
+  {
+    "b.filePath": "django/core/paginator.py",
+    "b.id": "Function:django/core/paginator.py:has_next",
+    "b.name": "has_next"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get_context_data",
+    "b.name": "get_context_data"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/__init__.py:_get_backend_from_user' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/auth/__init__.py",
+    "b.id": "Function:django/contrib/auth/__init__.py:_get_backends",
+    "b.name": "_get_backends"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/__init__.py:_get_user_session_key' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/__init__.py",
+    "b.id": "Function:django/contrib/auth/__init__.py:get_user_model",
+    "b.name": "get_user_model"
+  },
+  {
+    "b.filePath": "django/contrib/auth/forms.py",
+    "b.id": "Function:django/contrib/auth/forms.py:to_python",
+    "b.name": "to_python"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/base_user.py:get_session_auth_hash' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/auth/base_user.py",
+    "b.id": "Function:django/contrib/auth/base_user.py:_get_session_auth_hash",
+    "b.name": "_get_session_auth_hash"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/contenttypes/fields.py:value_to_string' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/db/models/manager.py",
+    "b.id": "Function:django/db/models/manager.py:all",
+    "b.name": "all"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/sessions/backends/base.py:cycle_key' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/contrib/sessions/backends/base.py",
+    "b.id": "Function:django/contrib/sessions/backends/base.py:create",
+    "b.name": "create"
+  },
+  {
+    "b.filePath": "django/contrib/sessions/backends/base.py",
+    "b.id": "Function:django/contrib/sessions/backends/base.py:delete",
+    "b.name": "delete"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/sessions/backends/base.py:flush' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/contrib/sessions/backends/base.py",
+    "b.id": "Function:django/contrib/sessions/backends/base.py:clear",
+    "b.name": "clear"
+  },
+  {
+    "b.filePath": "django/contrib/sessions/backends/base.py",
+    "b.id": "Function:django/contrib/sessions/backends/base.py:delete",
+    "b.name": "delete"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/mail/message.py:send' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/core/mail/backends/base.py",
+    "b.id": "Function:django/core/mail/backends/base.py:send_messages",
+    "b.name": "send_messages"
+  },
+  {
+    "b.filePath": "django/core/mail/message.py",
+    "b.id": "Function:django/core/mail/message.py:get_connection",
+    "b.name": "get_connection"
+  },
+  {
+    "b.filePath": "django/core/mail/message.py",
+    "b.id": "Function:django/core/mail/message.py:recipients",
+    "b.name": "recipients"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/middleware/csrf.py:rotate_token' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/middleware/csrf.py",
+    "b.id": "Function:django/middleware/csrf.py:_add_new_csrf_cookie",
+    "b.name": "_add_new_csrf_cookie"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/utils/crypto.py:constant_time_compare' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/utils/encoding.py",
+    "b.id": "Function:django/utils/encoding.py:force_bytes",
+    "b.name": "force_bytes"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/http/response.py:JsonResponse' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/views/autocomplete.py:get_queryset' RETURN b.id, b.name, b.filePath"
+OK 5 results
+
+[
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:get_search_results",
+    "b.name": "get_search_results"
+  },
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:get_queryset",
+    "b.name": "get_queryset"
+  },
+  {
+    "b.filePath": "django/db/models/fields/related.py",
+    "b.id": "Function:django/db/models/fields/related.py:get_limit_choices_to",
+    "b.name": "get_limit_choices_to"
+  },
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:complex_filter",
+    "b.name": "complex_filter"
+  },
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:distinct",
+    "b.name": "distinct"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/views/autocomplete.py:has_perm' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:has_view_permission",
+    "b.name": "has_view_permission"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/views/autocomplete.py:process_request' RETURN b.id, b.name, b.filePath"
+OK 8 results
+
+[
+  {
+    "b.filePath": "django/http/response.py",
+    "b.id": "Class:django/http/response.py:Http404",
+    "b.name": "Http404"
+  },
+  {
+    "b.filePath": "django/apps/config.py",
+    "b.id": "Function:django/apps/config.py:get_model",
+    "b.name": "get_model"
+  },
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:get_search_fields",
+    "b.name": "get_search_fields"
+  },
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:to_field_allowed",
+    "b.name": "to_field_allowed"
+  },
+  {
+    "b.filePath": "django/contrib/admin/sites.py",
+    "b.id": "Function:django/contrib/admin/sites.py:get_model_admin",
+    "b.name": "get_model_admin"
+  },
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:get",
+    "b.name": "get"
+  },
+  {
+    "b.filePath": "django/contrib/gis/gdal/field.py",
+    "b.id": "Function:django/contrib/gis/gdal/field.py:type",
+    "b.name": "type"
+  },
+  {
+    "b.filePath": "django/db/migrations/state.py",
+    "b.id": "Function:django/db/migrations/state.py:get_field",
+    "b.name": "get_field"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/views/autocomplete.py:serialize_result' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/paginator.py:has_next' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/views/generic/list.py:get_context_data' RETURN b.id, b.name, b.filePath"
+OK 6 results
+
+[
+  {
+    "b.filePath": "django/contrib/messages/storage/base.py",
+    "b.id": "Function:django/contrib/messages/storage/base.py:update",
+    "b.name": "update"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:super",
+    "b.name": "super"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get_context_data",
+    "b.name": "get_context_data"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get_context_object_name",
+    "b.name": "get_context_object_name"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get_paginate_by",
+    "b.name": "get_paginate_by"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:paginate_queryset",
+    "b.name": "paginate_queryset"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/__init__.py:_get_backends' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/core/exceptions.py",
+    "b.id": "Class:django/core/exceptions.py:ImproperlyConfigured",
+    "b.name": "ImproperlyConfigured"
+  },
+  {
+    "b.filePath": "django/contrib/auth/__init__.py",
+    "b.id": "Function:django/contrib/auth/__init__.py:load_backend",
+    "b.name": "load_backend"
+  },
+  {
+    "b.filePath": "django/contrib/gis/geos/mutable_list.py",
+    "b.id": "Function:django/contrib/gis/geos/mutable_list.py:append",
+    "b.name": "append"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/__init__.py:get_user_model' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/core/exceptions.py",
+    "b.id": "Class:django/core/exceptions.py:ImproperlyConfigured",
+    "b.name": "ImproperlyConfigured"
+  },
+  {
+    "b.filePath": "django/apps/config.py",
+    "b.id": "Function:django/apps/config.py:get_model",
+    "b.name": "get_model"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/forms.py:to_python' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/forms.py",
+    "b.id": "Function:django/contrib/auth/forms.py:to_python",
+    "b.name": "to_python"
+  },
+  {
+    "b.filePath": "django/contrib/gis/geos/geometry.py",
+    "b.id": "Function:django/contrib/gis/geos/geometry.py:normalize",
+    "b.name": "normalize"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:super",
+    "b.name": "super"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/base_user.py:_get_session_auth_hash' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/utils/crypto.py",
+    "b.id": "Function:django/utils/crypto.py:salted_hmac",
+    "b.name": "salted_hmac"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/db/models/manager.py:all' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/db/models/manager.py",
+    "b.id": "Function:django/db/models/manager.py:get_queryset",
+    "b.name": "get_queryset"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/sessions/backends/base.py:create' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/sessions/backends/base.py:delete' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/sessions/backends/base.py:clear' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/mail/backends/base.py:send_messages' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/mail/message.py:get_connection' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/core/mail/message.py",
+    "b.id": "Function:django/core/mail/message.py:get_connection",
+    "b.name": "get_connection"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/mail/message.py:recipients' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/middleware/csrf.py:_add_new_csrf_cookie' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/contrib/messages/storage/base.py",
+    "b.id": "Function:django/contrib/messages/storage/base.py:update",
+    "b.name": "update"
+  },
+  {
+    "b.filePath": "django/middleware/csrf.py",
+    "b.id": "Function:django/middleware/csrf.py:_get_new_csrf_string",
+    "b.name": "_get_new_csrf_string"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/utils/encoding.py:force_bytes' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:decode",
+    "b.name": "decode"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:encode",
+    "b.name": "encode"
+  },
+  {
+    "b.filePath": "django/utils/encoding.py",
+    "b.id": "Function:django/utils/encoding.py:is_protected_type",
+    "b.name": "is_protected_type"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/options.py:get_search_results' RETURN b.id, b.name, b.filePath"
+OK 9 results
+
+[
+  {
+    "b.filePath": "django/contrib/admin/filters.py",
+    "b.id": "Function:django/contrib/admin/filters.py:create",
+    "b.name": "create"
+  },
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:construct_search",
+    "b.name": "construct_search"
+  },
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:get_search_fields",
+    "b.name": "get_search_fields"
+  },
+  {
+    "b.filePath": "django/contrib/admin/utils.py",
+    "b.id": "Function:django/contrib/admin/utils.py:lookup_spawns_duplicates",
+    "b.name": "lookup_spawns_duplicates"
+  },
+  {
+    "b.filePath": "django/contrib/gis/geos/mutable_list.py",
+    "b.id": "Function:django/contrib/gis/geos/mutable_list.py:append",
+    "b.name": "append"
+  },
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:alias",
+    "b.name": "alias"
+  },
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:filter",
+    "b.name": "filter"
+  },
+  {
+    "b.filePath": "django/utils/text.py",
+    "b.id": "Function:django/utils/text.py:smart_split",
+    "b.name": "smart_split"
+  },
+  {
+    "b.filePath": "django/utils/text.py",
+    "b.id": "Function:django/utils/text.py:unescape_string_literal",
+    "b.name": "unescape_string_literal"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/db/models/fields/related.py:get_limit_choices_to' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "tests/invalid_models_tests/test_ordinary_fields.py",
+    "b.id": "Function:tests/invalid_models_tests/test_ordinary_fields.py:callable",
+    "b.name": "callable"
+  },
+  {
+    "b.filePath": "django/db/models/fields/reverse_related.py",
+    "b.id": "Property:django/db/models/fields/reverse_related.py:limit_choices_to",
+    "b.name": "limit_choices_to"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/db/models/query.py:complex_filter' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:_chain",
+    "b.name": "_chain"
+  },
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:_filter_or_exclude",
+    "b.name": "_filter_or_exclude"
+  },
+  {
+    "b.filePath": "django/db/models/sql/query.py",
+    "b.id": "Function:django/db/models/sql/query.py:add_q",
+    "b.name": "add_q"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/db/models/query.py:distinct' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:_chain",
+    "b.name": "_chain"
+  },
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:_not_support_combined_queries",
+    "b.name": "_not_support_combined_queries"
+  },
+  {
+    "b.filePath": "django/db/models/sql/query.py",
+    "b.id": "Function:django/db/models/sql/query.py:add_distinct_fields",
+    "b.name": "add_distinct_fields"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/options.py:has_view_permission' RETURN b.id, b.name, b.filePath"
+OK 5 results
+
+[
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:_has_any_perms_for_target_model",
+    "b.name": "_has_any_perms_for_target_model"
+  },
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:has_view_permission",
+    "b.name": "has_view_permission"
+  },
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:has_perm",
+    "b.name": "has_perm"
+  },
+  {
+    "b.filePath": "django/contrib/auth/__init__.py",
+    "b.id": "Function:django/contrib/auth/__init__.py:get_permission_codename",
+    "b.name": "get_permission_codename"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:super",
+    "b.name": "super"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/http/response.py:Http404' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/apps/config.py:get_model' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/apps/registry.py",
+    "b.id": "Function:django/apps/registry.py:check_apps_ready",
+    "b.name": "check_apps_ready"
+  },
+  {
+    "b.filePath": "django/apps/registry.py",
+    "b.id": "Function:django/apps/registry.py:check_models_ready",
+    "b.name": "check_models_ready"
+  },
+  {
+    "b.filePath": "django/template/defaultfilters.py",
+    "b.id": "Function:django/template/defaultfilters.py:lower",
+    "b.name": "lower"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/options.py:get_search_fields' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/options.py:to_field_allowed' RETURN b.id, b.name, b.filePath"
+OK 7 results
+
+[
+  {
+    "b.filePath": "django/contrib/admin/options.py",
+    "b.id": "Function:django/contrib/admin/options.py:get_fields",
+    "b.name": "get_fields"
+  },
+  {
+    "b.filePath": "django/contrib/contenttypes/fields.py",
+    "b.id": "Function:django/contrib/contenttypes/fields.py:add",
+    "b.name": "add"
+  },
+  {
+    "b.filePath": "django/contrib/contenttypes/fields.py",
+    "b.id": "Function:django/contrib/contenttypes/fields.py:set",
+    "b.name": "set"
+  },
+  {
+    "b.filePath": "django/db/migrations/state.py",
+    "b.id": "Function:django/db/migrations/state.py:get_field",
+    "b.name": "get_field"
+  },
+  {
+    "b.filePath": "django/db/models/fields/reverse_related.py",
+    "b.id": "Function:django/db/models/fields/reverse_related.py:get_related_field",
+    "b.name": "get_related_field"
+  },
+  {
+    "b.filePath": "django/http/response.py",
+    "b.id": "Function:django/http/response.py:items",
+    "b.name": "items"
+  },
+  {
+    "b.filePath": "django/db/models/fields/related.py",
+    "b.id": "Property:django/db/models/fields/related.py:m2m_target_field_name",
+    "b.name": "m2m_target_field_name"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/admin/sites.py:get_model_admin' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/admin/exceptions.py",
+    "b.id": "Class:django/contrib/admin/exceptions.py:NotRegistered",
+    "b.name": "NotRegistered"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/gis/gdal/field.py:type' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/gis/db/backends/postgis/introspection.py",
+    "b.id": "Function:django/contrib/gis/db/backends/postgis/introspection.py:get_field_type",
+    "b.name": "get_field_type"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/db/migrations/state.py:get_field' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/admin/views/autocomplete.py",
+    "b.id": "Function:django/contrib/admin/views/autocomplete.py:get",
+    "b.name": "get"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/messages/storage/base.py:update' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/contrib/messages/storage/base.py",
+    "b.id": "Function:django/contrib/messages/storage/base.py:_prepare_messages",
+    "b.name": "_prepare_messages"
+  },
+  {
+    "b.filePath": "django/contrib/messages/storage/base.py",
+    "b.id": "Function:django/contrib/messages/storage/base.py:_store",
+    "b.name": "_store"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/loader_tags.py:super' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/template/exceptions.py",
+    "b.id": "Class:django/template/exceptions.py:TemplateSyntaxError",
+    "b.name": "TemplateSyntaxError"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:get_block",
+    "b.name": "get_block"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:render",
+    "b.name": "render"
+  },
+  {
+    "b.filePath": "django/utils/safestring.py",
+    "b.id": "Function:django/utils/safestring.py:mark_safe",
+    "b.name": "mark_safe"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/views/generic/list.py:get_context_object_name' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/views/generic/list.py:get_paginate_by' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/views/generic/list.py:paginate_queryset' RETURN b.id, b.name, b.filePath"
+OK 8 results
+
+[
+  {
+    "b.filePath": "django/http/response.py",
+    "b.id": "Class:django/http/response.py:Http404",
+    "b.name": "Http404"
+  },
+  {
+    "b.filePath": "django/core/paginator.py",
+    "b.id": "Function:django/core/paginator.py:has_other_pages",
+    "b.name": "has_other_pages"
+  },
+  {
+    "b.filePath": "django/core/paginator.py",
+    "b.id": "Function:django/core/paginator.py:page",
+    "b.name": "page"
+  },
+  {
+    "b.filePath": "django/utils/translation/__init__.py",
+    "b.id": "Function:django/utils/translation/__init__.py:gettext",
+    "b.name": "gettext"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get",
+    "b.name": "get"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get_allow_empty",
+    "b.name": "get_allow_empty"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get_paginate_orphans",
+    "b.name": "get_paginate_orphans"
+  },
+  {
+    "b.filePath": "django/views/generic/list.py",
+    "b.id": "Function:django/views/generic/list.py:get_paginator",
+    "b.name": "get_paginator"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/core/exceptions.py:ImproperlyConfigured' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/__init__.py:load_backend' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/utils/module_loading.py",
+    "b.id": "Function:django/utils/module_loading.py:import_string",
+    "b.name": "import_string"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/gis/geos/mutable_list.py:append' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/gis/geos/geometry.py:normalize' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/gis/geos/geometry.py",
+    "b.id": "Function:django/contrib/gis/geos/geometry.py:clone",
+    "b.name": "clone"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/utils/crypto.py:salted_hmac' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/utils/crypto.py",
+    "b.id": "Class:django/utils/crypto.py:InvalidAlgorithm",
+    "b.name": "InvalidAlgorithm"
+  },
+  {
+    "b.filePath": "django/template/context.py",
+    "b.id": "Function:django/template/context.py:new",
+    "b.name": "new"
+  },
+  {
+    "b.filePath": "django/utils/encoding.py",
+    "b.id": "Function:django/utils/encoding.py:force_bytes",
+    "b.name": "force_bytes"
+  },
+  {
+    "b.filePath": "tests/auth_tests/test_hashers.py",
+    "b.id": "Property:tests/auth_tests/test_hashers.py:hasher",
+    "b.name": "hasher"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/db/models/manager.py:get_queryset' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/db/models/manager.py",
+    "b.id": "Function:django/db/models/manager.py:get_queryset",
+    "b.name": "get_queryset"
+  },
+  {
+    "b.filePath": "django/db/models/query.py",
+    "b.id": "Function:django/db/models/query.py:none",
+    "b.name": "none"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:super",
+    "b.name": "super"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/middleware/csrf.py:_get_new_csrf_string' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/utils/crypto.py",
+    "b.id": "Function:django/utils/crypto.py:get_random_string",
+    "b.name": "get_random_string"
+  }
+]

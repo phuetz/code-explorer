@@ -1,0 +1,13 @@
+$ (cd $BANC/repos-cbm/ky && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"function_name\": \"cloneDeep\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=0.995s
+function: cloneDeep
+direction: inbound
+callers_total: 5
+callers_total_relation: eq
+callers: 5  (cols: qn hop)
+  tmp-claude-0-ce-repos-cbm-ky.source.createInstance 1
+  tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.cloneInitHookOptions 1
+  tmp-claude-0-ce-repos-cbm-ky.source.index 2
+  tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.create 2
+  tmp-claude-0-ce-repos-cbm-ky.source.createRequest 3
+

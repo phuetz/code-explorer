@@ -1,0 +1,342 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js explore create getRetryTimingHeader)
+# code=0 durée=0.555s
+**Dynamic boundaries (the static path ends at runtime dispatch)**
+
+- `create` (source/core/Ky.ts:398) — computed member call: `return ky.#raceBodyRead(async () => response[type](), response);`
+
+> These sites choose their call target at runtime (registry / bus / reflection) — the site shown IS where the flow continues. To follow it, run codegraph_explore on a candidate; source for the sites above is included below.
+
+> Full source for these symbols is below — the call flow among them, followed by their bodies.
+**Exploration: create getRetryTimingHeader**
+
+Found 58 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `getRetryTimingHeader` (source/core/retry-timing.ts:25) — 3 callers in `source/core/Ky.ts`; tests: `test/retry-timing.ts`
+- `timeout` (source/utils/timeout.ts:11) — 2 callers in `source/core/Ky.ts`; no tests found within 3 caller hops
+- `TimeoutError` (source/errors/TimeoutError.ts:7) — 25 callers in `source/core/Ky.ts`, `source/index.ts`, `source/utils/timeout.ts`, `source/utils/type-guards.ts`; tests: `test/errors.ts`, `test/hooks.ts`, `test/http-error.ts`, `test/main.ts` +3
+- `TimeoutOptions` (source/utils/timeout.ts:5) — 1 caller in `source/utils/timeout.ts`; no tests found within 3 caller hops
+- `retry` (source/core/constants.ts:263) — 2 callers in `source/index.ts`, `source/types/ky.ts`; tested via callers: `test/base-url.ts`, `test/body-size.ts` +33
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`source/core/retry-timing.ts`** — RetryTimingHeader(references), calculateRetryTimingDelay(function), calls(calls), getRetryTimingHeader(function), RetryTimingHeader(type_alias)
+
+```typescript
+8	const rfc850DatePattern = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+9	const asctimeDatePattern = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{2}| \d) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
+10	
+11	type RetryTimingHeader = {
+12		value: string;
+13		allowTimestamp: boolean;
+14	};
+15	
+16	type RetryTimingDateParts = {
+17		year: number;
+
+... (gap: month (source/core/retry-timing.ts:18), day (source/core/retry-timing.ts:19), hours (source/core/retry-timing.ts:20), minutes (source/core/retry-timing.ts:21)) ...
+
+22		seconds: string;
+23	};
+24	
+25	export const getRetryTimingHeader = (headers: Headers): RetryTimingHeader | undefined => {
+26		const retryAfter = headers.get('Retry-After');
+27		if (retryAfter !== null) {
+28			return {value: retryAfter, allowTimestamp: false};
+29		}
+30	
+31		// Retry-After is authoritative when present. Only missing Retry-After falls through to rate-limit headers.
+32		const rateLimitReset = headers.get('RateLimit-Reset');
+33		if (rateLimitReset !== null) {
+34			return {value: rateLimitReset, allowTimestamp: true};
+35		}
+36	
+37		const rateLimitRetryAfter = headers.get('X-RateLimit-Retry-After'); // Symfony-based services
+38		if (rateLimitRetryAfter !== null) {
+39			return {value: rateLimitRetryAfter, allowTimestamp: false};
+40		}
+41	
+42		const rateLimitResetAlias = headers.get('X-RateLimit-Reset') // GitHub
+43			?? headers.get('X-Rate-Limit-Reset'); // Twitter
+44		if (rateLimitResetAlias !== null) {
+45			return {value: rateLimitResetAlias, allowTimestamp: true};
+46		}
+47	
+48		return undefined;
+49	};
+50	
+51	const createTimestamp = ({year, month, day, hours, minutes, seconds}: RetryTimingDateParts): number | undefined => {
+52		const monthIndex = months.indexOf(month);
+
+... (gap: getCapture (source/core/retry-timing.ts:86), parseDate (source/core/retry-timing.ts:88)) ...
+
+148		return undefined;
+149	};
+150	
+151	export const calculateRetryTimingDelay = ({value, allowTimestamp}: RetryTimingHeader): number | undefined => {
+152		if (delayPattern.test(value)) {
+153			let delay = Number(value) * 1000;
+154	
+155			// Standard Retry-After numbers are delay seconds. Timestamp compatibility only applies to reset headers.
+156			if (
+157				allowTimestamp
+158				&& Number(value) >= timestampThresholdSeconds
+159			) {
+160				delay -= Date.now();
+161			}
+162	
+163			return Math.max(0, delay);
+164		}
+165	
+166		const timestamp = parseDate(value);
+167		if (timestamp === undefined) {
+168			return undefined;
+169		}
+170	
+171		// `createTimestamp()` only returns valid dates, so the delay is always finite.
+172		return Math.max(0, timestamp - Date.now());
+173	};
+174	
+```
+
+**`source/core/Ky.ts`** — calls(calls), Options(references), cancelBody(calls), HTTPError(imports), imports(imports), +73 more
+
+```typescript
+309	};
+310	
+311	// Clone mutable option properties so init hook mutations don't leak across requests. Non-plain values (functions, class instances) are kept by reference, matching how option merging treats them as whole values. A value a hook assigns is used as-is.
+312	function cloneInitHookOptions(options: Options): InitOptions {
+313		const clonedOptions: Options = {
+314			...options,
+315			// `headers` starts as a plain object with lowercase names in `init` hooks, so hooks can add headers in place even when none were provided.
+316			headers: mergeHeaderContainers({}, options.headers ?? {}),
+317			// `context` starts as an object in `init` hooks, the same as in every other hook. The copy is shallow like the per-request copy, so nested values stay shared, for example a cache kept in `context`.
+318			context: {...options.context},
+319			// Deep-clone so init-hook mutations to nested values do not leak across requests, matching the nested `retry` cloning below.
+320			json: cloneDeep(options.json),
+321			searchParams: cloneSearchParameters(options.searchParams),
+322			// Clone nested arrays too so init hooks can mutate retry config without leaking state across requests.
+323			retry: cloneDeep(options.retry),
+324		};
+325	
+326		return clonedOptions as InitOptions;
+327	}
+328	
+329	const validateJsonWithSchema = async (jsonValue: unknown, schema: StandardSchemaV1): Promise<unknown> => {
+330		const standardSchema = isObject(schema) || typeof schema === 'function' ? schema['~standard'] : undefined;
+
+... (gap) ...
+
+346	};
+347	
+348	export class Ky {
+349		static create(input: Input, options: Options): ResponsePromise {
+350			const initHooks = options.hooks?.init ?? [];
+351			const initHookOptions = initHooks.length > 0 ? cloneInitHookOptions(options) : options;
+352	
+353			for (const hook of initHooks) {
+354				hook(initHookOptions as InitOptions);
+355			}
+356	
+357			const ky = new Ky(input, initHookOptions);
+358	
+359			const result = (async () => {
+360				let response: Response | undefined;
+361				try {
+362					response = await ky.#run();
+363					return response;
+364				} catch (error: unknown) {
+365					return await ky.#throwProcessedError(error);
+366				} finally {
+367					const originalRequest = ky.#originalRequest;
+368	
+369					// Ignore cancellation errors from already-locked or already-consumed streams.
+370					// A custom fetch or hook can return the request body as its response body; ownership then belongs to the caller.
+371					cancelBody(originalRequest, response);
+372	
+373					// Only cancel the current request body if it's distinct from the original (i.e. it was cloned for retries). `#originalRequest` is only set once a request is handed to fetch, so a pipeline that never started, for example one where a `beforeRequest` hook threw or returned a `Response`, leaves the caller's own body alone.
+374					if (originalRequest && ky.request !== originalRequest) {
+375						cancelBody(ky.request, response);
+376					}
+377				}
+378			})() as ResponsePromise;
+379	
+380			// Only expose `.bytes()` when the environment implements it.
+381			for (const type of getSupportedResponseTypes()) {
+382				const mimeType = responseTypes[type];
+383				result[type] = async (schema?: StandardSchemaV1) => {
+384					// Before dispatch, `ky.request` is the request that will be sent. After dispatch, `#fetch()` has replaced it with the clone it prepares for a possible retry, so a late shortcut only affects later attempts. A request that was already sent is never changed, because `error.request` would then report a header that never went over the wire.
+385					if (ky.request !== ky.#originalRequest) {
+386						// eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+387						ky.request.headers.set('accept', ky.request.headers.get('accept') || mimeType);
+388					}
+389	
+390					const response = await result;
+391	
+392					// `ky.stop` from a `beforeRetry` hook resolves the request with no response at all. Reading a body method would otherwise crash deep inside Ky with a TypeError that names Ky internals.
+393					if (response === undefined) {
+394						throw new TypeError(missingResponseMessage);
+395					}
+396	
+397					if (type !== 'json') {
+398						return ky.#raceBodyRead(async () => response[type](), response);
+399					}
+400	
+401					const text = await ky.#raceBodyRead(async () => response.text(), response) as string;
+402					const request = ky.#getResponseRequest(response);
+403					// This implementation is shared by every body method, so its return type has to satisfy all of them. The parsed value is whatever `parseJson` or `JSON.parse` produced, which is `any` at this boundary.
+404					let parsedResult: any;
+405					try {
+406						parsedResult = await ky.#raceWithTotalTimeout(async () => {
+407							const jsonValue = text === '' && schema !== undefined && !ky.#options.parseJson
+408								? undefined
+409								: await ky.#parseJson(text, request, response);
+410	
+411							if (schema === undefined) {
+412								return jsonValue;
+413							}
+414	
+415							// eslint-disable-next-line no-return-await, @typescript-eslint/return-await -- Awaiting here preserves the caller's async stack when schema validation fails.
+416							return await validateJsonWithSchema(jsonValue, schema);
+417						});
+418					} catch (error: unknown) {
+419						// A cancellation is part of the request lifecycle, so it reaches `beforeError` like every other abort. Other failures, such as invalid JSON, stay as they are.
+420						if (ky.#userProvidedAbortSignal?.aborted) {
+421							await ky.#throwProcessedError(ky.#userProvidedAbortSignal.reason, request);
+422						}
+423	
+424						throw error;
+425					}
+426	
+427					if (parsedResult === timedOut) {
+428						await ky.#throwProcessedError(new TimeoutError(request), request);
+429					}
+430	
+431					return parsedResult;
+432				};
+433			}
+434	
+435			return result;
+436		}
+437	
+438		public request: Request;
+439		#abortController?: AbortController;
+```
+
+**`source/types/ky.ts`** — post(method), put(method), delete(method), patch(method), query(method), +14 more
+
+```typescript
+1	import {type stop, type retry} from '../core/constants.js';
+2	import type {Input, Options} from './options.js';
+3	import type {ResponsePromise} from './ResponsePromise.js';
+4	
+5	export type KyInstance = {
+6		/**
+
+... (gap) ...
+
+21		//=> `{data: '🦄'}`
+22		```
+23		*/
+24		<T>(url: Input, options?: Options): ResponsePromise<T>;
+25	
+26		/**
+27		Fetch the given `url` using the option `{method: 'get'}`.
+
+... (gap) ...
+
+29		@param url - `Request` object, `URL` object, or URL string.
+30		@returns A promise with `Body` methods added.
+31		*/
+32		get: <T>(url: Input, options?: Options) => ResponsePromise<T>;
+33	
+34		/**
+35		Fetch the given `url` using the option `{method: 'post'}`.
+
+... (gap: post (source/types/ky.ts:40), put (source/types/ky.ts:48), delete (source/types/ky.ts:56), patch (source/types/ky.ts:64)) ...
+
+69		@param url - `Request` object, `URL` object, or URL string.
+70		@returns A promise with `Body` methods added.
+71		*/
+72		head: (url: Input, options?: Options) => ResponsePromise;
+73	
+74		/**
+75		Fetch the given `url` using the option `{method: 'query'}`.
+
+... (gap: query (source/types/ky.ts:80)) ...
+
+84	
+85		@returns A new Ky instance.
+86		*/
+87		create: (defaultOptions?: Options) => KyInstance;
+88	
+89		/**
+90		Create a new Ky instance with some defaults overridden with your own.
+```
+
+**`source/core/constants.ts`** — ForceRetryOptions(references), ForceRetryOptions(type_alias), constructor(method), getSupportedResponseTypes(function), isRetryMarker(function), +5 more
+
+```typescript
+55	} as const;
+56	
+57	// Only expose `.bytes()` when the environment implements it. Checked on each call, so a polyfill added after Ky is imported still counts.
+58	export const getSupportedResponseTypes = (): Array<keyof typeof responseTypes> =>
+59		(Object.keys(responseTypes) as Array<keyof typeof responseTypes>).filter(type =>
+60			type !== 'bytes' || typeof (globalThis.Response?.prototype as unknown as {bytes?: unknown})?.bytes === 'function');
+61	
+62	// The maximum value of a 32bit int (see issue #117)
+63	export const maxSafeTimeout = 2_147_483_647;
+
+... (gap: usualFormBoundarySize (source/core/constants.ts:66), stop (source/core/constants.ts:73), ForceRetryOptions (source/core/constants.ts:78), delay (source/core/constants.ts:88), code (source/core/constants.ts:101), cause (source/core/constants.ts:121), +1 more) ...
+
+159	/**
+160	Marker returned by `ky.retry()` to signal a forced retry from `afterResponse` hooks.
+161	*/
+162	export class RetryMarker {
+163		// Branded so a marker created by a second copy of Ky, which happens with a duplicated dependency, is still recognised. A plain `instanceof` check fails across module instances, and the hook's intent would then vanish silently: no retry and no error.
+164		get isRetryMarker(): true {
+165			return true;
+166		}
+167	
+168		options: ForceRetryOptions | undefined;
+169	
+170		constructor(options?: ForceRetryOptions) {
+171			this.options = options;
+172		}
+173	}
+174	
+175	export const isRetryMarker = (value: unknown): value is RetryMarker =>
+176		value instanceof RetryMarker || (value as {isRetryMarker?: unknown} | undefined)?.isRetryMarker === true;
+177	
+178	/**
+179	Force a retry from an `afterResponse` hook.
+
+... (gap) ...
+
+260	const response = await api.get('https://example.com/api');
+261	```
+262	*/
+263	export const retry = (options?: ForceRetryOptions) => new RetryMarker(options);
+264	
+265	// Ky reads these again for every attempt, so a `beforeRetry` hook can change them without rebuilding the request.
+266	export const beforeRetryOptionKeys = ['onUploadProgress', 'onDownloadProgress', 'timeout', 'fetch', 'throwHttpErrors'] as const;
+```
+
+**Not shown above — explore these names for their source**
+
+- source/utils/timeout.ts: timeout:11, TimeoutOptions:5, timeout.ts:1
+- source/types/options.ts: InternalOptions:524, Options:454, NormalizedRetryOptions:520, KyOptions:45, RequestOptions:447, Input:19
+- source/errors/TimeoutError.ts: TimeoutError:7, constructor:11
+- source/utils/type-guards.ts: isHTTPError:59, isNetworkError:81, isForceRetryError:130, isTimeoutError:103, isKyError:36, type-guards.ts:1
+- source/index.ts: createRequest:17, ky:35, createInstance:33, index.ts:1
+- source/utils/body.ts: cancelBody:15, streamResponse:200, withProgress:78
+- source/errors/KyError.ts: KyError:8, isKyError:11
+- source/types/hooks.ts: NormalizedHooks:424, AfterResponseHook:110, AfterResponseState:97, Hooks:112
+- source/utils/normalize.ts: normalizeRetryOptions:37, normalizeRetryMethod:14, InternalRetryOptions:23
+- test-d/fetch-extensions.ts: RequestInit:12
+- ... and 15 more files
+
+> Some file sections were trimmed for size. Elided symbols are named inside gap markers as `name (file:line)` and preferred in the file header — run another `codegraph_explore` with those exact names for their source.

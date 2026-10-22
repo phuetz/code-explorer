@@ -1,0 +1,20 @@
+$ (cd $BANC/repos-gf/django && graphify explain is_same_domain)
+# code=0 durée=3.514s
+Node: is_same_domain()
+  ID:        django_utils_http_is_same_domain
+  Source:    django/utils/http.py L223
+  Type:      code
+  Community: 2
+  Degree:    10
+
+Connections (10):
+  <-- utils/http.py [contains] [EXTRACTED] django/utils/http.py:L223
+  <-- middleware/csrf.py [imports] [EXTRACTED] django/middleware/csrf.py:L21
+  <-- request.py [imports] [EXTRACTED] django/http/request.py:L30
+  <-- utils_tests/test_http.py [imports] [EXTRACTED] tests/utils_tests/test_http.py:L8
+  <-- ._origin_verified() [calls] [EXTRACTED] django/middleware/csrf.py:L293
+  <-- validate_host() [calls] [EXTRACTED] django/http/request.py:L833
+  <-- ._check_referer() [calls] [EXTRACTED] django/middleware/csrf.py:L316
+  <-- .test_bad() [calls] [EXTRACTED] tests/utils_tests/test_http.py:L320
+  <-- .test_good() [calls] [EXTRACTED] tests/utils_tests/test_http.py:L311
+  <-- Return ``True`` if the host is either an exact match or a match to the wildcard… [rationale_for] [EXTRACTED] django/utils/http.py:L224

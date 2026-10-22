@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js query eprint_nothing_searched)
+# code=0 durée=0.323s
+
+Search Results for "eprint_nothing_searched":
+
+function    eprint_nothing_searched
+  crates/core/main.rs:414
+  ()
+

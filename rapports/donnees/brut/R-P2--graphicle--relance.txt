@@ -1,0 +1,10 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph path crates/core/main.rs::run() crates/core/search.rs::search_path())
+# code=3 durée=0.033s
+
+[stderr]
+Ambiguous: 'crates/core/search.rs::search_path()' matches 2 nodes in crates/core/search.rs.
+  L380
+    id: crates_core_search_search_path
+  L342
+    id: crates_core_search_searchworker_w_search_path
+Retry with the full node id.

@@ -1,0 +1,24 @@
+$ (cd $BANC/repos-cg/django && codegraph.js callers escape_leading_slashes)
+# code=0 durée=0.410s
+
+Callers of "escape_leading_slashes" (6):
+
+function escape_leading_slashes (python) — django/utils/http.py:306
+method      test
+  tests/utils_tests/test_http.py:430
+
+method      _reverse_with_prefix
+  django/urls/resolvers.py:744
+
+method      get_full_path_with_slash
+  django/middleware/common.py:76
+
+file        common.py [imports]
+  django/middleware/common.py:1
+
+file        resolvers.py [imports]
+  django/urls/resolvers.py:1
+
+file        test_http.py [imports]
+  tests/utils_tests/test_http.py:1
+

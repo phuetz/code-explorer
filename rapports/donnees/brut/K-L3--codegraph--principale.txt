@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js node HTTPError)
+# code=0 durée=0.345s
+**HTTPError** (class)
+
+**Location:** source/errors/HTTPError.ts:15
+
+**Members (6):**
+
+- name (property):16 — `name`
+- response (property):17 — `KyResponse<T> response`
+- request (property):18 — `KyRequest request`
+- options (property):19 — `Readonly<NormalizedOptions> options`
+- data (property):20 — `T | string | undefined data`
+- constructor (method):22 — `(response: Response, request: Request, options: Readonly<NormalizedOptions>)`
+
+> Structural outline only. Read `source/errors/HTTPError.ts` or call codegraph_node on a specific member for its body.
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Called by ←** Ky.ts (source/core/Ky.ts:1), index.ts (source/index.ts:1), type-guards.ts (source/utils/type-guards.ts:1), normalized-options.ts (test-d/normalized-options.ts:1), error-data.ts (test/error-data.ts:1), hooks.ts (test/hooks.ts:1), http-error.ts (test/http-error.ts:1), http-metadata.ts (test/http-metadata.ts:1), http-redirects.ts (test/http-redirects.ts:1), http-response-bodies.ts (test/http-response-bodies.ts:1), http-semantics.ts (test/http-semantics.ts:1), main.ts (test/main.ts:1), +9 more

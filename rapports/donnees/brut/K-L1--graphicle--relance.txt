@@ -1,0 +1,13 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph explain source_core_constants_isretrymarker)
+# code=0 durée=0.024s
+Node: isRetryMarker()
+  ID:        source_core_constants_isretrymarker
+  Source:    source/core/constants.ts L175
+  Type:      code
+  Community: 6
+  Degree:    3
+
+Connections (3):
+  <-- Ky.ts [imports] [EXTRACTED] source/core/Ky.ts:L48
+  <-- constants.ts [contains] [EXTRACTED] source/core/constants.ts:L175
+  <-- .#runAfterResponseHooks() [calls] [EXTRACTED] source/core/Ky.ts:L1088

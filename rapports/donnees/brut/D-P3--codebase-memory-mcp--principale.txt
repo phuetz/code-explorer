@@ -1,0 +1,22 @@
+# Approfondissement k=1..8 par query_graph, de render (django/shortcuts.py) vers get_template (django/template/loader.py)
+# résultat : {"id": "D-P3", "trouve": true, "chemin": "tmp-claude-0-ce-repos-cbm-django.django.shortcuts.render tmp-claude-0-ce-repos-cbm-django.django.template.loader.render_to_string tmp-claude-0-ce-repos-cbm-django.django.template.loader.get_template", "requetes": 2, "secondes": 3.99, "caracteres": 567, "jetons_approx": 142}
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'render', file_path:'django/shortcuts.py'})-[:CALLS]->(b {name:'get_template', file_path:'django/template/loader.py'}) RETURN a.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'render', file_path:'django/shortcuts.py'})-[:CALLS]->(x1)-[:CALLS]->(b {name:'get_template', file_path:'django/template/loader.py'}) RETURN a.qualified_name, x1.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 1  (cols: a.qualified_name x1.qualified_name b.qualified_name)
+  tmp-claude-0-ce-repos-cbm-django.django.shortcuts.render tmp-claude-0-ce-repos-cbm-django.django.template.loader.render_to_string tmp-claude-0-ce-repos-cbm-django.django.template.loader.get_template
+returned: 1
+total: 1
+total_relation: eq
+has_more: false
+truncated: false
+

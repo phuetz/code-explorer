@@ -1,0 +1,21 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"function_name\": \"is_same_domain\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=1.309s
+function: is_same_domain
+direction: inbound
+callers_total: 8
+callers_total_relation: eq
+callers: 8  (rows: name hop; qn = group prefix empty ? name : prefix + "." + name; "" marks empty prefix)
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.views.RedirectURLMixin:
+  get_success_url_allowed_hosts 3
+tmp-claude-0-ce-repos-cbm-django.django.http.request.HttpRequest:
+  _current_scheme_host 3
+  get_host 2
+tmp-claude-0-ce-repos-cbm-django.django.http.request:
+  validate_host 1
+tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf.CsrfViewMiddleware:
+  _check_referer 1
+  _origin_verified 1
+  process_view 2
+tmp-claude-0-ce-repos-cbm-django.django.views.decorators.csrf._EnsureCsrfCookie:
+  process_view 3
+

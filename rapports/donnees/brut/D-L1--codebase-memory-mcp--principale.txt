@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"name_pattern\": \"validate_host\"}")
+# code=0 durée=1.011s
+results: 1  (cols: qn label file lines in out)
+  tmp-claude-0-ce-repos-cbm-django.django.http.request.validate_host Function django/http/request.py 817-834 2 1
+total: 1
+returned: 1
+has_more: false
+truncated: false
+

@@ -1,0 +1,16 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"name_pattern\": \"CsrfViewMiddleware\"}")
+# code=0 durée=0.973s
+results: 5  (rows: name label lines in out; group prefix "-" means empty; qn = prefix empty ? name : prefix + "." + name)
+tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf (django/middleware/csrf.py):
+  CsrfViewMiddleware Class 165-483 59 1
+tmp-claude-0-ce-repos-cbm-django.tests.csrf_tests.tests (tests/csrf_tests/tests.py):
+  CsrfViewMiddlewareTestMixin Class 231-1053 3 1
+  CsrfViewMiddlewareTests Class 1056-1338 0 2
+  CsrfViewMiddlewareUseSessionsTests Class 1342-1474 0 3
+tmp-claude-0-ce-repos-cbm-django.docs.howto.csrf.Setting-the-token-when-``CsrfViewMiddleware (docs/howto/csrf.txt):
+  process_view()``-is-not-used Section 252-259 0 0
+total: 5
+returned: 5
+has_more: false
+truncated: false
+

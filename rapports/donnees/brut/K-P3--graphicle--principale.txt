@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph path createInstance deepMerge)
+# code=0 durée=0.019s
+Shortest path (2 hops):
+  createInstance() --calls [EXTRACTED]--> validateAndMerge() --calls [EXTRACTED]--> deepMerge()

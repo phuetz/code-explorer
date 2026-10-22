@@ -1,0 +1,20 @@
+$ (cd $BANC/repos-gc/django && graphicle graph explain rotate_token)
+# code=0 durée=0.336s
+Node: rotate_token()
+  ID:        django_middleware_csrf_rotate_token
+  Source:    django/middleware/csrf.py L117
+  Type:      code
+  Community: 389
+  Degree:    10
+
+Connections (10):
+  <-- auth/__init__.py [imports] [EXTRACTED] django/contrib/auth/__init__.py:L8
+  <-- middleware/csrf.py [contains] [EXTRACTED] django/middleware/csrf.py:L117
+  <-- csrf_tests/tests.py [imports] [EXTRACTED] tests/csrf_tests/tests.py:L8
+  <-- csrf_tests/views.py [imports] [EXTRACTED] tests/csrf_tests/views.py:L2
+  <-- alogin() [calls] [EXTRACTED] django/contrib/auth/__init__.py:L239
+  <-- login() [calls] [EXTRACTED] django/contrib/auth/__init__.py:L196
+  --> _add_new_csrf_cookie() [calls] [EXTRACTED] django/middleware/csrf.py:L122
+  <-- .test_rotate_token() [calls] [EXTRACTED] tests/csrf_tests/tests.py:L129
+  <-- .process_response() [calls] [EXTRACTED] tests/csrf_tests/views.py:L29
+  <-- Change the CSRF token in use for a request - should be done on login for… [rationale_for] [EXTRACTED] django/middleware/csrf.py:L118

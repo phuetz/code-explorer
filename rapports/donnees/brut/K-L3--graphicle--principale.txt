@@ -1,0 +1,34 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph explain HTTPError)
+# code=0 durée=0.019s
+Node: HTTPError
+  ID:        source_errors_httperror_httperror
+  Source:    source/errors/HTTPError.ts L15
+  Type:      code
+  Community: 0
+  Degree:    23
+
+Connections (23):
+  <-- source/index.ts [re_exports] [EXTRACTED] source/index.ts:L97
+  <-- Ky.ts [imports] [EXTRACTED] source/core/Ky.ts:L1
+  <-- test/hooks.ts [imports] [EXTRACTED] test/hooks.ts:L4
+  <-- main.ts [imports] [EXTRACTED] test/main.ts:L5
+  <-- resilience.ts [imports] [EXTRACTED] test/resilience.ts:L4
+  <-- http-error.ts [imports] [EXTRACTED] test/http-error.ts:L4
+  <-- utils/type-guards.ts [imports] [EXTRACTED] source/utils/type-guards.ts:L2
+  --> KyError [inherits] [EXTRACTED] source/errors/HTTPError.ts:L15
+  <-- test/response-size.ts [imports] [EXTRACTED] test/response-size.ts:L3
+  <-- .#run() [calls] [EXTRACTED] source/core/Ky.ts:L632
+  <-- error-data.ts [imports] [EXTRACTED] test/error-data.ts:L2
+  <-- test/type-guards.ts [imports] [EXTRACTED] test/type-guards.ts:L3
+  <-- http-response-bodies.ts [imports] [EXTRACTED] test/http-response-bodies.ts:L3
+  <-- response-consumption.ts [imports] [EXTRACTED] test/response-consumption.ts:L2
+  <-- retry-decisions.ts [imports] [EXTRACTED] test/retry-decisions.ts:L2
+  <-- http-redirects.ts [imports] [EXTRACTED] test/http-redirects.ts:L2
+  <-- HTTPError.ts [contains] [EXTRACTED] source/errors/HTTPError.ts:L15
+  --> KyRequest [references] [EXTRACTED] source/errors/HTTPError.ts:L18
+  --> NormalizedOptions [references] [EXTRACTED] source/errors/HTTPError.ts:L19
+  <-- http-semantics.ts [imports] [EXTRACTED] test/http-semantics.ts:L2
+  ... and 3 more (--all lists all 23)
+  Grouped by file:
+    --> source/errors/HTTPError.ts: 2 connections
+    <-- test/http-metadata.ts: 1 connection

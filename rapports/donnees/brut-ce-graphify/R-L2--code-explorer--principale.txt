@@ -1,0 +1,39 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer context search_reader)
+# code=0 durée=0.051s
+Symbol: search_reader (Function)
+ID:     Function:crates/core/search.rs:search_reader
+File:   crates/core/search.rs
+Lines:  416-449
+
+Callers (4):
+  <- Function search_reader [confiance 1.00; same-file @ crates/core/search.rs:371]
+  <- Function search [confiance 0.93; same-file @ crates/core/search.rs:259]
+  <- Function search_decompress [confiance 0.93; same-file @ crates/core/search.rs:334]
+  <- Function search_preprocessor [confiance 0.93; same-file @ crates/core/search.rs:314]
+
+Caller paths (2 hops):
+  <- search_reader <- search_reader
+  <- search_reader <- search
+  <- search_reader <- search_decompress
+  <- search_reader <- search_preprocessor
+  <- search_decompress <- search
+  <- search_preprocessor <- search
+
+Callees (2):
+  -> Function search_reader [confiance 1.00; same-file @ crates/core/search.rs:371]
+  -> Struct SearchResult [confiance 1.00; same-file @ crates/core/search.rs:427]
+
+Callee paths (2 hops):
+  -> search_reader -> search_reader
+  -> search_reader -> SearchResult
+
+Incoming relationships:
+  <--[DEFINES]-- File search.rs
+  <--[HAS_METHOD]-- Struct SearchWorker
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community core
+
+Other matches (use ID, Type.member or file:member):
+  Function:crates/searcher/src/searcher/mod.rs:search_reader  crates/searcher/src/searcher/mod.rs:727
+  Function:crates/searcher/src/testutil.rs:search_reader  crates/searcher/src/testutil.rs:693

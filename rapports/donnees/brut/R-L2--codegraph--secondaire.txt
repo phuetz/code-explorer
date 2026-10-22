@@ -1,0 +1,54 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js query search_reader)
+# code=0 durée=0.337s
+
+Search Results for "search_reader":
+
+function    search_reader
+  crates/core/search.rs:416
+  (
+    matcher: M,
+    searcher: &mut grep::searcher::Searcher,
+    printer: &mut Printer<W>,
+    path: &Path,
+    mut rdr: R,
+) -> io::Result<SearchResult>
+
+method      search_reader
+  crates/core/search.rs:362
+  (
+        &mut self,
+        path: &Path,
+        rdr: &mut R,
+    ) -> io::Result<SearchResult>
+
+method      search_reader
+  crates/searcher/src/testutil.rs:693
+  (&self, haystack: &str) -> String
+
+method      search_reader
+  crates/searcher/src/searcher/mod.rs:727
+  (
+        &mut self,
+        matcher: M,
+        read_from: R,
+        write_to: S,
+    ) -> Result<(), S::Error>
+
+method      search_file
+  crates/searcher/src/searcher/mod.rs:665
+  (
+        &mut self,
+        matcher: M,
+        file: &File,
+        write_to: S,
+    ) -> Result<(), S::Error>
+
+method      search_path
+  crates/searcher/src/searcher/mod.rs:643
+  (
+        &mut self,
+        matcher: M,
+        path: P,
+        write_to: S,
+    ) -> Result<(), S::Error>
+

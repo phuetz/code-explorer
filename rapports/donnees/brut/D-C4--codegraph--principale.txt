@@ -1,0 +1,49 @@
+$ (cd $BANC/repos-cg/django && codegraph.js impact escape_leading_slashes)
+# code=0 durée=0.419s
+
+Impact of changing "escape_leading_slashes" — 19 affected symbols:
+
+function escape_leading_slashes (python) — django/utils/http.py:306
+django/utils/http.py
+  function    escape_leading_slashes:306
+
+tests/utils_tests/test_http.py
+  method      test:430
+  file        test_http.py:1
+
+django/urls/resolvers.py
+  method      _reverse_with_prefix:744
+  method      reverse:741
+  file        resolvers.py:1
+
+django/urls/base.py
+  function    reverse:28
+  file        base.py:1
+
+django/middleware/common.py
+  method      get_full_path_with_slash:76
+  method      process_response:100
+  method      process_request:34
+  file        common.py:1
+
+tests/deprecation/test_middleware_mixin.py
+  file        test_middleware_mixin.py:1
+
+tests/middleware/tests.py
+  file        tests.py:1
+
+django/urls/__init__.py
+  file        __init__.py:1
+
+django/urls/conf.py
+  file        conf.py:1
+
+tests/urlpatterns/test_resolvers.py
+  file        test_resolvers.py:1
+
+tests/urlpatterns_reverse/test_localeregexdescriptor.py
+  file        test_localeregexdescriptor.py:1
+
+tests/urlpatterns_reverse/tests.py
+  file        tests.py:1
+

@@ -1,0 +1,177 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js node search_reader)
+# code=0 durée=0.388s
+**4 definitions named "search_reader"**
+Returning 4 in full — pick the one you need (no Read required).
+
+**search_reader** (method)
+
+**Location:** crates/core/search.rs:362
+**Signature:** `(
+        &mut self,
+        path: &Path,
+        rdr: &mut R,
+    ) -> io::Result<SearchResult>`
+
+```rust
+362	    fn search_reader<R: io::Read>(
+363	        &mut self,
+364	        path: &Path,
+365	        rdr: &mut R,
+366	    ) -> io::Result<SearchResult> {
+367	        use self::PatternMatcher::*;
+368	
+369	        let (searcher, printer) = (&mut self.searcher, &mut self.printer);
+370	        match self.matcher {
+371	            RustRegex(ref m) => search_reader(m, searcher, printer, path, rdr),
+372	            #[cfg(feature = "pcre2")]
+373	            PCRE2(ref m) => search_reader(m, searcher, printer, path, rdr),
+374	        }
+375	    }
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** search_reader (crates/core/search.rs:416), printer (crates/core/search.rs:270), SearchResult (crates/core/search.rs:171)
+**Called by ←** search_decompress (crates/core/search.rs:329), search_preprocessor (crates/core/search.rs:296), search (crates/core/search.rs:245)
+
+---
+
+**search_reader** (function)
+
+**Location:** crates/core/search.rs:416
+**Signature:** `(
+    matcher: M,
+    searcher: &mut grep::searcher::Searcher,
+    printer: &mut Printer<W>,
+    path: &Path,
+    mut rdr: R,
+) -> io::Result<SearchResult>`
+
+Search the contents of the given reader using the given matcher, searcher
+and printer.
+
+```rust
+416	fn search_reader<M: Matcher, R: io::Read, W: WriteColor>(
+417	    matcher: M,
+418	    searcher: &mut grep::searcher::Searcher,
+419	    printer: &mut Printer<W>,
+420	    path: &Path,
+421	    mut rdr: R,
+422	) -> io::Result<SearchResult> {
+423	    match *printer {
+424	        Printer::Standard(ref mut p) => {
+425	            let mut sink = p.sink_with_path(&matcher, path);
+426	            searcher.search_reader(&matcher, &mut rdr, &mut sink)?;
+427	            Ok(SearchResult {
+428	                has_match: sink.has_match(),
+429	                stats: sink.stats().map(|s| s.clone()),
+430	            })
+431	        }
+432	        Printer::Summary(ref mut p) => {
+433	            let mut sink = p.sink_with_path(&matcher, path);
+434	            searcher.search_reader(&matcher, &mut rdr, &mut sink)?;
+435	            Ok(SearchResult {
+436	                has_match: sink.has_match(),
+437	                stats: sink.stats().map(|s| s.clone()),
+438	            })
+439	        }
+440	        Printer::JSON(ref mut p) => {
+441	            let mut sink = p.sink_with_path(&matcher, path);
+442	            searcher.search_reader(&matcher, &mut rdr, &mut sink)?;
+443	            Ok(SearchResult {
+444	                has_match: sink.has_match(),
+445	                stats: Some(sink.stats().clone()),
+446	            })
+447	        }
+448	    }
+449	}
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** stats (crates/printer/src/standard.rs:692), has_match (crates/printer/src/summary.rs:501), has_match (crates/printer/src/json.rs:614), sink_with_path (crates/printer/src/json.rs:525), stats (crates/printer/src/json.rs:641), search_reader (crates/searcher/src/searcher/mod.rs:727), sink_with_path (crates/printer/src/summary.rs:417), sink_with_path (crates/printer/src/standard.rs:541), has_match (crates/printer/src/standard.rs:658), stats (crates/printer/src/summary.rs:529), SearchResult (crates/core/search.rs:171), Printer (crates/core/search.rs:203), +1 more
+**Called by ←** search_reader (crates/core/search.rs:362)
+
+---
+
+**search_reader** (method)
+
+**Location:** crates/searcher/src/searcher/mod.rs:727
+**Signature:** `(
+        &mut self,
+        matcher: M,
+        read_from: R,
+        write_to: S,
+    ) -> Result<(), S::Error>`
+
+```rust
+727	    pub fn search_reader<M, R, S>(
+728	        &mut self,
+729	        matcher: M,
+730	        read_from: R,
+731	        write_to: S,
+732	    ) -> Result<(), S::Error>
+733	    where
+734	        M: Matcher,
+735	        R: io::Read,
+736	        S: Sink,
+737	    {
+738	        self.check_config(&matcher).map_err(S::Error::error_config)?;
+739	
+740	        let mut decode_buffer = self.decode_buffer.borrow_mut();
+741	        let decoder = self
+742	            .decode_builder
+743	            .build_with_buffer(read_from, &mut *decode_buffer)
+744	            .map_err(S::Error::error_io)?;
+745	
+746	        if self.multi_line_with_matcher(&matcher) {
+747	            log::trace!(
+748	                "generic reader: reading everything to heap for multiline"
+749	            );
+750	            self.fill_multi_line_buffer_from_reader::<_, S>(decoder)?;
+751	            log::trace!("generic reader: searching via multiline strategy");
+752	            MultiLine::new(
+753	                self,
+754	                matcher,
+755	                &*self.multi_line_buffer.borrow(),
+756	                write_to,
+757	            )
+758	            .run()
+759	        } else {
+760	            let mut line_buffer = self.line_buffer.borrow_mut();
+761	            let rdr = LineBufferReader::new(decoder, &mut *line_buffer);
+762	            log::trace!("generic reader: searching via roll buffer strategy");
+763	            ReadByLine::new(self, matcher, rdr, write_to).run()
+764	        }
+765	    }
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** run (crates/searcher/src/searcher/glue.rs:166), fill_multi_line_buffer_from_reader (crates/searcher/src/searcher/mod.rs:975), new (crates/searcher/src/searcher/glue.rs:23), new (crates/searcher/src/line_buffer.rs:219), multi_line_with_matcher (crates/searcher/src/searcher/mod.rs:896), check_config (crates/searcher/src/searcher/mod.rs:805), new (crates/searcher/src/searcher/glue.rs:150), run (crates/searcher/src/searcher/glue.rs:38)
+**Called by ←** scratch (crates/searcher/src/searcher/glue.rs:1495), big_error_multi_line (crates/searcher/src/searcher/glue.rs:679), example (crates/searcher/examples/search-stdin.rs:17), regression_crlf_preserve (crates/printer/src/standard.rs:3952), search_reader (crates/core/search.rs:416), big_error_one_line (crates/searcher/src/searcher/glue.rs:659), search_file_maybe_path (crates/searcher/src/searcher/mod.rs:678), search_reader (crates/searcher/src/testutil.rs:693), search_slice (crates/searcher/src/searcher/mod.rs:769)
+
+---
+
+**search_reader** (method)
+
+**Location:** crates/searcher/src/testutil.rs:693
+**Signature:** `(&self, haystack: &str) -> String`
+
+Execute a search using a reader. This exercises the incremental search
+strategy, where the entire contents of the corpus aren't necessarily
+in memory at once.
+
+```rust
+693	    fn search_reader(&self, haystack: &str) -> String {
+694	        let mut sink = KitchenSink::new();
+695	        let mut searcher = self.builder.build();
+696	        let result = searcher.search_reader(
+697	            &self.matcher,
+698	            haystack.as_bytes(),
+699	            &mut sink,
+700	        );
+701	        if let Err(err) = result {
+702	            let label = format!("reader-{}", self.label);
+703	            panic!("error running '{}': {}", label, err);
+704	        }
+705	        String::from_utf8(sink.as_bytes().to_vec()).unwrap()
+706	    }
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** as_bytes (crates/searcher/src/testutil.rs:123), new (crates/searcher/src/testutil.rs:118), search_reader (crates/searcher/src/searcher/mod.rs:727), build (crates/searcher/src/searcher/mod.rs:315)
+**Called by ←** test (crates/searcher/src/testutil.rs:250)

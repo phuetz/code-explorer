@@ -1,0 +1,24 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js impact normalizeRetryOptions)
+# code=0 durée=0.350s
+
+Impact of changing "normalizeRetryOptions" — 10 affected symbols:
+
+function normalizeRetryOptions (typescript) — source/utils/normalize.ts:37
+source/utils/normalize.ts
+  function    normalizeRetryOptions:37
+
+test/normalize.ts
+  file        normalize.ts:1
+
+source/core/Ky.ts
+  method      constructor:458
+  method      #fetch:1218
+  method      #retry:1117
+  method      #calculateRetryDelay:688
+  method      #retryFromError:1125
+  method      #run:590
+  file        Ky.ts:1
+
+source/index.ts
+  file        index.ts:1
+

@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph explain getBodySize)
+# code=0 durée=0.019s
+Node: getBodySize()
+  ID:        source_utils_body_getbodysize
+  Source:    source/utils/body.ts L29
+  Type:      code
+  Community: 14
+  Degree:    5
+
+Connections (5):
+  <-- body.ts [contains] [EXTRACTED] source/utils/body.ts:L29
+  <-- body-size.ts [imports] [EXTRACTED] test/body-size.ts:L3
+  <-- streamRequest() [calls] [EXTRACTED] source/utils/body.ts:L231
+  --> escapeFormDataName() [calls] [EXTRACTED] source/utils/body.ts:L40
+  --> normalizeLineBreaks() [calls] [EXTRACTED] source/utils/body.ts:L40

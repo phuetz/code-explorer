@@ -1,0 +1,82 @@
+# Approfondissement k=1..8 par query_graph, de main (crates/core/main.rs) vers args (crates/core/flags/config.rs)
+# résultat : {"id": "R-P1", "trouve": false, "chemin": null, "requetes": 8, "secondes": 15.793, "caracteres": 2288, "jetons_approx": 572}
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(x1)-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, x1.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(x5)-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, x5.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name x5.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(x5)-[:CALLS]->(x6)-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, x5.qualified_name, x6.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name x5.qualified_name x6.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'main', file_path:'crates/core/main.rs'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(x5)-[:CALLS]->(x6)-[:CALLS]->(x7)-[:CALLS]->(b {name:'args', file_path:'crates/core/flags/config.rs'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, x5.qualified_name, x6.qualified_name, x7.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name x5.qualified_name x6.qualified_name x7.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+

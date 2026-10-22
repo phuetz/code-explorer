@@ -1,0 +1,27 @@
+$ (cd $BANC/repos-cg/django && codegraph.js callers rotate_token)
+# code=0 durée=0.366s
+
+Callers of "rotate_token" (7):
+
+function rotate_token (python) — django/middleware/csrf.py:117
+function    login
+  django/contrib/auth/__init__.py:153
+
+function    alogin
+  django/contrib/auth/__init__.py:200
+
+method      test_rotate_token
+  tests/csrf_tests/tests.py:125
+
+method      process_response
+  tests/csrf_tests/views.py:28
+
+file        __init__.py [imports]
+  django/contrib/auth/__init__.py:1
+
+file        tests.py [imports]
+  tests/csrf_tests/tests.py:1
+
+file        views.py [imports]
+  tests/csrf_tests/views.py:1
+

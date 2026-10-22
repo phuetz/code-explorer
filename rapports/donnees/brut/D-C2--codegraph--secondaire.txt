@@ -1,0 +1,30 @@
+$ (cd $BANC/repos-cg/django && codegraph.js callers is_same_domain)
+# code=0 durée=0.372s
+
+Callers of "is_same_domain" (8):
+
+function is_same_domain (python) — django/utils/http.py:223
+function    validate_host
+  django/http/request.py:817
+
+method      _origin_verified
+  django/middleware/csrf.py:271
+
+method      test_good
+  tests/utils_tests/test_http.py:302
+
+method      _check_referer
+  django/middleware/csrf.py:297
+
+method      test_bad
+  tests/utils_tests/test_http.py:313
+
+file        request.py [imports]
+  django/http/request.py:1
+
+file        csrf.py [imports]
+  django/middleware/csrf.py:1
+
+file        test_http.py [imports]
+  tests/utils_tests/test_http.py:1
+

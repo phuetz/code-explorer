@@ -1,0 +1,25 @@
+$ (cd $BANC/repos-ce/ky && code-explorer context normalizeRetryOptions)
+# code=0 durée=0.014s
+Symbol: normalizeRetryOptions (Function)
+ID:     Function:source/utils/normalize.ts:normalizeRetryOptions
+File:   source/utils/normalize.ts
+Lines:  37-100
+
+Callers (3):
+  <- File Ky.ts [confiance 0.95; named-import @ source/core/Ky.ts:689]
+  <- File normalize.ts [confiance 0.95; named-import @ test/normalize.ts:5]
+  <- Method constructor [confiance 0.95; named-import @ source/core/Ky.ts:493]
+
+Callees (3):
+  -> Function isNonArrayObject [confiance 0.95; named-import @ source/utils/normalize.ts:42]
+  -> Function isNonNegativeNumber [confiance 0.95; named-import @ source/utils/normalize.ts:75]
+  -> Function normalizeRetryMethod [confiance 1.00; same-file @ source/utils/normalize.ts:95]
+
+Callee paths (2 hops):
+  -> isNonArrayObject -> isObject
+
+Incoming relationships:
+  <--[DEFINES]-- File normalize.ts
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community utils

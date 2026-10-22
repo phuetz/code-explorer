@@ -1,0 +1,22 @@
+# Approfondissement k=1..8 par query_graph, de get_host (django/http/request.py) vers is_same_domain (django/utils/http.py)
+# résultat : {"id": "D-P2", "trouve": true, "chemin": "tmp-claude-0-ce-repos-cbm-django.django.http.request.HttpRequest.get_host tmp-claude-0-ce-repos-cbm-django.django.http.request.validate_host tmp-claude-0-ce-repos-cbm-django.django.utils.http.is_same_domain", "requetes": 2, "secondes": 4.035, "caracteres": 575, "jetons_approx": 144}
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'get_host', file_path:'django/http/request.py'})-[:CALLS]->(b {name:'is_same_domain', file_path:'django/utils/http.py'}) RETURN a.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'get_host', file_path:'django/http/request.py'})-[:CALLS]->(x1)-[:CALLS]->(b {name:'is_same_domain', file_path:'django/utils/http.py'}) RETURN a.qualified_name, x1.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 1  (cols: a.qualified_name x1.qualified_name b.qualified_name)
+  tmp-claude-0-ce-repos-cbm-django.django.http.request.HttpRequest.get_host tmp-claude-0-ce-repos-cbm-django.django.http.request.validate_host tmp-claude-0-ce-repos-cbm-django.django.utils.http.is_same_domain
+returned: 1
+total: 1
+total_relation: eq
+has_more: false
+truncated: false
+

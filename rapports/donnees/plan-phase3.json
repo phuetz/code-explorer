@@ -1,0 +1,2 @@
+[{"id":"R-P2","depot":"ripgrep","outil":"graphicle","etiquette":"relance2","args":["graph","path","crates/core/main.rs::run()","crates_core_search_search_path"]},
+ {"id":"D-P4","depot":"django","outil":"graphicle","etiquette":"relance2","args":["graph","path","django_core_signing_dumps","django/utils/crypto.py::salted_hmac()"]}]

@@ -1,0 +1,16 @@
+[
+ {"id":"R-P2","depot":"ripgrep","outil":"codegraph","etiquette":"relance","args":["explore","main.rs::run","search.rs::search_path"]},
+ {"id":"R-P3","depot":"ripgrep","outil":"codegraph","etiquette":"relance","args":["explore","files_parallel","HaystackBuilder::build"]},
+ {"id":"D-P1","depot":"django","outil":"codegraph","etiquette":"relance","args":["explore","auth.login","get_random_string"]},
+ {"id":"D-P3","depot":"django","outil":"codegraph","etiquette":"relance","args":["explore","shortcuts.render","loader.get_template"]},
+ {"id":"D-P4","depot":"django","outil":"codegraph","etiquette":"relance","args":["explore","signing.dumps","salted_hmac"]},
+ {"id":"K-L1","depot":"ky","outil":"graphicle","etiquette":"relance","args":["graph","explain","source_core_constants_isretrymarker"]},
+ {"id":"K-L2","depot":"ky","outil":"graphicle","etiquette":"relance","args":["graph","explain","source_utils_body_limitresponsesize"]},
+ {"id":"R-L2","depot":"ripgrep","outil":"graphicle","etiquette":"relance","args":["graph","explain","crates_core_search_search_reader"]},
+ {"id":"R-P1","depot":"ripgrep","outil":"graphicle","etiquette":"relance","args":["graph","path","crates/core/main.rs::main()","crates/core/flags/config.rs::args()"]},
+ {"id":"R-P2","depot":"ripgrep","outil":"graphicle","etiquette":"relance","args":["graph","path","crates/core/main.rs::run()","crates/core/search.rs::search_path()"]},
+ {"id":"R-P3","depot":"ripgrep","outil":"graphicle","etiquette":"relance","args":["graph","path","crates/core/main.rs::files_parallel()","crates/core/haystack.rs::.build()"]},
+ {"id":"D-P1","depot":"django","outil":"graphicle","etiquette":"relance","args":["graph","path","django/contrib/auth/__init__.py::login()","django/utils/crypto.py::get_random_string()"]},
+ {"id":"D-P3","depot":"django","outil":"graphicle","etiquette":"relance","args":["graph","path","django/shortcuts.py::render()","django/template/loader.py::get_template()"]},
+ {"id":"D-P4","depot":"django","outil":"graphicle","etiquette":"relance","args":["graph","path","django/core/signing.py::dumps()","django/utils/crypto.py::salted_hmac()"]}
+]

@@ -1,0 +1,11 @@
+$ (cd $BANC/repos-cbm/ky && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"function_name\": \"getBodySize\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=0.972s
+function: getBodySize
+direction: inbound
+callers_total: 3
+callers_total_relation: eq
+callers: 3  (cols: qn hop)
+  tmp-claude-0-ce-repos-cbm-ky.source.utils.body.streamRequest 1
+  tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#wrapRequestWithUploadProgress 2
+  tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#fetch 3
+

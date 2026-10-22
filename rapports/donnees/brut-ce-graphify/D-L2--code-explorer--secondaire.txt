@@ -1,0 +1,12 @@
+$ (cd $BANC/repos-ce/django && code-explorer query salted_hmac --limit 5)
+# code=0 durée=1.084s
+Found 4 results for 'salted_hmac' (page 1):
+
+    1. [Function  ] salted_hmac                     django/utils/crypto.py:19-45
+       preuve: def salted_hmac(key_salt, value, secret=None, *, algorithm="sha1"):
+    2. [Function  ] base64_hmac                     django/core/signing.py:98-101
+       preuve: def base64_hmac(salt, value, key, algorithm="sha1"):
+    3. [Function  ] test_salted_hmac                tests/utils_tests/test_crypto.py:21-53
+       preuve: def test_salted_hmac(self):
+    4. [Function  ] test_default_hmac_alg           tests/utils_tests/test_crypto.py:186-196
+       preuve: def test_default_hmac_alg(self):

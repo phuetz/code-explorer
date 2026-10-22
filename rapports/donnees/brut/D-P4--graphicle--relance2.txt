@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gc/django && graphicle graph path django_core_signing_dumps django/utils/crypto.py::salted_hmac())
+# code=0 durée=0.401s
+Shortest path (2 hops):
+  dumps() <--contains [EXTRACTED]-- signing.py --imports [EXTRACTED]--> salted_hmac()

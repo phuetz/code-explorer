@@ -1,0 +1,16 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js impact build_from_result)
+# code=0 durée=0.310s
+
+Impact of changing "build_from_result" — 6 affected symbols:
+
+method HaystackBuilder::build_from_result (rust) — crates/core/haystack.rs:31
+crates/core/haystack.rs
+  method      build_from_result:31
+
+crates/core/main.rs
+  function    search:107
+  function    run:77
+  function    files_parallel:271
+  function    search_parallel:160
+  function    files:235
+

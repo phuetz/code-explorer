@@ -1,0 +1,52 @@
+# Approfondissement k=1..8 par query_graph, de dumps (django/core/signing.py) vers salted_hmac (django/utils/crypto.py)
+# résultat : {"id": "D-P4", "trouve": true, "chemin": "tmp-claude-0-ce-repos-cbm-django.django.core.signing.dumps tmp-claude-0-ce-repos-cbm-django.django.core.signing.Signer.sign_object tmp-claude-0-ce-repos-cbm-django.django.core.signing.Signer.sign tmp-claude-0-ce-repos-cbm-django.django.core.signing.Signer.signature tmp-claude-0-ce-repos-cbm-django.django.core.signing.base64_hmac tmp-claude-0-ce-repos-cbm-django.django.utils.crypto.salted_hmac", "requetes": 5, "secondes": 9.331, "caracteres": 1595, "jetons_approx": 399}
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'dumps', file_path:'django/core/signing.py'})-[:CALLS]->(b {name:'salted_hmac', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'dumps', file_path:'django/core/signing.py'})-[:CALLS]->(x1)-[:CALLS]->(b {name:'salted_hmac', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, x1.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'dumps', file_path:'django/core/signing.py'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(b {name:'salted_hmac', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'dumps', file_path:'django/core/signing.py'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(b {name:'salted_hmac', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'dumps', file_path:'django/core/signing.py'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(b {name:'salted_hmac', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 1  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name b.qualified_name)
+  tmp-claude-0-ce-repos-cbm-django.django.core.signing.dumps tmp-claude-0-ce-repos-cbm-django.django.core.signing.Signer.sign_object tmp-claude-0-ce-repos-cbm-django.django.core.signing.Signer.sign tmp-claude-0-ce-repos-cbm-django.django.core.signing.Signer.signature tmp-claude-0-ce-repos-cbm-django.django.core.signing.base64_hmac tmp-claude-0-ce-repos-cbm-django.django.utils.crypto.salted_hmac
+returned: 1
+total: 1
+total_relation: eq
+has_more: false
+truncated: false
+

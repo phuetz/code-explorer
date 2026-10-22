@@ -1,0 +1,48 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify path files_parallel build)
+# code=3 durée=0.365s
+
+[stderr]
+Ambiguous: 'build' matches 21 nodes in different files.
+  crates/printer/src/standard.rs
+    id: crates_printer_src_standard_standardbuilder_build
+  crates/searcher/src/searcher/mod.rs
+    id: crates_searcher_src_searcher_mod_searcherbuilder_build
+  crates/ignore/src/types.rs
+    id: crates_ignore_src_types_typesbuilder_build
+  crates/regex/src/matcher.rs
+    id: crates_regex_src_matcher_regexmatcherbuilder_build
+  crates/pcre2/src/matcher.rs
+    id: crates_pcre2_src_matcher_regexmatcherbuilder_build
+  build.rs
+    id: build
+  crates/ignore/src/gitignore.rs
+    id: crates_ignore_src_gitignore_gitignorebuilder_build
+  crates/ignore/src/walk.rs
+    id: crates_ignore_src_walk_walkbuilder_build
+  crates/ignore/src/overrides.rs
+    id: crates_ignore_src_overrides_overridebuilder_build
+  crates/printer/src/json.rs
+    id: crates_printer_src_json_jsonbuilder_build
+  crates/ignore/src/dir.rs
+    id: crates_ignore_src_dir_ignorebuilder_build
+  crates/cli/src/process.rs
+    id: crates_cli_src_process_commandreaderbuilder_build
+  crates/searcher/src/line_buffer.rs
+    id: crates_searcher_src_line_buffer_linebufferbuilder_build
+  crates/cli/src/decompress.rs
+    id: crates_cli_src_decompress_decompressionmatcherbuilder_build
+  crates/globset/src/lib.rs
+    id: crates_globset_src_lib_globsetbuilder_build
+  crates/printer/src/summary.rs
+    id: crates_printer_src_summary_summarybuilder_build
+  crates/core/search.rs
+    id: crates_core_search_searchworkerbuilder_build
+  crates/globset/src/glob.rs
+    id: crates_globset_src_glob_globbuilder_a_build
+  crates/printer/src/hyperlink/mod.rs
+    id: crates_printer_src_hyperlink_mod_formatbuilder_build
+  crates/core/haystack.rs
+    id: crates_core_haystack_haystackbuilder_build
+  crates/printer/src/path.rs
+    id: crates_printer_src_path_pathprinterbuilder_build
+Retry with path::symbol using one of the paths above (e.g. <path>::.build()) or the full node id.

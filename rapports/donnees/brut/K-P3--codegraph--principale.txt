@@ -1,0 +1,330 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js explore createInstance deepMerge)
+# code=0 durée=0.545s
+**Flow (call path among the symbols you queried)**
+
+1. createInstance (source/index.ts:33)
+   ↓ calls
+2. validateAndMerge (source/utils/merge.ts:63)
+   ↓ calls
+3. deepMerge (source/utils/merge.ts:500)
+
+> Full source for these symbols is below — the call flow among them, followed by their bodies.
+**Exploration: createInstance deepMerge**
+
+Found 51 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `deepMerge` (source/utils/merge.ts:500) — 2 callers in `source/utils/merge.ts`; tested via callers: `test/merge.ts`, `test/retry.ts`
+- `createInstance` (source/index.ts:33) — 1 caller in `source/index.ts`; tested via callers: `test/request-stream-support-runtimes.ts`
+- `create` (source/core/Ky.ts:349) — 4 callers in `test-d/method-options.ts`, `test-d/request-options.ts`, `source/index.ts`; tests: `test/request-stream-support.ts`
+- `mergeHooks` (source/utils/merge.ts:218) — 3 callers in `source/utils/merge.ts`, `source/core/Ky.ts`; tested via callers: `test/base-url.ts`, `test/body-size.ts` +33
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`source/utils/merge.ts`** — getReplaceState(calls), isObject(calls), deepMergeInternal(calls), references(references), cloneDeep(calls), +37 more
+
+```typescript
+60		return markedValue as unknown as T;
+61	};
+62	
+63	export const validateAndMerge = (...sources: Array<Partial<Options> | undefined>): Partial<Options> => {
+64		for (const source of sources) {
+65			if (source !== undefined && !isNonArrayObject(source)) {
+66				throw new TypeError('The `options` argument must be an object');
+67			}
+68		}
+69	
+70		return deepMerge({}, ...sources);
+71	};
+72	
+73	export const mergeHeaders = (source1: KyHeadersInit = {}, source2: KyHeadersInit = {}) => {
+74		// The base source is copied as-is. Only the second source carries deletion markers: `undefined` in a plain object (for example, from `init` hooks or merged options), or the string `'undefined'` in a `Headers` instance.
+75		const result = new globalThis.Headers(source1 as RequestInit['headers']);
+76	
+77		for (const [key, value] of Object.entries(toHeaderObject(source2))) {
+78			if (value === undefined) {
+79				result.delete(key);
+80			} else {
+81				result.set(key, value);
+82			}
+83		}
+84	
+85		return result;
+86	};
+87	
+88	const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+89		if (!isNonArrayObject(value)) {
+90			return false;
+91		}
+92	
+93		const prototype = Object.getPrototypeOf(value);
+94		return prototype === Object.prototype || prototype === null;
+95	};
+96	
+97	// Only plain objects and arrays are merged. Class instances (for example, a `Date` in `json` or an undici `Agent` in `dispatcher`) are replaced as a whole, since merging their own properties into a plain object would strip their prototype.
+98	const isMergeable = (value: unknown): value is Record<string, unknown> | unknown[] => isPlainObject(value) || Array.isArray(value);
+99	
+100	export const cloneShallow = <T>(value: T): T => {
+101		if (value instanceof URLSearchParams) {
+
+... (gap) ...
+
+167	};
+168	
+169	// Every header source is merged as a plain object so deletion markers survive no matter how the headers were provided. A `Headers` instance cannot hold `undefined`, so its string `'undefined'` counts as a deletion. A plain object is returned as-is, so callers must not mutate the result.
+170	const toHeaderObject = (source: KyHeadersInit): Record<string, string | undefined> => {
+171		if (isPlainObject(source)) {
+172			return source as Record<string, string | undefined>;
+173		}
+174	
+175		const isHeadersInstance = source instanceof globalThis.Headers;
+176		const result: Record<string, string | undefined> = {};
+177	
+178		// A header named `__proto__` is dropped here, because assigning it sets the prototype instead of an own property. This is too much of an edge case to be worth supporting.
+179		for (const [key, value] of new globalThis.Headers(source as RequestInit['headers']).entries()) {
+180			result[key] = isHeadersInstance && value === 'undefined' ? undefined : value;
+181		}
+182	
+183		return result;
+184	};
+185	
+186	// Header names are case-insensitive, so they are normalized to lowercase (like `Headers` does) so that overrides and `undefined` deletions match regardless of how the name was spelled and `init` hooks can rely on lowercase keys.
+187	// An `undefined` value is kept as a deletion marker so it can still remove a header inherited from a `Request` input when the request is created.
+188	export const mergeHeaderContainers = (source1: KyHeadersInit, source2: KyHeadersInit): Record<string, string | undefined> => {
+189		const result = new Map<string, string | undefined>();
+190	
+191		for (const [key, value] of [...Object.entries(toHeaderObject(source1)), ...Object.entries(toHeaderObject(source2))]) {
+192			result.set(key.toLowerCase(), value);
+193		}
+194	
+195		return Object.fromEntries(result);
+196	};
+197	
+198	function newHookValue<K extends keyof Hooks>(original: Hooks, incoming: Hooks, property: K): NormalizedHooks[K] {
+199		// An absent key must keep the parent's hooks, which is why this check needs `Object.hasOwn`.
+200		if (Object.hasOwn(incoming, property) && incoming[property] === undefined) {
+201			return [];
+202		}
+203	
+204		// A single hook type can be wrapped in `replaceOption()` to replace only that array instead of the whole `hooks` object.
+205		const {isReplace, value} = getReplaceState(incoming[property]);
+206		// Merging ignores anything that is neither an array nor an object, so a single function or a string used to be dropped without a word and the hook simply never ran. `null` is rejected here too, rather than treated as absent: use `undefined` to clear a hook list.
+207		if (value !== undefined && (!Array.isArray(value) || !value.every(hook => typeof hook === 'function'))) {
+208			throw new TypeError(`\`hooks.${property}\` must be an array of functions`);
+209		}
+210	
+211		if (isReplace) {
+212			return [...(value ?? [])] as NormalizedHooks[K];
+213		}
+214	
+215		return deepMerge<NormalizedHooks[K]>(original[property] ?? [], value ?? []);
+216	}
+217	
+218	export const mergeHooks = (original: Hooks = {}, incoming: Hooks = {}): NormalizedHooks => {
+219		// `undefined` selects the default through the parameter default. `null` is not accepted, so it reaches this check and is reported like any other bad shape.
+220		if (!isNonArrayObject(incoming)) {
+221			throw new TypeError('The `hooks` option must be an object');
+222		}
+223	
+224		return {
+225			init: newHookValue(original, incoming, 'init'),
+226			beforeRequest: newHookValue(original, incoming, 'beforeRequest'),
+227			beforeRetry: newHookValue(original, incoming, 'beforeRetry'),
+228			beforeError: newHookValue(original, incoming, 'beforeError'),
+229			afterResponse: newHookValue(original, incoming, 'afterResponse'),
+230		};
+231	};
+232	
+233	export const deletedParametersSymbol = Symbol('deletedParameters');
+234	
+
+... (gap) ...
+
+253	const userDataOptions = new Set(['json', 'context']);
+254	
+255	// `replaceOption()` can wrap a value at any depth of a deep-merged option, but a wrapper is only unwrapped where a merge actually runs, so a wrapper on a key with no parent value kept its `{value}` envelope. This resolves the leftovers in one pass, copying only the branches that actually contained a wrapper so every other value keeps its identity. `resolved` maps each visited value to its result, so a value shared by two branches is walked once and stays shared, and a cyclic option cannot recurse forever: a value still being resolved maps to itself.
+256	const resolveReplaceMarkers = (value: unknown, resolved: Map<unknown, unknown>): unknown => {
+257		if (!isMergeable(value)) {
+258			return value;
+259		}
+260	
+261		if (resolved.has(value)) {
+262			return resolved.get(value);
+263		}
+264	
+265		resolved.set(value, value);
+266		const resolveItem = (item: unknown) => resolveReplaceMarkers(getReplaceState(item).value, resolved);
+267		const result = resolveItemMarkers(value, resolveItem);
+268		resolved.set(value, result);
+269	
+270		return result;
+271	};
+272	
+273	const appendSearchParameters = (target: any, source: any): URLSearchParams => {
+274		const result: MarkedSearchParameters = new URLSearchParams();
+
+... (gap) ...
+
+497		return returnValue;
+498	};
+499	
+500	export const deepMerge = <T>(...sources: Array<Partial<T> | undefined>): T =>
+501		deepMergeInternal<T>(true, ...sources);
+502	
+```
+
+**`source/index.ts`** — validateAndMerge(calls), createInstance(calls), Options(references), createRequest(calls), Input(references), +10 more
+
+```typescript
+14	import {type Mutable} from './utils/types.js';
+15	
+16	// Errors while setting up the request, such as invalid options or a throwing `init` hook, reject the returned promise instead of throwing, the same way `fetch()` reports them, so callers only have one error channel to handle.
+17	const createRequest = (input: Input, getOptions: () => Options): ResponsePromise => {
+18		try {
+19			return Ky.create(input, getOptions());
+20		} catch (error: unknown) {
+21			// eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- A hook can throw any value, and it must be preserved exactly.
+22			const result = Promise.reject(error) as ResponsePromise;
+23			// Matches `Ky.create()`, which only exposes `.bytes()` when the environment implements it.
+24			for (const type of getSupportedResponseTypes()) {
+25				// Returning the same promise marks it as handled, so a body method call does not also report an unhandled rejection.
+26				result[type] = async () => result as never;
+27			}
+28	
+29			return result;
+30		}
+31	};
+32	
+33	const createInstance = (defaults?: Partial<Options>): KyInstance => {
+34		// eslint-disable-next-line @typescript-eslint/promise-function-async
+35		const ky: Partial<Mutable<KyInstance>> = (input: Input, options?: Options) => createRequest(input, () => validateAndMerge(defaults, options));
+36	
+37		for (const method of requestMethods) {
+38			// eslint-disable-next-line @typescript-eslint/promise-function-async
+39			ky[method] = (input: Input, options?: Options) => createRequest(input, () => validateAndMerge(defaults, options, {method}));
+40		}
+41	
+42		ky.create = (newDefaults?: Partial<Options>) => createInstance(validateAndMerge(newDefaults));
+43		ky.extend = (newDefaults?: Partial<Options> | ((parentDefaults: Partial<Options>) => Partial<Options>)) => {
+44			if (typeof newDefaults === 'function') {
+45				// Pass a copy so mutations inside the callback cannot leak into this instance's defaults. Deep, because options like `context` are merged shallowly, so a nested value would still point at the parent's object. Non-plain values such as a `FormData` body are shared, the same way the `hooks.init` copies share them.
+46				newDefaults = newDefaults(validateAndMerge(cloneDeep(defaults)));
+47			}
+48	
+49			return createInstance(validateAndMerge(defaults, newDefaults));
+50		};
+51	
+52		ky.stop = stop;
+53		ky.retry = retry;
+54	
+55		return ky as KyInstance;
+56	};
+57	
+58	const ky = createInstance();
+59	
+60	export default ky;
+61	
+```
+
+**`source/utils/types.ts`** — Mutable(type_alias)
+
+```typescript
+1	export type Mutable<T> = {
+2		-readonly[P in keyof T]: T[P]
+3	};
+```
+
+**`source/core/Ky.ts`** — Options(references), cancelBody(calls), cloneDeep(calls), isObject(calls), calls(calls), +58 more
+
+```typescript
+346	};
+347	
+348	export class Ky {
+349		static create(input: Input, options: Options): ResponsePromise {
+350			const initHooks = options.hooks?.init ?? [];
+351			const initHookOptions = initHooks.length > 0 ? cloneInitHookOptions(options) : options;
+352	
+353			for (const hook of initHooks) {
+354				hook(initHookOptions as InitOptions);
+355			}
+356	
+357			const ky = new Ky(input, initHookOptions);
+358	
+359			const result = (async () => {
+360				let response: Response | undefined;
+361				try {
+362					response = await ky.#run();
+363					return response;
+364				} catch (error: unknown) {
+365					return await ky.#throwProcessedError(error);
+366				} finally {
+367					const originalRequest = ky.#originalRequest;
+368	
+369					// Ignore cancellation errors from already-locked or already-consumed streams.
+370					// A custom fetch or hook can return the request body as its response body; ownership then belongs to the caller.
+371					cancelBody(originalRequest, response);
+372	
+373					// Only cancel the current request body if it's distinct from the original (i.e. it was cloned for retries). `#originalRequest` is only set once a request is handed to fetch, so a pipeline that never started, for example one where a `beforeRequest` hook threw or returned a `Response`, leaves the caller's own body alone.
+374					if (originalRequest && ky.request !== originalRequest) {
+375						cancelBody(ky.request, response);
+376					}
+377				}
+378			})() as ResponsePromise;
+379	
+380			// Only expose `.bytes()` when the environment implements it.
+381			for (const type of getSupportedResponseTypes()) {
+382				const mimeType = responseTypes[type];
+383				result[type] = async (schema?: StandardSchemaV1) => {
+384					// Before dispatch, `ky.request` is the request that will be sent. After dispatch, `#fetch()` has replaced it with the clone it prepares for a possible retry, so a late shortcut only affects later attempts. A request that was already sent is never changed, because `error.request` would then report a header that never went over the wire.
+385					if (ky.request !== ky.#originalRequest) {
+386						// eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+387						ky.request.headers.set('accept', ky.request.headers.get('accept') || mimeType);
+388					}
+389	
+390					const response = await result;
+391	
+392					// `ky.stop` from a `beforeRetry` hook resolves the request with no response at all. Reading a body method would otherwise crash deep inside Ky with a TypeError that names Ky internals.
+393					if (response === undefined) {
+394						throw new TypeError(missingResponseMessage);
+395					}
+396	
+397					if (type !== 'json') {
+398						return ky.#raceBodyRead(async () => response[type](), response);
+399					}
+400	
+401					const text = await ky.#raceBodyRead(async () => response.text(), response) as string;
+402					const request = ky.#getResponseRequest(response);
+403					// This implementation is shared by every body method, so its return type has to satisfy all of them. The parsed value is whatever `parseJson` or `JSON.parse` produced, which is `any` at this boundary.
+404					let parsedResult: any;
+405					try {
+406						parsedResult = await ky.#raceWithTotalTimeout(async () => {
+407							const jsonValue = text === '' && schema !== undefined && !ky.#options.parseJson
+408								? undefined
+409								: await ky.#parseJson(text, request, response);
+410	
+411							if (schema === undefined) {
+412								return jsonValue;
+413							}
+414	
+415							// eslint-disable-next-line no-return-await, @typescript-eslint/return-await -- Awaiting here preserves the caller's async stack when schema validation fails.
+… lines 416-436 of `create` elided — codegraph_explore `source/core/Ky.ts:416-436` returns them
+```
+
+**Not shown above — explore these names for their source**
+
+- source/types/ky.ts: create:87, KyInstance:5, patch:64, head:72, extend:123, put:48, +4 more
+- source/types/options.ts: KyHeadersInit:39, Options:454, Input:19, KyOptions:45, RequestOptions:447, InitOptions:515
+- source/types/hooks.ts: Hooks:112, NormalizedHooks:424
+- source/utils/body.ts: streamResponse:200, withProgress:78, cancelBody:15
+- source/utils/is.ts: isNonArrayObject:5, isObject:2
+- source/core/constants.ts: getSupportedResponseTypes:58
+- source/types/ResponsePromise.ts: ResponsePromise:9
+- source/errors/TimeoutError.ts: TimeoutError:7
+- source/utils/normalize.ts: normalizeRetryOptions:37, normalizeRequestMethod:6
+- test/main.ts: extendHooksMacro:2624, schemaValidationCaller:640, asyncValidationCaller:667
+- ... and 8 more files
+
+> Some file sections were trimmed for size. Elided symbols are named inside gap markers as `name (file:line)` and preferred in the file header — run another `codegraph_explore` with those exact names for their source.

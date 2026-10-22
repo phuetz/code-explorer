@@ -1,0 +1,445 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js explore run search_path)
+# code=0 durée=0.633s
+**Flow (call path among the symbols you queried)**
+
+1. search_path (crates/core/search.rs:342)
+   ↓ calls
+2. search_path (crates/core/search.rs:380)
+   ↓ calls
+3. search_path (crates/searcher/src/searcher/mod.rs:643)
+
+> Full source for these symbols is below — the call flow among them, followed by their bodies.
+**Exploration: run search_path**
+
+Found 83 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `search_path` (crates/core/search.rs:342) — 2 callers in `crates/core/search.rs`; no tests found within 3 caller hops
+- `search_path` (crates/core/search.rs:380) — 1 caller in `crates/core/search.rs`; no tests found within 3 caller hops
+- `search_path` (crates/searcher/src/searcher/mod.rs:643) — 2 callers in `crates/core/search.rs`; tests: `crates/grep/examples/simplegrep.rs`
+- `search` (crates/core/search.rs:245) — 2 callers in `crates/core/main.rs`; no tests found within 3 caller hops
+- `run` (crates/searcher/src/searcher/glue.rs:38) — 1 caller in `crates/searcher/src/searcher/mod.rs`; tested via callers: `crates/searcher/examples/search-stdin.rs`
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`crates/core/search.rs`** — Printer(references), SearchResult(references), SearchResult(instantiates), calls(calls), Searcher(references), +33 more
+
+```rust
+242	
+243	impl<W: WriteColor> SearchWorker<W> {
+244	    /// Execute a search over the given haystack.
+245	    pub(crate) fn search(
+246	        &mut self,
+247	        haystack: &crate::haystack::Haystack,
+248	    ) -> io::Result<SearchResult> {
+249	        let bin = if haystack.is_explicit() {
+250	            self.config.binary_explicit.clone()
+251	        } else {
+252	            self.config.binary_implicit.clone()
+253	        };
+254	        let path = haystack.path();
+255	        log::trace!("{}: binary detection: {:?}", path.display(), bin);
+256	
+257	        self.searcher.set_binary_detection(bin);
+258	        if haystack.is_stdin() {
+259	            self.search_reader(path, &mut io::stdin().lock())
+260	        } else if self.should_preprocess(path) {
+261	            self.search_preprocessor(path)
+262	        } else if self.should_decompress(path) {
+263	            self.search_decompress(path)
+264	        } else {
+265	            self.search_path(path)
+266	        }
+267	    }
+268	
+269	    /// Return a mutable reference to the underlying printer.
+270	    pub(crate) fn printer(&mut self) -> &mut Printer<W> {
+271	        &mut self.printer
+272	    }
+273	
+274	    /// Returns true if and only if the given file path should be
+275	    /// decompressed before searching.
+276	    fn should_decompress(&self, path: &Path) -> bool {
+277	        self.decomp_builder.as_ref().is_some_and(|decomp_builder| {
+278	            decomp_builder.get_matcher().has_command(path)
+279	        })
+280	    }
+281	
+282	    /// Returns true if and only if the given file path should be run through
+283	    /// the preprocessor.
+284	    fn should_preprocess(&self, path: &Path) -> bool {
+285	        if !self.config.preprocessor.is_some() {
+286	            return false;
+287	        }
+288	        if self.config.preprocessor_globs.is_empty() {
+289	            return true;
+290	        }
+291	        !self.config.preprocessor_globs.matched(path, false).is_ignore()
+292	    }
+293	
+294	    /// Search the given file path by first asking the preprocessor for the
+295	    /// data to search instead of opening the path directly.
+
+... (gap) ...
+
+326	    /// Attempt to decompress the data at the given file path and search the
+327	    /// result. If the given file path isn't recognized as a compressed file,
+328	    /// then search it without doing any decompression.
+329	    fn search_decompress(&mut self, path: &Path) -> io::Result<SearchResult> {
+330	        let Some(ref decomp_builder) = self.decomp_builder else {
+331	            return self.search_path(path);
+332	        };
+333	        let mut rdr = decomp_builder.build(path)?;
+334	        let result = self.search_reader(path, &mut rdr);
+335	        let close_result = rdr.close();
+336	        let search_result = result?;
+337	        close_result?;
+338	        Ok(search_result)
+339	    }
+340	
+341	    /// Search the contents of the given file path.
+342	    fn search_path(&mut self, path: &Path) -> io::Result<SearchResult> {
+343	        use self::PatternMatcher::*;
+344	
+345	        let (searcher, printer) = (&mut self.searcher, &mut self.printer);
+346	        match self.matcher {
+347	            RustRegex(ref m) => search_path(m, searcher, printer, path),
+348	            #[cfg(feature = "pcre2")]
+349	            PCRE2(ref m) => search_path(m, searcher, printer, path),
+350	        }
+351	    }
+352	
+353	    /// Executes a search on the given reader, which may or may not correspond
+354	    /// directly to the contents of the given file path. Instead, the reader
+
+... (gap) ...
+
+359	    /// Generally speaking, this method should only be used when there is no
+360	    /// other choice. Searching via `search_path` provides more opportunities
+361	    /// for optimizations (such as memory maps).
+362	    fn search_reader<R: io::Read>(
+363	        &mut self,
+364	        path: &Path,
+365	        rdr: &mut R,
+366	    ) -> io::Result<SearchResult> {
+367	        use self::PatternMatcher::*;
+368	
+369	        let (searcher, printer) = (&mut self.searcher, &mut self.printer);
+370	        match self.matcher {
+371	            RustRegex(ref m) => search_reader(m, searcher, printer, path, rdr),
+372	            #[cfg(feature = "pcre2")]
+373	            PCRE2(ref m) => search_reader(m, searcher, printer, path, rdr),
+374	        }
+375	    }
+376	}
+377	
+378	/// Search the contents of the given file path using the given matcher,
+379	/// searcher and printer.
+380	fn search_path<M: Matcher, W: WriteColor>(
+381	    matcher: M,
+382	    searcher: &mut grep::searcher::Searcher,
+383	    printer: &mut Printer<W>,
+384	    path: &Path,
+385	) -> io::Result<SearchResult> {
+386	    match *printer {
+387	        Printer::Standard(ref mut p) => {
+388	            let mut sink = p.sink_with_path(&matcher, path);
+389	            searcher.search_path(&matcher, path, &mut sink)?;
+390	            Ok(SearchResult {
+391	                has_match: sink.has_match(),
+392	                stats: sink.stats().map(|s| s.clone()),
+393	            })
+394	        }
+395	        Printer::Summary(ref mut p) => {
+396	            let mut sink = p.sink_with_path(&matcher, path);
+397	            searcher.search_path(&matcher, path, &mut sink)?;
+398	            Ok(SearchResult {
+399	                has_match: sink.has_match(),
+400	                stats: sink.stats().map(|s| s.clone()),
+401	            })
+402	        }
+403	        Printer::JSON(ref mut p) => {
+404	            let mut sink = p.sink_with_path(&matcher, path);
+405	            searcher.search_path(&matcher, path, &mut sink)?;
+406	            Ok(SearchResult {
+407	                has_match: sink.has_match(),
+408	                stats: Some(sink.stats().clone()),
+409	            })
+410	        }
+411	    }
+412	}
+413	
+414	/// Search the contents of the given reader using the given matcher, searcher
+415	/// and printer.
+416	fn search_reader<M: Matcher, R: io::Read, W: WriteColor>(
+417	    matcher: M,
+418	    searcher: &mut grep::searcher::Searcher,
+419	    printer: &mut Printer<W>,
+420	    path: &Path,
+421	    mut rdr: R,
+422	) -> io::Result<SearchResult> {
+423	    match *printer {
+424	        Printer::Standard(ref mut p) => {
+425	            let mut sink = p.sink_with_path(&matcher, path);
+426	            searcher.search_reader(&matcher, &mut rdr, &mut sink)?;
+427	            Ok(SearchResult {
+428	                has_match: sink.has_match(),
+429	                stats: sink.stats().map(|s| s.clone()),
+430	            })
+431	        }
+432	        Printer::Summary(ref mut p) => {
+433	            let mut sink = p.sink_with_path(&matcher, path);
+434	            searcher.search_reader(&matcher, &mut rdr, &mut sink)?;
+435	            Ok(SearchResult {
+436	                has_match: sink.has_match(),
+437	                stats: sink.stats().map(|s| s.clone()),
+438	            })
+439	        }
+440	        Printer::JSON(ref mut p) => {
+441	            let mut sink = p.sink_with_path(&matcher, path);
+442	            searcher.search_reader(&matcher, &mut rdr, &mut sink)?;
+443	            Ok(SearchResult {
+444	                has_match: sink.has_match(),
+445	                stats: Some(sink.stats().clone()),
+446	            })
+447	        }
+448	    }
+449	}
+450	
+```
+
+**`crates/searcher/src/searcher/mod.rs`** — new(calls), calls(calls), run(calls), references(references), multi_line_with_matcher(calls), +29 more
+
+```rust
+640	    /// memory maps will help the search run faster, then this will use
+641	    /// memory maps. For this reason, callers should prefer using this method
+642	    /// or `search_file` over the more generic `search_reader` when possible.
+643	    pub fn search_path<P, M, S>(
+644	        &mut self,
+645	        matcher: M,
+646	        path: P,
+647	        write_to: S,
+648	    ) -> Result<(), S::Error>
+649	    where
+650	        P: AsRef<Path>,
+651	        M: Matcher,
+652	        S: Sink,
+653	    {
+654	        let path = path.as_ref();
+655	        let file = File::open(path).map_err(S::Error::error_io)?;
+656	        self.search_file_maybe_path(matcher, Some(path), &file, write_to)
+657	    }
+658	
+659	    /// Execute a search over a file and write the results to the given sink.
+660	    ///
+
+... (gap) ...
+
+735	        R: io::Read,
+736	        S: Sink,
+737	    {
+738	        self.check_config(&matcher).map_err(S::Error::error_config)?;
+739	
+740	        let mut decode_buffer = self.decode_buffer.borrow_mut();
+741	        let decoder = self
+
+... (gap) ...
+
+743	            .build_with_buffer(read_from, &mut *decode_buffer)
+744	            .map_err(S::Error::error_io)?;
+745	
+746	        if self.multi_line_with_matcher(&matcher) {
+747	            log::trace!(
+748	                "generic reader: reading everything to heap for multiline"
+749	            );
+750	            self.fill_multi_line_buffer_from_reader::<_, S>(decoder)?;
+751	            log::trace!("generic reader: searching via multiline strategy");
+752	            MultiLine::new(
+753	                self,
+754	                matcher,
+755	                &*self.multi_line_buffer.borrow(),
+
+... (gap) ...
+
+758	            .run()
+759	        } else {
+760	            let mut line_buffer = self.line_buffer.borrow_mut();
+761	            let rdr = LineBufferReader::new(decoder, &mut *line_buffer);
+762	            log::trace!("generic reader: searching via roll buffer strategy");
+763	            ReadByLine::new(self, matcher, rdr, write_to).run()
+764	        }
+765	    }
+766	
+767	    /// Execute a search over the given slice and write the results to the
+768	    /// given sink.
+769	    pub fn search_slice<M, S>(
+770	        &mut self,
+771	        matcher: M,
+772	        slice: &[u8],
+773	        write_to: S,
+774	    ) -> Result<(), S::Error>
+775	    where
+776	        M: Matcher,
+777	        S: Sink,
+778	    {
+779	        self.check_config(&matcher).map_err(S::Error::error_config)?;
+780	
+781	        // We can search the slice directly, unless we need to do transcoding.
+782	        if self.slice_needs_transcoding(slice) {
+783	            log::trace!(
+784	                "slice reader: needs transcoding, using generic reader"
+785	            );
+786	            return self.search_reader(matcher, slice, write_to);
+787	        }
+788	        if self.multi_line_with_matcher(&matcher) {
+789	            log::trace!("slice reader: searching via multiline strategy");
+790	            MultiLine::new(self, matcher, slice, write_to).run()
+791	        } else {
+792	            log::trace!("slice reader: searching via slice-by-line strategy");
+793	            SliceByLine::new(self, matcher, slice, write_to).run()
+794	        }
+795	    }
+796	
+```
+
+**`crates/searcher/src/searcher/glue.rs`** — calls(calls), start(calls), Range(references), new(method), Searcher(references), +46 more
+
+```rust
+35	        }
+36	    }
+37	
+38	    pub(crate) fn run(mut self) -> Result<(), S::Error> {
+39	        if self.core.begin()? {
+40	            while self.fill()? {
+41	                if !self.core.match_by_line(self.rdr.buffer())? {
+42	                    self.consume_remaining();
+43	                    break;
+44	                }
+45	            }
+46	        }
+47	        self.core.finish(
+48	            self.rdr.absolute_byte_offset(),
+49	            self.rdr.binary_byte_offset(),
+50	        )
+51	    }
+52	
+53	    fn consume_remaining(&mut self) {
+54	        let consumed = self.core.pos();
+55	        self.rdr.consume(consumed);
+56	    }
+57	
+58	    fn fill(&mut self) -> Result<bool, S::Error> {
+59	        assert!(self.rdr.buffer()[self.core.pos()..].is_empty());
+
+... (gap) ...
+
+94	}
+95	
+96	#[derive(Debug)]
+97	pub(crate) struct SliceByLine<'s, M, S> {
+98	    core: Core<'s, M, S>,
+99	    slice: &'s [u8],
+100	}
+101	
+102	impl<'s, M: Matcher, S: Sink> SliceByLine<'s, M, S> {
+103	    pub(crate) fn new(
+
+... (gap) ...
+
+114	        }
+115	    }
+116	
+117	    pub(crate) fn run(mut self) -> Result<(), S::Error> {
+118	        if self.core.begin()? {
+119	            let binary_upto =
+120	                std::cmp::min(self.slice.len(), DEFAULT_BUFFER_CAPACITY);
+121	            let binary_range = Range::new(0, binary_upto);
+122	            if !self.core.detect_binary(self.slice, &binary_range)? {
+123	                while !self.slice[self.core.pos()..].is_empty()
+124	                    && self.core.match_by_line(self.slice)?
+125	                {}
+126	            }
+127	        }
+128	        let byte_count = self.byte_count();
+129	        let binary_byte_offset = self.core.binary_byte_offset();
+130	        self.core.finish(byte_count, binary_byte_offset)
+131	    }
+132	
+133	    fn byte_count(&mut self) -> u64 {
+134	        match self.core.binary_byte_offset() {
+135	            Some(offset) if offset < self.core.pos() as u64 => offset,
+136	            _ => self.core.pos() as u64,
+137	        }
+138	    }
+139	}
+140	
+141	#[derive(Debug)]
+142	pub(crate) struct MultiLine<'s, M, S> {
+143	    config: &'s Config,
+144	    core: Core<'s, M, S>,
+145	    slice: &'s [u8],
+146	    last_match: Option<Range>,
+147	}
+148	
+149	impl<'s, M: Matcher, S: Sink> MultiLine<'s, M, S> {
+150	    pub(crate) fn new(
+```
+
+**`crates/ignore/src/walk.rs`** — calls(calls), WalkState(references), visit(calls), references(references), is_quit(calls), +46 more
+
+```rust
+1627	    ///
+1628	    /// The worker will call the caller's callback for all entries that aren't
+1629	    /// skipped by the ignore matcher.
+1630	    fn run(mut self) {
+1631	        while let Some(work) = self.get_work() {
+1632	            if let WalkState::Quit = self.run_one(work) {
+1633	                self.quit_now();
+1634	            }
+1635	        }
+1636	    }
+1637	
+1638	    fn run_one(&mut self, mut work: Work) -> WalkState {
+1639	        let should_visit = self
+1640	            .min_depth
+1641	            .map(|min_depth| work.dent.depth() >= min_depth)
+
+... (gap) ...
+
+1730	    /// a directory iterator.
+1731	    fn generate_work(
+1732	        &mut self,
+1733	        ig: &Ignore,
+1734	        depth: usize,
+1735	        root_device: Option<u64>,
+1736	        result: Result<fs::DirEntry, io::Error>,
+1737	    ) -> WalkState {
+1738	        let fs_dent = match result {
+1739	            Ok(fs_dent) => fs_dent,
+1740	            Err(err) => {
+1741	                return self
+1742	                    .visitor
+1743	                    .visit(Err(Error::from(err).with_depth(depth)));
+1744	            }
+1745	        };
+… lines 1746-1801 of `generate_work` elided — codegraph_explore `crates/ignore/src/walk.rs:1746-1801` returns them
+```
+
+**Not shown above — explore these names for their source**
+
+- crates/searcher/src/searcher/core.rs: begin:155, match_by_line:170, finish:159, Core:21, pos:75, match_by_line_slow:330, +12 more
+- crates/searcher/src/line_buffer.rs: absolute_byte_offset:233, binary_byte_offset:239, buffer:261, LineBufferReader:208, absolute_byte_offset:350, consume:274, +2 more
+- crates/printer/src/standard.rs: stats:692, sink_with_path:541, has_match:658, StandardSink:639, reports_stats_multiple:1857, reports_stats:1830
+- crates/core/haystack.rs: path:108, is_stdin:117, is_explicit:131, Haystack:98
+- crates/printer/src/summary.rs: has_match:501, sink_with_path:417, stats:529, SummarySink:484, SummaryKind:59
+- crates/core/main.rs: search:107, search_parallel:160, files_parallel:271, files:235
+- crates/searcher/src/searcher/mmap.rs: open:65
+- crates/core/flags/hiargs.rs: search_worker:694, printer_summary:650
+- crates/cli/src/decompress.rs: build:221, close:383
+- crates/grep/examples/simplegrep.rs: search:32
+- ... and 3 more files
+
+> Some file sections were trimmed for size. Elided symbols are named inside gap markers as `name (file:line)` and preferred in the file header — run another `codegraph_explore` with those exact names for their source.

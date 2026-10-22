@@ -1,0 +1,42 @@
+$ (cd $BANC/repos-gc/django && graphicle graph affected is_same_domain)
+# code=0 durée=1.247s
+Affected nodes for is_same_domain()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+- validate_host() [calls] django/http/request.py:L833
+- ._check_referer() [calls] django/middleware/csrf.py:L316
+- ._origin_verified() [calls] django/middleware/csrf.py:L293
+- .test_bad() [calls] tests/utils_tests/test_http.py:L320
+- .test_good() [calls] tests/utils_tests/test_http.py:L311
+- request.py [imports] django/http/request.py:L30
+- middleware/csrf.py [imports] django/middleware/csrf.py:L21
+- utils_tests/test_http.py [imports] tests/utils_tests/test_http.py:L8
+- .get_host() [calls] django/http/request.py:L192
+- .assertRedirects() [calls] django/test/testcases.py:L507
+- testcases.py [imports] django/test/testcases.py:L45
+- .process_view() [calls] django/middleware/csrf.py:L460
+- .test_https_malformed_host() [calls] tests/csrf_tests/tests.py:L678
+- .test_bad_origin_bad_domain() [calls] tests/csrf_tests/tests.py:L906
+- .test_bad_origin_bad_protocol() [calls] tests/csrf_tests/tests.py:L935
+- .test_bad_origin_cannot_be_parsed() [calls] tests/csrf_tests/tests.py:L986
+- .test_bad_origin_csrf_trusted_origin_bad_protocol() [calls] tests/csrf_tests/tests.py:L961
+- .test_bad_origin_null_origin() [calls] tests/csrf_tests/tests.py:L920
+- .test_good_origin_csrf_trusted_origin_allowed() [calls] tests/csrf_tests/tests.py:L1029
+- .test_good_origin_insecure() [calls] tests/csrf_tests/tests.py:L999
+- .test_good_origin_secure() [calls] tests/csrf_tests/tests.py:L1011
+- .test_good_origin_wildcard_csrf_trusted_origin_allowed() [calls] tests/csrf_tests/tests.py:L1049
+- http/__init__.py [re_exports] django/http/__init__.py:L2
+- sites/models.py [imports_from] django/contrib/sites/models.py:L6
+- test_middleware_mixin.py [imports_from] tests/deprecation/test_middleware_mixin.py:L16
+- test_accept_header.py [imports_from] tests/requests_tests/test_accept_header.py:L4
+- requests_tests/tests.py [imports_from] tests/requests_tests/tests.py:L17
+- auth/__init__.py [re_exports] django/contrib/auth/__init__.py:L8
+- template/backends/utils.py [imports_from] django/template/backends/utils.py:L1
+- template/context_processors.py [imports_from] django/template/context_processors.py:L13
+- decorators/csrf.py [imports_from] django/views/decorators/csrf.py:L5
+- test_remote_user.py [imports_from] tests/auth_tests/test_remote_user.py:L8
+- auth_tests/test_views.py [imports_from] tests/auth_tests/test_views.py:L34
+- cache/tests.py [imports_from] tests/cache/tests.py:L44
+- csrf_tests/tests.py [imports_from] tests/csrf_tests/tests.py:L8
+- csrf_tests/views.py [imports_from] tests/csrf_tests/views.py:L2
+- test_dummy.py [imports_from] tests/template_backends/test_dummy.py:L5

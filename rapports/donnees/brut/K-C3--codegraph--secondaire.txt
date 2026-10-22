@@ -1,0 +1,12 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js callers getBodySize)
+# code=0 durée=0.312s
+
+Callers of "getBodySize" (2):
+
+function getBodySize (typescript) — source/utils/body.ts:29
+file        body-size.ts
+  test/body-size.ts:1
+
+function    streamRequest
+  source/utils/body.ts:217
+

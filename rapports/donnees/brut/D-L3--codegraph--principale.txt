@@ -1,0 +1,26 @@
+$ (cd $BANC/repos-cg/django && codegraph.js node CsrfViewMiddleware)
+# code=0 durée=0.362s
+**CsrfViewMiddleware** (class)
+
+**Location:** django/middleware/csrf.py:165
+
+**Members (14):**
+
+- csrf_trusted_origins_hosts (method):175 — `(self)`
+- allowed_origins_exact (method):182 — `(self)`
+- allowed_origin_subdomains (method):186 — `(self)`
+- _accept (method):202 — `(self, request)`
+- _reject (method):209 — `(self, request, reason)`
+- _get_secret (method):221 — `(self, request)`
+- _set_csrf_cookie (method):253 — `(self, request, response)`
+- _origin_verified (method):271 — `(self, request)`
+- _check_referer (method):297 — `(self, request)`
+- _bad_token_message (method):342 — `(self, reason, token_source)`
+- _check_token (method):349 — `(self, request)`
+- process_request (method):401 — `(self, request)`
+- process_view (method):414 — `(self, request, callback, callback_args, callback_kwargs)`
+- process_response (method):471 — `(self, request, response)`
+
+> Structural outline only. Read `django/middleware/csrf.py` or call codegraph_node on a specific member for its body.
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Called by ←** csrf.py (django/views/decorators/csrf.py:1), test_views.py (tests/auth_tests/test_views.py:1), tests.py (tests/cache/tests.py:1), tests.py (tests/csrf_tests/tests.py:1), test_middleware_mixin.py (tests/deprecation/test_middleware_mixin.py:1), test_dummy.py (tests/template_backends/test_dummy.py:1), test_token_node_empty_csrf_cookie (tests/csrf_tests/tests.py:551), test_bad_origin_null_origin (tests/csrf_tests/tests.py:913), test_https_bad_referer (tests/csrf_tests/tests.py:626), test_process_view_token_invalid_chars (tests/csrf_tests/tests.py:1178), test_sensitive_cookie_not_cached (tests/cache/tests.py:2736), test_ensures_csrf_cookie_with_middleware (tests/csrf_tests/tests.py:1415), +53 more

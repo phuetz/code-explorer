@@ -1,0 +1,1162 @@
+[
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "normalizeRetryOptions"
+  ]
+ },
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "normalizeRetryOptions"
+  ]
+ },
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"normalizeRetryOptions\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "normalizeRetryOptions"
+  ]
+ },
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "normalizeRetryOptions"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "cloneDeep"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "cloneDeep"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"cloneDeep\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "cloneDeep"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "cloneDeep"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"getBodySize\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-P1",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "createRequest",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-P1",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "createRequest",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-P2",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "create",
+   "getRetryTimingHeader"
+  ]
+ },
+ {
+  "id": "K-P2",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "create",
+   "getRetryTimingHeader"
+  ]
+ },
+ {
+  "id": "K-P3",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "createInstance",
+   "deepMerge"
+  ]
+ },
+ {
+  "id": "K-P3",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "createInstance",
+   "deepMerge"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "isRetryMarker"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "isRetryMarker"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"isRetryMarker\"}"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "isRetryMarker"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "limitResponseSize"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "limitResponseSize"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"limitResponseSize\"}"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "limitResponseSize"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "HTTPError"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "HTTPError"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"HTTPError\"}"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "HTTPError"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "build_from_result"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "build_from_result"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"build_from_result\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "build_from_result"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "build_from_result"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "strip_dot_prefix"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "strip_dot_prefix"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"strip_dot_prefix\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "strip_dot_prefix"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "strip_dot_prefix"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"jaccard_index\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-P1",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "main",
+   "args"
+  ]
+ },
+ {
+  "id": "R-P1",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "main",
+   "args"
+  ]
+ },
+ {
+  "id": "R-P2",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "run",
+   "search_path"
+  ]
+ },
+ {
+  "id": "R-P2",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "run",
+   "search_path"
+  ]
+ },
+ {
+  "id": "R-P3",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "files_parallel",
+   "build"
+  ]
+ },
+ {
+  "id": "R-P3",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "files_parallel",
+   "build"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"jaccard_index\"}"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "search_reader"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "search_reader"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"search_reader\"}"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "search_reader"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "eprint_nothing_searched"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "eprint_nothing_searched"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"eprint_nothing_searched\"}"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "eprint_nothing_searched"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "rotate_token"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "rotate_token"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"rotate_token\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "rotate_token"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "rotate_token"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"is_same_domain\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"salted_hmac\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "callers",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "trace_path",
+   "{\"project\": \"@PROJET@\", \"function_name\": \"escape_leading_slashes\", \"direction\": \"inbound\", \"depth\": 3}"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "affected",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "secondaire",
+  "args": [
+   "graph",
+   "explain",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-P1",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "login",
+   "get_random_string"
+  ]
+ },
+ {
+  "id": "D-P1",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "login",
+   "get_random_string"
+  ]
+ },
+ {
+  "id": "D-P2",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "get_host",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-P2",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "get_host",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-P3",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "render",
+   "get_template"
+  ]
+ },
+ {
+  "id": "D-P3",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "render",
+   "get_template"
+  ]
+ },
+ {
+  "id": "D-P4",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "explore",
+   "dumps",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-P4",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "path",
+   "dumps",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "validate_host"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "validate_host"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"validate_host\"}"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "validate_host"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"salted_hmac\"}"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "CsrfViewMiddleware"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "CsrfViewMiddleware"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"CsrfViewMiddleware\"}"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "CsrfViewMiddleware"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "principale",
+  "args": [
+   "node",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "codegraph",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "codebase-memory-mcp",
+  "etiquette": "principale",
+  "args": [
+   "search_graph",
+   "{\"project\": \"@PROJET@\", \"name_pattern\": \"escape_leading_slashes\"}"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "graphicle",
+  "etiquette": "principale",
+  "args": [
+   "graph",
+   "explain",
+   "escape_leading_slashes"
+  ]
+ }
+]

@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer query jaccard_index --limit 5)
+# code=0 durée=0.052s
+Found 5 results for 'jaccard_index' (page 1):
+
+    1. [Function  ] jaccard_index                   crates/core/flags/parse.rs:454-460
+       preuve: fn jaccard_index(ngrams1: &BagOfWords<'_>, ngrams2: &BagOfWords<'_>) -> f64 {
+    2. [Function  ] index                           crates/matcher/src/lib.rs:178-180
+       preuve: fn index(&self, index: Match) -> &str {
+    3. [Function  ] capture_index                   crates/matcher/src/lib.rs:1162-1164
+       preuve: fn capture_index(&self, name: &str) -> Option<usize> {
+    4. [Function  ] index_mut                       crates/matcher/src/lib.rs:169-171
+       preuve: fn index_mut(&mut self, index: Match) -> &mut [u8] {
+    5. [Function  ] capture_index                   crates/pcre2/src/matcher.rs:339-341
+       preuve: fn capture_index(&self, name: &str) -> Option<usize> {
+Next page: --page 2

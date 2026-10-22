@@ -1,0 +1,21 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js node jaccard_index)
+# code=0 durée=0.366s
+**jaccard_index** (function)
+
+**Location:** crates/core/flags/parse.rs:454
+**Signature:** `(ngrams1: &BagOfWords<'_>, ngrams2: &BagOfWords<'_>) -> f64`
+
+Returns the jaccard index (a measure of similarity) between sets of ngrams.
+
+```rust
+454	fn jaccard_index(ngrams1: &BagOfWords<'_>, ngrams2: &BagOfWords<'_>) -> f64 {
+455	    let union = u32::try_from(ngrams1.union(ngrams2).count())
+456	        .expect("fewer than u32::MAX flags");
+457	    let intersection = u32::try_from(ngrams1.intersection(ngrams2).count())
+458	        .expect("fewer than u32::MAX flags");
+459	    f64::from(intersection) / f64::from(union)
+460	}
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** count (crates/printer/src/counter.rs:24), BagOfWords (crates/core/flags/parse.rs:451)
+**Called by ←** find_similar_names (crates/core/flags/parse.rs:418)

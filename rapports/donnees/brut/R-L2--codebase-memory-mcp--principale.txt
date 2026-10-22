@@ -1,0 +1,12 @@
+$ (cd $BANC/repos-cbm/ripgrep && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"name_pattern\": \"search_reader\"}")
+# code=0 durée=1.013s
+results: 4  (cols: qn label file lines in out)
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.search.SearchWorker.search_reader Method crates/core/search.rs 362-375 4 5
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.search.search_reader Function crates/core/search.rs 416-449 1 12
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.searcher.src.searcher.mod.Searcher.search_reader Method crates/searcher/src/searcher/mod.rs 727-765 7 13
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.searcher.src.testutil.TesterConfig.search_reader Method crates/searcher/src/testutil.rs 693-706 1 5
+total: 4
+returned: 4
+has_more: false
+truncated: false
+

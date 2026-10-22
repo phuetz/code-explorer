@@ -1,0 +1,683 @@
+$ (cd $BANC/repos-cg/django && codegraph.js explore login get_random_string)
+# code=0 durée=1.199s
+**Exploration: login get_random_string**
+
+Found 91 symbols across 8 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `get_random_string` (django/utils/crypto.py:51) — 20 callers in `django/core/management/utils.py`, `django/contrib/auth/hashers.py`, `django/middleware/csrf.py`, `django/core/files/storage/base.py` +2 more; tests: `tests/messages_tests/test_cookie.py`, `tests/messages_tests/test_fallback.py`
+- `random` (django/template/defaultfilters.py:638) — 13 callers in `django/core/cache/backends/filebased.py`, `django/core/cache/backends/redis.py`, `django/db/backends/sqlite3/_functions.py`, `django/template/defaultfilters.py` +1 more; tests: `django/test/runner.py`, `tests/admin_inlines/models.py`, `tests/custom_pk/fields.py`, `tests/file_storage/models.py` +4
+- `Random` (django/db/models/functions/math.py:159) — 8 callers in `django/db/models/functions/__init__.py`, `django/db/models/sql/compiler.py`; tests: `tests/db_functions/math/test_random.py`, `tests/schema/tests.py`
+- `get` (django/contrib/admin/views/autocomplete.py:14) — 9 callers in `django/contrib/contenttypes/models.py`, `django/contrib/auth/models.py`, `django/contrib/sites/models.py`, `django/contrib/auth/base_user.py`; tested via callers: `tests/contenttypes_tests/test_models.py`, `tests/auth_tests/test_models.py` +20
+- `get` (django/contrib/gis/gdal/feature.py:106) — 1 caller in `django/contrib/gis/utils/ogrinfo.py`; no tests found within 3 caller hops
+
+**Relationships**
+
+**extends:**
+- Random → NumericOutputFieldMixin
+- Random → Func
+- Func → Expression
+- Expression → Combinable
+- Expression → BaseExpression
+- Func → SQLiteNumericMixin
+- Power → NumericOutputFieldMixin
+- Tan → NumericOutputFieldMixin
+- Pi → NumericOutputFieldMixin
+- Cot → NumericOutputFieldMixin
+- ... and 18 more
+
+**calls:**
+- get_random_secret_key → get_random_string
+- make_password → get_random_string
+- verify_password → get_random_string
+- _get_new_csrf_string → get_random_string
+- get_alternative_name → get_random_string
+- test_max_cookie_length → get_random_string
+- _get_new_session_key → get_random_string
+- _test_database_passwd → get_random_string
+- test_session_fallback → get_random_string
+- test_session_fallback_only → get_random_string
+- ... and 118 more
+
+**references:**
+- get_random_string → RANDOM_STRING_CHARS
+- ogrinfo → DataSource
+
+**instantiates:**
+- test_func_index_nondeterministic → Random
+- test_func_unique_constraint_nondeterministic → Random
+- _order_by_pairs → Random
+- test → Random
+- get → JsonResponse
+- __iter__ → Feature
+- _make_feature → Feature
+- ogrinfo → DataSource
+- get_many → Expression
+- get_many → DateTimeField
+- ... and 2 more
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`django/utils/crypto.py`** — get_random_string(function), RANDOM_STRING_CHARS(variable)
+
+```python
+1	"""
+2	Django's standard crypto functions and utilities.
+3	"""
+4	
+5	import hashlib
+6	import hmac
+7	import secrets
+8	
+9	from django.conf import settings
+10	from django.utils.encoding import force_bytes
+11	
+12	
+13	class InvalidAlgorithm(ValueError):
+14	    """Algorithm is not supported by hashlib."""
+15	
+16	    pass
+17	
+18	
+19	def salted_hmac(key_salt, value, secret=None, *, algorithm="sha1"):
+20	    """
+21	    Return the HMAC of 'value', using a key generated from key_salt and a
+22	    secret (which defaults to settings.SECRET_KEY). Default algorithm is SHA1,
+23	    but any algorithm name supported by hashlib can be passed.
+24	
+25	    A different key_salt should be passed in for every application of HMAC.
+26	    """
+27	    if secret is None:
+28	        secret = settings.SECRET_KEY
+29	
+30	    key_salt = force_bytes(key_salt)
+31	    secret = force_bytes(secret)
+32	    try:
+33	        hasher = getattr(hashlib, algorithm)
+34	    except AttributeError as e:
+35	        raise InvalidAlgorithm(
+36	            "%r is not an algorithm accepted by the hashlib module." % algorithm
+37	        ) from e
+38	    # We need to generate a derived key from our base key.  We can do this by
+39	    # passing the key_salt and our base key through a pseudo-random function.
+40	    key = hasher(key_salt + secret).digest()
+41	    # If len(key_salt + secret) > block size of the hash algorithm, the above
+42	    # line is redundant and could be replaced by key = key_salt + secret, since
+43	    # the hmac module does the same thing for keys longer than the block size.
+44	    # However, we need to ensure that we *always* do this.
+45	    return hmac.new(key, msg=force_bytes(value), digestmod=hasher)
+46	
+47	
+48	RANDOM_STRING_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+49	
+50	
+51	def get_random_string(length, allowed_chars=RANDOM_STRING_CHARS):
+52	    """
+53	    Return a securely generated random string.
+54	
+55	    The bit length of the returned value can be calculated with the formula:
+56	        log_2(len(allowed_chars)^length)
+57	
+58	    For example, with default `allowed_chars` (26+26+10), this gives:
+59	      * length: 12, bit length =~ 71 bits
+60	      * length: 22, bit length =~ 131 bits
+61	    """
+62	    return "".join(secrets.choice(allowed_chars) for i in range(length))
+63	
+64	
+65	def constant_time_compare(val1, val2):
+66	    """Return True if the two strings are equal, False otherwise."""
+67	    return secrets.compare_digest(force_bytes(val1), force_bytes(val2))
+68	
+69	
+70	def pbkdf2(password, salt, iterations, dklen=0, digest=None):
+71	    """Return the hash of password using pbkdf2."""
+72	    if digest is None:
+73	        digest = hashlib.sha256
+74	    dklen = dklen or None
+75	    password = force_bytes(password)
+76	    salt = force_bytes(salt)
+77	    return hashlib.pbkdf2_hmac(digest().name, password, salt, iterations, dklen)
+```
+
+**`django/template/defaultfilters.py`** — calls(calls), random(function), random(imports), imports(imports)
+
+```python
+616	    return mark_safe(data)
+617	
+618	
+619	@register.filter(is_safe=True)
+620	def last(value):
+621	    """Return the last item in a list."""
+622	    try:
+623	        return value[-1]
+624	    except IndexError:
+625	        return ""
+626	
+627	
+628	@register.filter(is_safe=False)
+629	def length(value):
+630	    """Return the length of the value - useful for lists."""
+631	    try:
+632	        return len(value)
+633	    except (ValueError, TypeError):
+634	        return 0
+635	
+636	
+637	@register.filter(is_safe=True)
+638	def random(value):
+639	    """Return a random item from the list."""
+640	    try:
+641	        return random_module.choice(value)
+642	    except IndexError:
+643	        return ""
+644	
+645	
+646	@register.filter("slice", is_safe=True)
+647	def slice_filter(value, arg):
+648	    """
+649	    Return a slice of the list using the same syntax as Python's list slicing.
+```
+
+**`django/core/cache/backends/base.py`** — calls(calls), __init__(method), get_backend_timeout(method), make_key(method), validate_key(method), references(references), make_and_validate_key(method), get_many(method), get_or_set(method), aset_many(method), +13 more
+
+```python
+141	            key, value, timeout, version
+142	        )
+143	
+144	    def get(self, key, default=None, version=None):
+145	        """
+146	        Fetch a given key from the cache. If the key does not exist, return
+147	        default, which itself defaults to None.
+148	        """
+149	        raise NotImplementedError("subclasses of BaseCache must provide a get() method")
+150	
+151	    async def aget(self, key, default=None, version=None):
+152	        return await sync_to_async(self.get, thread_sensitive=True)(
+153	            key, default, version
+154	        )
+155	
+156	    def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+157	        """
+158	        Set a value in the cache. If timeout is given, use that timeout for the
+159	        key; otherwise use the default cache timeout.
+160	        """
+161	        raise NotImplementedError("subclasses of BaseCache must provide a set() method")
+162	
+163	    async def aset(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+164	        return await sync_to_async(self.set, thread_sensitive=True)(
+
+... (gap) ...
+
+246	            return await self.aget(key, default, version=version)
+247	        return val
+248	
+249	    def has_key(self, key, version=None):
+250	        """
+251	        Return True if the key is in the cache and has not expired.
+252	        """
+253	        return (
+254	            self.get(key, self._missing_key, version=version) is not self._missing_key
+255	        )
+256	
+257	    async def ahas_key(self, key, version=None):
+258	        return (
+259	            await self.aget(key, self._missing_key, version=version)
+260	            is not self._missing_key
+261	        )
+262	
+263	    def incr(self, key, delta=1, version=None):
+264	        """
+265	        Add delta to value in the cache. If the key does not exist, raise a
+266	        ValueError exception.
+267	        """
+268	        value = self.get(key, self._missing_key, version=version)
+269	        if value is self._missing_key:
+270	            raise ValueError("Key '%s' not found" % key)
+271	        new_value = value + delta
+272	        self.set(key, new_value, version=version)
+273	        return new_value
+274	
+275	    async def aincr(self, key, delta=1, version=None):
+276	        """See incr()."""
+277	        value = await self.aget(key, self._missing_key, version=version)
+278	        if value is self._missing_key:
+279	            raise ValueError("Key '%s' not found" % key)
+280	        new_value = value + delta
+281	        await self.aset(key, new_value, version=version)
+282	        return new_value
+283	
+284	    def decr(self, key, delta=1, version=None):
+285	        """
+286	        Subtract delta from value in the cache. If the key does not exist, raise
+287	        a ValueError exception.
+288	        """
+289	        return self.incr(key, -delta, version=version)
+290	
+291	    async def adecr(self, key, delta=1, version=None):
+292	        return await self.aincr(key, -delta, version=version)
+293	
+294	    def __contains__(self, key):
+295	        """
+```
+
+**`django/contrib/sessions/backends/base.py`** — get_random_string(calls), imports(imports), get_random_string(imports), ahas_key(method), _aget_session(calls), get_expiry_age(method), now(calls), get_expiry_date(method), calls(calls), get(calls), +8 more
+
+```python
+70	    def key_salt(self):
+71	        return "django.contrib.sessions." + self.__class__.__qualname__
+72	
+73	    def get(self, key, default=None):
+74	        return self._session.get(key, default)
+75	
+76	    async def aget(self, key, default=None):
+77	        return (await self._aget_session()).get(key, default)
+78	
+79	    def pop(self, key, default=__not_given):
+80	        self.modified = self.modified or key in self._session
+81	        args = () if default is self.__not_given else (default,)
+82	        return self._session.pop(key, *args)
+83	
+84	    async def apop(self, key, default=__not_given):
+85	        self.modified = self.modified or key in (await self._aget_session())
+
+... (gap) ...
+
+107	    async def aset_test_cookie(self):
+108	        await self.aset(self.TEST_COOKIE_NAME, self.TEST_COOKIE_VALUE)
+109	
+110	    def test_cookie_worked(self):
+111	        return self.get(self.TEST_COOKIE_NAME) == self.TEST_COOKIE_VALUE
+112	
+113	    async def atest_cookie_worked(self):
+114	        return (await self.aget(self.TEST_COOKIE_NAME)) == self.TEST_COOKIE_VALUE
+115	
+116	    def delete_test_cookie(self):
+117	        del self[self.TEST_COOKIE_NAME]
+118	
+119	    async def adelete_test_cookie(self):
+120	        del (await self._aget_session())[self.TEST_COOKIE_NAME]
+
+... (gap) ...
+
+174	    async def aitems(self):
+175	        return (await self._aget_session()).items()
+176	
+177	    def clear(self):
+178	        # To avoid unnecessary persistent storage accesses, we set up the
+179	        # internals directly (loading data wastes time, since we are going to
+180	        # set it to an empty dict anyway).
+181	        self._session_cache = {}
+182	        self.accessed = True
+183	        self.modified = True
+184	
+185	    def is_empty(self):
+186	        "Return True when there is no session_key and the session is empty."
+187	        try:
+188	            return not self._session_key and not self._session_cache
+189	        except AttributeError:
+190	            return True
+191	
+192	    def _get_new_session_key(self):
+193	        "Return session key that isn't being used."
+194	        while True:
+195	            session_key = get_random_string(32, VALID_KEY_CHARS)
+196	            if not self.exists(session_key):
+197	                return session_key
+198	
+199	    async def _aget_new_session_key(self):
+200	        while True:
+201	            session_key = get_random_string(32, VALID_KEY_CHARS)
+202	            if not await self.aexists(session_key):
+203	                return session_key
+204	
+205	    def _get_or_create_session_key(self):
+206	        if self._session_key is None:
+
+... (gap) ...
+
+393	            value = value.isoformat()
+394	        await self.aset("_session_expiry", value)
+395	
+396	    def get_expire_at_browser_close(self):
+397	        """
+398	        Return ``True`` if the session is set to expire when the browser
+399	        closes, and ``False`` if there's an expiry date. Use
+400	        ``get_expiry_date()`` or ``get_expiry_age()`` to find the actual expiry
+401	        date/age, if there is one.
+402	        """
+403	        if (expiry := self.get("_session_expiry")) is None:
+404	            return settings.SESSION_EXPIRE_AT_BROWSER_CLOSE
+405	        return expiry == 0
+406	
+407	    async def aget_expire_at_browser_close(self):
+408	        if (expiry := await self.aget("_session_expiry")) is None:
+```
+
+**`django/core/cache/backends/db.py`** — now(calls), _base_delete_many(calls), _base_set(calls), Expression(instantiates), DateTimeField(instantiates), get_db_converters(calls), _base_delete_many(method), set(method), _base_set(method), add(method), +21 more
+
+```python
+29	        self.swapped = False
+30	
+31	
+32	class BaseDatabaseCache(BaseCache):
+33	    def __init__(self, table, params):
+34	        super().__init__(params)
+35	        self._table = table
+36	
+37	        class CacheEntry:
+38	            _meta = Options(table)
+39	
+40	        self.cache_model_class = CacheEntry
+41	
+42	
+43	class DatabaseCache(BaseDatabaseCache):
+44	    # This class uses cursors provided by the database connection. This means
+45	    # it reads expiration values as aware or naive datetimes, depending on the
+46	    # value of USE_TZ and whether the database supports time zones. The ORM's
+47	    # conversion and adaptation infrastructure is then used to avoid comparing
+48	    # aware and naive datetimes accidentally.
+49	
+50	    pickle_protocol = pickle.HIGHEST_PROTOCOL
+51	
+52	    def get(self, key, default=None, version=None):
+53	        return self.get_many([key], version).get(key, default)
+54	
+55	    def get_many(self, keys, version=None):
+56	        if not keys:
+57	            return {}
+58	
+59	        key_map = {
+60	            self.make_and_validate_key(key, version=version): key for key in keys
+61	        }
+62	
+63	        db = router.db_for_read(self.cache_model_class)
+64	        connection = connections[db]
+65	        quote_name = connection.ops.quote_name
+66	        table = quote_name(self._table)
+67	
+68	        with connection.cursor() as cursor:
+69	            cursor.execute(
+70	                "SELECT %s, %s, %s FROM %s WHERE %s IN (%s)"
+71	                % (
+72	                    quote_name("cache_key"),
+
+... (gap: set (django/core/cache/backends/db.py:101), add (django/core/cache/backends/db.py:105), touch (django/core/cache/backends/db.py:109), _base_set (django/core/cache/backends/db.py:113), delete (django/core/cache/backends/db.py:206), delete_many (django/core/cache/backends/db.py:210), +4 more) ...
+
+291	        connection = connections[db]
+292	        table = connection.ops.quote_name(self._table)
+293	        with connection.cursor() as cursor:
+294	            cursor.execute("DELETE FROM %s" % table)
+295	
+```
+
+**`django/contrib/admin/views/autocomplete.py`** — instantiates(instantiates), calls(calls), BaseListView(extends), get_context_data(calls), get_paginator(method), get_queryset(calls), get_queryset(method), get(method), has_perm(calls), has_perm(method), +5 more
+
+```python
+5	from django.views.generic.list import BaseListView
+6	
+7	
+8	class AutocompleteJsonView(BaseListView):
+9	    """Handle AutocompleteWidget's AJAX requests for data."""
+10	
+11	    paginate_by = 20
+12	    admin_site = None
+13	
+14	    def get(self, request, *args, **kwargs):
+15	        """
+16	        Return a JsonResponse with search results as defined in
+17	        serialize_result(), by default:
+18	        {
+19	            results: [{id: "123" text: "foo"}],
+20	            pagination: {more: true}
+21	        }
+22	        """
+23	        (
+24	            self.term,
+25	            self.model_admin,
+26	            self.source_field,
+27	            to_field_name,
+28	        ) = self.process_request(request)
+29	
+30	        if not self.has_perm(request):
+31	            raise PermissionDenied
+32	
+33	        self.object_list = self.get_queryset()
+34	        context = self.get_context_data()
+35	        return JsonResponse(
+36	            {
+37	                "results": [
+38	                    self.serialize_result(obj, to_field_name)
+39	                    for obj in context["object_list"]
+40	                ],
+41	                "pagination": {"more": context["page_obj"].has_next()},
+42	            }
+43	        )
+44	
+45	    def serialize_result(self, obj, to_field_name):
+46	        """
+47	        Convert the provided model object to a dictionary that is added to the
+48	        results list.
+49	        """
+50	        return {"id": str(getattr(obj, to_field_name)), "text": str(obj)}
+51	
+52	    def get_paginator(self, *args, **kwargs):
+53	        """Use the ModelAdmin's paginator."""
+54	        return self.model_admin.get_paginator(self.request, *args, **kwargs)
+55	
+56	    def get_queryset(self):
+57	        """Return queryset based on ModelAdmin.get_search_results()."""
+58	        qs = self.model_admin.get_queryset(self.request)
+59	        qs = qs.complex_filter(self.source_field.get_limit_choices_to())
+60	        qs, search_use_distinct = self.model_admin.get_search_results(
+61	            self.request, qs, self.term
+62	        )
+63	        if search_use_distinct:
+64	            qs = qs.distinct()
+65	        return qs
+66	
+67	    def process_request(self, request):
+68	        """
+
+... (gap) ...
+
+118	
+119	        return term, model_admin, source_field, to_field_name
+120	
+121	    def has_perm(self, request, obj=None):
+122	        """Check if user has permission to access the related model."""
+123	        return self.model_admin.has_view_permission(request, obj=obj)
+124	
+```
+
+**`django/db/models/functions/math.py`** — NumericOutputFieldMixin(extends), extends(extends), Func(extends), ACos(class), as_mysql(method), as_oracle(method), as_sqlite(method), ASin(class), ATan(class), Cos(class), +9 more
+
+```python
+15	    lookup_name = "abs"
+16	
+17	
+18	class ACos(NumericOutputFieldMixin, Transform):
+19	    function = "ACOS"
+20	    lookup_name = "acos"
+21	
+22	
+23	class ASin(NumericOutputFieldMixin, Transform):
+24	    function = "ASIN"
+25	    lookup_name = "asin"
+26	
+27	
+28	class ATan(NumericOutputFieldMixin, Transform):
+29	    function = "ATAN"
+30	    lookup_name = "atan"
+31	
+32	
+33	class ATan2(NumericOutputFieldMixin, Func):
+
+... (gap) ...
+
+66	        return super().as_sql(compiler, connection, function="CEIL", **extra_context)
+67	
+68	
+69	class Cos(NumericOutputFieldMixin, Transform):
+70	    function = "COS"
+71	    lookup_name = "cos"
+72	
+73	
+74	class Cot(NumericOutputFieldMixin, Transform):
+75	    function = "COT"
+76	    lookup_name = "cot"
+77	
+78	    def as_oracle(self, compiler, connection, **extra_context):
+79	        return super().as_sql(
+80	            compiler, connection, template="(1 / TAN(%(expressions)s))", **extra_context
+81	        )
+82	
+83	
+84	class Degrees(NumericOutputFieldMixin, Transform):
+
+... (gap) ...
+
+104	    lookup_name = "floor"
+105	
+106	
+107	class Ln(NumericOutputFieldMixin, Transform):
+108	    function = "LN"
+109	    lookup_name = "ln"
+110	
+111	
+112	class Log(FixDecimalInputMixin, NumericOutputFieldMixin, Func):
+113	    function = "LOG"
+114	    arity = 2
+115	
+
+... (gap: as_sqlite (django/db/models/functions/math.py:116), Mod (django/db/models/functions/math.py:126)) ...
+
+128	    arity = 2
+129	
+130	
+131	class Pi(NumericOutputFieldMixin, Func):
+132	    function = "PI"
+133	    arity = 0
+134	
+135	    def as_oracle(self, compiler, connection, **extra_context):
+136	        return super().as_sql(
+137	            compiler, connection, template=str(math.pi), **extra_context
+138	        )
+139	
+140	
+141	class Power(NumericOutputFieldMixin, Func):
+142	    function = "POWER"
+143	    arity = 2
+144	
+145	
+146	class Radians(NumericOutputFieldMixin, Transform):
+
+... (gap) ...
+
+156	        )
+157	
+158	
+159	class Random(NumericOutputFieldMixin, Func):
+160	    function = "RANDOM"
+161	    arity = 0
+162	
+163	    def as_mysql(self, compiler, connection, **extra_context):
+164	        return super().as_sql(compiler, connection, function="RAND", **extra_context)
+165	
+166	    def as_oracle(self, compiler, connection, **extra_context):
+167	        return super().as_sql(
+168	            compiler, connection, function="DBMS_RANDOM.VALUE", **extra_context
+169	        )
+170	
+171	    def as_sqlite(self, compiler, connection, **extra_context):
+172	        return super().as_sql(compiler, connection, function="RAND", **extra_context)
+173	
+174	    def get_group_by_cols(self):
+175	        return []
+176	
+177	
+178	class Round(FixDecimalInputMixin, Transform):
+
+... (gap) ...
+
+204	    lookup_name = "sin"
+205	
+206	
+207	class Sqrt(NumericOutputFieldMixin, Transform):
+208	    function = "SQRT"
+209	    lookup_name = "sqrt"
+210	
+211	
+212	class Tan(NumericOutputFieldMixin, Transform):
+213	    function = "TAN"
+214	    lookup_name = "tan"
+215	
+```
+
+**`django/contrib/gis/gdal/feature.py`** — calls(calls), force_str(calls), __init__(method), __str__(method), __eq__(method), feature_equal(calls), encoding(method), fid(method), get_fid(calls), layer_name(method), +13 more
+
+```python
+11	#  https://gdal.org/api/vector_c_api.html
+12	#
+13	# The OGR_F_* routines are relevant here.
+14	class Feature(GDALBase):
+15	    """
+16	    This class that wraps an OGR Feature, needs to be instantiated
+17	    from a Layer object.
+
+... (gap: __init__ (django/contrib/gis/gdal/feature.py:22)) ...
+
+24	        Initialize Feature from a pointer and its Layer object.
+25	        """
+26	        if not feat:
+27	            raise GDALException("Cannot create OGR Feature, invalid pointer given.")
+28	        self.ptr = feat
+29	        self._layer = layer
+30	
+31	    def __getitem__(self, index):
+32	        """
+33	        Get the Field object at the specified index, which may be either
+34	        an integer or the Field's string label.  Note that the Field object
+35	        is not the field's _value_ -- use the `get` method instead to
+36	        retrieve the value (e.g. an integer) instead of a Field instance.
+37	        """
+38	        if isinstance(index, str):
+39	            i = self.index(index)
+40	        elif 0 <= index < self.num_fields:
+41	            i = index
+42	        else:
+43	            raise IndexError(
+44	                "Index out of range when accessing field in a feature: %s." % index
+45	            )
+46	        return Field(self, i)
+47	
+48	    def __len__(self):
+
+... (gap) ...
+
+103	        return OGRGeomType(capi.get_fd_geom_type(self._layer._ldefn))
+104	
+105	    # #### Feature Methods ####
+106	    def get(self, field):
+107	        """
+108	        Return the value of the field, instead of an instance of the Field
+109	        object.  May take a string of the field name or a Field object as
+110	        parameters.
+111	        """
+112	        field_name = getattr(field, "name", field)
+113	        return self[field_name].value
+114	
+115	    def index(self, field_name):
+116	        "Return the index of the given field name."
+```
+
+**Not shown above — explore these names for their source**
+
+- django/contrib/auth/hashers.py: make_password:94, verify_password:36, salt:236, get_hasher:142, hashers.py:1
+- ... and 48 more files
+
+---
+> **Verbatim source for 8 files is included above — treat it as already Read.** Trimmed for size: `defaultfilters.py`, `cache/backends/base.py`, `sessions/backends/base.py` +4 more; gap markers and file headers name what was elided. For those, or anything under "Not shown above", make ANOTHER codegraph_explore with those exact names instead of reading the files — it returns their source with line numbers.

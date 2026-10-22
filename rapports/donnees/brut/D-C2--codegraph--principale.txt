@@ -1,0 +1,85 @@
+$ (cd $BANC/repos-cg/django && codegraph.js impact is_same_domain)
+# code=0 durée=0.350s
+
+Impact of changing "is_same_domain" — 39 affected symbols:
+
+function is_same_domain (python) — django/utils/http.py:223
+django/utils/http.py
+  function    is_same_domain:223
+
+django/http/request.py
+  function    validate_host:817
+  method      get_host:182
+  file        request.py:1
+
+django/test/testcases.py
+  method      assertRedirects:425
+  file        testcases.py:1
+
+django/middleware/csrf.py
+  method      _origin_verified:271
+  method      process_view:414
+  method      _check_referer:297
+  file        csrf.py:1
+
+tests/csrf_tests/tests.py
+  method      test_bad_origin_null_origin:913
+  method      test_bad_origin_bad_domain:899
+  method      test_bad_origin_bad_protocol:927
+  method      test_good_origin_secure:1004
+  method      test_bad_origin_csrf_trusted_origin_bad_protocol:950
+  method      test_good_origin_wildcard_csrf_trusted_origin_allowed:1039
+  method      test_bad_origin_cannot_be_parsed:976
+  method      test_good_origin_insecure:993
+  method      test_good_origin_csrf_trusted_origin_allowed:1019
+  method      _check_referer_rejects:644
+  method      test_https_malformed_host:662
+  file        tests.py:1
+
+tests/utils_tests/test_http.py
+  method      test_good:302
+  method      test_bad:313
+  file        test_http.py:1
+
+django/contrib/sites/models.py
+  file        models.py:1
+
+django/http/__init__.py
+  file        __init__.py:1
+
+tests/deprecation/test_middleware_mixin.py
+  file        test_middleware_mixin.py:1
+
+tests/requests_tests/test_accept_header.py
+  file        test_accept_header.py:1
+
+tests/requests_tests/tests.py
+  file        tests.py:1
+
+django/contrib/auth/__init__.py
+  file        __init__.py:1
+
+django/template/backends/utils.py
+  file        utils.py:1
+
+django/template/context_processors.py
+  file        context_processors.py:1
+
+django/views/decorators/csrf.py
+  file        csrf.py:1
+
+tests/auth_tests/test_remote_user.py
+  file        test_remote_user.py:1
+
+tests/auth_tests/test_views.py
+  file        test_views.py:1
+
+tests/cache/tests.py
+  file        tests.py:1
+
+tests/csrf_tests/views.py
+  file        views.py:1
+
+tests/template_backends/test_dummy.py
+  file        test_dummy.py:1
+

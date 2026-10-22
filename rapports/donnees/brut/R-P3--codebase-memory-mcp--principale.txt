@@ -1,0 +1,12 @@
+# Approfondissement k=1..8 par query_graph, de files_parallel (crates/core/main.rs) vers build (crates/core/haystack.rs)
+# résultat : {"id": "R-P3", "trouve": true, "chemin": "tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.main.files_parallel tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.haystack.HaystackBuilder.build", "requetes": 1, "secondes": 1.028, "caracteres": 270, "jetons_approx": 68}
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"query\": \"MATCH (a {name:'files_parallel', file_path:'crates/core/main.rs'})-[:CALLS]->(b {name:'build', file_path:'crates/core/haystack.rs'}) RETURN a.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 1  (cols: a.qualified_name b.qualified_name)
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.main.files_parallel tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.haystack.HaystackBuilder.build
+returned: 1
+total: 1
+total_relation: eq
+has_more: false
+truncated: false
+

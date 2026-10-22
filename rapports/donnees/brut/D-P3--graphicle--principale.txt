@@ -1,0 +1,68 @@
+$ (cd $BANC/repos-gc/django && graphicle graph path render get_template)
+# code=3 durée=0.291s
+
+[stderr]
+Ambiguous: 'render' matches 31 nodes in different files.
+  django/forms/renderers.py
+    id: django_forms_renderers_baserenderer_render
+  django/template/base.py
+    id: django_template_base_variablenode_render
+  tests/template_tests/templatetags/custom.py
+    id: tests_template_tests_templatetags_custom_counternode_render
+  django/forms/utils.py
+    id: django_forms_utils_renderablemixin_render
+  tests/forms_tests/tests/test_forms.py
+    id: tests_forms_tests_tests_test_forms_overridetests_test_custom_renderer_error_dict_render
+  django/forms/widgets.py
+    id: django_forms_widgets_media_render
+  django/templatetags/i18n.py
+    id: django_templatetags_i18n_getavailablelanguagesnode_render
+  django/contrib/admin/static/admin/js/vendor/select2/select2.full.js
+    id: django_contrib_admin_static_admin_js_vendor_select2_select2_full_containercss_render
+  tests/middleware_exceptions/views.py
+    id: tests_middleware_exceptions_views_async_exception_in_render_render
+  django/template/loader_tags.py
+    id: django_template_loader_tags_blocknode_render
+  django/template/response.py
+    id: django_template_response_simpletemplateresponse_render
+  django/template/defaulttags.py
+    id: django_template_defaulttags_loremnode_render
+  django/template/backends/django.py
+    id: django_template_backends_django_template_render
+  django/contrib/admin/templatetags/log.py
+    id: django_contrib_admin_templatetags_log_adminlognode_render
+  tests/forms_tests/templatetags/tags.py
+    id: tests_forms_tests_templatetags_tags_countrendernode_render
+  tests/template_tests/templatetags/tag_27584.py
+    id: tests_template_tests_templatetags_tag_27584_badnode_render
+  tests/template_tests/templatetags/testtags.py
+    id: tests_template_tests_templatetags_testtags_echonode_render
+  django/contrib/flatpages/templatetags/flatpages.py
+    id: django_contrib_flatpages_templatetags_flatpages_flatpagenode_render
+  tests/admin_widgets/tests.py
+    id: tests_admin_widgets_tests_relatedfieldwidgetwrappertests_test_custom_widget_render_render
+  django/templatetags/static.py
+    id: django_templatetags_static_prefixnode_render
+  django/templatetags/tz.py
+    id: django_templatetags_tz_getcurrenttimezonenode_render
+  django/template/backends/dummy.py
+    id: django_template_backends_dummy_template_render
+  django/template/backends/jinja2.py
+    id: django_template_backends_jinja2_template_render
+  tests/flatpages_tests/test_templatetags.py
+    id: tests_flatpages_tests_test_templatetags_flatpagetemplatetagtests_test_parsing_errors_render
+  django/db/migrations/writer.py
+    id: django_db_migrations_writer_operationwriter_render
+  django/templatetags/cache.py
+    id: django_templatetags_cache_cachenode_render
+  django/shortcuts.py
+    id: django_shortcuts_render
+  django/templatetags/l10n.py
+    id: django_templatetags_l10n_localizenode_render
+  django/contrib/admin/templatetags/base.py
+    id: django_contrib_admin_templatetags_base_inclusionadminnode_render
+  django/template/library.py
+    id: django_template_library_inclusionnode_render
+  django/db/migrations/state.py
+    id: django_db_migrations_state_modelstate_render
+Retry with path::symbol using one of the paths above (e.g. <path>::.render()) or the full node id.

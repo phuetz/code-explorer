@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify path crates/core/main.rs::files_parallel() crates/core/haystack.rs::.build())
+# code=0 durée=0.489s
+Shortest path (4 hops):
+  files_parallel() --references [EXTRACTED]--> HiArgs <--contains [EXTRACTED]-- hiargs.rs --imports_from [EXTRACTED]--> HaystackBuilder --method [EXTRACTED]--> .build()

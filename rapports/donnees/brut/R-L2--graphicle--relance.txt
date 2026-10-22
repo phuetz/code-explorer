@@ -1,0 +1,20 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph explain crates_core_search_search_reader)
+# code=0 durée=0.039s
+Node: search_reader()
+  ID:        crates_core_search_search_reader
+  Source:    crates/core/search.rs L416
+  Type:      code
+  Community: 47
+  Degree:    10
+
+Connections (10):
+  --> Searcher [references] [EXTRACTED] crates/core/search.rs:L416
+  --> Printer [references] [EXTRACTED] crates/core/search.rs:L416
+  <-- search.rs [contains] [EXTRACTED] crates/core/search.rs:L416
+  --> SearchResult [references] [EXTRACTED] crates/core/search.rs:L416
+  --> .search_reader() [calls] [EXTRACTED] crates/core/search.rs:L426
+  --> W [references] [EXTRACTED] crates/core/search.rs:L416
+  --> .stats() [calls] [EXTRACTED] crates/core/search.rs:L429
+  --> .has_match() [calls] [EXTRACTED] crates/core/search.rs:L428
+  --> M [references] [EXTRACTED] crates/core/search.rs:L416
+  --> R [references] [EXTRACTED] crates/core/search.rs:L416

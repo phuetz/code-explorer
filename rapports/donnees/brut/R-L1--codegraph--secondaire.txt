@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js query jaccard_index)
+# code=0 durée=0.339s
+
+Search Results for "jaccard_index":
+
+function    jaccard_index
+  crates/core/flags/parse.rs:454
+  (ngrams1: &BagOfWords<'_>, ngrams2: &BagOfWords<'_>) -> f64
+

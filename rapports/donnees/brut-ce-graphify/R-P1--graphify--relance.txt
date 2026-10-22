@@ -1,0 +1,3 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify path crates/core/main.rs::main() crates/core/flags/config.rs::args())
+# code=0 durée=0.461s
+No directed path found between 'crates/core/main.rs::main()' and 'crates/core/flags/config.rs::args()'. Re-run with --undirected to search ignoring edge direction.

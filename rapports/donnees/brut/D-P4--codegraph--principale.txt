@@ -1,0 +1,639 @@
+$ (cd $BANC/repos-cg/django && codegraph.js explore dumps salted_hmac)
+# code=0 durée=1.133s
+**Dynamic boundaries (the static path ends at runtime dispatch)**
+
+- `salted_hmac` (django/utils/crypto.py:33) — getattr dispatch (assigned, called later): `hasher = getattr(hashlib, algorithm)`
+
+> These sites choose their call target at runtime (registry / bus / reflection) — the site shown IS where the flow continues. To follow it, run codegraph_explore on a candidate; source for the sites above is included below.
+
+> Full source for these symbols is below.
+**Exploration: dumps salted_hmac**
+
+Found 80 symbols across 5 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `salted_hmac` (django/utils/crypto.py:19) — 9 callers in `django/core/signing.py`, `django/contrib/auth/base_user.py`, `django/contrib/auth/tokens.py`; tests: `tests/utils_tests/test_crypto.py`
+- `salt` (django/contrib/auth/hashers.py:496) — 2 callers; tests: `tests/auth_tests/test_hashers.py`
+- `salt` (django/contrib/auth/hashers.py:236) — 4 callers in `django/contrib/auth/hashers.py`; tests: `tests/auth_tests/test_hashers.py`
+
+**Relationships**
+
+**calls:**
+- salted_hmac → force_bytes
+- base64_hmac → salted_hmac
+- _get_session_auth_hash → salted_hmac
+- test_salted_hmac → salted_hmac
+- test_invalid_algorithm → salted_hmac
+- _make_token_with_timestamp → salted_hmac
+- force_bytes → is_protected_type
+- to_bytes → force_bytes
+- constant_time_compare → force_bytes
+- smart_bytes → force_bytes
+- ... and 89 more
+
+**instantiates:**
+- salted_hmac → InvalidAlgorithm
+- test_bcryptsha256_salt_check → BCryptSHA256PasswordHasher
+- test_bcrypt_salt_check → BCryptPasswordHasher
+- setUp → BasePasswordHasher
+- dumps → TimestampSigner
+- loads → TimestampSigner
+- test_decode_serializer_exception → TimestampSigner
+- test_timestamp_signer → TimestampSigner
+- _encode → MessagePartSerializer
+- _store → MessagePartSerializer
+- ... and 2 more
+
+**extends:**
+- BCryptSHA256PasswordHasher → BasePasswordHasher
+- BCryptPasswordHasher → BCryptSHA256PasswordHasher
+- Argon2PasswordHasher → BasePasswordHasher
+- PBKDF2PasswordHasher → BasePasswordHasher
+- MD5PasswordHasher → BasePasswordHasher
+- ScryptPasswordHasher → BasePasswordHasher
+- PostGISTextDumper → BaseDumper
+- PostGISBinaryDumper → BaseDumper
+- TimestampSigner → Signer
+- CookieStorage → BaseStorage
+- ... and 1 more
+
+**references:**
+- get_key → RasterType
+- upgrade → RasterType
+- upgrade → GeographyType
+- upgrade → GeometryType
+- dumps → MessageEncoder
+- test_invalid_algorithm → InvalidAlgorithm
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`django/utils/crypto.py`** — salted_hmac(function), InvalidAlgorithm(class), constant_time_compare(function), pbkdf2(function), get_random_string(function)
+
+```python
+1	"""
+2	Django's standard crypto functions and utilities.
+3	"""
+4	
+5	import hashlib
+6	import hmac
+7	import secrets
+8	
+9	from django.conf import settings
+10	from django.utils.encoding import force_bytes
+11	
+12	
+13	class InvalidAlgorithm(ValueError):
+14	    """Algorithm is not supported by hashlib."""
+15	
+16	    pass
+17	
+18	
+19	def salted_hmac(key_salt, value, secret=None, *, algorithm="sha1"):
+20	    """
+21	    Return the HMAC of 'value', using a key generated from key_salt and a
+22	    secret (which defaults to settings.SECRET_KEY). Default algorithm is SHA1,
+23	    but any algorithm name supported by hashlib can be passed.
+24	
+25	    A different key_salt should be passed in for every application of HMAC.
+26	    """
+27	    if secret is None:
+28	        secret = settings.SECRET_KEY
+29	
+30	    key_salt = force_bytes(key_salt)
+31	    secret = force_bytes(secret)
+32	    try:
+33	        hasher = getattr(hashlib, algorithm)
+34	    except AttributeError as e:
+35	        raise InvalidAlgorithm(
+36	            "%r is not an algorithm accepted by the hashlib module." % algorithm
+37	        ) from e
+38	    # We need to generate a derived key from our base key.  We can do this by
+39	    # passing the key_salt and our base key through a pseudo-random function.
+40	    key = hasher(key_salt + secret).digest()
+41	    # If len(key_salt + secret) > block size of the hash algorithm, the above
+42	    # line is redundant and could be replaced by key = key_salt + secret, since
+43	    # the hmac module does the same thing for keys longer than the block size.
+44	    # However, we need to ensure that we *always* do this.
+45	    return hmac.new(key, msg=force_bytes(value), digestmod=hasher)
+46	
+47	
+48	RANDOM_STRING_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+49	
+50	
+51	def get_random_string(length, allowed_chars=RANDOM_STRING_CHARS):
+52	    """
+53	    Return a securely generated random string.
+54	
+55	    The bit length of the returned value can be calculated with the formula:
+56	        log_2(len(allowed_chars)^length)
+57	
+58	    For example, with default `allowed_chars` (26+26+10), this gives:
+59	      * length: 12, bit length =~ 71 bits
+60	      * length: 22, bit length =~ 131 bits
+61	    """
+62	    return "".join(secrets.choice(allowed_chars) for i in range(length))
+63	
+64	
+65	def constant_time_compare(val1, val2):
+66	    """Return True if the two strings are equal, False otherwise."""
+67	    return secrets.compare_digest(force_bytes(val1), force_bytes(val2))
+68	
+69	
+70	def pbkdf2(password, salt, iterations, dklen=0, digest=None):
+71	    """Return the hash of password using pbkdf2."""
+72	    if digest is None:
+73	        digest = hashlib.sha256
+74	    dklen = dklen or None
+75	    password = force_bytes(password)
+76	    salt = force_bytes(salt)
+77	    return hashlib.pbkdf2_hmac(digest().name, password, salt, iterations, dklen)
+```
+
+**`django/contrib/gis/db/backends/postgis/base.py`** — dump(method), BaseTextDumper(class), BaseBinaryDumper(class), BaseDumper(class), get_key(method), upgrade(method), __init_subclass__(method), postgis_adapters(function), PostGISTextDumper(class), PostGISBinaryDumper(class), +4 more
+
+```python
+1	from functools import lru_cache
+2	
+3	from django.db.backends.base.base import NO_DB_ALIAS
+4	from django.db.backends.postgresql.base import DatabaseWrapper as PsycopgDatabaseWrapper
+5	from django.db.backends.postgresql.features import (
+6	    DatabaseFeatures as PsycopgDatabaseFeatures,
+7	)
+8	from django.db.backends.postgresql.introspection import (
+9	    DatabaseIntrospection as PsycopgDatabaseIntrospection,
+10	)
+11	from django.db.backends.postgresql.operations import (
+12	    DatabaseOperations as PsycopgDatabaseOperations,
+13	)
+14	from django.db.backends.postgresql.psycopg_any import is_psycopg3
+15	
+16	from .adapter import PostGISAdapter
+17	from .features import DatabaseFeatures
+18	from .introspection import PostGISIntrospection
+19	from .operations import PostGISOperations
+20	from .schema import PostGISSchemaEditor
+21	
+22	if is_psycopg3:
+23	    from psycopg.adapt import Dumper
+24	    from psycopg.pq import Format
+25	    from psycopg.types import TypeInfo
+26	    from psycopg.types.string import TextBinaryLoader, TextLoader
+27	
+28	    class GeometryType:
+29	        pass
+30	
+31	    class GeographyType:
+32	        pass
+33	
+34	    class RasterType:
+35	        pass
+36	
+37	    class BaseTextDumper(Dumper):
+38	        def dump(self, obj):
+39	            # Return bytes as hex for text formatting
+40	            return obj.ewkb.hex().encode()
+41	
+42	    class BaseBinaryDumper(Dumper):
+43	        format = Format.BINARY
+44	
+45	        def dump(self, obj):
+46	            return obj.ewkb
+47	
+48	    @lru_cache
+49	    def postgis_adapters(geo_oid, geog_oid, raster_oid):
+50	        class BaseDumper(Dumper):
+51	            def __init_subclass__(cls, base_dumper):
+52	                super().__init_subclass__()
+53	
+54	                cls.GeometryDumper = type(
+55	                    "GeometryDumper", (base_dumper,), {"oid": geo_oid}
+56	                )
+57	                cls.GeographyDumper = type(
+58	                    "GeographyDumper", (base_dumper,), {"oid": geog_oid}
+59	                )
+60	                cls.RasterDumper = type(
+61	                    "RasterDumper", (BaseTextDumper,), {"oid": raster_oid}
+62	                )
+63	
+64	            def get_key(self, obj, format):
+65	                if obj.is_geometry:
+66	                    return GeographyType if obj.geography else GeometryType
+67	                else:
+68	                    return RasterType
+69	
+70	            def upgrade(self, obj, format):
+71	                if obj.is_geometry:
+72	                    if obj.geography:
+73	                        return self.GeographyDumper(GeographyType)
+74	                    else:
+75	                        return self.GeometryDumper(GeometryType)
+76	                else:
+77	                    return self.RasterDumper(RasterType)
+78	
+79	            def dump(self, obj):
+80	                raise NotImplementedError
+81	
+82	        class PostGISTextDumper(BaseDumper, base_dumper=BaseTextDumper):
+83	            pass
+84	
+85	        class PostGISBinaryDumper(BaseDumper, base_dumper=BaseBinaryDumper):
+86	            format = Format.BINARY
+87	
+88	        return PostGISTextDumper, PostGISBinaryDumper
+89	
+90	
+91	class DatabaseWrapper(PsycopgDatabaseWrapper):
+92	    SchemaEditorClass = PostGISSchemaEditor
+93	    features_class = DatabaseFeatures
+94	    ops_class = PostGISOperations
+95	    introspection_class = PostGISIntrospection
+96	
+97	    _type_infos = {
+98	        "geometry": {},
+99	        "geography": {},
+100	        "raster": {},
+101	    }
+102	
+103	    def __init__(self, *args, **kwargs):
+104	        if kwargs.get("alias", "") == NO_DB_ALIAS:
+105	            # Don't initialize PostGIS-specific stuff for non-db connections.
+106	            self.features_class = PsycopgDatabaseFeatures
+107	            self.ops_class = PsycopgDatabaseOperations
+108	            self.introspection_class = PsycopgDatabaseIntrospection
+109	
+110	        super().__init__(*args, **kwargs)
+111	
+112	    def prepare_database(self):
+113	        super().prepare_database()
+114	        # Check that postgis extension is installed.
+115	        with self.cursor() as cursor:
+116	            cursor.execute("SELECT 1 FROM pg_extension WHERE extname = %s", ["postgis"])
+117	            if bool(cursor.fetchone()):
+118	                return
+119	            cursor.execute("CREATE EXTENSION IF NOT EXISTS postgis")
+120	            if is_psycopg3:
+121	                # Ensure adapters are registers if PostGIS is used within this
+122	                # connection.
+123	                self.register_geometry_adapters(self.connection, True)
+124	
+125	    def get_new_connection(self, conn_params):
+126	        connection = super().get_new_connection(conn_params)
+127	        if is_psycopg3:
+128	            self.register_geometry_adapters(connection)
+129	        return connection
+130	
+131	    if is_psycopg3:
+132	
+133	        def _register_type(self, pg_connection, typename):
+134	            registry = self._type_infos[typename]
+135	            try:
+136	                info = registry[self.alias]
+137	            except KeyError:
+138	                info = TypeInfo.fetch(pg_connection, typename)
+139	                registry[self.alias] = info
+140	
+141	            if info:  # Can be None if the type does not exist (yet).
+142	                info.register(pg_connection)
+143	                pg_connection.adapters.register_loader(info.oid, TextLoader)
+144	                pg_connection.adapters.register_loader(info.oid, TextBinaryLoader)
+145	
+146	            return info.oid if info else None
+147	
+148	        def register_geometry_adapters(self, pg_connection, clear_caches=False):
+149	            if clear_caches:
+150	                for typename in self._type_infos:
+151	                    self._type_infos[typename].pop(self.alias, None)
+152	
+153	            geo_oid = self._register_type(pg_connection, "geometry")
+154	            geog_oid = self._register_type(pg_connection, "geography")
+155	            raster_oid = self._register_type(pg_connection, "raster")
+156	
+157	            PostGISTextDumper, PostGISBinaryDumper = postgis_adapters(
+158	                geo_oid, geog_oid, raster_oid
+159	            )
+160	            pg_connection.adapters.register_dumper(PostGISAdapter, PostGISTextDumper)
+161	            pg_connection.adapters.register_dumper(PostGISAdapter, PostGISBinaryDumper)
+```
+
+**`django/contrib/auth/hashers.py`** — _load_library(calls), BasePasswordHasher(extends), encode(method), verify(method), decode(method), harden_runtime(method), salt(method), mask_hash(calls), encode(calls), decode(calls), +25 more
+
+```python
+233	            "Hasher %r doesn't specify a library attribute" % self.__class__.__name__
+234	        )
+235	
+236	    def salt(self):
+237	        """
+238	        Generate a cryptographically secure nonce salt in ASCII with an entropy
+239	        of at least `salt_entropy` bits.
+240	        """
+241	        # Each character in the salt provides
+242	        # log_2(len(alphabet)) bits of entropy.
+243	        char_count = math.ceil(self.salt_entropy / math.log2(len(RANDOM_STRING_CHARS)))
+244	        return get_random_string(char_count, allowed_chars=RANDOM_STRING_CHARS)
+245	
+246	    def verify(self, password, encoded):
+247	        """Check if the given password is correct."""
+
+... (gap: _check_encode_args (django/contrib/auth/hashers.py:252), encode (django/contrib/auth/hashers.py:258), decode (django/contrib/auth/hashers.py:269), safe_summary (django/contrib/auth/hashers.py:281), must_update (django/contrib/auth/hashers.py:292), harden_runtime (django/contrib/auth/hashers.py:295)) ...
+
+308	        )
+309	
+310	
+311	class PBKDF2PasswordHasher(BasePasswordHasher):
+312	    """
+313	    Secure password hashing using the PBKDF2 algorithm (recommended)
+314	
+
+... (gap) ...
+
+376	    digest = hashlib.sha1
+377	
+378	
+379	class Argon2PasswordHasher(BasePasswordHasher):
+380	    """
+381	    Secure password hashing using the argon2 algorithm.
+382	
+
+... (gap) ...
+
+393	    parallelism = 8
+394	
+395	    def encode(self, password, salt):
+396	        argon2 = self._load_library()
+397	        params = self.params()
+398	        data = argon2.low_level.hash_secret(
+399	            password.encode(),
+400	            salt.encode(),
+
+... (gap) ...
+
+478	        )
+479	
+480	
+481	class BCryptSHA256PasswordHasher(BasePasswordHasher):
+482	    """
+483	    Secure password hashing using the bcrypt algorithm (recommended)
+484	
+485	    This is considered by many to be the most secure algorithm but you
+486	    must first install the bcrypt library.  Please be warned that
+487	    this library depends on native C code and might cause portability
+488	    issues.
+489	    """
+490	
+491	    algorithm = "bcrypt_sha256"
+492	    digest = hashlib.sha256
+493	    library = ("bcrypt", "bcrypt")
+494	    rounds = 12
+495	
+496	    def salt(self):
+497	        bcrypt = self._load_library()
+498	        return bcrypt.gensalt(self.rounds)
+499	
+500	    def encode(self, password, salt):
+501	        bcrypt = self._load_library()
+502	        password = password.encode()
+503	        # Hash the password prior to using bcrypt to prevent password
+504	        # truncation as described in #20138.
+505	        if self.digest is not None:
+506	            # Use binascii.hexlify() because a hex encoded bytestring is str.
+507	            password = binascii.hexlify(self.digest(password).digest())
+508	
+509	        data = bcrypt.hashpw(password, salt)
+510	        return "%s$%s" % (self.algorithm, data.decode("ascii"))
+511	
+512	    def decode(self, encoded):
+513	        algorithm, empty, algostr, work_factor, data = encoded.split("$", 4)
+514	        assert algorithm == self.algorithm
+515	        return {
+516	            "algorithm": algorithm,
+517	            "algostr": algostr,
+518	            "checksum": data[22:],
+519	            "salt": data[:22],
+520	            "work_factor": int(work_factor),
+521	        }
+522	
+523	    def verify(self, password, encoded):
+524	        algorithm, data = encoded.split("$", 1)
+525	        assert algorithm == self.algorithm
+526	        encoded_2 = self.encode(password, data.encode("ascii"))
+527	        return constant_time_compare(encoded, encoded_2)
+528	
+529	    def safe_summary(self, encoded):
+530	        decoded = self.decode(encoded)
+531	        return {
+532	            _("algorithm"): decoded["algorithm"],
+533	            _("work factor"): decoded["work_factor"],
+534	            _("salt"): mask_hash(decoded["salt"]),
+535	            _("checksum"): mask_hash(decoded["checksum"]),
+536	        }
+537	
+538	    def must_update(self, encoded):
+539	        decoded = self.decode(encoded)
+540	        return decoded["work_factor"] != self.rounds
+541	
+542	    def harden_runtime(self, password, encoded):
+543	        _, data = encoded.split("$", 1)
+544	        salt = data[:29]  # Length of the salt in bcrypt.
+545	        rounds = data.split("$")[2]
+546	        # work factor is logarithmic, adding one doubles the load.
+547	        diff = 2 ** (self.rounds - int(rounds)) - 1
+548	        while diff > 0:
+549	            self.encode(password, salt.encode("ascii"))
+550	            diff -= 1
+551	
+552	
+553	class BCryptPasswordHasher(BCryptSHA256PasswordHasher):
+```
+
+**`django/contrib/messages/storage/cookie.py`** — BaseStorage(extends), _decode(calls), _decode(method), _update_cookie(calls), _update_cookie(method), sign_object(calls), _encode(method), calls(calls), compute_msg(calls), references(references), +20 more
+
+```python
+8	from django.utils.safestring import SafeData, mark_safe
+9	
+10	
+11	class MessageEncoder(json.JSONEncoder):
+12	    """
+13	    Compactly serialize instances of the ``Message`` class as JSON.
+14	    """
+15	
+16	    message_key = "__json_message"
+17	
+18	    def default(self, obj):
+19	        if isinstance(obj, Message):
+20	            # Using 0/1 here instead of False/True to produce more compact json
+21	            is_safedata = 1 if isinstance(obj.message, SafeData) else 0
+22	            message = [self.message_key, is_safedata, obj.level, obj.message]
+23	            if obj.extra_tags is not None:
+24	                message.append(obj.extra_tags)
+25	            return message
+26	        return super().default(obj)
+27	
+28	
+29	class MessageDecoder(json.JSONDecoder):
+
+... (gap) ...
+
+47	        return self.process_messages(decoded)
+48	
+49	
+50	class MessagePartSerializer:
+51	    def dumps(self, obj):
+52	        return [
+53	            json.dumps(
+54	                o,
+55	                separators=(",", ":"),
+56	                cls=MessageEncoder,
+57	            )
+58	            for o in obj
+59	        ]
+60	
+61	
+62	class MessagePartGatherSerializer:
+
+... (gap) ...
+
+89	
+90	    def __init__(self, *args, **kwargs):
+91	        super().__init__(*args, **kwargs)
+92	        self.signer = signing.get_cookie_signer(salt=self.key_salt)
+93	
+94	    def _get(self, *args, **kwargs):
+95	        """
+
+... (gap) ...
+
+127	                samesite=settings.SESSION_COOKIE_SAMESITE,
+128	            )
+129	
+130	    def _store(self, messages, response, remove_oldest=True, *args, **kwargs):
+131	        """
+132	        Store the messages to a cookie and return a list of any messages which
+133	        could not be stored.
+134	
+135	        If the encoded data is larger than ``max_cookie_size``, remove
+136	        messages until the data fits (these are the messages which are
+137	        returned), and add the not_finished sentinel value to indicate as much.
+138	        """
+139	        unstored_messages = []
+140	        serialized_messages = MessagePartSerializer().dumps(messages)
+141	        encoded_data = self._encode_parts(serialized_messages)
+142	        if self.max_cookie_size:
+143	            # data is going to be stored eventually by SimpleCookie, which
+144	            # adds its own overhead, which we must account for.
+145	            cookie = SimpleCookie()  # create outside the loop
+146	
+147	            def is_too_large_for_cookie(data):
+148	                return data and len(cookie.value_encode(data)[1]) > self.max_cookie_size
+149	
+150	            def compute_msg(some_serialized_msg):
+151	                return self._encode_parts(
+152	                    some_serialized_msg + [self.not_finished_json],
+153	                    encode_empty=True,
+154	                )
+155	
+156	            if is_too_large_for_cookie(encoded_data):
+157	                if remove_oldest:
+158	                    idx = bisect_keep_right(
+159	                        serialized_messages,
+160	                        fn=lambda m: is_too_large_for_cookie(compute_msg(m)),
+161	                    )
+162	                    unstored_messages = messages[:idx]
+163	                    encoded_data = compute_msg(serialized_messages[idx:])
+164	                else:
+165	                    idx = bisect_keep_left(
+166	                        serialized_messages,
+167	                        fn=lambda m: is_too_large_for_cookie(compute_msg(m)),
+168	                    )
+169	                    unstored_messages = messages[idx:]
+170	                    encoded_data = compute_msg(serialized_messages[:idx])
+171	
+172	        self._update_cookie(encoded_data, response)
+173	        return unstored_messages
+174	
+```
+
+**`django/core/signing.py`** — imports(imports), constant_time_compare(imports), salted_hmac(imports), force_bytes(imports), b64_encode(calls), b64_encode(function), base64_hmac(function), _cookie_signer_key(function), Signer(class), Signer(extends), +13 more
+
+```python
+128	        return json.loads(data.decode("latin-1"))
+129	
+130	
+131	def dumps(
+132	    obj, key=None, salt="django.core.signing", serializer=JSONSerializer, compress=False
+133	):
+134	    """
+135	    Return URL-safe, hmac signed base64 compressed JSON string. If key is
+136	    None, use settings.SECRET_KEY instead. The hmac algorithm is the default
+137	    Signer algorithm.
+138	
+139	    If compress is True (not the default), check if compressing using zlib can
+140	    save some space. Prepend a '.' to signify compression. This is included
+141	    in the signature, to protect against zip bombs.
+142	
+143	    Salt can be used to namespace the hash, so that a signed string is
+144	    only valid for a given namespace. Leaving this at the default
+145	    value or re-using a salt value across different parts of your
+146	    application without good cause is a security risk.
+147	
+148	    The serializer is expected to return a bytestring.
+149	    """
+150	    return TimestampSigner(key=key, salt=salt).sign_object(
+151	        obj, serializer=serializer, compress=compress
+152	    )
+153	
+154	
+155	def loads(
+
+... (gap) ...
+
+165	
+166	    The serializer is expected to accept a bytestring.
+167	    """
+168	    return TimestampSigner(
+169	        key=key, salt=salt, fallback_keys=fallback_keys
+170	    ).unsign_object(
+171	        s,
+
+... (gap: Signer (django/core/signing.py:177), __init__ (django/core/signing.py:178), signature (django/core/signing.py:199), sign (django/core/signing.py:203), unsign (django/core/signing.py:206)) ...
+
+212	                return value
+213	        raise BadSignature('Signature "%s" does not match' % sig)
+214	
+215	    def sign_object(self, obj, serializer=JSONSerializer, compress=False):
+216	        """
+217	        Return URL-safe, hmac signed base64 compressed JSON string.
+218	
+219	        If compress is True (not the default), check if compressing using zlib
+220	        can save some space. Prepend a '.' to signify compression. This is
+221	        included in the signature, to protect against zip bombs.
+222	
+223	        The serializer is expected to return a bytestring.
+224	        """
+225	        data = serializer().dumps(obj)
+226	        # Flag for if it's been compressed or not.
+227	        is_compressed = False
+228	
+229	        if compress:
+230	            # Avoid zlib dependency unless compress is being used.
+231	            compressed = zlib.compress(data)
+232	            if len(compressed) < (len(data) - 1):
+233	                data = compressed
+234	                is_compressed = True
+235	        base64d = b64_encode(data).decode()
+236	        if is_compressed:
+237	            base64d = "." + base64d
+238	        return self.sign(base64d)
+239	
+240	    def unsign_object(self, signed_obj, serializer=JSONSerializer, **kwargs):
+241	        # Signer.unsign() returns str but base64 and zlib compression operate
+```
+
+**Not shown above — explore these names for their source**
+
+- tests/auth_tests/test_hashers.py: test_bcrypt_salt_check:295, test_bcryptsha256_salt_check:301, test_load_library_no_algorithm:544, TestUtilsHashPass:49, test_pbkdf2:83, test_argon2:597, +2 more
+- django/utils/encoding.py: force_bytes:87, is_protected_type:44, smart_bytes:75, uri_to_iri:155
+- django/contrib/sessions/backends/signed_cookies.py: _get_session_key:85, SessionStore:5, save:39
+- ... and 24 more files

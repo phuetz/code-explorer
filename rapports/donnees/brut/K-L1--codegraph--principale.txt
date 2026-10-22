@@ -1,0 +1,30 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js node isRetryMarker)
+# code=0 durée=0.310s
+**2 definitions named "isRetryMarker"**
+Returning 2 in full — pick the one you need (no Read required).
+
+**isRetryMarker** (method)
+
+**Location:** source/core/constants.ts:164
+**Signature:** `(): true`
+
+```typescript
+164		get isRetryMarker(): true {
+165			return true;
+166		}
+```
+
+---
+
+**isRetryMarker** (function)
+
+**Location:** source/core/constants.ts:175
+**Signature:** `(value: unknown): value is RetryMarker`
+
+```typescript
+175	export const isRetryMarker = (value: unknown): value is RetryMarker =>
+176		value instanceof RetryMarker || (value as {isRetryMarker?: unknown} | undefined)?.isRetryMarker === true;
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** RetryMarker (source/core/constants.ts:162)
+**Called by ←** #runAfterResponseHooks (source/core/Ky.ts:1065), Ky.ts (source/core/Ky.ts:1)

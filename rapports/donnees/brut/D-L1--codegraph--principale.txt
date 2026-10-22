@@ -1,0 +1,30 @@
+$ (cd $BANC/repos-cg/django && codegraph.js node validate_host)
+# code=0 durée=0.386s
+**validate_host** (function)
+
+**Location:** django/http/request.py:817
+**Signature:** `(host, allowed_hosts)`
+
+```python
+817	def validate_host(host, allowed_hosts):
+818	    """
+819	    Validate the given host for this site.
+820	
+821	    Check that the host looks valid and matches a host or host pattern in the
+822	    given list of ``allowed_hosts``. Any pattern beginning with a period
+823	    matches a domain and all its subdomains (e.g. ``.example.com`` matches
+824	    ``example.com`` and any subdomain), ``*`` matches anything, and anything
+825	    else must match exactly.
+826	
+827	    Note: This function assumes that the given host is lowercased and has
+828	    already had the port, if any, stripped off.
+829	
+830	    Return ``True`` for a valid host, ``False`` otherwise.
+831	    """
+832	    return any(
+833	        pattern == "*" or is_same_domain(host, pattern) for pattern in allowed_hosts
+834	    )
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** is_same_domain (django/utils/http.py:223)
+**Called by ←** get_host (django/http/request.py:182), assertRedirects (django/test/testcases.py:425), testcases.py (django/test/testcases.py:1)

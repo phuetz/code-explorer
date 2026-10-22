@@ -1,0 +1,10 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph explain search_reader)
+# code=3 durée=0.038s
+Ambiguous: 'search_reader' matches 3 nodes in different files.
+  crates/searcher/src/testutil.rs
+    id: crates_searcher_src_testutil_testerconfig_search_reader
+  crates/searcher/src/searcher/mod.rs
+    id: crates_searcher_src_searcher_mod_searcher_search_reader
+  crates/core/search.rs
+    id: crates_core_search_search_reader
+Retry with path::symbol using one of the paths above (e.g. <path>::.search_reader()) or the full node id.

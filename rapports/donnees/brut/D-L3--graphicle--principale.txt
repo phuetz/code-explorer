@@ -1,0 +1,40 @@
+$ (cd $BANC/repos-gc/django && graphicle graph explain CsrfViewMiddleware)
+# code=0 durée=0.284s
+Node: CsrfViewMiddleware
+  ID:        django_middleware_csrf_csrfviewmiddleware
+  Source:    django/middleware/csrf.py L165
+  Type:      code
+  Community: 221
+  Degree:    92
+
+Connections (92):
+  --> ImproperlyConfigured [uses] [INFERRED] django/middleware/csrf.py:L233
+  --> cached_property [uses] [INFERRED] django/middleware/csrf.py:L174
+  <-- cache/tests.py [imports] [EXTRACTED] tests/cache/tests.py:L44
+  <-- auth_tests/test_views.py [imports] [EXTRACTED] tests/auth_tests/test_views.py:L34
+  --> .process_view() [method] [EXTRACTED] django/middleware/csrf.py:L414
+  <-- CsrfViewMiddlewareTestMixin [uses] [INFERRED] tests/csrf_tests/tests.py:L349
+  --> MiddlewareMixin [inherits] [EXTRACTED] django/middleware/csrf.py:L165
+  <-- middleware/csrf.py [contains] [EXTRACTED] django/middleware/csrf.py:L165
+  <-- test_middleware_mixin.py [imports] [EXTRACTED] tests/deprecation/test_middleware_mixin.py:L25
+  <-- csrf_tests/tests.py [imports] [EXTRACTED] tests/csrf_tests/tests.py:L8
+  --> .process_request() [method] [EXTRACTED] django/middleware/csrf.py:L401
+  <-- MiddlewareMixinTests [uses] [INFERRED] tests/deprecation/test_middleware_mixin.py:L42
+  <-- CsrfViewMiddlewareTests [uses] [INFERRED] tests/csrf_tests/tests.py:L1088
+  <-- decorators/csrf.py [imports] [EXTRACTED] django/views/decorators/csrf.py:L5
+  <-- LoginTest [uses] [INFERRED] tests/auth_tests/test_views.py:L870
+  <-- test_dummy.py [imports] [EXTRACTED] tests/template_backends/test_dummy.py:L5
+  <-- CacheMiddlewareTest [uses] [INFERRED] tests/cache/tests.py:L2742
+  <-- CsrfViewMiddlewareUseSessionsTests [uses] [INFERRED] tests/csrf_tests/tests.py:L1367
+  <-- TemplateStringsTests [uses] [INFERRED] tests/template_backends/test_dummy.py:L87
+  --> ._origin_verified() [method] [EXTRACTED] django/middleware/csrf.py:L271
+  ... and 72 more (--all lists all 92)
+  Grouped by file:
+    <-- tests/csrf_tests/tests.py: 53 connections
+    --> django/middleware/csrf.py: 12 connections
+    <-- django/views/decorators/csrf.py: 2 connections
+    <-- django/middleware/csrf.py: 1 connection
+    <-- tests/auth_tests/test_views.py: 1 connection
+    <-- tests/cache/tests.py: 1 connection
+    <-- tests/deprecation/test_middleware_mixin.py: 1 connection
+    <-- tests/template_backends/test_dummy.py: 1 connection

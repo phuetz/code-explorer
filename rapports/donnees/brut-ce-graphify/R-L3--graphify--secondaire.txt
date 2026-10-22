@@ -1,0 +1,157 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify query eprint_nothing_searched)
+# code=0 durée=0.526s
+Graph: graphify-out/graph.json (4108 nodes) | Traversal: BFS depth=2 | Start: ['eprint_nothing_searched()', 'eprint()', 'nothing_hex0()'] | 54 nodes found
+
+[i] Complete answer over budget: all 54 nodes and 97 edges shown (~4318 tokens vs the requested ~2000-token budget). Edges are never dropped once every node fits, so this is already the full answer — raising --budget further will not shrink it. Narrow with context_filter=['call'] or use get_node for a specific symbol to reduce size instead.
+
+NODE eprint_nothing_searched() [src=crates/core/main.rs loc=L414 community=58]
+NODE eprint() [src=benchsuite/benchsuite loc=L1004 community=29]
+NODE nothing_hex0() [src=crates/cli/src/escape.rs loc=L134 community=110]
+NODE benchsuite [src=benchsuite/benchsuite loc=L1 community=29]
+NODE escape.rs [src=crates/cli/src/escape.rs loc=L1 community=110]
+NODE main.rs [src=crates/core/main.rs loc=L1 community=58]
+NODE download() [src=benchsuite/benchsuite loc=L1107 community=29]
+NODE run_cmd() [src=benchsuite/benchsuite loc=L1010 community=29]
+NODE search() [src=crates/core/main.rs loc=L107 community=58]
+NODE search_parallel() [src=crates/core/main.rs loc=L160 community=58]
+NODE download_linux() [src=benchsuite/benchsuite loc=L1036 community=29]
+NODE collect_benchmarks() [src=benchsuite/benchsuite loc=L1135 community=29]
+NODE main() [src=benchsuite/benchsuite loc=L1186 community=29]
+NODE Like print, but to stderr. [src=benchsuite/benchsuite loc=L1005 community=29]
+NODE HiArgs [src=crates/core/flags/hiargs.rs loc=L36 community=53]
+NODE cli/src/lib.rs [src=crates/cli/src/lib.rs loc=L1 community=50]
+NODE SearchMode [src=crates/core/flags/lowargs.rs loc=L194 community=58]
+NODE pattern.rs [src=crates/cli/src/pattern.rs loc=L1 community=50]
+NODE write [src= loc= community=12]
+NODE run() [src=crates/core/main.rs loc=L77 community=58]
+NODE WalkState [src=crates/ignore/src/walk.rs loc=L1228 community=31]
+NODE byteslice [src= loc= community=68]
+NODE osstr [src= loc= community=133]
+NODE bytevec [src= loc= community=68]
+NODE print_stats() [src=crates/core/main.rs loc=L434 community=58]
+NODE ExitCode [src= loc= community=58]
+NODE escape_os() [src=crates/cli/src/escape.rs loc=L33 community=50]
+NODE download_subtitles_en() [src=benchsuite/benchsuite loc=L1059 community=29]
+NODE download_subtitles_ru() [src=benchsuite/benchsuite loc=L1087 community=29]
+NODE generate() [src=crates/core/main.rs loc=L355 community=58]
+NODE special() [src=crates/core/main.rs loc=L383 community=58]
+NODE types() [src=crates/core/main.rs loc=L329 community=58]
+NODE escape() [src=crates/cli/src/escape.rs loc=L26 community=50]
+NODE unescape() [src=crates/cli/src/escape.rs loc=L67 community=50]
+NODE unescape_os() [src=crates/cli/src/escape.rs loc=L77 community=50]
+NODE files() [src=crates/core/main.rs loc=L235 community=58]
+NODE files_parallel() [src=crates/core/main.rs loc=L271 community=58]
+NODE main() [src=crates/core/main.rs loc=L43 community=58]
+NODE ALLOC [src=crates/core/main.rs loc=L40 community=58]
+NODE Print the command to stderr and run it. If the command fails, throw a traceback. [src=benchsuite/benchsuite loc=L1011 community=29]
+NODE Download and build the Linux kernel. [src=benchsuite/benchsuite loc=L1037 community=29]
+NODE Download choices into suite_dir. Specifically, choices specifies a list of… [src=benchsuite/benchsuite loc=L1108 community=29]
+NODE Return an iterable of all runnable benchmarks. :param str suite_dir: The… [src=benchsuite/benchsuite loc=L1139 community=29]
+NODE b() [src=crates/cli/src/escape.rs loc=L85 community=110]
+NODE backslash() [src=crates/cli/src/escape.rs loc=L96 community=110]
+NODE carriage() [src=crates/cli/src/escape.rs loc=L121 community=110]
+NODE empty() [src=crates/cli/src/escape.rs loc=L90 community=110]
+NODE invalid_utf8() [src=crates/cli/src/escape.rs loc=L155 community=110]
+NODE nl() [src=crates/cli/src/escape.rs loc=L109 community=110]
+NODE nothing_hex1() [src=crates/cli/src/escape.rs loc=L141 community=110]
+NODE nothing_hex2() [src=crates/cli/src/escape.rs loc=L148 community=110]
+NODE nothing_simple() [src=crates/cli/src/escape.rs loc=L127 community=110]
+NODE nul() [src=crates/cli/src/escape.rs loc=L102 community=110]
+NODE tab() [src=crates/cli/src/escape.rs loc=L115 community=110]
+EDGE collect_benchmarks() --calls [EXTRACTED context=call]--> eprint() at=benchsuite/benchsuite:L1170
+EDGE download() --calls [EXTRACTED context=call]--> eprint() at=benchsuite/benchsuite:L1131
+EDGE download_linux() --calls [EXTRACTED context=call]--> eprint() at=benchsuite/benchsuite:L1048
+EDGE main() --calls [EXTRACTED context=call]--> eprint() at=benchsuite/benchsuite:L1245
+EDGE run_cmd() --calls [EXTRACTED context=call]--> eprint() at=benchsuite/benchsuite:L1016
+EDGE benchsuite --contains [EXTRACTED]--> eprint() at=benchsuite/benchsuite:L1004
+EDGE Like print, but to stderr. --rationale_for [EXTRACTED]--> eprint() at=benchsuite/benchsuite:L1005
+EDGE search() --calls [EXTRACTED context=call]--> eprint_nothing_searched() at=crates/core/main.rs:L144
+EDGE search_parallel() --calls [EXTRACTED context=call]--> eprint_nothing_searched() at=crates/core/main.rs:L220
+EDGE main.rs --contains [EXTRACTED]--> eprint_nothing_searched() at=crates/core/main.rs:L414
+EDGE escape.rs --contains [EXTRACTED]--> nothing_hex0() at=crates/cli/src/escape.rs:L134
+EDGE run() --calls [EXTRACTED context=call]--> search_parallel() at=crates/core/main.rs:L88
+EDGE search_parallel() --calls [EXTRACTED context=call]--> print_stats() at=crates/core/main.rs:L225
+EDGE search_parallel() --references [EXTRACTED context=parameter_type]--> HiArgs at=crates/core/main.rs:L160
+EDGE search_parallel() --references [EXTRACTED context=parameter_type]--> SearchMode at=crates/core/main.rs:L160
+EDGE escape.rs --imports_from [EXTRACTED context=import]--> osstr at=crates/cli/src/escape.rs:L1
+EDGE escape.rs --imports_from [EXTRACTED context=import]--> byteslice at=crates/cli/src/escape.rs:L3
+EDGE escape.rs --imports_from [EXTRACTED context=import]--> bytevec at=crates/cli/src/escape.rs:L3
+EDGE escape.rs --imports_from [EXTRACTED context=import]--> unescape() at=crates/cli/src/escape.rs:L83
+EDGE cli/src/lib.rs --imports_from [EXTRACTED context=import]--> escape.rs at=crates/cli/src/lib.rs:L139
+EDGE pattern.rs --imports_from [EXTRACTED context=import]--> escape.rs at=crates/cli/src/pattern.rs:L5
+EDGE escape.rs --contains [EXTRACTED]--> nul() at=crates/cli/src/escape.rs:L102
+EDGE escape.rs --contains [EXTRACTED]--> nl() at=crates/cli/src/escape.rs:L109
+EDGE escape.rs --contains [EXTRACTED]--> tab() at=crates/cli/src/escape.rs:L115
+EDGE escape.rs --contains [EXTRACTED]--> carriage() at=crates/cli/src/escape.rs:L121
+EDGE escape.rs --contains [EXTRACTED]--> nothing_simple() at=crates/cli/src/escape.rs:L127
+EDGE escape.rs --contains [EXTRACTED]--> nothing_hex1() at=crates/cli/src/escape.rs:L141
+EDGE escape.rs --contains [EXTRACTED]--> nothing_hex2() at=crates/cli/src/escape.rs:L148
+EDGE escape.rs --contains [EXTRACTED]--> invalid_utf8() at=crates/cli/src/escape.rs:L155
+EDGE escape.rs --contains [EXTRACTED]--> escape() at=crates/cli/src/escape.rs:L26
+EDGE escape.rs --contains [EXTRACTED]--> escape_os() at=crates/cli/src/escape.rs:L33
+EDGE escape.rs --contains [EXTRACTED]--> unescape_os() at=crates/cli/src/escape.rs:L77
+EDGE escape.rs --contains [EXTRACTED]--> b() at=crates/cli/src/escape.rs:L85
+EDGE escape.rs --contains [EXTRACTED]--> empty() at=crates/cli/src/escape.rs:L90
+EDGE escape.rs --contains [EXTRACTED]--> backslash() at=crates/cli/src/escape.rs:L96
+EDGE main.rs --imports_from [EXTRACTED context=import]--> ExitCode at=crates/core/main.rs:L5
+EDGE main.rs --imports_from [EXTRACTED context=import]--> write at=crates/core/main.rs:L5
+EDGE main.rs --imports_from [EXTRACTED context=import]--> WalkState at=crates/core/main.rs:L7
+EDGE main.rs --imports_from [EXTRACTED context=import]--> HiArgs at=crates/core/main.rs:L9
+EDGE main.rs --imports_from [EXTRACTED context=import]--> SearchMode at=crates/core/main.rs:L9
+EDGE main.rs --contains [EXTRACTED]--> files() at=crates/core/main.rs:L235
+EDGE main.rs --contains [EXTRACTED]--> files_parallel() at=crates/core/main.rs:L271
+EDGE main.rs --contains [EXTRACTED]--> types() at=crates/core/main.rs:L329
+EDGE main.rs --contains [EXTRACTED]--> generate() at=crates/core/main.rs:L355
+EDGE main.rs --contains [EXTRACTED]--> special() at=crates/core/main.rs:L383
+EDGE main.rs --contains [EXTRACTED]--> ALLOC at=crates/core/main.rs:L40
+EDGE main.rs --contains [EXTRACTED]--> main() at=crates/core/main.rs:L43
+EDGE main.rs --contains [EXTRACTED]--> print_stats() at=crates/core/main.rs:L434
+EDGE main.rs --contains [EXTRACTED]--> run() at=crates/core/main.rs:L77
+EDGE download_subtitles_en() --calls [EXTRACTED context=call]--> run_cmd() at=benchsuite/benchsuite:L1070
+EDGE download_subtitles_ru() --calls [EXTRACTED context=call]--> run_cmd() at=benchsuite/benchsuite:L1097
+EDGE Print the command to stderr and run it. If the command fails, throw a traceback. --rationale_for [EXTRACTED]--> run_cmd() at=benchsuite/benchsuite:L1011
+EDGE run() --calls [EXTRACTED context=call]--> search() at=crates/core/main.rs:L87
+EDGE search() --calls [EXTRACTED context=call]--> print_stats() at=crates/core/main.rs:L148
+EDGE search() --references [EXTRACTED context=parameter_type]--> HiArgs at=crates/core/main.rs:L107
+EDGE search() --references [EXTRACTED context=parameter_type]--> SearchMode at=crates/core/main.rs:L107
+EDGE download() --calls [EXTRACTED context=call]--> download_subtitles_en() at=benchsuite/benchsuite:L1123
+EDGE download() --calls [EXTRACTED context=call]--> download_subtitles_ru() at=benchsuite/benchsuite:L1125
+EDGE Download choices into suite_dir. Specifically, choices specifies a list of… --rationale_for [EXTRACTED]--> download() at=benchsuite/benchsuite:L1108
+EDGE Return an iterable of all runnable benchmarks. :param str suite_dir: The… --rationale_for [EXTRACTED]--> collect_benchmarks() at=benchsuite/benchsuite:L1139
+EDGE Download and build the Linux kernel. --rationale_for [EXTRACTED]--> download_linux() at=benchsuite/benchsuite:L1037
+EDGE benchsuite --contains [EXTRACTED]--> run_cmd() at=benchsuite/benchsuite:L1010
+EDGE benchsuite --contains [EXTRACTED]--> download_linux() at=benchsuite/benchsuite:L1036
+EDGE benchsuite --contains [EXTRACTED]--> download_subtitles_en() at=benchsuite/benchsuite:L1059
+EDGE benchsuite --contains [EXTRACTED]--> download_subtitles_ru() at=benchsuite/benchsuite:L1087
+EDGE benchsuite --contains [EXTRACTED]--> download() at=benchsuite/benchsuite:L1107
+EDGE benchsuite --contains [EXTRACTED]--> collect_benchmarks() at=benchsuite/benchsuite:L1135
+EDGE benchsuite --contains [EXTRACTED]--> main() at=benchsuite/benchsuite:L1186
+EDGE main() --calls [EXTRACTED context=call]--> collect_benchmarks() at=benchsuite/benchsuite:L1230
+EDGE download() --calls [EXTRACTED context=call]--> download_linux() at=benchsuite/benchsuite:L1121
+EDGE main() --calls [EXTRACTED context=call]--> download() at=benchsuite/benchsuite:L1239
+EDGE download_linux() --calls [EXTRACTED context=call]--> run_cmd() at=benchsuite/benchsuite:L1043
+EDGE escape_os() --calls [EXTRACTED context=call]--> escape() at=crates/cli/src/escape.rs:L34
+EDGE cli/src/lib.rs --imports_from [EXTRACTED context=import]--> escape_os() at=crates/cli/src/lib.rs:L139
+EDGE pattern.rs --imports_from [EXTRACTED context=import]--> escape_os() at=crates/cli/src/pattern.rs:L5
+EDGE unescape_os() --calls [EXTRACTED context=call]--> unescape() at=crates/cli/src/escape.rs:L78
+EDGE cli/src/lib.rs --imports_from [EXTRACTED context=import]--> unescape() at=crates/cli/src/lib.rs:L139
+EDGE cli/src/lib.rs --imports_from [EXTRACTED context=import]--> unescape_os() at=crates/cli/src/lib.rs:L139
+EDGE pattern.rs --imports_from [EXTRACTED context=import]--> osstr at=crates/cli/src/pattern.rs:L1
+EDGE run() --references [EXTRACTED context=generic_arg]--> HiArgs at=crates/core/main.rs:L77
+EDGE files() --references [EXTRACTED context=parameter_type]--> HiArgs at=crates/core/main.rs:L235
+EDGE files_parallel() --references [EXTRACTED context=parameter_type]--> HiArgs at=crates/core/main.rs:L271
+EDGE types() --references [EXTRACTED context=parameter_type]--> HiArgs at=crates/core/main.rs:L329
+EDGE print_stats() --references [EXTRACTED context=parameter_type]--> SearchMode at=crates/core/main.rs:L434
+EDGE main.rs --contains [EXTRACTED]--> search() at=crates/core/main.rs:L107
+EDGE main.rs --contains [EXTRACTED]--> search_parallel() at=crates/core/main.rs:L160
+EDGE run() --calls [EXTRACTED context=call]--> files() at=crates/core/main.rs:L89
+EDGE run() --calls [EXTRACTED context=call]--> files_parallel() at=crates/core/main.rs:L90
+EDGE run() --calls [EXTRACTED context=call]--> generate() at=crates/core/main.rs:L92
+EDGE generate() --references [EXTRACTED context=generic_arg]--> ExitCode at=crates/core/main.rs:L355
+EDGE main() --calls [EXTRACTED context=call]--> run() at=crates/core/main.rs:L44
+EDGE main() --references [EXTRACTED context=return_type]--> ExitCode at=crates/core/main.rs:L43
+EDGE run() --calls [EXTRACTED context=call]--> special() at=crates/core/main.rs:L82
+EDGE run() --calls [EXTRACTED context=call]--> types() at=crates/core/main.rs:L91
+EDGE run() --references [EXTRACTED context=generic_arg]--> ExitCode at=crates/core/main.rs:L77
+EDGE special() --references [EXTRACTED context=generic_arg]--> ExitCode at=crates/core/main.rs:L383
+EDGE types() --references [EXTRACTED context=generic_arg]--> ExitCode at=crates/core/main.rs:L329

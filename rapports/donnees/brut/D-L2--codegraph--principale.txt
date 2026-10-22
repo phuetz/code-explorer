@@ -1,0 +1,39 @@
+$ (cd $BANC/repos-cg/django && codegraph.js node salted_hmac)
+# code=0 durée=0.461s
+**salted_hmac** (function)
+
+**Location:** django/utils/crypto.py:19
+**Signature:** `(key_salt, value, secret=None, *, algorithm="sha1")`
+
+```python
+19	def salted_hmac(key_salt, value, secret=None, *, algorithm="sha1"):
+20	    """
+21	    Return the HMAC of 'value', using a key generated from key_salt and a
+22	    secret (which defaults to settings.SECRET_KEY). Default algorithm is SHA1,
+23	    but any algorithm name supported by hashlib can be passed.
+24	
+25	    A different key_salt should be passed in for every application of HMAC.
+26	    """
+27	    if secret is None:
+28	        secret = settings.SECRET_KEY
+29	
+30	    key_salt = force_bytes(key_salt)
+31	    secret = force_bytes(secret)
+32	    try:
+33	        hasher = getattr(hashlib, algorithm)
+34	    except AttributeError as e:
+35	        raise InvalidAlgorithm(
+36	            "%r is not an algorithm accepted by the hashlib module." % algorithm
+37	        ) from e
+38	    # We need to generate a derived key from our base key.  We can do this by
+39	    # passing the key_salt and our base key through a pseudo-random function.
+40	    key = hasher(key_salt + secret).digest()
+41	    # If len(key_salt + secret) > block size of the hash algorithm, the above
+42	    # line is redundant and could be replaced by key = key_salt + secret, since
+43	    # the hmac module does the same thing for keys longer than the block size.
+44	    # However, we need to ensure that we *always* do this.
+45	    return hmac.new(key, msg=force_bytes(value), digestmod=hasher)
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** force_bytes (django/utils/encoding.py:87), InvalidAlgorithm (django/utils/crypto.py:13)
+**Called by ←** base64_hmac (django/core/signing.py:98), _get_session_auth_hash (django/contrib/auth/base_user.py:145), test_salted_hmac (tests/utils_tests/test_crypto.py:21), test_invalid_algorithm (tests/utils_tests/test_crypto.py:55), _make_token_with_timestamp (django/contrib/auth/tokens.py:84), base_user.py (django/contrib/auth/base_user.py:1), tokens.py (django/contrib/auth/tokens.py:1), signing.py (django/core/signing.py:1), test_crypto.py (tests/utils_tests/test_crypto.py:1)

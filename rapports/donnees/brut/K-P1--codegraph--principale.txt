@@ -1,0 +1,361 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js explore createRequest getBodySize)
+# code=0 durée=0.531s
+**Exploration: createRequest getBodySize**
+
+Found 43 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `getBodySize` (source/utils/body.ts:29) — 2 callers in `source/utils/body.ts`; tests: `test/body-size.ts`
+- `createRequest` (source/index.ts:17) — 2 callers in `source/index.ts`; tested via callers: `test/main.ts`, `test/retry.ts` +32
+- `get` (source/types/ky.ts:32) — 2 callers; tests: `test/headers.ts`, `test/memory-leak.ts`
+- `create` (source/core/Ky.ts:349) — 4 callers in `test-d/method-options.ts`, `test-d/request-options.ts`, `source/index.ts`; tests: `test/request-stream-support.ts`
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`source/utils/body.ts`** — streamResponse(function), calls(calls), streamRequest(function), escapeFormDataName(calls), normalizeLineBreaks(calls), +7 more
+
+```typescript
+12	
+13	Fire-and-forget: cancellation failures from already-locked or already-consumed streams are ignored, and the cancellation is not awaited since a clone leaves extra tee branches that keep the cancel promise pending per the Streams spec.
+14	*/
+15	export const cancelBody = (value: Request | Response | undefined, keep?: Request | Response): void => {
+16		const body = value?.body;
+17		if (body && body !== keep?.body) {
+18			void body.cancel().catch(() => undefined);
+19		}
+20	};
+21	
+22	const getContentLength = (headers: Headers): number => Math.max(0, Number(headers.get('content-length')) || 0);
+23	
+24	// A multipart body sends every line break in a field name or string value as CRLF, and escapes line breaks and quotes in a field name or filename.
+25	const normalizeLineBreaks = (value: string): string => value.replaceAll(/\r\n|\r|\n/g, '\r\n');
+26	const escapeFormDataName = (name: string): string => name.replaceAll('\n', '%0A').replaceAll('\r', '%0D').replaceAll('"', '%22');
+27	
+28	// eslint-disable-next-line @typescript-eslint/no-restricted-types
+29	export const getBodySize = (body?: BodyInit | null): number => {
+30		if (!body) {
+31			return 0;
+32		}
+33	
+34		if (body instanceof FormData) {
+35			// This is an approximation, as FormData size calculation is not straightforward. The boundary length is a stand-in for the runtime's own, and every other byte is counted so the estimate errs high (except in Bun, see `usualFormBoundarySize`): an estimate below the real size makes `percent` reach its ceiling part way through the upload.
+36			let size = 0;
+37	
+38			for (const [key, value] of body) {
+39				size += usualFormBoundarySize + 4; // `--<boundary>\r\n`
+40				size += encoder.encode(`Content-Disposition: form-data; name="${escapeFormDataName(normalizeLineBreaks(key))}"`).byteLength;
+41	
+42				if (value instanceof Blob) {
+43					// Most runtimes turn an appended `Blob` into a `File` named `blob`, but Bun keeps a `Blob` with an `undefined` name and sends an empty filename.
+44					size += encoder.encode(`; filename="${escapeFormDataName((value as Partial<File>).name ?? '')}"`).byteLength;
+45					size += encoder.encode(`\r\nContent-Type: ${value.type || 'application/octet-stream'}`).byteLength;
+46				}
+47	
+48				size += 4; // The CRLF that ends the headers, plus the blank line.
+49				size += typeof value === 'string'
+50					? encoder.encode(normalizeLineBreaks(value)).byteLength
+51					: value.size;
+52				size += 2; // The CRLF that ends the part.
+53			}
+54	
+55			// The closing `--<boundary>--\r\n`. An empty `FormData` still sends it, but reports `0`, the documented total for an empty transfer.
+56			return size === 0 ? 0 : size + usualFormBoundarySize + 6;
+57		}
+58	
+59		if (body instanceof Blob) {
+60			return body.size;
+61		}
+62	
+63		if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+64			return body.byteLength;
+65		}
+66	
+67		if (typeof body === 'string') {
+68			return encoder.encode(body).byteLength;
+69		}
+70	
+71		if (body instanceof URLSearchParams) {
+72			return encoder.encode(body.toString()).byteLength;
+73		}
+74	
+75		return 0;
+76	};
+77	
+78	const withProgress = (stream: ReadableStream<Uint8Array>, totalBytes: number, onProgress: Options['onDownloadProgress'] | Options['onUploadProgress']): ReadableStream<Uint8Array> => {
+79		let previousChunk: Uint8Array | undefined;
+80		let transferredBytes = 0;
+81	
+```
+
+**`source/index.ts`** — createRequest(function), ky(function), createInstance(function)
+
+```typescript
+1	/*! MIT License © Sindre Sorhus */
+2	
+3	import {Ky} from './core/Ky.js';
+4	import {
+5		requestMethods,
+6		getSupportedResponseTypes,
+7		stop,
+8		retry,
+9	} from './core/constants.js';
+10	import type {KyInstance} from './types/ky.js';
+11	import type {Input, Options} from './types/options.js';
+12	import type {ResponsePromise} from './types/ResponsePromise.js';
+13	import {cloneDeep, validateAndMerge} from './utils/merge.js';
+14	import {type Mutable} from './utils/types.js';
+15	
+16	// Errors while setting up the request, such as invalid options or a throwing `init` hook, reject the returned promise instead of throwing, the same way `fetch()` reports them, so callers only have one error channel to handle.
+17	const createRequest = (input: Input, getOptions: () => Options): ResponsePromise => {
+18		try {
+19			return Ky.create(input, getOptions());
+20		} catch (error: unknown) {
+21			// eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- A hook can throw any value, and it must be preserved exactly.
+22			const result = Promise.reject(error) as ResponsePromise;
+23			// Matches `Ky.create()`, which only exposes `.bytes()` when the environment implements it.
+24			for (const type of getSupportedResponseTypes()) {
+25				// Returning the same promise marks it as handled, so a body method call does not also report an unhandled rejection.
+26				result[type] = async () => result as never;
+27			}
+28	
+29			return result;
+30		}
+31	};
+32	
+33	const createInstance = (defaults?: Partial<Options>): KyInstance => {
+34		// eslint-disable-next-line @typescript-eslint/promise-function-async
+35		const ky: Partial<Mutable<KyInstance>> = (input: Input, options?: Options) => createRequest(input, () => validateAndMerge(defaults, options));
+36	
+37		for (const method of requestMethods) {
+38			// eslint-disable-next-line @typescript-eslint/promise-function-async
+39			ky[method] = (input: Input, options?: Options) => createRequest(input, () => validateAndMerge(defaults, options, {method}));
+40		}
+41	
+42		ky.create = (newDefaults?: Partial<Options>) => createInstance(validateAndMerge(newDefaults));
+43		ky.extend = (newDefaults?: Partial<Options> | ((parentDefaults: Partial<Options>) => Partial<Options>)) => {
+44			if (typeof newDefaults === 'function') {
+45				// Pass a copy so mutations inside the callback cannot leak into this instance's defaults. Deep, because options like `context` are merged shallowly, so a nested value would still point at the parent's object. Non-plain values such as a `FormData` body are shared, the same way the `hooks.init` copies share them.
+46				newDefaults = newDefaults(validateAndMerge(cloneDeep(defaults)));
+47			}
+48	
+49			return createInstance(validateAndMerge(defaults, newDefaults));
+50		};
+51	
+52		ky.stop = stop;
+53		ky.retry = retry;
+54	
+55		return ky as KyInstance;
+56	};
+57	
+58	const ky = createInstance();
+59	
+60	export default ky;
+61	
+62	export type {KyInstance} from './types/ky.js';
+63	
+64	export type {
+65		Input,
+66		Options,
+67		NormalizedOptions,
+68		RetryOptions,
+69		ShouldRetryState,
+70		SearchParamsOption,
+71		Progress,
+72	} from './types/options.js';
+73	
+74	export type {
+75		Hooks,
+76		InitHook,
+77		BeforeRequestHook,
+78		BeforeRequestState,
+79		BeforeRetryHook,
+80		BeforeRetryState,
+81		BeforeRetryUpdate,
+82		BeforeErrorHook,
+83		BeforeErrorState,
+84		AfterResponseHook,
+85		AfterResponseState,
+86	} from './types/hooks.js';
+87	
+88	export type {ResponsePromise} from './types/ResponsePromise.js';
+89	export type {
+90		StandardSchemaV1,
+91		StandardSchemaV1InferOutput,
+92		StandardSchemaV1Issue,
+93	} from './types/standard-schema.js';
+94	export type {KyRequest} from './types/request.js';
+95	export type {KyResponse} from './types/response.js';
+96	export {KyError} from './errors/KyError.js';
+97	export {HTTPError} from './errors/HTTPError.js';
+98	export {SchemaValidationError} from './errors/SchemaValidationError.js';
+99	export {NetworkError} from './errors/NetworkError.js';
+100	export {TimeoutError} from './errors/TimeoutError.js';
+101	export {ResponseSizeError} from './errors/ResponseSizeError.js';
+102	export {ForceRetryError} from './errors/ForceRetryError.js';
+103	export {
+104		isKyError,
+105		isHTTPError,
+106		isNetworkError,
+107		isTimeoutError,
+108		isResponseSizeError,
+109		isForceRetryError,
+110	} from './utils/type-guards.js';
+111	export {replaceOption} from './utils/merge.js';
+112	
+113	// Intentionally not exporting this for now as it's just an implementation detail and we don't want to commit to a certain API yet at least.
+114	// export {NonError} from './errors/NonError.js';
+```
+
+**`source/types/ky.ts`** — KyInstance(references), KyInstance(type_alias), delete(method), patch(method), head(method), +9 more
+
+```typescript
+21		//=> `{data: '🦄'}`
+22		```
+23		*/
+24		<T>(url: Input, options?: Options): ResponsePromise<T>;
+25	
+26		/**
+27		Fetch the given `url` using the option `{method: 'get'}`.
+
+... (gap) ...
+
+29		@param url - `Request` object, `URL` object, or URL string.
+30		@returns A promise with `Body` methods added.
+31		*/
+32		get: <T>(url: Input, options?: Options) => ResponsePromise<T>;
+33	
+34		/**
+35		Fetch the given `url` using the option `{method: 'post'}`.
+
+... (gap) ...
+
+37		@param url - `Request` object, `URL` object, or URL string.
+38		@returns A promise with `Body` methods added.
+39		*/
+40		post: <T>(url: Input, options?: Options) => ResponsePromise<T>;
+41	
+42		/**
+43		Fetch the given `url` using the option `{method: 'put'}`.
+
+... (gap) ...
+
+45		@param url - `Request` object, `URL` object, or URL string.
+46		@returns A promise with `Body` methods added.
+47		*/
+48		put: <T>(url: Input, options?: Options) => ResponsePromise<T>;
+49	
+50		/**
+51		Fetch the given `url` using the option `{method: 'delete'}`.
+
+... (gap: delete (source/types/ky.ts:56), patch (source/types/ky.ts:64), head (source/types/ky.ts:72), query (source/types/ky.ts:80)) ...
+
+84	
+85		@returns A new Ky instance.
+86		*/
+87		create: (defaultOptions?: Options) => KyInstance;
+88	
+89		/**
+90		Create a new Ky instance with some defaults overridden with your own.
+```
+
+**`source/core/Ky.ts`** — calls(calls), Options(references), references(references), timedOut(constant), missingResponseMessage(constant), +31 more
+
+```typescript
+346	};
+347	
+348	export class Ky {
+349		static create(input: Input, options: Options): ResponsePromise {
+350			const initHooks = options.hooks?.init ?? [];
+351			const initHookOptions = initHooks.length > 0 ? cloneInitHookOptions(options) : options;
+352	
+353			for (const hook of initHooks) {
+354				hook(initHookOptions as InitOptions);
+355			}
+356	
+357			const ky = new Ky(input, initHookOptions);
+358	
+359			const result = (async () => {
+360				let response: Response | undefined;
+361				try {
+362					response = await ky.#run();
+363					return response;
+364				} catch (error: unknown) {
+365					return await ky.#throwProcessedError(error);
+366				} finally {
+367					const originalRequest = ky.#originalRequest;
+368	
+369					// Ignore cancellation errors from already-locked or already-consumed streams.
+370					// A custom fetch or hook can return the request body as its response body; ownership then belongs to the caller.
+371					cancelBody(originalRequest, response);
+372	
+373					// Only cancel the current request body if it's distinct from the original (i.e. it was cloned for retries). `#originalRequest` is only set once a request is handed to fetch, so a pipeline that never started, for example one where a `beforeRequest` hook threw or returned a `Response`, leaves the caller's own body alone.
+374					if (originalRequest && ky.request !== originalRequest) {
+375						cancelBody(ky.request, response);
+376					}
+377				}
+378			})() as ResponsePromise;
+379	
+380			// Only expose `.bytes()` when the environment implements it.
+381			for (const type of getSupportedResponseTypes()) {
+382				const mimeType = responseTypes[type];
+383				result[type] = async (schema?: StandardSchemaV1) => {
+384					// Before dispatch, `ky.request` is the request that will be sent. After dispatch, `#fetch()` has replaced it with the clone it prepares for a possible retry, so a late shortcut only affects later attempts. A request that was already sent is never changed, because `error.request` would then report a header that never went over the wire.
+385					if (ky.request !== ky.#originalRequest) {
+386						// eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+387						ky.request.headers.set('accept', ky.request.headers.get('accept') || mimeType);
+388					}
+389	
+390					const response = await result;
+391	
+392					// `ky.stop` from a `beforeRetry` hook resolves the request with no response at all. Reading a body method would otherwise crash deep inside Ky with a TypeError that names Ky internals.
+393					if (response === undefined) {
+394						throw new TypeError(missingResponseMessage);
+395					}
+396	
+397					if (type !== 'json') {
+398						return ky.#raceBodyRead(async () => response[type](), response);
+399					}
+400	
+401					const text = await ky.#raceBodyRead(async () => response.text(), response) as string;
+402					const request = ky.#getResponseRequest(response);
+403					// This implementation is shared by every body method, so its return type has to satisfy all of them. The parsed value is whatever `parseJson` or `JSON.parse` produced, which is `any` at this boundary.
+404					let parsedResult: any;
+405					try {
+406						parsedResult = await ky.#raceWithTotalTimeout(async () => {
+407							const jsonValue = text === '' && schema !== undefined && !ky.#options.parseJson
+408								? undefined
+409								: await ky.#parseJson(text, request, response);
+410	
+411							if (schema === undefined) {
+412								return jsonValue;
+413							}
+414	
+415							// eslint-disable-next-line no-return-await, @typescript-eslint/return-await -- Awaiting here preserves the caller's async stack when schema validation fails.
+416							return await validateJsonWithSchema(jsonValue, schema);
+417						});
+418					} catch (error: unknown) {
+419						// A cancellation is part of the request lifecycle, so it reaches `beforeError` like every other abort. Other failures, such as invalid JSON, stay as they are.
+420						if (ky.#userProvidedAbortSignal?.aborted) {
+421							await ky.#throwProcessedError(ky.#userProvidedAbortSignal.reason, request);
+422						}
+423	
+424						throw error;
+425					}
+426	
+427					if (parsedResult === timedOut) {
+428						await ky.#throwProcessedError(new TimeoutError(request), request);
+429					}
+430	
+431					return parsedResult;
+432				};
+433			}
+434	
+435			return result;
+436		}
+```
+
+
+> Some file sections were trimmed for size. Elided symbols are named inside gap markers as `name (file:line)` and preferred in the file header — run another `codegraph_explore` with those exact names for their source.

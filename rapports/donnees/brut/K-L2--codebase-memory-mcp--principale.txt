@@ -1,0 +1,10 @@
+$ (cd $BANC/repos-cbm/ky && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"name_pattern\": \"limitResponseSize\"}")
+# code=0 durée=1.071s
+results: 2  (cols: qn label file lines in out)
+  tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#limitResponseSize Method source/core/Ky.ts 1364-1367 2 5
+  tmp-claude-0-ce-repos-cbm-ky.source.utils.body.limitResponseSize Function source/utils/body.ts 176-198 1 3
+total: 2
+returned: 2
+has_more: false
+truncated: false
+

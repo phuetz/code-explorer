@@ -1,0 +1,20 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer context eprint_nothing_searched)
+# code=0 durée=0.055s
+Symbol: eprint_nothing_searched (Function)
+ID:     Function:crates/core/main.rs:eprint_nothing_searched
+File:   crates/core/main.rs
+Lines:  414-420
+
+Callers (2):
+  <- Function search [confiance 1.00; same-file @ crates/core/main.rs:144]
+  <- Function search_parallel [confiance 1.00; same-file @ crates/core/main.rs:220]
+
+Caller paths (2 hops):
+  <- search <- run
+  <- search_parallel <- run
+
+Incoming relationships:
+  <--[DEFINES]-- File main.rs
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community core

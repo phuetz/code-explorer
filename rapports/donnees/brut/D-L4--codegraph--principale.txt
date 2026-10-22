@@ -1,0 +1,24 @@
+$ (cd $BANC/repos-cg/django && codegraph.js node escape_leading_slashes)
+# code=0 durée=0.428s
+**escape_leading_slashes** (function)
+
+**Location:** django/utils/http.py:306
+**Signature:** `(url)`
+
+If redirecting to an absolute path (two leading slashes), a slash must be
+escaped to prevent browsers from handling the path as schemaless and
+redirecting to another host.
+
+```python
+306	def escape_leading_slashes(url):
+307	    """
+308	    If redirecting to an absolute path (two leading slashes), a slash must be
+309	    escaped to prevent browsers from handling the path as schemaless and
+310	    redirecting to another host.
+311	    """
+312	    if url.startswith("//"):
+313	        url = "/%2F{}".format(url.removeprefix("//"))
+314	    return url
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Called by ←** test (tests/utils_tests/test_http.py:430), _reverse_with_prefix (django/urls/resolvers.py:744), get_full_path_with_slash (django/middleware/common.py:76), common.py (django/middleware/common.py:1), resolvers.py (django/urls/resolvers.py:1), test_http.py (tests/utils_tests/test_http.py:1)

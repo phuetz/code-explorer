@@ -1,0 +1,11 @@
+$ (cd $BANC/repos-cbm/ripgrep && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"function_name\": \"jaccard_index\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=1.093s
+function: jaccard_index
+direction: inbound
+callers_total: 3
+callers_total_relation: eq
+callers: 3  (cols: qn hop)
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.flags.parse.find_similar_names 1
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.flags.parse.suggest 2
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.flags.parse.Parser.parse 3
+

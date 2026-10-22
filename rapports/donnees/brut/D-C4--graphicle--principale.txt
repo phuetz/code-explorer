@@ -1,0 +1,22 @@
+$ (cd $BANC/repos-gc/django && graphicle graph affected escape_leading_slashes)
+# code=0 durée=1.126s
+Affected nodes for escape_leading_slashes()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+- .get_full_path_with_slash() [calls] django/middleware/common.py:L85
+- ._reverse_with_prefix() [calls] django/urls/resolvers.py:L802
+- .test() [calls] tests/utils_tests/test_http.py:L437
+- middleware/common.py [imports] django/middleware/common.py:L10
+- resolvers.py [imports] django/urls/resolvers.py:L25
+- utils_tests/test_http.py [imports] tests/utils_tests/test_http.py:L8
+- .process_request() [calls] django/middleware/common.py:L56
+- .process_response() [calls] django/middleware/common.py:L108
+- .reverse() [calls] django/urls/resolvers.py:L742
+- test_middleware_mixin.py [imports_from] tests/deprecation/test_middleware_mixin.py:L24
+- middleware/tests.py [imports_from] tests/middleware/tests.py:L22
+- django/urls/__init__.py [re_exports] django/urls/__init__.py:L17
+- urls/base.py [imports_from] django/urls/base.py:L10
+- urls/conf.py [imports_from] django/urls/conf.py:L8
+- test_localeregexdescriptor.py [imports_from] tests/urlpatterns_reverse/test_localeregexdescriptor.py:L7
+- urlpatterns_reverse/tests.py [imports_from] tests/urlpatterns_reverse/tests.py:L39
+- test_resolvers.py [imports_from] tests/urlpatterns/test_resolvers.py:L3

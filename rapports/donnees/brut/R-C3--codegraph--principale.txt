@@ -1,0 +1,11 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js impact jaccard_index)
+# code=0 durée=0.345s
+
+Impact of changing "jaccard_index" — 3 affected symbols:
+
+function jaccard_index (rust) — crates/core/flags/parse.rs:454
+crates/core/flags/parse.rs
+  function    jaccard_index:454
+  function    find_similar_names:418
+  function    suggest:404
+

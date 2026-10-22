@@ -1,0 +1,56 @@
+$ (cd $BANC/repos-ce/django && code-explorer impact escape_leading_slashes --direction upstream)
+# code=0 durée=1.095s
+Impact Analysis for 'escape_leading_slashes' (direction: upstream)
+ID: Function:django/utils/http.py:escape_leading_slashes
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (3 nodes):
+    Function get_full_path_with_slash (django/middleware/common.py:76)
+    Function _reverse_with_prefix (django/urls/resolvers.py:744)
+    Function test (tests/utils_tests/test_http.py:430)
+  Depth 2 (7 nodes):
+    Function process_request (django/middleware/common.py:34)
+    Function process_response (django/middleware/common.py:119)
+    Class CommonMiddleware (django/middleware/common.py:13)
+    Function reverse (django/urls/base.py:28)
+    Function reverse (django/urls/resolvers.py:741)
+    Class URLResolver (django/urls/resolvers.py:493)
+    Class EscapeLeadingSlashesTests (tests/utils_tests/test_http.py:429)
+  Depth 3 (95 nodes):
+    Function test_append_slash_disabled_custom_urlconf (tests/middleware/tests.py:273)
+    Function test_append_slash_have_slash (tests/middleware/tests.py:43)
+    Function test_append_slash_have_slash_custom_urlconf (tests/middleware/tests.py:208)
+    Function test_append_slash_leading_slashes (tests/middleware/tests.py:163)
+    Function test_append_slash_redirect (tests/middleware/tests.py:77)
+    Function test_append_slash_slashless_resource (tests/middleware/tests.py:52)
+    Function test_append_slash_slashless_resource_custom_urlconf (tests/middleware/tests.py:218)
+    Function test_append_slash_slashless_unknown_custom_urlconf (tests/middleware/tests.py:234)
+    Function test_disallowed_user_agents (tests/middleware/tests.py:356)
+    Function test_non_ascii_query_string_does_not_crash (tests/middleware/tests.py:362)
+    ... and 85 more
+  Depth 4 (35 nodes):
+    Class CommonMiddlewareTest (tests/middleware/tests.py:39)
+    Function test_404_error_reporting (tests/middleware/tests.py:403)
+    Function test_404_error_reporting_ignored_url (tests/middleware/tests.py:413)
+    Function test_404_error_reporting_no_referer (tests/middleware/tests.py:409)
+    Function test_referer_equal_to_requested_url (tests/middleware/tests.py:443)
+    Function test_referer_equal_to_requested_url_on_another_domain (tests/middleware/tests.py:465)
+    Function test_referer_equal_to_requested_url_without_trailing_slash_with_append_slash (tests/middleware/tests.py:471)
+    Function test_referer_equal_to_requested_url_without_trailing_slash_with_no_append_slash (tests/middleware/tests.py:480)
+    Class SubclassedMiddleware (tests/middleware/tests.py:419)
+    Function test_response_redirect_class_subclass (tests/middleware/tests.py:379)
+    ... and 25 more
+  Depth 5 (23 nodes):
+    Class BrokenLinkEmailsMiddlewareTest (tests/middleware/tests.py:394)
+    Function test_custom_request_checker (tests/middleware/tests.py:418)
+    Class URLTranslationTests (tests/i18n/patterns/tests.py:128)
+    File https.py (tests/sitemaps_tests/urls/https.py)
+    File test_i18n.py (tests/view_tests/tests/test_i18n.py)
+    File test_static.py (tests/view_tests/tests/test_static.py)
+    Class MiscTests (tests/i18n/tests.py:1499)
+    Function is_language_prefix_patterns_used (django/conf/urls/i18n.py:24)
+    Function _get_view_func (django/contrib/admindocs/views.py:173)
+    Function get_context_data (django/contrib/admindocs/views.py:418)
+    ... and 13 more
+  Total affected: 163 symbols

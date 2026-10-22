@@ -1,0 +1,42 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js query HTTPError)
+# code=0 durée=0.325s
+
+Search Results for "HTTPError":
+
+class       HTTPError
+  source/errors/HTTPError.ts:15
+
+constant    httpError
+  test-d/normalized-options.ts:41
+
+file        HTTPError.ts
+  source/errors/HTTPError.ts:1
+
+method      constructor
+  source/errors/HTTPError.ts:22
+  (response: Response, request: Request, options: Readonly<NormalizedOptions>)
+
+property    name
+  source/errors/HTTPError.ts:16
+  name
+
+property    request
+  source/errors/HTTPError.ts:18
+  KyRequest request
+
+property    response
+  source/errors/HTTPError.ts:17
+  KyResponse<T> response
+
+property    options
+  source/errors/HTTPError.ts:19
+  Readonly<NormalizedOptions> options
+
+property    data
+  source/errors/HTTPError.ts:20
+  T | string | undefined data
+
+class       KyError
+  source/errors/KyError.ts:8
+
+Results truncated at 10; pass --limit to widen.

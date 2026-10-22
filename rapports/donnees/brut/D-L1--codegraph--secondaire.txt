@@ -1,0 +1,13 @@
+$ (cd $BANC/repos-cg/django && codegraph.js query validate_host)
+# code=0 durée=0.401s
+
+Search Results for "validate_host":
+
+function    validate_host
+  django/http/request.py:817
+  (host, allowed_hosts)
+
+import      django.http.request
+  django/test/testcases.py:45
+  from django.http.request import split_domain_port, validate_host
+

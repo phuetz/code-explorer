@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"name_pattern\": \"escape_leading_slashes\"}")
+# code=0 durée=1.094s
+results: 1  (cols: qn label file lines in out)
+  tmp-claude-0-ce-repos-cbm-django.django.utils.http.escape_leading_slashes Function django/utils/http.py 306-314 3 0
+total: 1
+returned: 1
+has_more: false
+truncated: false
+

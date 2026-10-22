@@ -1,0 +1,14 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph path run search_path)
+# code=3 durée=0.039s
+
+[stderr]
+Ambiguous: 'run' matches 4 nodes in different files.
+  benchsuite/benchsuite
+    id: benchsuite_benchsuite_command_run
+  crates/searcher/src/searcher/glue.rs
+    id: crates_searcher_src_searcher_glue_multiline_s_m_s_run
+  crates/ignore/src/walk.rs
+    id: crates_ignore_src_walk_walkparallel_run
+  crates/core/main.rs
+    id: crates_core_main_run
+Retry with path::symbol using one of the paths above (e.g. <path>::.run()) or the full node id.

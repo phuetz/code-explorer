@@ -1,0 +1,14 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph explain build_from_result)
+# code=0 durée=0.041s
+Node: .build_from_result()
+  ID:        crates_core_haystack_haystackbuilder_build_from_result
+  Source:    crates/core/haystack.rs L31
+  Type:      code
+  Community: 88
+  Degree:    4
+
+Connections (4):
+  --> Haystack [references] [EXTRACTED] crates/core/haystack.rs:L31
+  --> .build() [calls] [EXTRACTED] crates/core/haystack.rs:L36
+  <-- HaystackBuilder [method] [EXTRACTED] crates/core/haystack.rs:L31
+  --> DirEntry [references] [EXTRACTED] crates/core/haystack.rs:L31

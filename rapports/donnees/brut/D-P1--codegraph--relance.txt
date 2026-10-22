@@ -1,0 +1,659 @@
+$ (cd $BANC/repos-cg/django && codegraph.js explore auth.login get_random_string)
+# code=0 durée=1.148s
+**Exploration: auth.login get_random_string**
+
+Found 58 symbols across 7 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `login` (django/contrib/auth/__init__.py:153) — 10 callers in `django/contrib/auth/middleware.py`, `django/contrib/auth/views.py`; tests: `tests/auth_tests/test_login.py`, `django/test/client.py`
+- `LoginView` (django/contrib/auth/views.py:66) — 12 callers in `django/contrib/auth/urls.py`; tests: `tests/auth_tests/test_views.py`, `tests/auth_tests/urls.py`, `tests/generic_views/urls.py`, `tests/test_client/urls.py` +1
+- `get_random_string` (django/utils/crypto.py:51) — 20 callers in `django/core/management/utils.py`, `django/contrib/auth/hashers.py`, `django/middleware/csrf.py`, `django/core/files/storage/base.py` +2 more; tests: `tests/messages_tests/test_cookie.py`, `tests/messages_tests/test_fallback.py`
+- `LoginRequiredMixin` (django/contrib/auth/mixins.py:67) — 1 caller; tests: `tests/auth_tests/test_mixins.py`
+- `LoginRequiredMiddleware` (django/contrib/auth/middleware.py:44) — 5 callers; tests: `tests/auth_tests/test_checks.py`, `tests/auth_tests/test_middleware.py`, `tests/deprecation/test_middleware_mixin.py`
+
+**Relationships**
+
+**extends:**
+- LoginView → FormView
+- FormView → BaseFormView
+- BaseFormView → FormMixin
+- FormMixin → ContextMixin
+- BaseFormView → ProcessFormView
+- ProcessFormView → View
+- FormView → TemplateResponseMixin
+- LoginView → RedirectURLMixin
+- LoginRequiredMixin → AccessMixin
+- LoginRequiredMiddleware → MiddlewareMixin
+- ... and 34 more
+
+**calls:**
+- login → _get_user_session_key
+- login → constant_time_compare
+- login → _get_backend_from_user
+- login → rotate_token
+- login → get
+- login → flush
+- login → cycle_key
+- login → send
+- login → get_session_auth_hash
+- test_inactive_user → login
+- ... and 92 more
+
+**references:**
+- login → RemovedInDjango61Warning
+- LoginView → AuthenticationForm
+- LoginView → never_cache
+- login/ → LoginView
+- custom_request_auth_login/ → LoginView
+- login/redirect_authenticated_user_default/ → LoginView
+- login/redirect_authenticated_user/ → LoginView
+- login/allowed_hosts/ → LoginView
+- login/next_page/ → LoginView
+- login/next_page/named/ → LoginView
+- ... and 7 more
+
+**instantiates:**
+- handle_no_permission → PermissionDenied
+- get_login_url → ImproperlyConfigured
+- get_login_url → ImproperlyConfigured
+- _order_by_pairs → Random
+- get → JsonResponse
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`django/contrib/auth/__init__.py`** — calls(calls), constant_time_compare(calls), get_session_auth_hash(calls), _get_user_session_key(calls), cycle_key(calls), flush(calls), get(calls), ImproperlyConfigured(instantiates), instantiates(instantiates), _get_backend_from_user(calls), +10 more
+
+```python
+52	        yield backend, backend_path
+53	
+54	
+55	def _get_backend_from_user(user, backend=None):
+56	    try:
+57	        backend = backend or user.backend
+58	    except AttributeError:
+59	        backends = _get_backends(return_tuples=True)
+60	        if len(backends) == 1:
+61	            _, backend = backends[0]
+62	        else:
+63	            raise ValueError(
+64	                "You have multiple authentication backends configured and "
+65	                "therefore must provide the `backend` argument or set the "
+66	                "`backend` attribute on the user."
+67	            )
+68	    else:
+69	        if not isinstance(backend, str):
+70	            raise TypeError(
+71	                "backend must be a dotted import path string (got %r)." % backend
+72	            )
+73	    return backend
+74	
+75	
+76	@sensitive_variables("credentials")
+
+... (gap: _clean_credentials (django/contrib/auth/__init__.py:77)) ...
+
+89	    return credentials
+90	
+91	
+92	def _get_user_session_key(request):
+93	    # This value in the session is always serialized to a string, so we need
+94	    # to convert it back to Python whenever we access it.
+95	    return get_user_model()._meta.pk.to_python(request.session[SESSION_KEY])
+96	
+97	
+98	async def _aget_user_session_key(request):
+
+... (gap) ...
+
+150	    )
+151	
+152	
+153	def login(request, user, backend=None):
+154	    """
+155	    Persist a user id and a backend in the request. This way a user doesn't
+156	    have to reauthenticate on every request. Note that data set during
+157	    the anonymous session is retained when the user logs in.
+158	    """
+159	    # RemovedInDjango61Warning: When the deprecation ends, replace with:
+160	    # session_auth_hash = user.get_session_auth_hash()
+161	    session_auth_hash = ""
+162	    # RemovedInDjango61Warning.
+163	    if user is None:
+164	        user = request.user
+165	        warnings.warn(
+166	            "Fallback to request.user when user is None will be removed.",
+167	            RemovedInDjango61Warning,
+168	            stacklevel=2,
+169	        )
+170	
+171	    # RemovedInDjango61Warning.
+172	    if hasattr(user, "get_session_auth_hash"):
+173	        session_auth_hash = user.get_session_auth_hash()
+174	
+175	    if SESSION_KEY in request.session:
+176	        if _get_user_session_key(request) != user.pk or (
+177	            session_auth_hash
+178	            and not constant_time_compare(
+179	                request.session.get(HASH_SESSION_KEY, ""), session_auth_hash
+180	            )
+181	        ):
+182	            # To avoid reusing another user's session, create a new, empty
+183	            # session if the existing session corresponds to a different
+184	            # authenticated user.
+185	            request.session.flush()
+186	    else:
+187	        request.session.cycle_key()
+188	
+189	    backend = _get_backend_from_user(user=user, backend=backend)
+190	
+191	    request.session[SESSION_KEY] = user._meta.pk.value_to_string(user)
+192	    request.session[BACKEND_SESSION_KEY] = backend
+193	    request.session[HASH_SESSION_KEY] = session_auth_hash
+194	    if hasattr(request, "user"):
+195	        request.user = user
+196	    rotate_token(request)
+197	    user_logged_in.send(sender=user.__class__, request=request, user=user)
+198	
+199	
+200	async def alogin(request, user, backend=None):
+
+... (gap) ...
+
+275	        request.user = AnonymousUser()
+276	
+277	
+278	def get_user_model():
+279	    """
+280	    Return the User model that is active in this project.
+281	    """
+282	    try:
+283	        return django_apps.get_model(settings.AUTH_USER_MODEL, require_ready=False)
+284	    except ValueError:
+285	        raise ImproperlyConfigured(
+286	            "AUTH_USER_MODEL must be of the form 'app_label.model_name'"
+287	        )
+288	    except LookupError:
+289	        raise ImproperlyConfigured(
+290	            "AUTH_USER_MODEL refers to model '%s' that has not been installed"
+291	            % settings.AUTH_USER_MODEL
+292	        )
+293	
+294	
+295	def get_user(request):
+296	    """
+297	    Return the user model instance associated with the given request session.
+298	    If no user is retrieved, return an instance of `AnonymousUser`.
+299	    """
+300	    from .models import AnonymousUser
+301	
+302	    user = None
+303	    try:
+304	        user_id = _get_user_session_key(request)
+305	        backend_path = request.session[BACKEND_SESSION_KEY]
+306	    except KeyError:
+307	        pass
+308	    else:
+309	        if backend_path in settings.AUTHENTICATION_BACKENDS:
+310	            backend = load_backend(backend_path)
+311	            user = backend.get_user(user_id)
+312	            # Verify the session
+313	            if hasattr(user, "get_session_auth_hash"):
+314	                session_hash = request.session.get(HASH_SESSION_KEY)
+315	                if not session_hash:
+316	                    session_hash_verified = False
+317	                else:
+318	                    session_auth_hash = user.get_session_auth_hash()
+319	                    session_hash_verified = constant_time_compare(
+320	                        session_hash, session_auth_hash
+321	                    )
+322	                if not session_hash_verified:
+323	                    # If the current secret does not verify the session, try
+324	                    # with the fallback secrets and stop when a matching one is
+325	                    # found.
+326	                    if session_hash and any(
+327	                        constant_time_compare(session_hash, fallback_auth_hash)
+328	                        for fallback_auth_hash in user.get_session_auth_fallback_hash()
+329	                    ):
+330	                        request.session.cycle_key()
+331	                        request.session[HASH_SESSION_KEY] = session_auth_hash
+332	                    else:
+333	                        request.session.flush()
+334	                        user = None
+335	
+336	    return user or AnonymousUser()
+337	
+338	
+339	async def aget_user(request):
+340	    """See get_user()."""
+341	    from .models import AnonymousUser
+342	
+343	    user = None
+344	    try:
+345	        user_id = await _aget_user_session_key(request)
+346	        backend_path = await request.session.aget(BACKEND_SESSION_KEY)
+347	    except KeyError:
+348	        pass
+349	    else:
+350	        if backend_path in settings.AUTHENTICATION_BACKENDS:
+351	            backend = load_backend(backend_path)
+352	            user = await backend.aget_user(user_id)
+353	            # Verify the session
+354	            if hasattr(user, "get_session_auth_hash"):
+355	                session_hash = await request.session.aget(HASH_SESSION_KEY)
+356	                if not session_hash:
+357	                    session_hash_verified = False
+358	                else:
+359	                    session_auth_hash = user.get_session_auth_hash()
+360	                    session_hash_verified = session_hash and constant_time_compare(
+361	                        session_hash, user.get_session_auth_hash()
+362	                    )
+363	                if not session_hash_verified:
+364	                    # If the current secret does not verify the session, try
+… lines 365-377 of `aget_user` elided — codegraph_explore `django/contrib/auth/__init__.py:365-377` returns them
+```
+
+**`django/utils/crypto.py`** — get_random_string(function), constant_time_compare(function), RANDOM_STRING_CHARS(variable)
+
+```python
+1	"""
+2	Django's standard crypto functions and utilities.
+3	"""
+4	
+5	import hashlib
+6	import hmac
+7	import secrets
+8	
+9	from django.conf import settings
+10	from django.utils.encoding import force_bytes
+11	
+12	
+13	class InvalidAlgorithm(ValueError):
+14	    """Algorithm is not supported by hashlib."""
+15	
+16	    pass
+17	
+18	
+19	def salted_hmac(key_salt, value, secret=None, *, algorithm="sha1"):
+20	    """
+21	    Return the HMAC of 'value', using a key generated from key_salt and a
+22	    secret (which defaults to settings.SECRET_KEY). Default algorithm is SHA1,
+23	    but any algorithm name supported by hashlib can be passed.
+24	
+25	    A different key_salt should be passed in for every application of HMAC.
+26	    """
+27	    if secret is None:
+28	        secret = settings.SECRET_KEY
+29	
+30	    key_salt = force_bytes(key_salt)
+31	    secret = force_bytes(secret)
+32	    try:
+33	        hasher = getattr(hashlib, algorithm)
+34	    except AttributeError as e:
+35	        raise InvalidAlgorithm(
+36	            "%r is not an algorithm accepted by the hashlib module." % algorithm
+37	        ) from e
+38	    # We need to generate a derived key from our base key.  We can do this by
+39	    # passing the key_salt and our base key through a pseudo-random function.
+40	    key = hasher(key_salt + secret).digest()
+41	    # If len(key_salt + secret) > block size of the hash algorithm, the above
+42	    # line is redundant and could be replaced by key = key_salt + secret, since
+43	    # the hmac module does the same thing for keys longer than the block size.
+44	    # However, we need to ensure that we *always* do this.
+45	    return hmac.new(key, msg=force_bytes(value), digestmod=hasher)
+46	
+47	
+48	RANDOM_STRING_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+49	
+50	
+51	def get_random_string(length, allowed_chars=RANDOM_STRING_CHARS):
+52	    """
+53	    Return a securely generated random string.
+54	
+55	    The bit length of the returned value can be calculated with the formula:
+56	        log_2(len(allowed_chars)^length)
+57	
+58	    For example, with default `allowed_chars` (26+26+10), this gives:
+59	      * length: 12, bit length =~ 71 bits
+60	      * length: 22, bit length =~ 131 bits
+61	    """
+62	    return "".join(secrets.choice(allowed_chars) for i in range(length))
+63	
+64	
+65	def constant_time_compare(val1, val2):
+66	    """Return True if the two strings are equal, False otherwise."""
+67	    return secrets.compare_digest(force_bytes(val1), force_bytes(val2))
+68	
+69	
+70	def pbkdf2(password, salt, iterations, dklen=0, digest=None):
+71	    """Return the hash of password using pbkdf2."""
+72	    if digest is None:
+73	        digest = hashlib.sha256
+74	    dklen = dklen or None
+75	    password = force_bytes(password)
+76	    salt = force_bytes(salt)
+77	    return hashlib.pbkdf2_hmac(digest().name, password, salt, iterations, dklen)
+```
+
+**`django/template/defaultfilters.py`** — calls(calls), random(function), random(imports), imports(imports)
+
+```python
+616	    return mark_safe(data)
+617	
+618	
+619	@register.filter(is_safe=True)
+620	def last(value):
+621	    """Return the last item in a list."""
+622	    try:
+623	        return value[-1]
+624	    except IndexError:
+625	        return ""
+626	
+627	
+628	@register.filter(is_safe=False)
+629	def length(value):
+630	    """Return the length of the value - useful for lists."""
+631	    try:
+632	        return len(value)
+633	    except (ValueError, TypeError):
+634	        return 0
+635	
+636	
+637	@register.filter(is_safe=True)
+638	def random(value):
+639	    """Return a random item from the list."""
+640	    try:
+641	        return random_module.choice(value)
+642	    except IndexError:
+643	        return ""
+644	
+645	
+646	@register.filter("slice", is_safe=True)
+647	def slice_filter(value, arg):
+648	    """
+649	    Return a slice of the list using the same syntax as Python's list slicing.
+```
+
+**`django/contrib/auth/mixins.py`** — AccessMixin(extends), calls(calls), AccessMixin(class), get_login_url(calls), get_login_url(method), get_permission_denied_message(calls), get_permission_denied_message(method), get_redirect_field_name(calls), get_redirect_field_name(method), get_full_path(calls), +15 more
+
+```python
+24	        """
+25	        login_url = self.login_url or settings.LOGIN_URL
+26	        if not login_url:
+27	            raise ImproperlyConfigured(
+28	                f"{self.__class__.__name__} is missing the login_url attribute. Define "
+29	                f"{self.__class__.__name__}.login_url, settings.LOGIN_URL, or override "
+30	                f"{self.__class__.__name__}.get_login_url()."
+
+... (gap: get_permission_denied_message (django/contrib/auth/mixins.py:34), get_redirect_field_name (django/contrib/auth/mixins.py:40)) ...
+
+45	
+46	    def handle_no_permission(self):
+47	        if self.raise_exception or self.request.user.is_authenticated:
+48	            raise PermissionDenied(self.get_permission_denied_message())
+49	
+50	        path = self.request.build_absolute_uri()
+51	        resolved_login_url = resolve_url(self.get_login_url())
+
+... (gap) ...
+
+64	        )
+65	
+66	
+67	class LoginRequiredMixin(AccessMixin):
+68	    """Verify that the current user is authenticated."""
+69	
+70	    def dispatch(self, request, *args, **kwargs):
+71	        if not request.user.is_authenticated:
+72	            return self.handle_no_permission()
+73	        return super().dispatch(request, *args, **kwargs)
+74	
+75	
+76	class PermissionRequiredMixin(AccessMixin):
+```
+
+**`django/contrib/admin/views/autocomplete.py`** — instantiates(instantiates), calls(calls), BaseListView(extends), get_context_data(calls), get_paginator(method), get_queryset(calls), get_queryset(method), get(method), has_perm(calls), has_perm(method), +5 more
+
+```python
+5	from django.views.generic.list import BaseListView
+6	
+7	
+8	class AutocompleteJsonView(BaseListView):
+9	    """Handle AutocompleteWidget's AJAX requests for data."""
+10	
+11	    paginate_by = 20
+12	    admin_site = None
+13	
+14	    def get(self, request, *args, **kwargs):
+15	        """
+16	        Return a JsonResponse with search results as defined in
+17	        serialize_result(), by default:
+18	        {
+19	            results: [{id: "123" text: "foo"}],
+20	            pagination: {more: true}
+21	        }
+22	        """
+23	        (
+24	            self.term,
+25	            self.model_admin,
+26	            self.source_field,
+27	            to_field_name,
+28	        ) = self.process_request(request)
+29	
+30	        if not self.has_perm(request):
+31	            raise PermissionDenied
+32	
+33	        self.object_list = self.get_queryset()
+34	        context = self.get_context_data()
+35	        return JsonResponse(
+36	            {
+37	                "results": [
+38	                    self.serialize_result(obj, to_field_name)
+39	                    for obj in context["object_list"]
+40	                ],
+41	                "pagination": {"more": context["page_obj"].has_next()},
+42	            }
+43	        )
+44	
+45	    def serialize_result(self, obj, to_field_name):
+46	        """
+47	        Convert the provided model object to a dictionary that is added to the
+48	        results list.
+49	        """
+50	        return {"id": str(getattr(obj, to_field_name)), "text": str(obj)}
+51	
+52	    def get_paginator(self, *args, **kwargs):
+53	        """Use the ModelAdmin's paginator."""
+54	        return self.model_admin.get_paginator(self.request, *args, **kwargs)
+55	
+56	    def get_queryset(self):
+57	        """Return queryset based on ModelAdmin.get_search_results()."""
+58	        qs = self.model_admin.get_queryset(self.request)
+59	        qs = qs.complex_filter(self.source_field.get_limit_choices_to())
+60	        qs, search_use_distinct = self.model_admin.get_search_results(
+61	            self.request, qs, self.term
+62	        )
+63	        if search_use_distinct:
+64	            qs = qs.distinct()
+65	        return qs
+66	
+67	    def process_request(self, request):
+68	        """
+
+... (gap) ...
+
+118	
+119	        return term, model_admin, source_field, to_field_name
+120	
+121	    def has_perm(self, request, obj=None):
+122	        """Check if user has permission to access the related model."""
+123	        return self.model_admin.has_view_permission(request, obj=obj)
+124	
+```
+
+**`django/contrib/auth/views.py`** — imports(imports), method_decorator(calls), resolve_url(calls), get_user_model(imports), login(calls), login(imports), AuthenticationForm(imports), AuthenticationForm(references), get_current_site(calls), get_current_site(imports), +22 more
+
+```python
+63	
+64	
+65	@method_decorator(login_not_required, name="dispatch")
+66	class LoginView(RedirectURLMixin, FormView):
+67	    """
+68	    Display the login form and handle the login action.
+69	    """
+70	
+71	    form_class = AuthenticationForm
+72	    authentication_form = None
+73	    template_name = "registration/login.html"
+74	    redirect_authenticated_user = False
+75	    extra_context = None
+76	
+77	    @method_decorator(sensitive_post_parameters())
+78	    @method_decorator(csrf_protect)
+79	    @method_decorator(never_cache)
+80	    def dispatch(self, request, *args, **kwargs):
+81	        if self.redirect_authenticated_user and self.request.user.is_authenticated:
+82	            redirect_to = self.get_success_url()
+83	            if redirect_to == self.request.path:
+84	                raise ValueError(
+85	                    "Redirection loop for authenticated user detected. Check that "
+86	                    "your LOGIN_REDIRECT_URL doesn't point to a login page."
+87	                )
+88	            return HttpResponseRedirect(redirect_to)
+89	        return super().dispatch(request, *args, **kwargs)
+90	
+91	    def get_default_redirect_url(self):
+92	        """Return the default redirect URL."""
+93	        if self.next_page:
+94	            return resolve_url(self.next_page)
+95	        else:
+96	            return resolve_url(settings.LOGIN_REDIRECT_URL)
+97	
+98	    def get_form_class(self):
+99	        return self.authentication_form or self.form_class
+100	
+101	    def get_form_kwargs(self):
+102	        kwargs = super().get_form_kwargs()
+103	        kwargs["request"] = self.request
+104	        return kwargs
+105	
+106	    def form_valid(self, form):
+107	        """Security check complete. Log the user in."""
+108	        auth_login(self.request, form.get_user())
+109	        return HttpResponseRedirect(self.get_success_url())
+110	
+111	    def get_context_data(self, **kwargs):
+112	        context = super().get_context_data(**kwargs)
+113	        current_site = get_current_site(self.request)
+114	        context.update(
+115	            {
+116	                self.redirect_field_name: self.get_redirect_url(),
+117	                "site": current_site,
+118	                "site_name": current_site.name,
+119	                **(self.extra_context or {}),
+120	            }
+121	        )
+122	        return context
+123	
+124	
+125	class LogoutView(RedirectURLMixin, TemplateView):
+```
+
+**`django/db/models/functions/math.py`** — Ln(class), Log(class), Func(extends), Pi(class), Power(class), NumericOutputFieldMixin(extends), extends(extends), ACos(class), as_mysql(method), as_oracle(method), +9 more
+
+```python
+15	    lookup_name = "abs"
+16	
+17	
+18	class ACos(NumericOutputFieldMixin, Transform):
+19	    function = "ACOS"
+20	    lookup_name = "acos"
+21	
+22	
+23	class ASin(NumericOutputFieldMixin, Transform):
+24	    function = "ASIN"
+25	    lookup_name = "asin"
+26	
+27	
+28	class ATan(NumericOutputFieldMixin, Transform):
+29	    function = "ATAN"
+30	    lookup_name = "atan"
+31	
+32	
+33	class ATan2(NumericOutputFieldMixin, Func):
+
+... (gap: as_sqlite (django/db/models/functions/math.py:37), Ceil (django/db/models/functions/math.py:61), as_oracle (django/db/models/functions/math.py:65)) ...
+
+66	        return super().as_sql(compiler, connection, function="CEIL", **extra_context)
+67	
+68	
+69	class Cos(NumericOutputFieldMixin, Transform):
+70	    function = "COS"
+71	    lookup_name = "cos"
+72	
+73	
+74	class Cot(NumericOutputFieldMixin, Transform):
+75	    function = "COT"
+76	    lookup_name = "cot"
+77	
+78	    def as_oracle(self, compiler, connection, **extra_context):
+79	        return super().as_sql(
+80	            compiler, connection, template="(1 / TAN(%(expressions)s))", **extra_context
+81	        )
+82	
+83	
+84	class Degrees(NumericOutputFieldMixin, Transform):
+
+... (gap: as_oracle (django/db/models/functions/math.py:88), Exp (django/db/models/functions/math.py:97), Floor (django/db/models/functions/math.py:102), Ln (django/db/models/functions/math.py:107), Log (django/db/models/functions/math.py:112), as_sqlite (django/db/models/functions/math.py:116), +4 more) ...
+
+156	        )
+157	
+158	
+159	class Random(NumericOutputFieldMixin, Func):
+160	    function = "RANDOM"
+161	    arity = 0
+162	
+163	    def as_mysql(self, compiler, connection, **extra_context):
+164	        return super().as_sql(compiler, connection, function="RAND", **extra_context)
+165	
+166	    def as_oracle(self, compiler, connection, **extra_context):
+167	        return super().as_sql(
+168	            compiler, connection, function="DBMS_RANDOM.VALUE", **extra_context
+169	        )
+170	
+171	    def as_sqlite(self, compiler, connection, **extra_context):
+172	        return super().as_sql(compiler, connection, function="RAND", **extra_context)
+173	
+174	    def get_group_by_cols(self):
+175	        return []
+176	
+177	
+178	class Round(FixDecimalInputMixin, Transform):
+
+... (gap) ...
+
+204	    lookup_name = "sin"
+205	
+206	
+207	class Sqrt(NumericOutputFieldMixin, Transform):
+208	    function = "SQRT"
+209	    lookup_name = "sqrt"
+210	
+211	
+212	class Tan(NumericOutputFieldMixin, Transform):
+213	    function = "TAN"
+214	    lookup_name = "tan"
+215	
+```
+
+**Not shown above — explore these names for their source**
+
+- django/utils/deprecation.py: MiddlewareMixin:86, RemovedInDjango61Warning:11, __call__:113, __acall__:125, __init__:90, __repr__:103
+- django/contrib/auth/middleware.py: LoginRequiredMiddleware:44, process_request:135, process_view:53, handle_no_permission:75, get_redirect_field_name:72, get_login_url:62, +1 more
+- django/contrib/auth/hashers.py: make_password:94, verify_password:36, salt:236, get_hasher:142, hashers.py:1
+- ... and 43 more files
+
+---
+> **Verbatim source for 7 files is included above — treat it as already Read.** Some sections were trimmed for size; gap markers and file headers name what was elided. For those, or anything under "Not shown above", make ANOTHER codegraph_explore with those exact names instead of reading the files — it returns their source with line numbers.

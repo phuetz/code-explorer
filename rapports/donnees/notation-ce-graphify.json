@@ -1,0 +1,41 @@
+{
+ "regles": {
+  "appelants": "score = part des appelants directs attendus (liste de verite-terrain.json, périmètre code non-test) présents au premier niveau de la commande principale ; les appelants de test réels ne pénalisent pas ; un faux appelant est signalé.",
+  "impact": "score = 0,5 × rappel des appelants directs + 0,5 × rappel de la chaîne transitive attendue (symboles, pas fichiers).",
+  "chemin": "1 si la commande renvoie un chemin composé uniquement d'appels et conforme à l'attendu (ou à une variante acceptée), sinon 0 ; un chemin structurel (contains/imports/references) présenté comme réponse compte 0 et est signalé « trompeur ».",
+  "local": "1 si fichier + ligne de définition corrects (et héritage pour les classes) dans la réponse finale ; « 1er coup » indique si le premier appel avec le nom nu était déjà juste.",
+  "relances": "sur ambiguïté signalée par l'outil (ou mauvais homonyme choisi d'office), jusqu'à 2 relances avec l'identifiant que l'outil propose lui-même ; leurs temps et jetons sont additionnés."
+ },
+ "scores": {
+  "K-C1": {"code-explorer": 0.25, "graphify": 1.0, "note_ce": "constructor seul ; #run/#calculateRetryDelay/#fetch absents (méthodes privées non extraites), remplacés par le nœud File Ky.ts", "note_gf": "4/4"},
+  "K-C2": {"code-explorer": 0.67, "graphify": 0.67, "note_ce": "cloneInitHookOptions, createInstance ; la récursion n'apparaît qu'avec `context` (3/3)", "note_gf": "idem 2/3"},
+  "K-C3": {"code-explorer": 0.5, "graphify": 0.56, "note_ce": "streamRequest (1/1) ; transitif 0/8 : seulement des nœuds File (Ky.ts, index.ts, 37 fichiers de test)", "note_gf": "streamRequest (1/1) ; transitif 1/8 (#wrapRequestWithUploadProgress), profondeur 2 par défaut"},
+  "R-C1": {"code-explorer": 0.0, "graphify": 0.0, "note_ce": "0/4 ; renvoie à tort Struct HaystackBuilder puis new comme « amont »", "note_gf": "0/4, « No affected nodes found »"},
+  "R-C2": {"code-explorer": 0.0, "graphify": 0.0, "note_ce": "0/1 ; même faux amont Struct HaystackBuilder", "note_gf": "0/1"},
+  "R-C3": {"code-explorer": 0.67, "graphify": 0.58, "note_ce": "find_similar_names (1/1) ; transitif suggest, Parser::parse (2/6) puis faux Struct Parser → new", "note_gf": "find_similar_names (1/1) ; transitif suggest (1/6)"},
+  "D-C1": {"code-explorer": 1.0, "graphify": 1.0},
+  "D-C2": {"code-explorer": 1.0, "graphify": 1.0},
+  "D-C3": {"code-explorer": 1.0, "graphify": 1.0, "note": "3/3 directs ; les deux remontent aussi le niveau 2 réel (make_token, check_token, signature, get_session_auth_hash…)"},
+  "D-C4": {"code-explorer": 1.0, "graphify": 1.0},
+  "K-P1": {"code-explorer": 0, "graphify": 0, "note_ce": "non trouvé (18 cypher) : #run/#fetch… absents du graphe", "note_gf": "chemin structurel trompeur (contains/imports_from)"},
+  "K-P2": {"code-explorer": 0, "graphify": 0, "note_ce": "non trouvé (17 cypher) : méthodes privées absentes", "note_gf": "chemin trompeur (calls puis contains/imports) ; le vrai chemin d'appel EXISTE dans graph.json"},
+  "K-P3": {"code-explorer": 1, "graphify": 1},
+  "R-P1": {"code-explorer": 0, "graphify": 0, "note_ce": "flags::parse() et crate::flags::config::args() non résolus", "note_gf": "« No directed path found »"},
+  "R-P2": {"code-explorer": 0, "graphify": 0, "note_ce": "appels de méthode sur variable (searcher.search) non résolus", "note_gf": "chemin trompeur (references/method/contains), 2 relances"},
+  "R-P3": {"code-explorer": 0, "graphify": 0, "note_ce": "haystack_builder.build_from_result non résolu", "note_gf": "chemin trompeur (references/contains/imports_from/method)"},
+  "D-P1": {"code-explorer": 1, "graphify": 0, "note_ce": "juste, mais 55 cypher et 81 s", "note_gf": "chemin trompeur (calls puis contains/imports) ; le vrai chemin EXISTE dans graph.json"},
+  "D-P2": {"code-explorer": 1, "graphify": 1},
+  "D-P3": {"code-explorer": 0, "graphify": 1, "note_ce": "loader.render_to_string résolu vers Engine.render_to_string (mauvaise cible)"},
+  "D-P4": {"code-explorer": 1, "graphify": 0, "note_ce": "dumps → sign_object → sign → signature → base64_hmac → salted_hmac (variante acceptée)", "note_gf": "chemin trompeur dumps <-contains- signing.py -imports-> salted_hmac, 2 relances"},
+  "K-L1": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": false, "premier_coup_gf": false, "note_ce": "1er appel : choisit d'office la méthode RetryMarker.isRetryMarker (l.164), juste après relance", "note_gf": "ambiguïté signalée (code 3), juste après relance"},
+  "K-L2": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": false},
+  "K-L3": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": true},
+  "R-L1": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": true},
+  "R-L2": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": false, "note_ce": "lignes justes mais nœud fusionné avec la méthode SearchWorker::search_reader (appelants mêlés)"},
+  "R-L3": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": true},
+  "D-L1": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": true},
+  "D-L2": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": true},
+  "D-L3": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": true},
+  "D-L4": {"code-explorer": 1, "graphify": 1, "premier_coup_ce": true, "premier_coup_gf": true}
+ }
+}

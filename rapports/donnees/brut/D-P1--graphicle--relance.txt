@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gc/django && graphicle graph path django/contrib/auth/__init__.py::login() django/utils/crypto.py::get_random_string())
+# code=0 durée=0.415s
+Shortest path (3 hops):
+  login() --calls [EXTRACTED]--> rotate_token() <--contains [EXTRACTED]-- middleware/csrf.py --imports [EXTRACTED]--> get_random_string()

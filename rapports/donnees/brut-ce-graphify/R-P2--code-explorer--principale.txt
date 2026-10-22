@@ -1,0 +1,123 @@
+# BFS par cypher (1 saut) depuis Function:crates/core/main.rs:run vers search_path (crates/core/search.rs)
+# résultat : {"id": "R-P2", "trouve": false, "chemin": [], "appels_cypher": 12, "noeuds_visites": 12, "secondes": 0.809, "caracteres": 2080, "jetons_approx": 520}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:run' RETURN b.id, b.name, b.filePath"
+OK 8 results
+
+[
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:files",
+    "b.name": "files"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:files_parallel",
+    "b.name": "files_parallel"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:generate",
+    "b.name": "generate"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:search",
+    "b.name": "search"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:search_parallel",
+    "b.name": "search_parallel"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:special",
+    "b.name": "special"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:types",
+    "b.name": "types"
+  },
+  {
+    "b.filePath": "crates/core/messages.rs",
+    "b.id": "Function:crates/core/messages.rs:errored",
+    "b.name": "errored"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:files' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "crates/core/haystack.rs",
+    "b.id": "Function:crates/core/haystack.rs:path",
+    "b.name": "path"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:files_parallel' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "crates/core/haystack.rs",
+    "b.id": "Function:crates/core/haystack.rs:path",
+    "b.name": "path"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:generate' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:search' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:eprint_nothing_searched",
+    "b.name": "eprint_nothing_searched"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:print_stats",
+    "b.name": "print_stats"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:search_parallel' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:eprint_nothing_searched",
+    "b.name": "eprint_nothing_searched"
+  },
+  {
+    "b.filePath": "crates/core/main.rs",
+    "b.id": "Function:crates/core/main.rs:print_stats",
+    "b.name": "print_stats"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:special' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:types' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/messages.rs:errored' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/haystack.rs:path' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:eprint_nothing_searched' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:print_stats' RETURN b.id, b.name, b.filePath"
+WARN No results.

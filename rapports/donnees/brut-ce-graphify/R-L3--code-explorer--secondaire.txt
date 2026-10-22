@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer query eprint_nothing_searched --limit 5)
+# code=0 durée=0.054s
+Found 5 results for 'eprint_nothing_searched' (page 1):
+
+    1. [Function  ] eprint_nothing_searched         crates/core/main.rs:414-420
+       preuve: fn eprint_nothing_searched() {
+    2. [Function  ] bytes_searched                  crates/printer/src/stats.rs:47-49
+       preuve: pub fn bytes_searched(&self) -> u64 {
+    3. [Function  ] add_bytes_searched              crates/printer/src/stats.rs:87-89
+       preuve: pub fn add_bytes_searched(&mut self, n: u64) {
+    4. [Function  ] nothing_hex0                    crates/cli/src/escape.rs:134-138
+       preuve: fn nothing_hex0() {
+    5. [Function  ] nothing_hex1                    crates/cli/src/escape.rs:141-145
+       preuve: fn nothing_hex1() {
+Next page: --page 2

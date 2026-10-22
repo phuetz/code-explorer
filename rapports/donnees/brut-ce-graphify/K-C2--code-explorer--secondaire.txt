@@ -1,0 +1,31 @@
+$ (cd $BANC/repos-ce/ky && code-explorer context cloneDeep)
+# code=0 durée=0.015s
+Symbol: cloneDeep (Function)
+ID:     Function:source/utils/merge.ts:cloneDeep
+File:   source/utils/merge.ts
+Lines:  129-167
+
+Callers (3):
+  <- Function cloneInitHookOptions [confiance 0.95; named-import @ source/core/Ky.ts:320]
+  <- Function createInstance [confiance 0.95; named-import @ source/index.ts:46]
+  <- Function cloneDeep [confiance 1.00; same-file @ source/utils/merge.ts:143]
+
+Caller paths (2 hops):
+  <- cloneInitHookOptions <- create
+  <- createInstance <- index.ts
+  <- createInstance <- createInstance
+  <- cloneDeep <- cloneInitHookOptions
+  <- cloneDeep <- createInstance
+  <- cloneDeep <- cloneDeep
+
+Callees (2):
+  -> Function cloneDeep [confiance 1.00; same-file @ source/utils/merge.ts:143]
+  -> Function isMergeable [confiance 1.00; same-file @ source/utils/merge.ts:130]
+
+Callee paths (2 hops):
+  -> cloneDeep -> cloneDeep
+  -> cloneDeep -> isMergeable
+  -> isMergeable -> isPlainObject
+
+Incoming relationships:
+  <--[DEFINES]-- File merge.ts

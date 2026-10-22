@@ -1,0 +1,40 @@
+$ (cd $BANC/repos-gc/django && graphicle graph affected salted_hmac)
+# code=0 durée=1.206s
+Affected nodes for salted_hmac()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+- ._get_session_auth_hash() [calls] django/contrib/auth/base_user.py:L147
+- ._make_token_with_timestamp() [calls] django/contrib/auth/tokens.py:L88
+- base64_hmac() [calls] django/core/signing.py:L100
+- .test_invalid_algorithm() [calls] tests/utils_tests/test_crypto.py:L58
+- .test_salted_hmac() [calls] tests/utils_tests/test_crypto.py:L53
+- base_user.py [imports] django/contrib/auth/base_user.py:L17
+- tokens.py [imports] django/contrib/auth/tokens.py:L4
+- signing.py [imports] django/core/signing.py:L43
+- test_crypto.py [imports] tests/utils_tests/test_crypto.py:L5
+- .get_session_auth_fallback_hash() [calls] django/contrib/auth/base_user.py:L143
+- .get_session_auth_hash() [calls] django/contrib/auth/base_user.py:L139
+- .check_token() [calls] django/contrib/auth/tokens.py:L71
+- .make_token() [calls] django/contrib/auth/tokens.py:L45
+- .signature() [calls] django/core/signing.py:L201
+- .test_signature() [calls] tests/signing/tests.py:L21
+- .test_signature_with_salt() [calls] tests/signing/tests.py:L34
+- auth/models.py [imports_from] django/contrib/auth/models.py:L5
+- no_password.py [imports_from] tests/auth_tests/models/no_password.py:L1
+- with_custom_email_field.py [imports_from] tests/auth_tests/models/with_custom_email_field.py:L1
+- with_last_login_attr.py [imports_from] tests/auth_tests/models/with_last_login_attr.py:L1
+- auth_tests/test_models.py [imports_from] tests/auth_tests/test_models.py:L6
+- auth/forms.py [imports_from] django/contrib/auth/forms.py:L8
+- auth/views.py [imports_from] django/contrib/auth/views.py:L17
+- auth_tests/test_templates.py [imports_from] tests/auth_tests/test_templates.py:L5
+- test_tokens.py [imports_from] tests/auth_tests/test_tokens.py:L5
+- sessions/serializers.py [imports_from] django/contrib/sessions/serializers.py:L1
+- messages_tests/test_mixins.py [imports_from] tests/messages_tests/test_mixins.py:L1
+- sessions_tests/tests.py [imports_from] tests/sessions_tests/tests.py:L29
+- storage/cookie.py [imports_from] django/contrib/messages/storage/cookie.py:L6
+- sessions/backends/base.py [imports_from] django/contrib/sessions/backends/base.py:L8
+- signed_cookies.py [imports_from] django/contrib/sessions/backends/signed_cookies.py:L2
+- request.py [imports_from] django/http/request.py:L9
+- http/response.py [imports_from] django/http/response.py:L17
+- signed_cookies_tests/tests.py [imports_from] tests/signed_cookies_tests/tests.py:L3
+- signing/tests.py [imports_from] tests/signing/tests.py:L3

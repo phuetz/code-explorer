@@ -1,0 +1,11 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify explain strip_dot_prefix)
+# code=0 durée=0.381s
+Node: .strip_dot_prefix()
+  ID:        crates_core_haystack_haystackbuilder_strip_dot_prefix
+  Source:    crates/core/haystack.rs L85
+  Type:      code
+  Community: 93
+  Degree:    1
+
+Connections (1):
+  <-- HaystackBuilder [method] [EXTRACTED] crates/core/haystack.rs:L85

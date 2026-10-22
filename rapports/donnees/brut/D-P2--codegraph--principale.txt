@@ -1,0 +1,583 @@
+$ (cd $BANC/repos-cg/django && codegraph.js explore get_host is_same_domain)
+# code=0 durée=1.180s
+**Flow (call path among the symbols you queried)**
+
+1. get_host (django/http/request.py:182)
+   ↓ calls (when domain)
+2. validate_host (django/http/request.py:817)
+   ↓ calls (when pattern != "*")
+3. is_same_domain (django/utils/http.py:223)
+
+> Full source for these symbols is below — the call flow among them, followed by their bodies.
+**Exploration: get_host is_same_domain**
+
+Found 91 symbols across 8 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `is_same_domain` (django/utils/http.py:223) — 8 callers in `django/http/request.py`, `django/middleware/csrf.py`; tests: `tests/utils_tests/test_http.py`
+- `get_host` (django/http/request.py:182) — 16 callers in `django/views/i18n.py`, `django/middleware/common.py`, `django/contrib/auth/views.py`, `django/middleware/csrf.py` +4 more; tests: `tests/test_client/views.py`, `tests/requests_tests/tests.py`
+- `get` (django/contrib/admin/views/autocomplete.py:14) — 9 callers in `django/contrib/contenttypes/models.py`, `django/contrib/auth/models.py`, `django/contrib/sites/models.py`, `django/contrib/auth/base_user.py`; tested via callers: `tests/contenttypes_tests/test_models.py`, `tests/auth_tests/test_models.py` +20
+- `get` (django/contrib/gis/gdal/feature.py:106) — 1 caller in `django/contrib/gis/utils/ogrinfo.py`; no tests found within 3 caller hops
+- `get` (django/contrib/sessions/backends/base.py:73) — 17 callers in `django/contrib/auth/__init__.py`, `django/middleware/csrf.py`, `django/contrib/sessions/backends/base.py`, `django/contrib/auth/middleware.py` +2 more; tests: `tests/messages_tests/test_session.py`, `tests/test_client_regress/views.py`, `tests/sessions_tests/tests.py`
+
+**Relationships**
+
+**calls:**
+- validate_host → is_same_domain
+- _origin_verified → is_same_domain
+- test_good → is_same_domain
+- _check_referer → is_same_domain
+- test_bad → is_same_domain
+- get_host → validate_host
+- assertRedirects → validate_host
+- _origin_verified → get_host
+- _origin_verified → is_secure
+- test_bad_origin_null_origin → _origin_verified
+- ... and 168 more
+
+**instantiates:**
+- _check_referer → RejectRequest
+- get_host → DisallowedHost
+- test_http_get_host_with_x_forwarded_host → HttpRequest
+- test_host_validation_in_debug_mode → HttpRequest
+- test_http_get_host → HttpRequest
+- test_get_host_suggestion_of_allowed_host → HttpRequest
+- get → JsonResponse
+- __iter__ → Feature
+- _make_feature → Feature
+- ogrinfo → DataSource
+- ... and 4 more
+
+**extends:**
+- AutocompleteJsonView → BaseListView
+- AutocompleteJsonSerializeResultView → AutocompleteJsonView
+- Feature → GDALBase
+- DatabaseCache → BaseDatabaseCache
+- BaseDatabaseCache → BaseCache
+- DummyCache → BaseCache
+- DataSource → GDALBase
+
+**references:**
+- ogrinfo → DataSource
+- test_http_get_host_with_x_forwarded_host → DisallowedHost
+- test_host_validation_in_debug_mode → DisallowedHost
+- test_http_get_host → DisallowedHost
+- _check_referer_rejects → RejectRequest
+- test_get_host_suggestion_of_allowed_host → DisallowedHost
+- test_https_malformed_host → RejectRequest
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`django/http/request.py`** — _load_post_and_files(method), imports(imports), calls(calls), instantiates(instantiates), _current_scheme_host(method), _get_full_path(method), _get_raw_host(calls), _get_raw_host(method), decorates(decorates), DisallowedHost(imports), +13 more
+
+```python
+5	from itertools import chain
+6	from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
+7	
+8	from django.conf import settings
+9	from django.core import signing
+10	from django.core.exceptions import (
+11	    BadRequest,
+12	    DisallowedHost,
+13	    ImproperlyConfigured,
+14	    RequestDataTooBig,
+15	    TooManyFieldsSent,
+16	)
+17	from django.core.files import uploadhandler
+18	from django.http.multipartparser import (
+19	    MultiPartParser,
+20	    MultiPartParserError,
+21	    TooManyFilesSent,
+22	)
+23	from django.utils.datastructures import (
+24	    CaseInsensitiveMapping,
+25	    ImmutableList,
+26	    MultiValueDict,
+27	)
+28	from django.utils.encoding import escape_uri_path, iri_to_uri
+29	from django.utils.functional import cached_property
+30	from django.utils.http import is_same_domain, parse_header_parameters
+31	from django.utils.regex_helper import _lazy_re_compile
+32	
+33	RAISE_ERROR = object()
+34	host_validation_re = _lazy_re_compile(
+
+... (gap) ...
+
+161	            else:
+162	                self.encoding = self.content_params["charset"]
+163	
+164	    def _get_raw_host(self):
+165	        """
+166	        Return the HTTP host using the environment or request headers. Skip
+167	        allowed hosts protection, so may return an insecure host.
+168	        """
+169	        # We try three options, in order of decreasing preference.
+170	        if settings.USE_X_FORWARDED_HOST and ("HTTP_X_FORWARDED_HOST" in self.META):
+171	            host = self.META["HTTP_X_FORWARDED_HOST"]
+172	        elif "HTTP_HOST" in self.META:
+173	            host = self.META["HTTP_HOST"]
+174	        else:
+175	            # Reconstruct the host using the algorithm from PEP 333.
+176	            host = self.META["SERVER_NAME"]
+177	            server_port = self.get_port()
+178	            if server_port != ("443" if self.is_secure() else "80"):
+179	                host = "%s:%s" % (host, server_port)
+180	        return host
+181	
+182	    def get_host(self):
+183	        """Return the HTTP host using the environment or request headers."""
+184	        host = self._get_raw_host()
+185	
+186	        # Allow variants of localhost if ALLOWED_HOSTS is empty and DEBUG=True.
+187	        allowed_hosts = settings.ALLOWED_HOSTS
+188	        if settings.DEBUG and not allowed_hosts:
+189	            allowed_hosts = [".localhost", "127.0.0.1", "[::1]"]
+190	
+191	        domain, port = split_domain_port(host)
+192	        if domain and validate_host(domain, allowed_hosts):
+193	            return host
+194	        else:
+195	            msg = "Invalid HTTP_HOST header: %r." % host
+196	            if domain:
+197	                msg += " You may need to add %r to ALLOWED_HOSTS." % domain
+198	            else:
+199	                msg += (
+200	                    " The domain name provided is not valid according to RFC 1034/1035."
+201	                )
+202	            raise DisallowedHost(msg)
+203	
+204	    def get_port(self):
+205	        """Return the port number for the request as a string."""
+206	        if settings.USE_X_FORWARDED_PORT and "HTTP_X_FORWARDED_PORT" in self.META:
+207	            port = self.META["HTTP_X_FORWARDED_PORT"]
+208	        else:
+209	            port = self.META["SERVER_PORT"]
+210	        return str(port)
+211	
+212	    def get_full_path(self, force_append_slash=False):
+213	        return self._get_full_path(self.path, force_append_slash)
+214	
+215	    def get_full_path_info(self, force_append_slash=False):
+216	        return self._get_full_path(self.path_info, force_append_slash)
+217	
+218	    def _get_full_path(self, path, force_append_slash):
+219	        # RFC 3986 requires query string arguments to be in the ASCII range.
+220	        # Rather than crash if this doesn't happen, we encode defensively.
+221	        return "%s%s%s" % (
+222	            escape_uri_path(path),
+223	            "/" if force_append_slash and not path.endswith("/") else "",
+224	            (
+225	                ("?" + iri_to_uri(self.META.get("QUERY_STRING", "")))
+226	                if self.META.get("QUERY_STRING", "")
+227	                else ""
+228	            ),
+229	        )
+230	
+231	    def get_signed_cookie(self, key, default=RAISE_ERROR, salt="", max_age=None):
+232	        """
+
+... (gap: build_absolute_uri (django/http/request.py:255)) ...
+
+291	                location = urljoin(self._current_scheme_host + self.path, location)
+292	        return iri_to_uri(location)
+293	
+294	    @cached_property
+295	    def _current_scheme_host(self):
+296	        return "{}://{}".format(self.scheme, self.get_host())
+297	
+298	    def _get_scheme(self):
+299	        """
+
+... (gap) ...
+
+360	            )
+361	        self._upload_handlers = upload_handlers
+362	
+363	    def parse_file_upload(self, META, post_data):
+364	        """Return a tuple of (POST QueryDict, FILES MultiValueDict)."""
+365	        self.upload_handlers = ImmutableList(
+366	            self.upload_handlers,
+367	            warning=(
+368	                "You cannot alter upload handlers after the upload has been "
+369	                "processed."
+370	            ),
+371	        )
+372	        parser = MultiPartParser(META, post_data, self.upload_handlers, self.encoding)
+373	        return parser.parse()
+374	
+375	    @property
+376	    def body(self):
+
+... (gap) ...
+
+800	        return s
+801	
+802	
+803	def split_domain_port(host):
+804	    """
+805	    Return a (domain, port) tuple from a given host.
+806	
+807	    Returned domain is lowercased. If the host is invalid, the domain will be
+808	    empty.
+809	    """
+810	    if match := host_validation_re.fullmatch(host.lower()):
+811	        domain, port = match.groups(default="")
+812	        # Remove a trailing dot (if present) from the domain.
+813	        return domain.removesuffix("."), port
+814	    return "", ""
+815	
+816	
+817	def validate_host(host, allowed_hosts):
+818	    """
+819	    Validate the given host for this site.
+820	
+821	    Check that the host looks valid and matches a host or host pattern in the
+822	    given list of ``allowed_hosts``. Any pattern beginning with a period
+823	    matches a domain and all its subdomains (e.g. ``.example.com`` matches
+824	    ``example.com`` and any subdomain), ``*`` matches anything, and anything
+825	    else must match exactly.
+826	
+827	    Note: This function assumes that the given host is lowercased and has
+828	    already had the port, if any, stripped off.
+829	
+830	    Return ``True`` for a valid host, ``False`` otherwise.
+831	    """
+832	    return any(
+833	        pattern == "*" or is_same_domain(host, pattern) for pattern in allowed_hosts
+834	    )
+835	
+```
+
+**`django/utils/http.py`** — is_same_domain(function)
+
+```python
+220	        return '"%s"' % etag_str
+221	
+222	
+223	def is_same_domain(host, pattern):
+224	    """
+225	    Return ``True`` if the host is either an exact match or a match
+226	    to the wildcard pattern.
+227	
+228	    Any pattern beginning with a period matches a domain and all of its
+229	    subdomains. (e.g. ``.example.com`` matches ``example.com`` and
+230	    ``foo.example.com``). Anything else is an exact string match.
+231	    """
+232	    if not pattern:
+233	        return False
+234	
+235	    pattern = pattern.lower()
+236	    return (
+237	        pattern[0] == "."
+238	        and (host.endswith(pattern) or host == pattern[1:])
+239	        or pattern == host
+240	    )
+241	
+242	
+243	def url_has_allowed_host_and_scheme(url, allowed_hosts, require_https=False):
+```
+
+**`django/core/cache/backends/base.py`** — calls(calls), __init__(method), get_backend_timeout(method), make_key(method), validate_key(method), references(references), make_and_validate_key(method), get_many(method), get_or_set(method), aset_many(method), +13 more
+
+```python
+141	            key, value, timeout, version
+142	        )
+143	
+144	    def get(self, key, default=None, version=None):
+145	        """
+146	        Fetch a given key from the cache. If the key does not exist, return
+147	        default, which itself defaults to None.
+148	        """
+149	        raise NotImplementedError("subclasses of BaseCache must provide a get() method")
+150	
+151	    async def aget(self, key, default=None, version=None):
+152	        return await sync_to_async(self.get, thread_sensitive=True)(
+153	            key, default, version
+154	        )
+155	
+156	    def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+157	        """
+158	        Set a value in the cache. If timeout is given, use that timeout for the
+159	        key; otherwise use the default cache timeout.
+160	        """
+161	        raise NotImplementedError("subclasses of BaseCache must provide a set() method")
+162	
+163	    async def aset(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+164	        return await sync_to_async(self.set, thread_sensitive=True)(
+
+... (gap: touch (django/core/cache/backends/base.py:168), atouch (django/core/cache/backends/base.py:177), delete (django/core/cache/backends/base.py:182), adelete (django/core/cache/backends/base.py:191), get_many (django/core/cache/backends/base.py:194), aget_many (django/core/cache/backends/base.py:209), +2 more) ...
+
+246	            return await self.aget(key, default, version=version)
+247	        return val
+248	
+249	    def has_key(self, key, version=None):
+250	        """
+251	        Return True if the key is in the cache and has not expired.
+252	        """
+253	        return (
+254	            self.get(key, self._missing_key, version=version) is not self._missing_key
+255	        )
+256	
+257	    async def ahas_key(self, key, version=None):
+258	        return (
+259	            await self.aget(key, self._missing_key, version=version)
+260	            is not self._missing_key
+261	        )
+262	
+263	    def incr(self, key, delta=1, version=None):
+264	        """
+265	        Add delta to value in the cache. If the key does not exist, raise a
+266	        ValueError exception.
+267	        """
+268	        value = self.get(key, self._missing_key, version=version)
+269	        if value is self._missing_key:
+270	            raise ValueError("Key '%s' not found" % key)
+271	        new_value = value + delta
+272	        self.set(key, new_value, version=version)
+273	        return new_value
+274	
+275	    async def aincr(self, key, delta=1, version=None):
+276	        """See incr()."""
+277	        value = await self.aget(key, self._missing_key, version=version)
+278	        if value is self._missing_key:
+279	            raise ValueError("Key '%s' not found" % key)
+280	        new_value = value + delta
+281	        await self.aset(key, new_value, version=version)
+282	        return new_value
+283	
+284	    def decr(self, key, delta=1, version=None):
+285	        """
+286	        Subtract delta from value in the cache. If the key does not exist, raise
+287	        a ValueError exception.
+288	        """
+289	        return self.incr(key, -delta, version=version)
+290	
+291	    async def adecr(self, key, delta=1, version=None):
+292	        return await self.aincr(key, -delta, version=version)
+293	
+294	    def __contains__(self, key):
+295	        """
+```
+
+**`django/core/cache/backends/db.py`** — get, DatabaseCache, get_many, has_key, add, set, _cull, delete, _base_delete_many, delete_many · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+32	class BaseDatabaseCache(BaseCache):
+33	def __init__(self, table, params):
+43	class DatabaseCache(BaseDatabaseCache):
+52	def get(self, key, default=None, version=None):
+55	def get_many(self, keys, version=None):
+101	def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+105	def add(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+109	def touch(self, key, timeout=DEFAULT_TIMEOUT, version=None):
+113	def _base_set(self, mode, key, value, timeout=DEFAULT_TIMEOUT):
+206	def delete(self, key, version=None):
+210	def delete_many(self, keys, version=None):
+214	def _base_delete_many(self, keys):
+235	def has_key(self, key, version=None):
+257	def _cull(self, db, cursor, now, num):
+289	def clear(self):
+```
+
+**`django/contrib/sessions/backends/base.py`** — ahas_key(method), _aget_session(calls), clear(method), _get_new_session_key(method), calls(calls), get_expiry_age(method), now(calls), get(calls), delete_test_cookie(method), get_expire_at_browser_close(method), +4 more
+
+```python
+70	    def key_salt(self):
+71	        return "django.contrib.sessions." + self.__class__.__qualname__
+72	
+73	    def get(self, key, default=None):
+74	        return self._session.get(key, default)
+75	
+76	    async def aget(self, key, default=None):
+77	        return (await self._aget_session()).get(key, default)
+78	
+79	    def pop(self, key, default=__not_given):
+80	        self.modified = self.modified or key in self._session
+81	        args = () if default is self.__not_given else (default,)
+82	        return self._session.pop(key, *args)
+83	
+84	    async def apop(self, key, default=__not_given):
+85	        self.modified = self.modified or key in (await self._aget_session())
+
+... (gap) ...
+
+107	    async def aset_test_cookie(self):
+108	        await self.aset(self.TEST_COOKIE_NAME, self.TEST_COOKIE_VALUE)
+109	
+110	    def test_cookie_worked(self):
+111	        return self.get(self.TEST_COOKIE_NAME) == self.TEST_COOKIE_VALUE
+112	
+113	    async def atest_cookie_worked(self):
+114	        return (await self.aget(self.TEST_COOKIE_NAME)) == self.TEST_COOKIE_VALUE
+115	
+116	    def delete_test_cookie(self):
+117	        del self[self.TEST_COOKIE_NAME]
+118	
+119	    async def adelete_test_cookie(self):
+120	        del (await self._aget_session())[self.TEST_COOKIE_NAME]
+
+... (gap) ...
+
+311	        delta = expiry - modification
+312	        return delta.days * 86400 + delta.seconds
+313	
+314	    def get_expiry_date(self, **kwargs):
+315	        """Get session the expiry date (as a datetime object).
+316	
+317	        Optionally, this function accepts `modification` and `expiry` keyword
+318	        arguments specifying the modification and expiry of the session.
+319	        """
+320	        try:
+321	            modification = kwargs["modification"]
+322	        except KeyError:
+323	            modification = timezone.now()
+324	        # Same comment as in get_expiry_age
+325	        try:
+326	            expiry = kwargs["expiry"]
+327	        except KeyError:
+328	            expiry = self.get("_session_expiry")
+329	
+330	        if isinstance(expiry, datetime):
+331	            return expiry
+332	        elif isinstance(expiry, str):
+333	            return datetime.fromisoformat(expiry)
+334	        expiry = expiry or self.get_session_cookie_age()
+335	        return modification + timedelta(seconds=expiry)
+336	
+337	    async def aget_expiry_date(self, **kwargs):
+338	        try:
+
+... (gap) ...
+
+393	            value = value.isoformat()
+394	        await self.aset("_session_expiry", value)
+395	
+396	    def get_expire_at_browser_close(self):
+397	        """
+398	        Return ``True`` if the session is set to expire when the browser
+399	        closes, and ``False`` if there's an expiry date. Use
+400	        ``get_expiry_date()`` or ``get_expiry_age()`` to find the actual expiry
+401	        date/age, if there is one.
+402	        """
+403	        if (expiry := self.get("_session_expiry")) is None:
+404	            return settings.SESSION_EXPIRE_AT_BROWSER_CLOSE
+405	        return expiry == 0
+406	
+407	    async def aget_expire_at_browser_close(self):
+408	        if (expiry := await self.aget("_session_expiry")) is None:
+```
+
+**`django/contrib/admin/views/autocomplete.py`** — calls(calls), BaseListView(extends), instantiates(instantiates), get_context_data(calls), get_paginator(method), get_queryset(calls), get_queryset(method), get(method), has_perm(calls), has_perm(method), +5 more
+
+```python
+11	    paginate_by = 20
+12	    admin_site = None
+13	
+14	    def get(self, request, *args, **kwargs):
+15	        """
+16	        Return a JsonResponse with search results as defined in
+17	        serialize_result(), by default:
+18	        {
+19	            results: [{id: "123" text: "foo"}],
+20	            pagination: {more: true}
+21	        }
+22	        """
+23	        (
+24	            self.term,
+25	            self.model_admin,
+26	            self.source_field,
+27	            to_field_name,
+28	        ) = self.process_request(request)
+29	
+30	        if not self.has_perm(request):
+31	            raise PermissionDenied
+32	
+33	        self.object_list = self.get_queryset()
+34	        context = self.get_context_data()
+35	        return JsonResponse(
+36	            {
+37	                "results": [
+38	                    self.serialize_result(obj, to_field_name)
+39	                    for obj in context["object_list"]
+40	                ],
+41	                "pagination": {"more": context["page_obj"].has_next()},
+42	            }
+43	        )
+44	
+45	    def serialize_result(self, obj, to_field_name):
+46	        """
+47	        Convert the provided model object to a dictionary that is added to the
+48	        results list.
+49	        """
+50	        return {"id": str(getattr(obj, to_field_name)), "text": str(obj)}
+51	
+52	    def get_paginator(self, *args, **kwargs):
+53	        """Use the ModelAdmin's paginator."""
+
+... (gap) ...
+
+118	
+119	        return term, model_admin, source_field, to_field_name
+120	
+121	    def has_perm(self, request, obj=None):
+122	        """Check if user has permission to access the related model."""
+123	        return self.model_admin.has_view_permission(request, obj=obj)
+124	
+```
+
+**`django/contrib/gis/gdal/feature.py`** — get, Feature, index, __str__, fid, __eq__, layer_name, geom_type, num_fields, encoding · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+14	class Feature(GDALBase):
+22	def __init__(self, feat, layer):
+31	def __getitem__(self, index):
+48	def __len__(self):
+52	def __str__(self):
+56	def __eq__(self, other):
+62	def encoding(self):
+66	def fid(self):
+71	def layer_name(self):
+77	def num_fields(self):
+82	def fields(self):
+94	def geom(self):
+101	def geom_type(self):
+106	def get(self, field):
+115	def index(self, field_name):
+```
+
+**`django/core/cache/backends/dummy.py`** — get, DummyCache, set, __init__, touch, clear, add, delete, has_key · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+6	class DummyCache(BaseCache):
+7	def __init__(self, host, *args, **kwargs):
+10	def add(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+14	def get(self, key, default=None, version=None):
+18	def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
+21	def touch(self, key, timeout=DEFAULT_TIMEOUT, version=None):
+25	def delete(self, key, version=None):
+29	def has_key(self, key, version=None):
+33	def clear(self):
+```
+
+**Not shown above — explore these names for their source**
+
+- django/middleware/csrf.py: _origin_verified:271, _check_referer:297, CsrfViewMiddleware:165, process_view:414, RejectRequest:160, _get_secret:221, +2 more
+- django/middleware/common.py: process_request:34, process_response:119, get_full_path_with_slash:76
+- django/contrib/sites/models.py: _get_site_by_request:34, get_by_natural_key:75, _get_site_by_id:28
+- django/contrib/contenttypes/models.py: get_for_id:104, get_by_natural_key:18, get_for_model:35
+- tests/requests_tests/tests.py: test_http_get_host_with_x_forwarded_host:1180, test_host_validation_in_debug_mode:1276, test_http_get_host:1110, test_get_host_suggestion_of_allowed_host:1294
+- django/contrib/auth/views.py: get_success_url_allowed_hosts:55, dispatch:268
+- django/contrib/auth/models.py: get_by_natural_key:95, get_by_natural_key:30
+- django/contrib/auth/__init__.py: get_user:295, login:153
+- tests/sessions_tests/tests.py: test_pop:77, test_get_empty:61, test_update:148, test_invalid_key:328
+- django/contrib/sessions/backends/cache.py: load:26, save:81
+- ... and 38 more files
+
+---
+> **Verbatim source for 8 files is included above — treat it as already Read.** Trimmed for size: `request.py`, `cache/backends/base.py`, `db.py` +4 more; gap markers and file headers name what was elided (e.g. `DatabaseCache.get`, `Feature.get`, `DummyCache.get`). For those, or anything under "Not shown above", make ANOTHER codegraph_explore with those exact names instead of reading the files — it returns their source with line numbers.
+
+> **Exploration guidance — advisory only, NOT a quota: this project (~2,894 files indexed) is usually covered in ≈2 focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another codegraph_explore on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.

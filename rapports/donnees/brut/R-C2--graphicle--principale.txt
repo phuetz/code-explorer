@@ -1,0 +1,6 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph affected strip_dot_prefix)
+# code=0 durée=0.226s
+Affected nodes for .strip_dot_prefix()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+No affected nodes found.

@@ -1,0 +1,16 @@
+$ (cd $BANC/repos-gc/django && graphicle graph path login get_random_string)
+# code=3 durée=1.594s
+
+[stderr]
+Ambiguous: 'login' matches 5 nodes in different files.
+  tests/delete_regress/models.py
+    id: tests_delete_regress_models_login
+  tests/auth_tests/test_views.py
+    id: tests_auth_tests_test_views_authviewstestcase_login
+  django/test/client.py
+    id: django_test_client_clientmixin_login
+  django/contrib/auth/__init__.py
+    id: django_contrib_auth_init_login
+  django/contrib/admin/sites.py
+    id: django_contrib_admin_sites_adminsite_login
+Retry with path::symbol using one of the paths above (e.g. <path>::Login) or the full node id.

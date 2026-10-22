@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph path create getRetryTimingHeader)
+# code=0 durée=0.022s
+Shortest path (3 hops):
+  .create() --calls [EXTRACTED]--> cloneInitHookOptions() <--contains [EXTRACTED]-- Ky.ts --imports [EXTRACTED]--> getRetryTimingHeader()

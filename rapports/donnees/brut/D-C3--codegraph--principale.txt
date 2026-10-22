@@ -1,0 +1,90 @@
+$ (cd $BANC/repos-cg/django && codegraph.js impact salted_hmac)
+# code=0 durée=0.404s
+
+Impact of changing "salted_hmac" — 36 affected symbols:
+
+function salted_hmac (python) — django/utils/crypto.py:19
+django/utils/crypto.py
+  function    salted_hmac:19
+
+django/core/signing.py
+  function    base64_hmac:98
+  method      signature:199
+  file        signing.py:1
+
+tests/signing/tests.py
+  method      test_signature:10
+  method      test_signature_with_salt:30
+  file        tests.py:1
+
+django/contrib/auth/base_user.py
+  method      _get_session_auth_hash:145
+  method      get_session_auth_fallback_hash:141
+  method      get_session_auth_hash:135
+  file        base_user.py:1
+
+tests/utils_tests/test_crypto.py
+  method      test_salted_hmac:21
+  method      test_invalid_algorithm:55
+  file        test_crypto.py:1
+
+django/contrib/auth/tokens.py
+  method      _make_token_with_timestamp:84
+  method      check_token:51
+  method      make_token:40
+  file        tokens.py:1
+
+django/contrib/auth/models.py
+  file        models.py:1
+
+tests/auth_tests/models/no_password.py
+  file        no_password.py:1
+
+tests/auth_tests/models/with_custom_email_field.py
+  file        with_custom_email_field.py:1
+
+tests/auth_tests/models/with_last_login_attr.py
+  file        with_last_login_attr.py:1
+
+tests/auth_tests/test_models.py
+  file        test_models.py:1
+
+django/contrib/auth/forms.py
+  file        forms.py:1
+
+django/contrib/auth/views.py
+  file        views.py:1
+
+tests/auth_tests/test_templates.py
+  file        test_templates.py:1
+
+tests/auth_tests/test_tokens.py
+  file        test_tokens.py:1
+
+django/contrib/messages/storage/cookie.py
+  file        cookie.py:1
+
+django/contrib/sessions/backends/base.py
+  file        base.py:1
+
+django/contrib/sessions/backends/signed_cookies.py
+  file        signed_cookies.py:1
+
+django/contrib/sessions/serializers.py
+  file        serializers.py:1
+
+django/http/request.py
+  file        request.py:1
+
+django/http/response.py
+  file        response.py:1
+
+tests/messages_tests/test_mixins.py
+  file        test_mixins.py:1
+
+tests/sessions_tests/tests.py
+  file        tests.py:1
+
+tests/signed_cookies_tests/tests.py
+  file        tests.py:1
+

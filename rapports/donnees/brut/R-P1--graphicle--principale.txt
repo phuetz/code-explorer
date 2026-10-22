@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph path main args)
+# code=3 durée=0.118s
+
+[stderr]
+Ambiguous: 'main' matches 6 nodes in different files.
+  benchsuite/benchsuite
+    id: benchsuite_benchsuite_main
+  build.rs
+    id: build_main
+  crates/ignore/examples/walk.rs
+    id: crates_ignore_examples_walk_main
+  crates/core/main.rs
+    id: crates_core_main_main
+  crates/grep/examples/simplegrep.rs
+    id: crates_grep_examples_simplegrep_main
+  crates/searcher/examples/search-stdin.rs
+    id: crates_searcher_examples_search_stdin_main
+Retry with path::symbol using one of the paths above (e.g. <path>::main()) or the full node id.

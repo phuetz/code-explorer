@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js callers cloneDeep)
+# code=0 durée=0.316s
+
+Callers of "cloneDeep" (4):
+
+function cloneDeep (typescript) — source/utils/merge.ts:129
+function    createInstance
+  source/index.ts:33
+
+function    cloneInitHookOptions
+  source/core/Ky.ts:312
+
+file        Ky.ts [imports]
+  source/core/Ky.ts:1
+
+file        index.ts [imports]
+  source/index.ts:1
+

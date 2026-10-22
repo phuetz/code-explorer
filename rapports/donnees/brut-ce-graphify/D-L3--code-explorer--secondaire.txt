@@ -1,0 +1,6 @@
+$ (cd $BANC/repos-ce/django && code-explorer query CsrfViewMiddleware --limit 5)
+# code=0 durée=1.053s
+Found 1 results for 'CsrfViewMiddleware' (page 1):
+
+    1. [Class     ] CsrfViewMiddleware              django/middleware/csrf.py:165-483
+       preuve: class CsrfViewMiddleware(MiddlewareMixin):

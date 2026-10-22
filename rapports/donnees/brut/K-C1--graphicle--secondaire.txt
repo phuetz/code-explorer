@@ -1,0 +1,20 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph explain normalizeRetryOptions)
+# code=0 durée=0.022s
+Node: normalizeRetryOptions()
+  ID:        source_utils_normalize_normalizeretryoptions
+  Source:    source/utils/normalize.ts L37
+  Type:      code
+  Community: 23
+  Degree:    10
+
+Connections (10):
+  <-- Ky.ts [imports] [EXTRACTED] source/core/Ky.ts:L33
+  <-- utils/normalize.ts [contains] [EXTRACTED] source/utils/normalize.ts:L37
+  <-- .#run() [calls] [EXTRACTED] source/core/Ky.ts:L595
+  <-- .constructor() [calls] [EXTRACTED] source/core/Ky.ts:L493
+  <-- .#fetch() [calls] [EXTRACTED] source/core/Ky.ts:L1223
+  <-- .#calculateRetryDelay() [calls] [EXTRACTED] source/core/Ky.ts:L689
+  --> isNonArrayObject() [calls] [EXTRACTED] source/utils/normalize.ts:L42
+  --> isNonNegativeNumber() [calls] [EXTRACTED] source/utils/normalize.ts:L75
+  --> normalizeRetryMethod() [calls] [EXTRACTED] source/utils/normalize.ts:L95
+  <-- test/normalize.ts [imports] [EXTRACTED] test/normalize.ts:L2

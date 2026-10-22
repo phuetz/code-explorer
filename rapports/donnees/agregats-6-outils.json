@@ -1,0 +1,152 @@
+{
+ "appelants/impact|code-explorer": {
+  "score": 6.09,
+  "appels": 10,
+  "secondes": 4.8,
+  "sec_med": 0.06,
+  "jetons": 4687,
+  "jet_med": 392,
+  "premier": null,
+  "trompeurs": null
+ },
+ "appelants/impact|graphify": {
+  "score": 6.81,
+  "appels": 10,
+  "secondes": 7.3,
+  "sec_med": 0.28,
+  "jetons": 4244,
+  "jet_med": 258,
+  "premier": null,
+  "trompeurs": null
+ },
+ "appelants/impact|codegraph": {
+  "score": 8.81,
+  "appels": 10,
+  "secondes": 3.6,
+  "sec_med": 0.35,
+  "jetons": 3513,
+  "jet_med": 204,
+  "premier": null,
+  "trompeurs": null
+ },
+ "appelants/impact|codebase-memory-mcp": {
+  "score": 8.97,
+  "appels": 10,
+  "secondes": 10.8,
+  "sec_med": 1.04,
+  "jetons": 1206,
+  "jet_med": 102,
+  "premier": null,
+  "trompeurs": null
+ },
+ "appelants/impact|graphicle": {
+  "score": 6.81,
+  "appels": 10,
+  "secondes": 6.8,
+  "sec_med": 0.2,
+  "jetons": 4244,
+  "jet_med": 258,
+  "premier": null,
+  "trompeurs": null
+ },
+ "chemin|code-explorer": {
+  "score": 4,
+  "appels": 169,
+  "secondes": 155.8,
+  "sec_med": 0.83,
+  "jetons": 11440,
+  "jet_med": 672,
+  "premier": null,
+  "trompeurs": 0
+ },
+ "chemin|graphify": {
+  "score": 3,
+  "appels": 18,
+  "secondes": 36.4,
+  "sec_med": 1.06,
+  "jetons": 390,
+  "jet_med": 40,
+  "premier": null,
+  "trompeurs": 6
+ },
+ "chemin|codegraph": {
+  "score": 4,
+  "appels": 17,
+  "secondes": 14.0,
+  "sec_med": 1.2,
+  "jetons": 80408,
+  "jet_med": 7894,
+  "premier": null,
+  "trompeurs": 0
+ },
+ "chemin|codebase-memory-mcp": {
+  "score": 7,
+  "appels": 43,
+  "secondes": 78.3,
+  "sec_med": 7.28,
+  "jetons": 3227,
+  "jet_med": 309,
+  "premier": null,
+  "trompeurs": 1
+ },
+ "chemin|graphicle": {
+  "score": 3,
+  "appels": 18,
+  "secondes": 4.5,
+  "sec_med": 0.15,
+  "jetons": 390,
+  "jet_med": 40,
+  "premier": null,
+  "trompeurs": 6
+ },
+ "local|code-explorer": {
+  "score": 10,
+  "appels": 11,
+  "secondes": 4.3,
+  "sec_med": 0.05,
+  "jetons": 4087,
+  "jet_med": 238,
+  "premier": 9,
+  "trompeurs": null
+ },
+ "local|graphify": {
+  "score": 10,
+  "appels": 13,
+  "secondes": 16.3,
+  "sec_med": 0.65,
+  "jetons": 2571,
+  "jet_med": 212,
+  "premier": 7,
+  "trompeurs": null
+ },
+ "local|codegraph": {
+  "score": 9.0,
+  "appels": 10,
+  "secondes": 3.8,
+  "sec_med": 0.38,
+  "jetons": 4659,
+  "jet_med": 291,
+  "premier": 10,
+  "trompeurs": null
+ },
+ "local|codebase-memory-mcp": {
+  "score": 9.0,
+  "appels": 10,
+  "secondes": 10.5,
+  "sec_med": 1.02,
+  "jetons": 1140,
+  "jet_med": 82,
+  "premier": 10,
+  "trompeurs": null
+ },
+ "local|graphicle": {
+  "score": 10,
+  "appels": 13,
+  "secondes": 1.4,
+  "sec_med": 0.06,
+  "jetons": 2571,
+  "jet_med": 212,
+  "premier": 7,
+  "trompeurs": null
+ }
+}

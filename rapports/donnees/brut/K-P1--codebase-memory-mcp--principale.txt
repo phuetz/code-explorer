@@ -1,0 +1,72 @@
+# Approfondissement k=1..8 par query_graph, de createRequest (source/index.ts) vers getBodySize (source/utils/body.ts)
+# résultat : {"id": "K-P1", "trouve": true, "chemin": "tmp-claude-0-ce-repos-cbm-ky.source.createRequest tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.create tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#run tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#retry tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#fetch tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#wrapRequestWithUploadProgress tmp-claude-0-ce-repos-cbm-ky.source.utils.body.streamRequest tmp-claude-0-ce-repos-cbm-ky.source.utils.body.getBodySize", "requetes": 7, "secondes": 12.297, "caracteres": 2305, "jetons_approx": 576}
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"query\": \"MATCH (a {name:'createRequest', file_path:'source/index.ts'})-[:CALLS]->(b {name:'getBodySize', file_path:'source/utils/body.ts'}) RETURN a.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"query\": \"MATCH (a {name:'createRequest', file_path:'source/index.ts'})-[:CALLS]->(x1)-[:CALLS]->(b {name:'getBodySize', file_path:'source/utils/body.ts'}) RETURN a.qualified_name, x1.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"query\": \"MATCH (a {name:'createRequest', file_path:'source/index.ts'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(b {name:'getBodySize', file_path:'source/utils/body.ts'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"query\": \"MATCH (a {name:'createRequest', file_path:'source/index.ts'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(b {name:'getBodySize', file_path:'source/utils/body.ts'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"query\": \"MATCH (a {name:'createRequest', file_path:'source/index.ts'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(b {name:'getBodySize', file_path:'source/utils/body.ts'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"query\": \"MATCH (a {name:'createRequest', file_path:'source/index.ts'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(x5)-[:CALLS]->(b {name:'getBodySize', file_path:'source/utils/body.ts'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, x5.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name x5.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"query\": \"MATCH (a {name:'createRequest', file_path:'source/index.ts'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(x4)-[:CALLS]->(x5)-[:CALLS]->(x6)-[:CALLS]->(b {name:'getBodySize', file_path:'source/utils/body.ts'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, x4.qualified_name, x5.qualified_name, x6.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 1  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name x4.qualified_name x5.qualified_name x6.qualified_name b.qualified_name)
+  tmp-claude-0-ce-repos-cbm-ky.source.createRequest tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.create tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#run tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#retry tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#fetch tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky.#wrapRequestWithUploadProgress tmp-claude-0-ce-repos-cbm-ky.source.utils.body.streamRequest tmp-claude-0-ce-repos-cbm-ky.source.utils.body.getBodySize
+returned: 1
+total: 1
+total_relation: eq
+has_more: false
+truncated: false
+

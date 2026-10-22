@@ -1,0 +1,2 @@
+[{"id":"K-P2","depot":"ky","outil":"codegraph","etiquette":"relance","args":["explore","Ky.create","getRetryTimingHeader"]},
+ {"id":"R-P1","depot":"ripgrep","outil":"codegraph","etiquette":"relance","args":["explore","crates/core/main.rs::main","crates/core/flags/config.rs::args"]}]

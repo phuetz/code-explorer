@@ -1,0 +1,29 @@
+$ (cd $BANC/repos-cbm/ky && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"name_pattern\": \"HTTPError\"}")
+# code=0 durée=1.018s
+results_refs: 4  (cols: id prefix)
+  0 tmp-claude-0-ce-repos-cbm-ky.
+  1 tmp-claude-0-ce-repos-cbm-ky.test.
+  2 tmp-claude-0-ce-repos-cbm-ky.source.errors.
+  3 source/errors/HTTPError.ts
+results_ref_rule: @N+suffix=prefix+suffix
+results: 15  (cols: qn label file lines in out)
+  @0+source.core.Ky.Ky.#shouldThrowHttpErrors Method source/core/Ky.ts 1020-1028 2 5
+  @0+readme.HTTPError Section readme.md 1312-1313 0 0
+  @2+HTTPError.HTTPError Class @3+ 15-34 3 1
+  @2+HTTPError.ts.__file__ File @3+ - 0 0
+  @0+test-d.normalized-options.defaultHttpErrors Variable test-d/normalized-options.ts 80-80 1 0
+  @1+error-data.getHttpError Function test/error-data.ts 11-21 2 3
+  @0+source.utils.type-guards.isHTTPError Function source/utils/type-guards.ts 59-61 7 1
+  @2+HTTPError Module @3+ 1-35 0 6
+  @1+hooks.throwHttpErrors Function test/hooks.ts 5492-5496 1 0
+  @1+http-error.throwHttpErrors Function test/http-error.ts 796-798 0 0
+  @1+validation.throwHttpErrors Function test/validation.ts 119-119 1 0
+  @1+error-data.throwHttpErrors Function test/error-data.ts 173-176 17 0
+  @1+main.throwHttpErrors Function test/main.ts 2443-2443 1 0
+  @1+retry-options.throwHttpErrors Function test/retry-options.ts 154-157 1 0
+  @0+readme.throwHttpErrors Section readme.md 780-781 0 0
+total: 15
+returned: 15
+has_more: false
+truncated: false
+

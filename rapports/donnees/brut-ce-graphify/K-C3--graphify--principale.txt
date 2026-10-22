@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-gf/ky && graphify affected getBodySize)
+# code=0 durée=0.229s
+Affected nodes for getBodySize()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+- streamRequest() [calls] source/utils/body.ts:L231
+- body-size.ts [imports] test/body-size.ts:L3
+- .#wrapRequestWithUploadProgress() [calls] source/core/Ky.ts:L1374
+- Ky.ts [imports] source/core/Ky.ts:L18

@@ -1,0 +1,24 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js callers normalizeRetryOptions)
+# code=0 durée=0.304s
+
+Callers of "normalizeRetryOptions" (6):
+
+function normalizeRetryOptions (typescript) — source/utils/normalize.ts:37
+file        normalize.ts
+  test/normalize.ts:1
+
+method      constructor
+  source/core/Ky.ts:458
+
+method      #fetch
+  source/core/Ky.ts:1218
+
+method      #calculateRetryDelay
+  source/core/Ky.ts:688
+
+method      #run
+  source/core/Ky.ts:590
+
+file        Ky.ts [imports]
+  source/core/Ky.ts:1
+

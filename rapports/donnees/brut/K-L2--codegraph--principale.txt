@@ -1,0 +1,35 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js node limitResponseSize)
+# code=0 durée=0.466s
+**limitResponseSize** (function)
+
+**Location:** source/utils/body.ts:176
+**Signature:** `(response: Response, request: Request, maxResponseSize: number): Response`
+
+```typescript
+176	export const limitResponseSize = (response: Response, request: Request, maxResponseSize: number): Response => {
+177		const originalBody = wrappableBody(response);
+178		if (!originalBody || maxResponseSize === Number.POSITIVE_INFINITY) {
+179			return response;
+180		}
+181	
+182		let transferredBytes = 0;
+183		let sizeError: ResponseSizeError | undefined;
+184		const getOriginalSizeError = responseSizeErrors.get(originalBody);
+185		const body = originalBody.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+186			transform(chunk, controller) {
+187				transferredBytes += chunk.byteLength;
+188				if (transferredBytes > maxResponseSize) {
+189					sizeError = new ResponseSizeError(request, maxResponseSize);
+190					throw sizeError;
+191				}
+192	
+193				controller.enqueue(chunk);
+194			},
+195		}));
+196	
+197		return copyResponseMetadata(new Response(body, response), response, () => sizeError ?? getOriginalSizeError?.());
+198	};
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** wrappableBody (source/utils/body.ts:167), copyResponseMetadata (source/utils/body.ts:112), ResponseSizeError (source/errors/ResponseSizeError.ts:20), responseSizeErrors (source/utils/body.ts:6)
+**Called by ←** #limitResponseSize (source/core/Ky.ts:1364), Ky.ts (source/core/Ky.ts:1)

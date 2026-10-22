@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph explain source_utils_body_limitresponsesize)
+# code=0 durée=0.016s
+Node: limitResponseSize()
+  ID:        source_utils_body_limitresponsesize
+  Source:    source/utils/body.ts L176
+  Type:      code
+  Community: 14
+  Degree:    5
+
+Connections (5):
+  <-- Ky.ts [imports] [EXTRACTED] source/core/Ky.ts:L18
+  <-- body.ts [contains] [EXTRACTED] source/utils/body.ts:L176
+  <-- .#limitResponseSize() [calls] [EXTRACTED] source/core/Ky.ts:L1366
+  --> wrappableBody() [calls] [EXTRACTED] source/utils/body.ts:L177
+  --> copyResponseMetadata() [calls] [EXTRACTED] source/utils/body.ts:L197

@@ -1,0 +1,394 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js explore files_parallel HaystackBuilder::build)
+# code=0 durée=0.562s
+**Flow (call path among the symbols you queried)**
+
+1. files_parallel (crates/core/main.rs:271)
+   ↓ calls
+2. build_from_result (crates/core/haystack.rs:31)
+   ↓ calls
+3. build (crates/core/haystack.rs:49)
+
+> Full source for these symbols is below — the call flow among them, followed by their bodies.
+**Exploration: files_parallel HaystackBuilder::build**
+
+Found 82 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `build` (crates/core/haystack.rs:49) — 1 caller in `crates/core/haystack.rs`; no tests found within 3 caller hops
+- `HaystackBuilder` (crates/core/haystack.rs:16) — 4 callers in `crates/core/flags/hiargs.rs`, `crates/core/haystack.rs`; no tests found within 3 caller hops
+- `files_parallel` (crates/core/main.rs:271) — 1 caller in `crates/core/main.rs`; no tests found within 3 caller hops
+- `build_parallel` (crates/ignore/src/walk.rs:625) — 4 callers in `crates/core/main.rs`, `crates/ignore/src/walk.rs`; tests: `crates/ignore/examples/walk.rs`
+- `ParallelVisitorBuilder` (crates/ignore/src/walk.rs:1256) — 2 callers in `crates/ignore/src/lib.rs`, `crates/ignore/src/walk.rs`; tested via callers: `crates/ignore/tests/gitignore_matched_path_or_any_parents_tests.rs`, `crates/ignore/tests/gitignore_skip_bom.rs`
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`crates/core/haystack.rs`** — HaystackBuilder(struct), Haystack(struct), build_from_result(method), strip_dot_prefix(method), new(method), +6 more
+
+```rust
+1	/*!
+2	Defines a builder for haystacks.
+3	
+4	A "haystack" represents something we want to search. It encapsulates the logic
+5	for whether a haystack ought to be searched or not, separate from the standard
+6	ignore rules and other filtering logic.
+7	
+8	Effectively, a haystack wraps a directory entry and adds some light application
+9	level logic around it.
+10	*/
+11	
+12	use std::path::Path;
+13	
+14	/// A builder for constructing things to search over.
+15	#[derive(Clone, Debug)]
+16	pub(crate) struct HaystackBuilder {
+17	    strip_dot_prefix: bool,
+18	}
+19	
+20	impl HaystackBuilder {
+21	    /// Return a new haystack builder with a default configuration.
+22	    pub(crate) fn new() -> HaystackBuilder {
+23	        HaystackBuilder { strip_dot_prefix: false }
+24	    }
+25	
+26	    /// Create a new haystack from a possibly missing directory entry.
+27	    ///
+28	    /// If the directory entry isn't present, then the corresponding error is
+29	    /// logged if messages have been configured. Otherwise, if the directory
+30	    /// entry is deemed searchable, then it is returned as a haystack.
+31	    pub(crate) fn build_from_result(
+32	        &self,
+33	        result: Result<ignore::DirEntry, ignore::Error>,
+34	    ) -> Option<Haystack> {
+35	        match result {
+36	            Ok(dent) => self.build(dent),
+37	            Err(err) => {
+38	                err_message!("{err}");
+39	                None
+40	            }
+41	        }
+42	    }
+43	
+44	    /// Create a new haystack using this builder's configuration.
+45	    ///
+46	    /// If a directory entry could not be created or should otherwise not be
+47	    /// searched, then this returns `None` after emitting any relevant log
+48	    /// messages.
+49	    fn build(&self, dent: ignore::DirEntry) -> Option<Haystack> {
+50	        let hay = Haystack { dent, strip_dot_prefix: self.strip_dot_prefix };
+51	        if let Some(err) = hay.dent.error() {
+52	            ignore_message!("{err}");
+53	        }
+54	        // If this entry was explicitly provided by an end user, then we always
+55	        // want to search it.
+56	        if hay.is_explicit() {
+57	            return Some(hay);
+58	        }
+59	        // At this point, we only want to search something if it's explicitly a
+60	        // file. This omits symlinks. (If ripgrep was configured to follow
+61	        // symlinks, then they have already been followed by the directory
+62	        // traversal.)
+63	        if hay.is_file() {
+64	            return Some(hay);
+65	        }
+66	        // We got nothing. Emit a debug message, but only if this isn't a
+67	        // directory. Otherwise, emitting messages for directories is just
+68	        // noisy.
+69	        if !hay.is_dir() {
+70	            log::debug!(
+71	                "ignoring {}: failed to pass haystack filter: \
+72	                 file type: {:?}, metadata: {:?}",
+73	                hay.dent.path().display(),
+74	                hay.dent.file_type(),
+75	                hay.dent.metadata()
+76	            );
+77	        }
+78	        None
+79	    }
+80	
+81	    /// When enabled, if the haystack's file path starts with `./` then it is
+82	    /// stripped.
+83	    ///
+84	    /// This is useful when implicitly searching the current working directory.
+85	    pub(crate) fn strip_dot_prefix(
+86	        &mut self,
+87	        yes: bool,
+88	    ) -> &mut HaystackBuilder {
+89	        self.strip_dot_prefix = yes;
+90	        self
+91	    }
+92	}
+93	
+94	/// A haystack is a thing we want to search.
+95	///
+96	/// Generally, a haystack is either a file or stdin.
+97	#[derive(Clone, Debug)]
+98	pub(crate) struct Haystack {
+99	    dent: ignore::DirEntry,
+100	    strip_dot_prefix: bool,
+101	}
+102	
+103	impl Haystack {
+104	    /// Return the file path corresponding to this haystack.
+105	    ///
+106	    /// If this haystack corresponds to stdin, then a special `<stdin>` path
+107	    /// is returned instead.
+108	    pub(crate) fn path(&self) -> &Path {
+109	        if self.strip_dot_prefix && self.dent.path().starts_with("./") {
+110	            self.dent.path().strip_prefix("./").unwrap()
+111	        } else {
+112	            self.dent.path()
+113	        }
+114	    }
+115	
+116	    /// Returns true if and only if this entry corresponds to stdin.
+117	    pub(crate) fn is_stdin(&self) -> bool {
+118	        self.dent.is_stdin()
+119	    }
+120	
+121	    /// Returns true if and only if this entry corresponds to a haystack to
+122	    /// search that was explicitly supplied by an end user.
+123	    ///
+124	    /// Generally, this corresponds to either stdin or an explicit file path
+125	    /// argument. e.g., in `rg foo some-file ./some-dir/`, `some-file` is
+126	    /// an explicit haystack, but, e.g., `./some-dir/some-other-file` is not.
+127	    ///
+128	    /// However, note that ripgrep does not see through shell globbing. e.g.,
+129	    /// in `rg foo ./some-dir/*`, `./some-dir/some-other-file` will be treated
+130	    /// as an explicit haystack.
+131	    pub(crate) fn is_explicit(&self) -> bool {
+132	        // stdin is obvious. When an entry has a depth of 0, that means it
+133	        // was explicitly provided to our directory iterator, which means it
+134	        // was in turn explicitly provided by the end user. The !is_dir check
+135	        // means that we want to search files even if their symlinks, again,
+136	        // because they were explicitly provided. (And we never want to try
+137	        // to search a directory.)
+138	        self.is_stdin() || (self.dent.depth() == 0 && !self.is_dir())
+139	    }
+140	
+141	    /// Returns true if and only if this haystack points to a directory after
+142	    /// following symbolic links.
+143	    fn is_dir(&self) -> bool {
+144	        let ft = match self.dent.file_type() {
+145	            None => return false,
+146	            Some(ft) => ft,
+147	        };
+148	        if ft.is_dir() {
+149	            return true;
+150	        }
+151	        // If this is a symlink, then we want to follow it to determine
+152	        // whether it's a directory or not.
+153	        self.dent.path_is_symlink() && self.dent.path().is_dir()
+154	    }
+155	
+156	    /// Returns true if and only if this haystack points to a file.
+157	    fn is_file(&self) -> bool {
+158	        self.dent.file_type().map_or(false, |ft| ft.is_file())
+159	    }
+160	}
+```
+
+**`crates/core/main.rs`** — calls(calls), WalkState(references), HiArgs(references), stdout(calls), run(calls), +23 more
+
+```rust
+268	///
+269	/// Requesting a sorted output from ripgrep (such as with `--sort path`) will
+270	/// automatically disable parallelism and hence sorting is not handled here.
+271	fn files_parallel(args: &HiArgs) -> anyhow::Result<bool> {
+272	    use std::{
+273	        sync::{
+274	            atomic::{AtomicBool, Ordering},
+275	            mpsc,
+276	        },
+277	        thread,
+278	    };
+279	
+280	    let haystack_builder = args.haystack_builder();
+281	    let mut path_printer = args.path_printer_builder().build(args.stdout());
+282	    let matched = AtomicBool::new(false);
+283	    let (tx, rx) = mpsc::channel::<crate::haystack::Haystack>();
+284	
+285	    // We spawn a single printing thread to make sure we don't tear writes.
+286	    // We use a channel here under the presumption that it's probably faster
+287	    // than using a mutex in the worker threads below, but this has never been
+288	    // seriously litigated.
+289	    let print_thread = thread::spawn(move || -> std::io::Result<()> {
+290	        for haystack in rx.iter() {
+291	            path_printer.write(haystack.path())?;
+292	        }
+293	        Ok(())
+294	    });
+295	    args.walk_builder()?.build_parallel().run(|| {
+296	        let haystack_builder = &haystack_builder;
+297	        let matched = &matched;
+298	        let tx = tx.clone();
+299	
+300	        Box::new(move |result| {
+301	            let haystack = match haystack_builder.build_from_result(result) {
+302	                Some(haystack) => haystack,
+303	                None => return WalkState::Continue,
+304	            };
+305	            matched.store(true, Ordering::SeqCst);
+306	            if args.quit_after_match() {
+307	                WalkState::Quit
+308	            } else {
+309	                match tx.send(haystack) {
+310	                    Ok(_) => WalkState::Continue,
+311	                    Err(_) => WalkState::Quit,
+312	                }
+313	            }
+314	        })
+315	    });
+316	    drop(tx);
+317	    if let Err(err) = print_thread.join().unwrap() {
+318	        // A broken pipe means graceful termination, so fall through.
+319	        // Otherwise, something bad happened while writing to stdout, so bubble
+320	        // it up.
+321	        if err.kind() != std::io::ErrorKind::BrokenPipe {
+322	            return Err(err.into());
+323	        }
+324	    }
+325	    Ok(matched.load(Ordering::SeqCst))
+326	}
+327	
+328	/// The top-level entry point for `--type-list`.
+329	fn types(args: &HiArgs) -> anyhow::Result<ExitCode> {
+330	    let mut count = 0;
+331	    let mut stdout = args.stdout();
+332	    for def in args.types().definitions() {
+333	        count += 1;
+334	        stdout.write_all(def.name().as_bytes())?;
+335	        stdout.write_all(b": ")?;
+336	
+337	        let mut first = true;
+338	        for glob in def.globs() {
+339	            if !first {
+340	                stdout.write_all(b", ")?;
+341	            }
+342	            stdout.write_all(glob.as_bytes())?;
+343	            first = false;
+344	        }
+345	        stdout.write_all(b"\n")?;
+346	    }
+347	    Ok(ExitCode::from(if count == 0 { 1 } else { 0 }))
+348	}
+349	
+350	/// Implements ripgrep's "generate" modes.
+351	///
+```
+
+**`crates/ignore/src/walk.rs`** — WalkBuilder(references), DirEntry(references), DirEntry(struct), new_stdin(method), references(references), +44 more
+
+```rust
+622	    /// Note that this *doesn't* return something that implements `Iterator`.
+623	    /// Instead, the returned value must be run with a closure. e.g.,
+624	    /// `builder.build_parallel().run(|| |path| { println!("{path:?}"); WalkState::Continue })`.
+625	    pub fn build_parallel(&self) -> WalkParallel {
+626	        let ig_root = self
+627	            .get_or_set_current_dir()
+628	            .map(|cwd| self.ig_builder.build_with_cwd(Some(cwd.to_path_buf())))
+629	            .unwrap_or_else(|| self.ig_builder.build());
+630	        WalkParallel {
+631	            paths: self.paths.clone().into_iter(),
+632	            ig_root,
+633	            max_depth: self.max_depth,
+634	            min_depth: self.min_depth,
+635	            max_filesize: self.max_filesize,
+636	            follow_links: self.follow_links,
+637	            same_file_system: self.same_file_system,
+638	            threads: self.threads,
+639	            skip: self.skip.clone(),
+640	            filter: self.filter.clone(),
+641	        }
+642	    }
+643	
+644	    /// Add a file path to the iterator.
+645	    ///
+
+... (gap: add (crates/ignore/src/walk.rs:649), max_depth (crates/ignore/src/walk.rs:657), min_depth (crates/ignore/src/walk.rs:671), follow_links (crates/ignore/src/walk.rs:683), max_filesize (crates/ignore/src/walk.rs:689), threads (crates/ignore/src/walk.rs:700), +37 more) ...
+
+1253	/// The builder will be called for each thread started by `WalkParallel`. The
+1254	/// visitor returned from each builder is then called for every directory
+1255	/// entry.
+1256	pub trait ParallelVisitorBuilder<'s> {
+1257	    /// Create per-thread `ParallelVisitor`s for `WalkParallel`.
+1258	    fn build(&mut self) -> Box<dyn ParallelVisitor + 's>;
+1259	}
+1260	
+1261	impl<'a, 's, P: ParallelVisitorBuilder<'s>> ParallelVisitorBuilder<'s>
+1262	    for &'a mut P
+1263	{
+1264	    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
+1265	        (**self).build()
+1266	    }
+1267	}
+1268	
+1269	/// Receives files and directories for the current thread.
+
+... (gap) ...
+
+1277	    fn visit(&mut self, entry: Result<DirEntry, Error>) -> WalkState;
+1278	}
+1279	
+1280	struct FnBuilder<F> {
+1281	    builder: F,
+1282	}
+1283	
+1284	impl<'s, F: FnMut() -> FnVisitor<'s>> ParallelVisitorBuilder<'s>
+1285	    for FnBuilder<F>
+1286	{
+1287	    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
+1288	        let visitor = (self.builder)();
+1289	        Box::new(FnVisitorImp { visitor })
+1290	    }
+1291	}
+1292	
+1293	type FnVisitor<'s> =
+```
+
+**`crates/globset/src/lib.rs`** — calls(calls), Error(struct), is_empty(calls), is_empty(method), len(method), +23 more
+
+```rust
+306	/// GlobSet represents a group of globs that can be matched together in a
+307	/// single pass.
+308	#[derive(Clone, Debug)]
+309	pub struct GlobSet {
+310	    len: usize,
+311	    strats: Vec<GlobSetMatchStrategy>,
+312	}
+313	
+314	impl GlobSet {
+315	    /// Create a new [`GlobSetBuilder`]. A `GlobSetBuilder` can be used to add
+316	    /// new patterns. Once all patterns have been added, `build` should be
+317	    /// called to produce a `GlobSet`, which can then be used for matching.
+318	    #[inline]
+319	    pub fn builder() -> GlobSetBuilder {
+320	        GlobSetBuilder::new()
+321	    }
+322	
+323	    /// Create an empty `GlobSet`. An empty set matches nothing.
+324	    #[inline]
+325	    pub const fn empty() -> GlobSet {
+326	        GlobSet { len: 0, strats: vec![] }
+327	    }
+328	
+329	    /// Returns true if this set is empty, and therefore matches nothing.
+```
+
+**Not shown above — explore these names for their source**
+
+- crates/core/flags/hiargs.rs: haystack_builder:357, HiArgs:36, stats:822, stdout:831, search_worker:694, quit_after_match:686, +7 more
+- crates/ignore/src/dir.rs: build:646, build_with_cwd:654
+- crates/core/search.rs: stats:186, has_match:178, search:245
+- crates/ignore/src/lib.rs: map:470, Error:66, lib.rs:1
+- crates/printer/src/path.rs: write:150, PathPrinter:142
+- crates/core/flags/lowargs.rs: to_termcolor:346, BufferMode:273
+- crates/printer/src/util.rs: new:297, with_separator:313
+- crates/ignore/examples/walk.rs: main:5
+- crates/cli/src/wtr.rs: StandardStream:7
+- crates/printer/src/color.rs: path:237
+- ... and 4 more files
+
+> Some file sections were trimmed for size. Elided symbols are named inside gap markers as `name (file:line)` and preferred in the file header — run another `codegraph_explore` with those exact names for their source.

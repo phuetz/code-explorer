@@ -1,0 +1,33 @@
+$ (cd $BANC/repos-cg/django && codegraph.js callers salted_hmac)
+# code=0 durée=0.405s
+
+Callers of "salted_hmac" (9):
+
+function salted_hmac (python) — django/utils/crypto.py:19
+function    base64_hmac
+  django/core/signing.py:98
+
+method      _get_session_auth_hash
+  django/contrib/auth/base_user.py:145
+
+method      test_salted_hmac
+  tests/utils_tests/test_crypto.py:21
+
+method      test_invalid_algorithm
+  tests/utils_tests/test_crypto.py:55
+
+method      _make_token_with_timestamp
+  django/contrib/auth/tokens.py:84
+
+file        base_user.py [imports]
+  django/contrib/auth/base_user.py:1
+
+file        tokens.py [imports]
+  django/contrib/auth/tokens.py:1
+
+file        signing.py [imports]
+  django/core/signing.py:1
+
+file        test_crypto.py [imports]
+  tests/utils_tests/test_crypto.py:1
+

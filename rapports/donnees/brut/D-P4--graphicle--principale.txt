@@ -1,0 +1,12 @@
+$ (cd $BANC/repos-gc/django && graphicle graph path dumps salted_hmac)
+# code=3 durée=0.279s
+
+[stderr]
+Ambiguous: 'dumps' matches 3 nodes in different files.
+  django/core/signing.py
+    id: django_core_signing_dumps
+  django/contrib/messages/storage/cookie.py
+    id: django_contrib_messages_storage_cookie_messagepartgatherserializer_dumps
+  django/core/cache/backends/redis.py
+    id: django_core_cache_backends_redis_redisserializer_dumps
+Retry with path::symbol using one of the paths above (e.g. <path>::dumps()) or the full node id.

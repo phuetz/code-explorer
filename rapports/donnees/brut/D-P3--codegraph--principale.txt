@@ -1,0 +1,699 @@
+$ (cd $BANC/repos-cg/django && codegraph.js explore render get_template)
+# code=0 durée=1.243s
+**Exploration: render get_template**
+
+Found 82 symbols across 7 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `render` (django/template/base.py:1015) — 16 callers in `django/template/defaulttags.py`, `django/templatetags/tz.py`, `django/template/library.py`, `django/template/base.py` +4 more; tests: `django/test/utils.py`
+- `RenderContext` (django/template/context.py:176) — 3 callers in `django/template/context.py`; tests: `tests/template_tests/test_context.py`
+- `get_template` (django/template/backends/django.py:77) — 1 caller; tests: `tests/template_backends/test_django.py`
+
+**Relationships**
+
+**extends:**
+- RenderContext → BaseContext
+- TextNode → Node
+- LoremNode → Node
+- BlockNode → Node
+- WithNode → Node
+- WidthRatioNode → Node
+- IfChangedNode → Node
+- ExtendsNode → Node
+- SpacelessNode → Node
+- TagHelperNode → Node
+- ... and 10 more
+
+**calls:**
+- render → render_annotated
+- verbatim → render
+- instrumented_test_render → render
+- render → render
+- render → render
+- render → render
+- get_resolved_arguments → render
+- _render → render
+- render → render
+- render → render
+- ... and 90 more
+
+**instantiates:**
+- render → SafeString
+- ifchanged → NodeList
+- __init__ → NodeList
+- nodelist → NodeList
+- parse → NodeList
+- do_extra_data → TextNode
+- parse → TextNode
+- __init__ → RenderContext
+- test_render_context → RenderContext
+- get_template → Template
+- ... and 34 more
+
+**references:**
+- extend_nodelist → TextNode
+- render → TextNode
+- test_textnode_repr → TextNode
+- push → BaseContext
+- _reset_dicts → BaseContext
+- DjangoTemplates → DjangoTemplates
+- DjangoTemplatesTests → DjangoTemplates
+- check_dependencies → DjangoTemplates
+- get_template_directories → DjangoTemplates
+- reset_loaders → DjangoTemplates
+- ... and 14 more
+
+**decorates:**
+- Media → html_safe
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`django/template/backends/jinja2.py`** — get_template(method), Jinja2(class), get_exception_info(function), Template(class), template_context_processors(method), from_string(method), __init__(method), render(method)
+
+```python
+1	from pathlib import Path
+2	
+3	import jinja2
+4	
+5	from django.conf import settings
+6	from django.template import TemplateDoesNotExist, TemplateSyntaxError
+7	from django.utils.functional import cached_property
+8	from django.utils.module_loading import import_string
+9	
+10	from .base import BaseEngine
+11	from .utils import csrf_input_lazy, csrf_token_lazy
+12	
+13	
+14	class Jinja2(BaseEngine):
+15	    app_dirname = "jinja2"
+16	
+17	    def __init__(self, params):
+18	        params = params.copy()
+19	        options = params.pop("OPTIONS").copy()
+20	        super().__init__(params)
+21	
+22	        self.context_processors = options.pop("context_processors", [])
+23	
+24	        environment = options.pop("environment", "jinja2.Environment")
+25	        environment_cls = import_string(environment)
+26	
+27	        if "loader" not in options:
+28	            options["loader"] = jinja2.FileSystemLoader(self.template_dirs)
+29	        options.setdefault("autoescape", True)
+30	        options.setdefault("auto_reload", settings.DEBUG)
+31	        options.setdefault(
+32	            "undefined", jinja2.DebugUndefined if settings.DEBUG else jinja2.Undefined
+33	        )
+34	
+35	        self.env = environment_cls(**options)
+36	
+37	    def from_string(self, template_code):
+38	        return Template(self.env.from_string(template_code), self)
+39	
+40	    def get_template(self, template_name):
+41	        try:
+42	            return Template(self.env.get_template(template_name), self)
+43	        except jinja2.TemplateNotFound as exc:
+44	            raise TemplateDoesNotExist(exc.name, backend=self) from exc
+45	        except jinja2.TemplateSyntaxError as exc:
+46	            new = TemplateSyntaxError(exc.args)
+47	            new.template_debug = get_exception_info(exc)
+48	            raise new from exc
+49	
+50	    @cached_property
+51	    def template_context_processors(self):
+52	        return [import_string(path) for path in self.context_processors]
+53	
+54	
+55	class Template:
+56	    def __init__(self, template, backend):
+57	        self.template = template
+58	        self.backend = backend
+59	        self.origin = Origin(
+60	            name=template.filename,
+61	            template_name=template.name,
+62	        )
+63	
+64	    def render(self, context=None, request=None):
+65	        if context is None:
+66	            context = {}
+67	        if request is not None:
+68	            context["request"] = request
+69	            context["csrf_input"] = csrf_input_lazy(request)
+70	            context["csrf_token"] = csrf_token_lazy(request)
+71	            for context_processor in self.backend.template_context_processors:
+72	                context.update(context_processor(request))
+73	        try:
+74	            return self.template.render(context)
+75	        except jinja2.TemplateSyntaxError as exc:
+76	            new = TemplateSyntaxError(exc.args)
+77	            new.template_debug = get_exception_info(exc)
+78	            raise new from exc
+79	
+80	
+81	class Origin:
+82	    """
+83	    A container to hold debug information as described in the template API
+84	    documentation.
+85	    """
+86	
+87	    def __init__(self, name, template_name):
+88	        self.name = name
+89	        self.template_name = template_name
+90	
+91	
+92	def get_exception_info(exception):
+93	    """
+94	    Format exception information for display on the debug page using the
+95	    structure described in the template API documentation.
+96	    """
+97	    context_lines = 10
+98	    lineno = exception.lineno
+99	    source = exception.source
+100	    if source is None:
+101	        exception_file = Path(exception.filename)
+102	        if exception_file.exists():
+103	            source = exception_file.read_text()
+104	    if source is not None:
+105	        lines = list(enumerate(source.strip().split("\n"), start=1))
+106	        during = lines[lineno - 1][1]
+107	        total = len(lines)
+108	        top = max(0, lineno - context_lines - 1)
+109	        bottom = min(total, lineno + context_lines)
+110	    else:
+111	        during = ""
+112	        lines = []
+113	        total = top = bottom = 0
+114	    return {
+115	        "name": exception.filename,
+116	        "message": exception.message,
+117	        "source_lines": lines[top:bottom],
+118	        "line": lineno,
+119	        "before": "",
+120	        "during": during,
+121	        "after": "",
+122	        "total": total,
+123	        "top": top,
+124	        "bottom": bottom,
+125	    }
+```
+
+**`django/template/loaders/cached.py`** — get_template(method)
+
+```python
+1	"""
+2	Wrapper class that takes a list of template loaders as an argument and attempts
+3	to load templates from them in order, caching the result.
+4	"""
+5	
+6	import hashlib
+7	
+8	from django.template import TemplateDoesNotExist
+9	from django.template.backends.django import copy_exception
+10	
+11	from .base import Loader as BaseLoader
+12	
+13	
+14	class Loader(BaseLoader):
+15	    def __init__(self, engine, loaders):
+16	        self.get_template_cache = {}
+17	        self.loaders = engine.get_template_loaders(loaders)
+18	        super().__init__(engine)
+19	
+20	    def get_dirs(self):
+21	        for loader in self.loaders:
+22	            if hasattr(loader, "get_dirs"):
+23	                yield from loader.get_dirs()
+24	
+25	    def get_contents(self, origin):
+26	        return origin.loader.get_contents(origin)
+27	
+28	    def get_template(self, template_name, skip=None):
+29	        """
+30	        Perform the caching that gives this loader its name. Often many of the
+31	        templates attempted will be missing, so memory use is of concern here.
+32	        To keep it in check, caching behavior is a little complicated when a
+33	        template is not found. See ticket #26306 for more details.
+34	
+35	        With template debugging disabled, cache the TemplateDoesNotExist class
+36	        for every missing template and raise a new instance of it after
+37	        fetching it from the cache.
+38	
+39	        With template debugging enabled, a unique TemplateDoesNotExist object
+40	        is cached for each missing template to preserve debug data. When
+41	        raising an exception, Python sets __traceback__, __context__, and
+42	        __cause__ attributes on it. Those attributes can contain references to
+43	        all sorts of objects up the call chain and caching them creates a
+44	        memory leak. Thus, unraised copies of the exceptions are cached and
+45	        copies of those copies are raised after they're fetched from the cache.
+46	        """
+47	        key = self.cache_key(template_name, skip)
+48	        cached = self.get_template_cache.get(key)
+49	        if cached:
+50	            if isinstance(cached, type) and issubclass(cached, TemplateDoesNotExist):
+51	                raise cached(template_name)
+52	            elif isinstance(cached, TemplateDoesNotExist):
+53	                raise copy_exception(cached)
+54	            return cached
+55	
+56	        try:
+57	            template = super().get_template(template_name, skip)
+58	        except TemplateDoesNotExist as e:
+59	            self.get_template_cache[key] = (
+60	                copy_exception(e) if self.engine.debug else TemplateDoesNotExist
+61	            )
+62	            raise
+63	        else:
+64	            self.get_template_cache[key] = template
+65	
+66	        return template
+67	
+68	    def get_template_sources(self, template_name):
+69	        for loader in self.loaders:
+70	            yield from loader.get_template_sources(template_name)
+71	
+72	    def cache_key(self, template_name, skip=None):
+73	        """
+74	        Generate a cache key for the template name and skip.
+75	
+76	        If skip is provided, only origins that match template_name are included
+77	        in the cache key. This ensures each template is only parsed and cached
+78	        once if contained in different extend chains like:
+79	
+80	            x -> a -> a
+81	            y -> a -> a
+82	            z -> a -> a
+83	        """
+84	        skip_prefix = ""
+85	
+86	        if skip:
+87	            matching = [
+88	                origin.name for origin in skip if origin.template_name == template_name
+89	            ]
+90	            if matching:
+91	                skip_prefix = self.generate_hash(matching)
+92	
+93	        return "-".join(s for s in (str(template_name), skip_prefix) if s)
+94	
+95	    def generate_hash(self, values):
+96	        return hashlib.sha1("|".join(values).encode()).hexdigest()
+97	
+98	    def reset(self):
+99	        "Empty the template cache."
+100	        self.get_template_cache.clear()
+```
+
+**`django/template/backends/django.py`** — calls(calls), instantiates(instantiates), reraise(calls), Template(instantiates), __init__(method), _check_for_template_tags_with_the_same_name(calls), _check_for_template_tags_with_the_same_name(method), _check_string_if_invalid_is_string(calls), _check_string_if_invalid_is_string(method), BaseEngine(extends), +10 more
+
+```python
+13	from .base import BaseEngine
+14	
+15	
+16	class DjangoTemplates(BaseEngine):
+17	    app_dirname = "templates"
+18	
+19	    def __init__(self, params):
+20	        params = params.copy()
+21	        options = params.pop("OPTIONS").copy()
+22	        options.setdefault("autoescape", True)
+23	        options.setdefault("debug", settings.DEBUG)
+24	        options.setdefault("file_charset", "utf-8")
+25	        libraries = options.get("libraries", {})
+26	        options["libraries"] = self.get_templatetag_libraries(libraries)
+27	        super().__init__(params)
+28	        self.engine = Engine(self.dirs, self.app_dirs, **options)
+29	
+30	    def check(self, **kwargs):
+31	        return [
+32	            *self._check_string_if_invalid_is_string(),
+33	            *self._check_for_template_tags_with_the_same_name(),
+34	        ]
+35	
+36	    def _check_string_if_invalid_is_string(self):
+
+... (gap: _check_for_template_tags_with_the_same_name (django/template/backends/django.py:49)) ...
+
+74	    def from_string(self, template_code):
+75	        return Template(self.engine.from_string(template_code), self)
+76	
+77	    def get_template(self, template_name):
+78	        try:
+79	            return Template(self.engine.get_template(template_name), self)
+80	        except TemplateDoesNotExist as exc:
+81	            reraise(exc, self)
+82	
+83	    def get_templatetag_libraries(self, custom_libraries):
+84	        """
+85	        Return a collation of template tag libraries from installed
+86	        applications and the supplied custom_libraries argument.
+87	        """
+88	        libraries = get_installed_libraries()
+89	        libraries.update(custom_libraries)
+90	        return libraries
+91	
+92	
+93	class Template:
+94	    def __init__(self, template, backend):
+95	        self.template = template
+96	        self.backend = backend
+97	
+98	    @property
+99	    def origin(self):
+100	        return self.template.origin
+101	
+102	    def render(self, context=None, request=None):
+103	        context = make_context(
+104	            context, request, autoescape=self.backend.engine.autoescape
+105	        )
+106	        try:
+107	            return self.template.render(context)
+108	        except TemplateDoesNotExist as exc:
+109	            reraise(exc, self.backend)
+110	
+111	
+112	def copy_exception(exc, backend=None):
+```
+
+**`django/template/base.py`** — render(method), Origin(class), _render(method), render(calls), push_state(calls), calls(calls), parse(method), NodeList(class), NodeList(instantiates), extend_nodelist(calls), +12 more
+
+```python
+966	        """
+967	        pass
+968	
+969	    def render_annotated(self, context):
+970	        """
+971	        Render the node. If debug is True and an exception occurs during
+972	        rendering, the exception is annotated with contextual line information
+973	        where it occurred in the template. For internal usage this method is
+974	        preferred over using the render method directly.
+975	        """
+976	        try:
+977	            return self.render(context)
+978	        except Exception as e:
+979	            if context.template.engine.debug:
+980	                # Store the actual node that caused the exception.
+981	                if not hasattr(e, "_culprit_node"):
+982	                    e._culprit_node = self
+983	                if (
+984	                    not hasattr(e, "template_debug")
+985	                    and context.render_context.template.origin == e._culprit_node.origin
+986	                ):
+987	                    e.template_debug = (
+988	                        context.render_context.template.get_exception_info(
+989	                            e,
+990	                            e._culprit_node.token,
+991	                        )
+992	                    )
+993	            raise
+994	
+995	    def get_nodes_by_type(self, nodetype):
+996	        """
+
+... (gap) ...
+
+1007	        return nodes
+1008	
+1009	
+1010	class NodeList(list):
+1011	    # Set to True the first time a non-TextNode is inserted by
+1012	    # extend_nodelist().
+1013	    contains_nontext = False
+1014	
+1015	    def render(self, context):
+1016	        return SafeString("".join([node.render_annotated(context) for node in self]))
+1017	
+1018	    def get_nodes_by_type(self, nodetype):
+1019	        "Return a list of all nodes of the given type"
+1020	        nodes = []
+1021	        for node in self:
+1022	            nodes.extend(node.get_nodes_by_type(nodetype))
+1023	        return nodes
+1024	
+1025	
+1026	class TextNode(Node):
+1027	    child_nodelists = ()
+1028	
+1029	    def __init__(self, s):
+1030	        self.s = s
+1031	
+1032	    def __repr__(self):
+1033	        return "<%s: %r>" % (self.__class__.__name__, self.s[:25])
+1034	
+1035	    def render(self, context):
+1036	        return self.s
+1037	
+1038	    def render_annotated(self, context):
+1039	        """
+1040	        Return the given value.
+1041	
+1042	        The default implementation of this method handles exceptions raised
+1043	        during rendering, which is not necessary for text nodes.
+1044	        """
+1045	        return self.s
+1046	
+1047	
+1048	def render_value_in_context(value, context):
+```
+
+**`django/template/context.py`** — __contains__(method), get(method), __delitem__(method), setdefault(method), new(method), flatten(method), RenderContext(class), RenderContext(instantiates), __init__(method), _reset_dicts(calls), +14 more
+
+```python
+26	
+27	
+28	class BaseContext:
+29	    def __init__(self, dict_=None):
+30	        self._reset_dicts(dict_)
+31	
+32	    def _reset_dicts(self, value=None):
+33	        builtins = {"True": True, "False": False, "None": None}
+34	        self.dicts = [builtins]
+35	        if isinstance(value, BaseContext):
+36	            self.dicts += value.dicts[1:]
+37	        elif value is not None:
+38	            self.dicts.append(value)
+39	
+40	    def __copy__(self):
+41	        duplicate = BaseContext()
+42	        duplicate.__class__ = self.__class__
+43	        duplicate.__dict__ = copy(self.__dict__)
+44	        duplicate.dicts = self.dicts[:]
+45	        return duplicate
+46	
+47	    def __repr__(self):
+48	        return repr(self.dicts)
+49	
+50	    def __iter__(self):
+51	        return reversed(self.dicts)
+52	
+53	    def push(self, *args, **kwargs):
+54	        dicts = []
+55	        for d in args:
+56	            if isinstance(d, BaseContext):
+57	                dicts += d.dicts[1:]
+58	            else:
+59	                dicts.append(d)
+60	        return ContextDict(self, *dicts, **kwargs)
+61	
+62	    def pop(self):
+63	        if len(self.dicts) == 1:
+64	            raise ContextPopException
+65	        return self.dicts.pop()
+66	
+67	    def __setitem__(self, key, value):
+68	        "Set a variable in the current context"
+69	        self.dicts[-1][key] = value
+70	
+71	    def set_upward(self, key, value):
+72	        """
+
+... (gap) ...
+
+173	        return ContextDict(self, other_dict)
+174	
+175	
+176	class RenderContext(BaseContext):
+177	    """
+178	    A stack container for storing Template state.
+179	
+180	    RenderContext simplifies the implementation of template Nodes by providing a
+181	    safe place to store state between invocations of a node's `render` method.
+182	
+183	    The RenderContext also provides scoping rules that are more sensible for
+184	    'template local' variables. The render context stack is pushed before each
+185	    template is rendered, creating a fresh scope with nothing in it. Name
+186	    resolution fails if a variable is not found at the top of the RequestContext
+187	    stack. Thus, variables are local to a specific template and don't affect the
+188	    rendering of other templates as they would if they were stored in the normal
+189	    template context.
+190	    """
+191	
+192	    template = None
+193	
+194	    def __iter__(self):
+195	        yield from self.dicts[-1]
+196	
+197	    def __contains__(self, key):
+198	        return key in self.dicts[-1]
+199	
+200	    def get(self, key, otherwise=None):
+201	        return self.dicts[-1].get(key, otherwise)
+202	
+203	    def __getitem__(self, key):
+204	        return self.dicts[-1][key]
+205	
+206	    @contextmanager
+207	    def push_state(self, template, isolated_context=True):
+208	        initial = self.template
+209	        self.template = template
+210	        if isolated_context:
+211	            self.push()
+212	        try:
+213	            yield
+214	        finally:
+215	            self.template = initial
+216	            if isolated_context:
+217	                self.pop()
+218	
+219	
+220	class RequestContext(Context):
+```
+
+**`django/db/migrations/writer.py`** — unindent(calls), _write(calls), OperationWriter(class), OperationWriter(instantiates), __init__(method), serialize(calls), serialize(method), _write(function), unindent(method), deconstruct(calls), +9 more
+
+```python
+27	                _arg_value, (list, tuple, dict)
+28	            ):
+29	                if isinstance(_arg_value, dict):
+30	                    self.feed("%s={" % _arg_name)
+31	                    self.indent()
+32	                    for key, value in _arg_value.items():
+33	                        key_string, key_imports = MigrationWriter.serialize(key)
+34	                        arg_string, arg_imports = MigrationWriter.serialize(value)
+35	                        args = arg_string.splitlines()
+36	                        if len(args) > 1:
+37	                            self.feed("%s: %s" % (key_string, args[0]))
+38	                            for arg in args[1:-1]:
+39	                                self.feed(arg)
+40	                            self.feed("%s," % args[-1])
+
+... (gap: indent (django/db/migrations/writer.py:105), unindent (django/db/migrations/writer.py:108)) ...
+
+111	    def feed(self, line):
+112	        self.buff.append(" " * (self.indentation * 4) + line)
+113	
+114	    def render(self):
+115	        return "\n".join(self.buff)
+116	
+117	
+118	class MigrationWriter:
+
+... (gap: __init__ (django/db/migrations/writer.py:124), as_string (django/db/migrations/writer.py:129)) ...
+
+138	        # Deconstruct operations
+139	        operations = []
+140	        for operation in self.migration.operations:
+141	            operation_string, operation_imports = OperationWriter(operation).serialize()
+142	            imports.update(operation_imports)
+143	            operations.append(operation_string)
+144	        items["operations"] = "\n".join(operations) + "\n" if operations else ""
+
+... (gap) ...
+
+153	                )
+154	                imports.add("from django.conf import settings")
+155	            else:
+156	                dependencies.append("        %s," % self.serialize(dependency)[0])
+157	        items["dependencies"] = (
+158	            "\n".join(sorted(dependencies)) + "\n" if dependencies else ""
+159	        )
+```
+
+**`django/forms/widgets.py`** — render_css(method), __getitem__(method), references(references), __add__(method), _media(function), Media(instantiates), calls(calls), absolute_path(calls), merge(calls), __init__(method), +14 more
+
+```python
+55	    "SelectDateWidget",
+56	)
+57	
+58	MEDIA_TYPES = ("css", "js")
+59	
+60	
+61	class MediaOrderConflictWarning(RuntimeWarning):
+
+... (gap: MediaAsset (django/forms/widgets.py:66), __init__ (django/forms/widgets.py:69), __eq__ (django/forms/widgets.py:73), __hash__ (django/forms/widgets.py:79), __str__ (django/forms/widgets.py:83), __repr__ (django/forms/widgets.py:90), +2 more) ...
+
+109	        super().__init__(src, **attributes)
+110	
+111	
+112	@html_safe
+113	class Media:
+114	    def __init__(self, media=None, css=None, js=None):
+115	        if media is not None:
+
+... (gap) ...
+
+126	    def __repr__(self):
+127	        return "Media(css=%r, js=%r)" % (self._css, self._js)
+128	
+129	    def __str__(self):
+130	        return self.render()
+131	
+132	    @property
+133	    def _css(self):
+134	        css = defaultdict(list)
+135	        for css_list in self._css_lists:
+136	            for medium, sublist in css_list.items():
+137	                css[medium].append(sublist)
+138	        return {medium: self.merge(*lists) for medium, lists in css.items()}
+139	
+140	    @property
+141	    def _js(self):
+142	        return self.merge(*self._js_lists)
+143	
+144	    def render(self):
+145	        return mark_safe(
+146	            "\n".join(
+147	                chain.from_iterable(
+148	                    getattr(self, "render_" + name)() for name in MEDIA_TYPES
+149	                )
+150	            )
+151	        )
+152	
+153	    def render_js(self):
+154	        return [
+155	            (
+156	                path.__html__()
+157	                if hasattr(path, "__html__")
+158	                else format_html('<script src="{}"></script>', self.absolute_path(path))
+159	            )
+160	            for path in self._js
+161	        ]
+
+... (gap) ...
+
+1033	        """
+1034	        raise NotImplementedError("Subclasses must implement this method.")
+1035	
+1036	    def _get_media(self):
+1037	        """
+1038	        Media for a multiwidget is the combination of all media of the
+1039	        subwidgets.
+1040	        """
+1041	        media = Media()
+1042	        for w in self.widgets:
+1043	            media += w.media
+1044	        return media
+1045	
+1046	    media = property(_get_media)
+1047	
+```
+
+**Not shown above — explore these names for their source**
+
+- django/template/backends/dummy.py: get_template:24, TemplateStrings:11, Template:42, __init__:14, from_string:21
+- ... and 34 more files
+
+---
+> **Verbatim source for 7 files is included above — treat it as already Read.** Some sections were trimmed for size; gap markers and file headers name what was elided. For those, or anything under "Not shown above", make ANOTHER codegraph_explore with those exact names instead of reading the files — it returns their source with line numbers.

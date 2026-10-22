@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js callers jaccard_index)
+# code=0 durée=0.371s
+
+Callers of "jaccard_index" (1):
+
+function jaccard_index (rust) — crates/core/flags/parse.rs:454
+function    find_similar_names
+  crates/core/flags/parse.rs:418
+

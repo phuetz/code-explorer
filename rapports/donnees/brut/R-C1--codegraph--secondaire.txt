@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js callers build_from_result)
+# code=0 durée=0.310s
+
+Callers of "build_from_result" (4):
+
+method HaystackBuilder::build_from_result (rust) — crates/core/haystack.rs:31
+function    search
+  crates/core/main.rs:107
+
+function    files_parallel
+  crates/core/main.rs:271
+
+function    search_parallel
+  crates/core/main.rs:160
+
+function    files
+  crates/core/main.rs:235
+

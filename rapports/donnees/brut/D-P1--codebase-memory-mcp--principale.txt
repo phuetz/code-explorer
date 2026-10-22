@@ -1,0 +1,42 @@
+# Approfondissement k=1..8 par query_graph, de login (django/contrib/auth/__init__.py) vers get_random_string (django/utils/crypto.py)
+# résultat : {"id": "D-P1", "trouve": true, "chemin": "tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.login tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf.rotate_token tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf._add_new_csrf_cookie tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf._get_new_csrf_string tmp-claude-0-ce-repos-cbm-django.django.utils.crypto.get_random_string", "requetes": 4, "secondes": 7.291, "caracteres": 1257, "jetons_approx": 314}
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'login', file_path:'django/contrib/auth/__init__.py'})-[:CALLS]->(b {name:'get_random_string', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'login', file_path:'django/contrib/auth/__init__.py'})-[:CALLS]->(x1)-[:CALLS]->(b {name:'get_random_string', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, x1.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'login', file_path:'django/contrib/auth/__init__.py'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(b {name:'get_random_string', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 0  (cols: a.qualified_name x1.qualified_name x2.qualified_name b.qualified_name)
+returned: 0
+total: 0
+total_relation: eq
+has_more: false
+truncated: false
+hint: "Query returned no results. Use get_graph_schema() to see available labels and edge types."
+
+
+$ codebase-memory-mcp cli --quiet query_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"query\": \"MATCH (a {name:'login', file_path:'django/contrib/auth/__init__.py'})-[:CALLS]->(x1)-[:CALLS]->(x2)-[:CALLS]->(x3)-[:CALLS]->(b {name:'get_random_string', file_path:'django/utils/crypto.py'}) RETURN a.qualified_name, x1.qualified_name, x2.qualified_name, x3.qualified_name, b.qualified_name LIMIT 1\"}"
+rows: 1  (cols: a.qualified_name x1.qualified_name x2.qualified_name x3.qualified_name b.qualified_name)
+  tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.login tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf.rotate_token tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf._add_new_csrf_cookie tmp-claude-0-ce-repos-cbm-django.django.middleware.csrf._get_new_csrf_string tmp-claude-0-ce-repos-cbm-django.django.utils.crypto.get_random_string
+returned: 1
+total: 1
+total_relation: eq
+has_more: false
+truncated: false
+

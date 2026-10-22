@@ -1,0 +1,26 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"function_name\": \"salted_hmac\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=1.247s
+function: salted_hmac
+direction: inbound
+callers_total: 12
+callers_total_relation: eq
+callers: 12  (rows: name hop; qn = group prefix empty ? name : prefix + "." + name; "" marks empty prefix)
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.base_user.AbstractBaseUser:
+  _get_session_auth_hash 1
+  get_session_auth_fallback_hash 2
+  get_session_auth_hash 2
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.tokens.PasswordResetTokenGenerator:
+  _make_token_with_timestamp 1
+  check_token 2
+  make_token 2
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.views.PasswordResetConfirmView:
+  dispatch 3
+tmp-claude-0-ce-repos-cbm-django.django.core.signing.Signer:
+  sign 3
+  signature 2
+  unsign 3
+tmp-claude-0-ce-repos-cbm-django.django.core.signing:
+  base64_hmac 1
+tmp-claude-0-ce-repos-cbm-django.django.utils.inspect:
+  _get_func_parameters 3
+

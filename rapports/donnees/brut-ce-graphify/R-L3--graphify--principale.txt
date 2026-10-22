@@ -1,0 +1,13 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify explain eprint_nothing_searched)
+# code=0 durée=0.421s
+Node: eprint_nothing_searched()
+  ID:        crates_core_main_eprint_nothing_searched
+  Source:    crates/core/main.rs L414
+  Type:      code
+  Community: 58
+  Degree:    3
+
+Connections (3):
+  <-- main.rs [contains] [EXTRACTED] crates/core/main.rs:L414
+  <-- search() [calls] [EXTRACTED] crates/core/main.rs:L144
+  <-- search_parallel() [calls] [EXTRACTED] crates/core/main.rs:L220

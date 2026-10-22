@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gc/django && graphicle graph path django/shortcuts.py::render() django/template/loader.py::get_template())
+# code=0 durée=0.389s
+Shortest path (2 hops):
+  render() --calls [EXTRACTED]--> render_to_string() --calls [EXTRACTED]--> get_template()

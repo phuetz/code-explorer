@@ -1,0 +1,494 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js explore crates/core/main.rs::main crates/core/flags/config.rs::args)
+# code=0 durée=0.644s
+**Exploration: crates/core/main.rs::main crates/core/flags/config.rs::args**
+
+Found 99 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `Flag` (crates/core/flags/mod.rs:71) — 8 callers in `crates/core/flags/defs.rs`, `crates/core/flags/doc/help.rs`, `crates/core/flags/doc/man.rs`, `crates/core/flags/parse.rs`; no tests found within 3 caller hops
+- `args` (crates/core/flags/config.rs:16) — 1 caller in `crates/core/flags/parse.rs`; no tests found within 3 caller hops
+- `Core` (crates/searcher/src/searcher/core.rs:21) — 2 callers in `crates/searcher/src/searcher/glue.rs`, `crates/searcher/src/searcher/core.rs`; no tests found within 3 caller hops
+- `Config` (crates/regex/src/config.rs:25) — 4 callers in `crates/regex/src/matcher.rs`, `crates/regex/src/config.rs`; no tests found within 3 caller hops
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`crates/core/flags/defs.rs`** — Flag(implements), name_short(calls), aliases(calls), name_negated(calls), is_switch(calls), +32 more
+
+```rust
+41	/// The order of these flags matter. It determines the order of the flags in
+42	/// the generated documentation (`-h`, `--help` and the man page) within each
+43	/// category. (This is why the deprecated flags are last.)
+44	pub(super) const FLAGS: &[&dyn Flag] = &[
+45	    // -e/--regexp and -f/--file should come before anything else in the
+46	    // same category.
+47	    &Regexp,
+
+... (gap) ...
+
+515	
+516	/// --block-buffered
+517	#[derive(Debug)]
+518	struct BlockBuffered;
+519	
+520	impl Flag for BlockBuffered {
+521	    fn is_switch(&self) -> bool {
+522	        true
+523	    }
+
+... (gap) ...
+
+635	
+636	/// -s/--case-sensitive
+637	#[derive(Debug)]
+638	struct CaseSensitive;
+639	
+640	impl Flag for CaseSensitive {
+641	    fn is_switch(&self) -> bool {
+642	        true
+643	    }
+
+... (gap) ...
+
+811	
+812	/// --colors
+813	#[derive(Debug)]
+814	struct Colors;
+815	
+816	impl Flag for Colors {
+817	    fn is_switch(&self) -> bool {
+818	        false
+819	    }
+
+... (gap) ...
+
+2227	
+2228	/// -l/--files-without-match
+2229	#[derive(Debug)]
+2230	struct FilesWithoutMatch;
+2231	
+2232	impl Flag for FilesWithoutMatch {
+2233	    fn is_switch(&self) -> bool {
+2234	        true
+2235	    }
+
+... (gap) ...
+
+2591	
+2592	/// --glob-case-insensitive
+2593	#[derive(Debug)]
+2594	struct GlobCaseInsensitive;
+2595	
+2596	impl Flag for GlobCaseInsensitive {
+2597	    fn is_switch(&self) -> bool {
+2598	        true
+2599	    }
+
+... (gap) ...
+
+3327	
+3328	/// --include-zero
+3329	#[derive(Debug)]
+3330	struct IncludeZero;
+3331	
+3332	impl Flag for IncludeZero {
+3333	    fn is_switch(&self) -> bool {
+3334	        true
+3335	    }
+
+... (gap) ...
+
+3534	
+3535	/// --line-buffered
+3536	#[derive(Debug)]
+3537	struct LineBuffered;
+3538	
+3539	impl Flag for LineBuffered {
+3540	    fn is_switch(&self) -> bool {
+3541	        true
+3542	    }
+
+... (gap) ...
+
+4318	
+4319	/// --no-ignore
+4320	#[derive(Debug)]
+4321	struct NoIgnore;
+4322	
+4323	impl Flag for NoIgnore {
+4324	    fn is_switch(&self) -> bool {
+4325	        true
+4326	    }
+
+... (gap) ...
+
+4580	
+4581	/// --no-ignore-messages
+4582	#[derive(Debug)]
+4583	struct NoIgnoreMessages;
+4584	
+4585	impl Flag for NoIgnoreMessages {
+4586	    fn is_switch(&self) -> bool {
+4587	        true
+4588	    }
+
+... (gap) ...
+
+6059	
+6060	/// -z/--search-zip
+6061	#[derive(Debug)]
+6062	struct SearchZip;
+6063	
+6064	impl Flag for SearchZip {
+6065	    fn is_switch(&self) -> bool {
+6066	        true
+6067	    }
+
+... (gap) ...
+
+6298	
+6299	/// --sort
+6300	#[derive(Debug)]
+6301	struct Sort;
+6302	
+6303	impl Flag for Sort {
+6304	    fn is_switch(&self) -> bool {
+6305	        false
+6306	    }
+
+... (gap) ...
+
+6859	
+6860	/// -t/--type
+6861	#[derive(Debug)]
+6862	struct Type;
+6863	
+6864	impl Flag for Type {
+6865	    fn is_switch(&self) -> bool {
+6866	        false
+6867	    }
+6868	    fn name_short(&self) -> Option<u8> {
+6869	        Some(b't')
+6870	    }
+6871	    fn name_long(&self) -> &'static str {
+6872	        "type"
+6873	    }
+
+... (gap) ...
+
+7626	
+7627	        let mut taken = vec![false; 128];
+7628	        for flag in FLAGS.iter() {
+7629	            let Some(short) = flag.name_short() else { continue };
+7630	            taken[usize::from(short)] = true;
+7631	        }
+7632	
+
+... (gap) ...
+
+7638	    }
+7639	
+7640	    #[test]
+7641	    fn shorts_all_ascii_alphanumeric() {
+7642	        for flag in FLAGS.iter() {
+7643	            let Some(byte) = flag.name_short() else { continue };
+7644	            let long = flag.name_long();
+7645	            assert!(
+7646	                byte.is_ascii_alphanumeric() || byte == b'.',
+7647	                "\\x{byte:0X} is not a valid short flag for {long}",
+7648	            )
+7649	        }
+7650	    }
+7651	
+7652	    #[test]
+7653	    fn longs_all_ascii_alphanumeric() {
+7654	        for flag in FLAGS.iter() {
+7655	            let long = flag.name_long();
+7656	            let count = long.chars().count();
+7657	            assert!(count >= 2, "flag '{long}' is less than 2 characters");
+7658	            assert!(
+… lines 7659-7690 of `longs_all_ascii_alphanumeric` elided — codegraph_explore `crates/core/flags/defs.rs:7659-7690` returns them
+```
+
+**`crates/searcher/src/searcher/core.rs`** — count_lines(calls), detect_binary(calls), find(method), has_exceeded_match_limit(calls), shortest_match(method), +32 more
+
+```rust
+18	}
+19	
+20	#[derive(Debug)]
+21	pub(crate) struct Core<'s, M: 's, S> {
+22	    config: &'s Config,
+23	    matcher: M,
+24	    searcher: &'s Searcher,
+25	    sink: S,
+26	    binary: bool,
+27	    pos: usize,
+28	    absolute_byte_offset: u64,
+29	    binary_byte_offset: Option<usize>,
+30	    line_number: Option<u64>,
+31	    last_line_counted: usize,
+32	    last_line_visited: usize,
+33	    after_context_left: usize,
+34	    has_sunk: bool,
+35	    has_matched: bool,
+36	    count: u64,
+37	}
+38	
+39	impl<'s, M: Matcher, S: Sink> Core<'s, M, S> {
+40	    pub(crate) fn new(
+41	        searcher: &'s Searcher,
+42	        matcher: M,
+43	        sink: S,
+44	        binary: bool,
+45	    ) -> Core<'s, M, S> {
+46	        let line_number =
+47	            if searcher.config.line_number { Some(1) } else { None };
+48	        let core = Core {
+49	            config: &searcher.config,
+50	            matcher,
+51	            searcher,
+52	            sink,
+53	            binary,
+54	            pos: 0,
+55	            absolute_byte_offset: 0,
+56	            binary_byte_offset: None,
+57	            line_number,
+58	            last_line_counted: 0,
+59	            last_line_visited: 0,
+60	            after_context_left: 0,
+61	            has_sunk: false,
+62	            has_matched: false,
+63	            count: 0,
+64	        };
+65	        if !core.searcher.multi_line_with_matcher(&core.matcher) {
+66	            if core.is_line_by_line_fast() {
+67	                log::trace!("searcher core: will use fast line searcher");
+68	            } else {
+69	                log::trace!("searcher core: will use slow line searcher");
+70	            }
+71	        }
+72	        core
+73	    }
+74	
+75	    pub(crate) fn pos(&self) -> usize {
+76	        self.pos
+77	    }
+78	
+79	    pub(crate) fn set_pos(&mut self, pos: usize) {
+80	        self.pos = pos;
+81	    }
+82	
+83	    fn count(&self) -> u64 {
+84	        self.count
+85	    }
+86	
+87	    fn increment_count(&mut self) {
+88	        self.count += 1;
+89	    }
+90	
+91	    pub(crate) fn binary_byte_offset(&self) -> Option<u64> {
+92	        self.binary_byte_offset.map(|offset| offset as u64)
+93	    }
+94	
+95	    pub(crate) fn matcher(&self) -> &M {
+96	        &self.matcher
+97	    }
+98	
+99	    pub(crate) fn matched(
+100	        &mut self,
+101	        buf: &[u8],
+102	        range: &Range,
+103	    ) -> Result<bool, S::Error> {
+104	        self.sink_matched(buf, range)
+105	    }
+106	
+107	    pub(crate) fn binary_data(
+108	        &mut self,
+
+... (gap) ...
+
+476	    fn find_by_line_fast(
+477	        &mut self,
+478	        buf: &[u8],
+479	    ) -> Result<Option<Range>, S::Error> {
+480	        debug_assert!(!self.searcher.multi_line_with_matcher(&self.matcher));
+481	        debug_assert!(self.is_line_by_line_fast());
+482	
+483	        let mut pos = self.pos();
+484	        while !buf[pos..].is_empty() {
+485	            if self.has_exceeded_match_limit() {
+486	                return Ok(None);
+487	            }
+488	            match self.matcher.find_candidate_line(&buf[pos..]) {
+489	                Err(err) => return Err(S::Error::error_message(err)),
+490	                Ok(None) => return Ok(None),
+491	                Ok(Some(LineMatchKind::Confirmed(i))) => {
+492	                    let line = lines::locate(
+493	                        buf,
+494	                        self.config.line_term.as_byte(),
+495	                        Range::zero(i).offset(pos),
+
+... (gap) ...
+
+519	    }
+520	
+521	    #[inline(always)]
+522	    fn sink_matched(
+523	        &mut self,
+524	        buf: &[u8],
+525	        range: &Range,
+526	    ) -> Result<bool, S::Error> {
+527	        if self.binary && self.detect_binary(buf, range)? {
+528	            return Ok(false);
+529	        }
+530	        if !self.sink_break_context(range.start())? {
+531	            return Ok(false);
+532	        }
+533	        self.count_lines(buf, range.start());
+534	        let offset = self.absolute_byte_offset + range.start() as u64;
+535	        let linebuf = &buf[*range];
+536	        let keepgoing = self.sink.matched(
+537	            &self.searcher,
+538	            &SinkMatch {
+539	                line_term: self.config.line_term,
+540	                bytes: linebuf,
+541	                absolute_byte_offset: offset,
+542	                line_number: self.line_number,
+543	                buffer: buf,
+544	                bytes_range_in_buffer: range.start()..range.end(),
+545	            },
+546	        )?;
+547	        if !keepgoing {
+548	            return Ok(false);
+549	        }
+550	        self.last_line_visited = range.end();
+551	        self.after_context_left = self.config.after_context;
+552	        self.has_sunk = true;
+553	        Ok(true)
+554	    }
+555	
+556	    fn sink_before_context(
+557	        &mut self,
+558	        buf: &[u8],
+… lines 559-583 of `sink_before_context` elided — codegraph_explore `crates/searcher/src/searcher/core.rs:559-583` returns them
+```
+
+**`crates/searcher/src/line_buffer.rs`** — default(calls), DEFAULT_BUFFER_CAPACITY(variable), BufferAllocation(enum), default(method), BinaryDetection(enum), +23 more
+
+```rust
+83	/// The configuration of a buffer. This contains options that are fixed once
+84	/// a buffer has been constructed.
+85	#[derive(Clone, Copy, Debug)]
+86	struct Config {
+87	    /// The number of bytes to attempt to read at a time.
+88	    capacity: usize,
+89	    /// The line terminator.
+90	    lineterm: u8,
+91	    /// The behavior for handling long lines.
+92	    buffer_alloc: BufferAllocation,
+93	    /// When set, the presence of the given byte indicates binary content.
+94	    binary: BinaryDetection,
+95	}
+96	
+97	impl Default for Config {
+98	    fn default() -> Config {
+99	        Config {
+100	            capacity: DEFAULT_BUFFER_CAPACITY,
+101	            lineterm: b'\n',
+102	            buffer_alloc: BufferAllocation::default(),
+103	            binary: BinaryDetection::default(),
+104	        }
+105	    }
+106	}
+107	
+108	/// A builder for constructing line buffers.
+109	#[derive(Clone, Debug, Default)]
+110	pub(crate) struct LineBufferBuilder {
+111	    config: Config,
+112	}
+113	
+114	impl LineBufferBuilder {
+115	    /// Create a new builder for a buffer.
+116	    pub(crate) fn new() -> LineBufferBuilder {
+117	        LineBufferBuilder { config: Config::default() }
+118	    }
+119	
+120	    /// Create a new line buffer from this builder's configuration.
+121	    pub(crate) fn build(&self) -> LineBuffer {
+```
+
+**`crates/printer/src/summary.rs`** — SummaryBuilder(struct), new(calls), new(method), count_no_path(function), count_no_path_even_with_path(function), +21 more
+
+```rust
+26	/// implementation. Once a printer is build, the configuration is frozen and
+27	/// cannot changed.
+28	#[derive(Debug, Clone)]
+29	struct Config {
+30	    kind: SummaryKind,
+31	    colors: ColorSpecs,
+32	    hyperlink: HyperlinkConfig,
+33	    stats: bool,
+34	    path: bool,
+35	    exclude_zero: bool,
+36	    separator_field: Arc<Vec<u8>>,
+37	    separator_path: Option<u8>,
+38	    path_terminator: Option<u8>,
+39	}
+40	
+41	impl Default for Config {
+42	    fn default() -> Config {
+43	        Config {
+44	            kind: SummaryKind::Count,
+45	            colors: ColorSpecs::default(),
+46	            hyperlink: HyperlinkConfig::default(),
+47	            stats: false,
+48	            path: true,
+49	            exclude_zero: true,
+50	            separator_field: Arc::new(b":".to_vec()),
+51	            separator_path: None,
+52	            path_terminator: None,
+53	        }
+54	    }
+55	}
+56	
+57	/// The type of summary output (if any) to print.
+
+... (gap: SummaryKind (crates/printer/src/summary.rs:59), Count (crates/printer/src/summary.rs:65), CountMatches (crates/printer/src/summary.rs:71), PathWithMatch (crates/printer/src/summary.rs:77), PathWithoutMatch (crates/printer/src/summary.rs:83), QuietWithMatch (crates/printer/src/summary.rs:88), +43 more) ...
+
+810	    }
+811	
+812	    #[test]
+813	    fn path_with_match_error() {
+814	        let matcher = RegexMatcher::new(r"Watson").unwrap();
+815	        let mut printer = SummaryBuilder::new()
+816	            .kind(SummaryKind::PathWithMatch)
+817	            .build_no_color(vec![]);
+818	        let res = SearcherBuilder::new().build().search_reader(
+819	            &matcher,
+820	            SHERLOCK,
+821	            printer.sink(&matcher),
+822	        );
+823	        assert!(res.is_err());
+824	    }
+825	
+826	    #[test]
+827	    fn path_without_match_error() {
+```
+
+**Not shown above — explore these names for their source**
+
+- crates/regex/src/config.rs: Config:25, build_many:75, is_fixed_strings:102, default:46, is_case_insensitive:84, new:166, +3 more
+- crates/core/flags/mod.rs: Flag:71, doc_long:143, name_negated:111, doc_variable:124, doc_category:132, doc_short:139, +7 more
+- crates/core/main.rs: main:43, run:77, search:107, files_parallel:271, search_parallel:160, types:329, +5 more
+- crates/core/flags/config.rs: args:16, parse:57, parse_reader:78, basic:110, error:133, error:158
+- crates/core/flags/parse.rs: parse_low:64, set_log_levels:116, new:176, parse:221, parse:49, ParseResult:27, +6 more
+- crates/core/flags/lowargs.rs: LowArgs:33, LoggingMode:646, Mode:153, default:339, ColorChoice:321
+- crates/core/flags/hiargs.rs: threads:853, mode:536, matches_possible:521, quiet:674, HiArgs:36, stats:822, +2 more
+- crates/regex/src/matcher.rs: build_many:53, case_insensitive:103, dot_matches_new_line:143, build:45, crlf:322, swap_greed:157, +4 more
+- crates/regex/src/ast.rs: any_uppercase:39, any_literal:47, AstAnalysis:6, from_ast:27
+- crates/core/messages.rs: set_messages:108, set_ignore_messages:124, errored:129
+- ... and 10 more files
+
+> Some file sections were trimmed for size. Elided symbols are named inside gap markers as `name (file:line)` and preferred in the file header — run another `codegraph_explore` with those exact names for their source.

@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gc/ky && graphicle graph path createRequest getBodySize)
+# code=0 durée=0.035s
+Shortest path (4 hops):
+  createRequest() <--contains [EXTRACTED]-- source/index.ts --imports_from [EXTRACTED]--> Ky.ts --imports_from [EXTRACTED]--> body.ts --contains [EXTRACTED]--> getBodySize()

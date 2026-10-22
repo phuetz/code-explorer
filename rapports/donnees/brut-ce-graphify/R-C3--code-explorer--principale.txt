@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer impact jaccard_index --direction upstream)
+# code=0 durée=0.057s
+Impact Analysis for 'jaccard_index' (direction: upstream)
+ID: Function:crates/core/flags/parse.rs:jaccard_index
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (1 nodes):
+    Function find_similar_names (crates/core/flags/parse.rs:418)
+  Depth 2 (1 nodes):
+    Function suggest (crates/core/flags/parse.rs:404)
+  Depth 3 (1 nodes):
+    Function parse (crates/core/flags/parse.rs:221)
+  Depth 4 (1 nodes):
+    Struct Parser (crates/core/flags/parse.rs:161)
+  Depth 5 (1 nodes):
+    Function new (crates/core/flags/parse.rs:374)
+  Total affected: 5 symbols

@@ -1,0 +1,38 @@
+$ (cd $BANC/repos-cg/django && codegraph.js query salted_hmac)
+# code=0 durée=0.355s
+
+Search Results for "salted_hmac":
+
+function    salted_hmac
+  django/utils/crypto.py:19
+  (key_salt, value, secret=None, *, algorithm="sha1")
+
+method      test_salted_hmac
+  tests/utils_tests/test_crypto.py:21
+  (self)
+
+import      django.utils.crypto
+  django/contrib/auth/base_user.py:17
+  from django.utils.crypto import salted_hmac
+
+import      django.utils.crypto
+  django/contrib/auth/tokens.py:4
+  from django.utils.crypto import constant_time_compare, salted_hmac
+
+import      django.utils.crypto
+  django/core/signing.py:43
+  from django.utils.crypto import constant_time_compare, salted_hmac
+
+method      _make_hash_value
+  django/contrib/auth/tokens.py:98
+  (self, user, timestamp)
+
+import      django.utils.crypto
+  tests/utils_tests/test_crypto.py:5
+  from django.utils.crypto import (
+    InvalidAlgorithm,
+    constant_time_compare,
+    pbkdf2,
+    salted_hmac,
+)
+

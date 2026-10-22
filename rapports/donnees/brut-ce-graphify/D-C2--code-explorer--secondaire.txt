@@ -1,0 +1,39 @@
+$ (cd $BANC/repos-ce/django && code-explorer context is_same_domain)
+# code=0 durée=1.093s
+Symbol: is_same_domain (Function)
+ID:     Function:django/utils/http.py:is_same_domain
+File:   django/utils/http.py
+Lines:  223-240
+
+Callers (5):
+  <- Function validate_host [confiance 0.95; named-import @ django/http/request.py:833]
+  <- Function _check_referer [confiance 0.95; named-import @ django/middleware/csrf.py:316]
+  <- Function _origin_verified [confiance 0.95; named-import @ django/middleware/csrf.py:293]
+  <- Function test_bad [confiance 0.95; named-import @ tests/utils_tests/test_http.py:320]
+  <- Function test_good [confiance 0.95; named-import @ tests/utils_tests/test_http.py:311]
+
+Caller paths (2 hops):
+  <- validate_host <- get_host
+  <- validate_host <- assertRedirects
+  <- _check_referer <- process_view
+  <- _check_referer <- _check_referer_rejects
+  <- _check_referer <- test_https_malformed_host
+  <- _origin_verified <- process_view
+  <- _origin_verified <- test_bad_origin_bad_domain
+  <- _origin_verified <- test_bad_origin_bad_protocol
+  <- _origin_verified <- test_bad_origin_cannot_be_parsed
+  <- _origin_verified <- test_bad_origin_csrf_trusted_origin_bad_protocol
+  <- _origin_verified <- test_bad_origin_null_origin
+  <- _origin_verified <- test_good_origin_csrf_trusted_origin_allowed
+
+Callees (1):
+  -> Function lower [confiance 0.50; global @ django/utils/http.py:235]
+
+Callee paths (2 hops):
+  -> lower -> lower
+
+Incoming relationships:
+  <--[DEFINES]-- File http.py
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community utils_tests

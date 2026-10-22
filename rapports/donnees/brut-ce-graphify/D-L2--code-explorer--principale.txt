@@ -1,0 +1,43 @@
+$ (cd $BANC/repos-ce/django && code-explorer context salted_hmac)
+# code=0 durée=0.913s
+Symbol: salted_hmac (Function)
+ID:     Function:django/utils/crypto.py:salted_hmac
+File:   django/utils/crypto.py
+Lines:  19-45
+
+Callers (5):
+  <- Function _get_session_auth_hash [confiance 0.95; named-import @ django/contrib/auth/base_user.py:147]
+  <- Function _make_token_with_timestamp [confiance 0.95; named-import @ django/contrib/auth/tokens.py:88]
+  <- Function base64_hmac [confiance 0.95; named-import @ django/core/signing.py:100]
+  <- Function test_invalid_algorithm [confiance 0.95; named-import @ tests/utils_tests/test_crypto.py:58]
+  <- Function test_salted_hmac [confiance 0.95; named-import @ tests/utils_tests/test_crypto.py:53]
+
+Caller paths (2 hops):
+  <- _get_session_auth_hash <- get_session_auth_fallback_hash
+  <- _get_session_auth_hash <- get_session_auth_hash
+  <- _make_token_with_timestamp <- check_token
+  <- _make_token_with_timestamp <- make_token
+  <- base64_hmac <- signature
+  <- base64_hmac <- test_signature
+  <- base64_hmac <- test_signature_with_salt
+
+Callees (4):
+  -> Class InvalidAlgorithm [confiance 1.00; same-file @ django/utils/crypto.py:35]
+  -> Function new [confiance 0.50; global @ django/utils/crypto.py:45]
+  -> Function force_bytes [confiance 0.95; named-import @ django/utils/crypto.py:30]
+  -> Property hasher [confiance 0.50; global @ django/utils/crypto.py:40]
+
+Callee paths (2 hops):
+  -> new -> copy
+  -> new -> _reset_dicts
+  -> new -> new
+  -> new -> super
+  -> force_bytes -> decode
+  -> force_bytes -> encode
+  -> force_bytes -> is_protected_type
+
+Incoming relationships:
+  <--[DEFINES]-- File crypto.py
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community utils_tests

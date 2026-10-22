@@ -1,0 +1,10 @@
+$ (cd $BANC/repos-gf/django && graphify path django/core/signing.py::dumps() django/utils/crypto.py::salted_hmac())
+# code=3 durée=3.793s
+
+[stderr]
+Ambiguous: 'django/core/signing.py::dumps()' matches 2 nodes in django/core/signing.py.
+  L124
+    id: django_core_signing_jsonserializer_dumps
+  L131
+    id: django_core_signing_dumps
+Retry with the full node id.

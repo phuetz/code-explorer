@@ -1,0 +1,20 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"function_name\": \"rotate_token\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=1.027s
+function: rotate_token
+direction: inbound
+callers_total: 8
+callers_total_relation: eq
+callers: 8  (rows: name hop; qn = group prefix empty ? name : prefix + "." + name; "" marks empty prefix)
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth:
+  alogin 1
+  login 1
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.middleware.RemoteUserMiddleware:
+  __acall__ 3
+  __call__ 3
+  aprocess_request 2
+  process_request 2
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.views.LoginView:
+  form_valid 2
+tmp-claude-0-ce-repos-cbm-django.django.contrib.auth.views.PasswordResetConfirmView:
+  form_valid 2
+

@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js node eprint_nothing_searched)
+# code=0 durée=0.299s
+**eprint_nothing_searched** (function)
+
+**Location:** crates/core/main.rs:414
+**Signature:** `()`
+
+```rust
+414	fn eprint_nothing_searched() {
+415	    err_message!(
+416	        "No files were searched, which means ripgrep probably \
+417	         applied a filter you didn't expect.\n\
+418	         Running with --debug will show why files are being skipped."
+419	    );
+420	}
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Called by ←** search (crates/core/main.rs:107), search_parallel (crates/core/main.rs:160)

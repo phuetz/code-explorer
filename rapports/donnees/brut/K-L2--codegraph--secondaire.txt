@@ -1,0 +1,22 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js query limitResponseSize)
+# code=0 durée=0.319s
+
+Search Results for "limitResponseSize":
+
+function    limitResponseSize
+  source/utils/body.ts:176
+  (response: Response, request: Request, maxResponseSize: number): Response
+
+method      #limitResponseSize
+  source/core/Ky.ts:1364
+  (response: Response): Response
+
+import      ../utils/body.js
+  source/core/Ky.ts:18
+  import {
+	cancelBody,
+	limitResponseSize,
+	streamRequest,
+	streamResponse,
+} from '../utils/body.js';
+

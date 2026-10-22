@@ -1,0 +1,17 @@
+appelants/impact | code-explorer | {'score': 6.09, 'appels': 10, 'secondes': 4.8, 'sec_med': 0.06, 'jetons': 4687, 'jet_med': 392, 'premier': None, 'trompeurs': None}
+appelants/impact | graphify | {'score': 6.81, 'appels': 10, 'secondes': 7.3, 'sec_med': 0.28, 'jetons': 4244, 'jet_med': 258, 'premier': None, 'trompeurs': None}
+appelants/impact | codegraph | {'score': 8.81, 'appels': 10, 'secondes': 3.6, 'sec_med': 0.35, 'jetons': 3513, 'jet_med': 204, 'premier': None, 'trompeurs': None}
+appelants/impact | codebase-memory-mcp | {'score': 8.97, 'appels': 10, 'secondes': 10.8, 'sec_med': 1.04, 'jetons': 1206, 'jet_med': 102, 'premier': None, 'trompeurs': None}
+appelants/impact | graphicle | {'score': 6.81, 'appels': 10, 'secondes': 6.8, 'sec_med': 0.2, 'jetons': 4244, 'jet_med': 258, 'premier': None, 'trompeurs': None}
+chemin | code-explorer | {'score': 4, 'appels': 169, 'secondes': 155.8, 'sec_med': 0.83, 'jetons': 11440, 'jet_med': 672, 'premier': None, 'trompeurs': 0}
+chemin | graphify | {'score': 3, 'appels': 18, 'secondes': 36.4, 'sec_med': 1.06, 'jetons': 390, 'jet_med': 40, 'premier': None, 'trompeurs': 6}
+chemin | codegraph | {'score': 4, 'appels': 17, 'secondes': 14.0, 'sec_med': 1.2, 'jetons': 80408, 'jet_med': 7894, 'premier': None, 'trompeurs': 0}
+chemin | codebase-memory-mcp | {'score': 7, 'appels': 43, 'secondes': 78.3, 'sec_med': 7.28, 'jetons': 3227, 'jet_med': 309, 'premier': None, 'trompeurs': 1}
+chemin | graphicle | {'score': 3, 'appels': 18, 'secondes': 4.5, 'sec_med': 0.15, 'jetons': 390, 'jet_med': 40, 'premier': None, 'trompeurs': 6}
+local | code-explorer | {'score': 10, 'appels': 11, 'secondes': 4.3, 'sec_med': 0.05, 'jetons': 4087, 'jet_med': 238, 'premier': 9, 'trompeurs': None}
+local | graphify | {'score': 10, 'appels': 13, 'secondes': 16.3, 'sec_med': 0.65, 'jetons': 2571, 'jet_med': 212, 'premier': 7, 'trompeurs': None}
+local | codegraph | {'score': 9.0, 'appels': 10, 'secondes': 3.8, 'sec_med': 0.38, 'jetons': 4659, 'jet_med': 291, 'premier': 10, 'trompeurs': None}
+local | codebase-memory-mcp | {'score': 9.0, 'appels': 10, 'secondes': 10.5, 'sec_med': 1.02, 'jetons': 1140, 'jet_med': 82, 'premier': 10, 'trompeurs': None}
+local | graphicle | {'score': 10, 'appels': 13, 'secondes': 1.4, 'sec_med': 0.06, 'jetons': 2571, 'jet_med': 212, 'premier': 7, 'trompeurs': None}
+{'ky/code-explorer': 5.42, 'ky/graphify': 6.23, 'ky/codegraph': 5.73, 'ky/codebase-memory-mcp': 7.8, 'ky/graphicle': 6.23, 'ripgrep/code-explorer': 3.67, 'ripgrep/graphify': 3.58, 'ripgrep/codegraph': 6.58, 'ripgrep/codebase-memory-mcp': 5.67, 'ripgrep/graphicle': 3.58, 'django/code-explorer': 11.0, 'django/graphify': 10.0, 'django/codegraph': 9.5, 'django/codebase-memory-mcp': 11.5, 'django/graphicle': 10.0}
+total {'code-explorer': 20.09, 'graphify': 19.81, 'codegraph': 21.81, 'codebase-memory-mcp': 24.97, 'graphicle': 19.81}

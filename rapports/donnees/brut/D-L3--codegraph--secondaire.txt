@@ -1,0 +1,42 @@
+$ (cd $BANC/repos-cg/django && codegraph.js query CsrfViewMiddleware)
+# code=0 durée=0.369s
+
+Search Results for "CsrfViewMiddleware":
+
+class       CsrfViewMiddleware
+  django/middleware/csrf.py:165
+
+class       CsrfViewMiddlewareTests
+  tests/csrf_tests/tests.py:1056
+
+class       CsrfViewMiddlewareTestMixin
+  tests/csrf_tests/tests.py:231
+
+class       CsrfViewMiddlewareUseSessionsTests
+  tests/csrf_tests/tests.py:1342
+
+method      _reject
+  django/middleware/csrf.py:209
+  (self, request, reason)
+
+method      _origin_verified
+  django/middleware/csrf.py:271
+  (self, request)
+
+method      _check_referer
+  django/middleware/csrf.py:297
+  (self, request)
+
+method      _check_token
+  django/middleware/csrf.py:349
+  (self, request)
+
+method      process_request
+  django/middleware/csrf.py:401
+  (self, request)
+
+method      allowed_origins_exact
+  django/middleware/csrf.py:182
+  (self)
+
+Results truncated at 10; pass --limit to widen.

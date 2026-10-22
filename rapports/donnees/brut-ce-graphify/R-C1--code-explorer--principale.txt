@@ -1,0 +1,12 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer impact build_from_result --direction upstream)
+# code=0 durée=0.063s
+Impact Analysis for 'build_from_result' (direction: upstream)
+ID: Function:crates/core/haystack.rs:build_from_result
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (1 nodes):
+    Struct HaystackBuilder (crates/core/haystack.rs:16)
+  Depth 2 (1 nodes):
+    Function new (crates/core/haystack.rs:22)
+  Total affected: 2 symbols

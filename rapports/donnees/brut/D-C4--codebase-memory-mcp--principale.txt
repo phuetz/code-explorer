@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"function_name\": \"escape_leading_slashes\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=1.047s
+function: escape_leading_slashes
+direction: inbound
+callers_total: 5
+callers_total_relation: eq
+callers: 5  (rows: name hop; qn = group prefix empty ? name : prefix + "." + name; "" marks empty prefix)
+tmp-claude-0-ce-repos-cbm-django.django.middleware.common.CommonMiddleware:
+  get_full_path_with_slash 1
+  process_request 2
+  process_response 2
+tmp-claude-0-ce-repos-cbm-django.django.urls.resolvers.URLResolver:
+  _reverse_with_prefix 1
+  reverse 2
+

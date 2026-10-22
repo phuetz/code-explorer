@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-cbm/ripgrep && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-ripgrep\", \"name_pattern\": \"eprint_nothing_searched\"}")
+# code=0 durée=1.069s
+results: 1  (cols: qn label file lines in out)
+  tmp-claude-0-ce-repos-cbm-ripgrep.crates.core.main.eprint_nothing_searched Function crates/core/main.rs 414-420 2 0
+total: 1
+returned: 1
+has_more: false
+truncated: false
+

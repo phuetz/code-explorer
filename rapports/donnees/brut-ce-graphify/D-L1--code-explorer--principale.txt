@@ -1,0 +1,36 @@
+$ (cd $BANC/repos-ce/django && code-explorer context validate_host)
+# code=0 durée=0.936s
+Symbol: validate_host (Function)
+ID:     Function:django/http/request.py:validate_host
+File:   django/http/request.py
+Lines:  817-834
+
+Callers (2):
+  <- Function get_host [confiance 1.00; same-file @ django/http/request.py:192]
+  <- Function assertRedirects [confiance 0.95; named-import @ django/test/testcases.py:507]
+
+Caller paths (2 hops):
+  <- get_host <- get_success_url_allowed_hosts
+  <- get_host <- _get_site_by_request
+  <- get_host <- __init__
+  <- get_host <- _current_scheme_host
+  <- get_host <- get_full_path_with_slash
+  <- get_host <- process_request
+  <- get_host <- process_response
+  <- get_host <- _check_referer
+  <- get_host <- _origin_verified
+  <- get_host <- process_request
+  <- get_host <- set_language
+  <- get_host <- test_get_host_suggestion_of_allowed_host
+
+Callees (1):
+  -> Function is_same_domain [confiance 0.95; named-import @ django/http/request.py:833]
+
+Callee paths (2 hops):
+  -> is_same_domain -> lower
+
+Incoming relationships:
+  <--[DEFINES]-- File request.py
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community utils_tests

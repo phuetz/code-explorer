@@ -1,0 +1,29 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js query isRetryMarker)
+# code=0 durée=0.311s
+
+Search Results for "isRetryMarker":
+
+function    isRetryMarker
+  source/core/constants.ts:175
+  (value: unknown): value is RetryMarker
+
+method      isRetryMarker
+  source/core/constants.ts:164
+  (): true
+
+import      ./constants.js
+  source/core/Ky.ts:48
+  import {
+	maxSafeTimeout,
+	responseTypes,
+	getSupportedResponseTypes,
+	stop,
+	beforeRetryOptionKeys,
+	isRetryMarker,
+	supportsAbortController,
+	supportsAbortSignal,
+	supportsFormData,
+	supportsResponseStreams,
+	supportsRequestStreams,
+} from './constants.js';
+

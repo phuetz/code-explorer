@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js callers strip_dot_prefix)
+# code=0 durée=0.366s
+
+Callers of "strip_dot_prefix" (1):
+
+method HaystackBuilder::strip_dot_prefix (rust) — crates/core/haystack.rs:85
+method      haystack_builder
+  crates/core/flags/hiargs.rs:357
+

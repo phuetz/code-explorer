@@ -1,0 +1,329 @@
+$ (cd $BANC/repos-cg/django && codegraph.js explore shortcuts.render loader.get_template)
+# code=0 durée=1.222s
+**Flow (call path among the symbols you queried)**
+
+1. render (django/shortcuts.py:18)
+   ↓ calls
+2. render_to_string (django/template/loader.py:52)
+   ↓ calls (when !isinstance(template_name, (list, tuple)))
+3. get_template (django/template/loader.py:5)
+
+> Full source for these symbols is below — the call flow among them, followed by their bodies.
+**Exploration: shortcuts.render loader.get_template**
+
+Found 68 symbols across 8 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `render` (django/shortcuts.py:18) — 31 callers; tests: `tests/test_client_regress/views.py`, `tests/auth_tests/urls.py`, `tests/view_tests/views.py`, `tests/shortcuts/views.py` +3
+- `get_template` (django/template/loader.py:5) — 20 callers in `django/views/defaults.py`, `django/contrib/admin/templatetags/admin_list.py`, `django/template/loader.py`, `django/views/csrf.py` +4 more; tests: `tests/template_loader/tests.py`, `tests/template_tests/syntax_tests/test_include.py`
+- `Loader` (django/template/loaders/base.py:4) — 3 callers in `django/template/loaders/cached.py`, `django/template/loaders/filesystem.py`, `django/template/loaders/locmem.py`; no tests found within 3 caller hops
+
+**Relationships**
+
+**extends:**
+- Loader → Loader
+- Loader → Loader
+- Loader → Loader
+- Loader → Loader
+- LoadNode → Node
+- TextNode → Node
+- LoremNode → Node
+- BlockNode → Node
+- WithNode → Node
+- WidthRatioNode → Node
+- ... and 14 more
+
+**calls:**
+- get_template → get_contents
+- get_template → get_template_sources
+- find_template → get_template
+- check_sources → get_template_sources
+- test_bytestring → get_template_sources
+- reset_loaders → reset
+- get_template_sources → get_template_sources
+- get_template → copy_exception
+- get_template → cache_key
+- get_dirs → get_dirs
+- ... and 56 more
+
+**instantiates:**
+- get_template → TemplateDoesNotExist
+- get_template → Template
+- select_template → TemplateDoesNotExist
+- get_template → TemplateDoesNotExist
+- get_template → TemplateDoesNotExist
+- get_contents → TemplateDoesNotExist
+- get_template_sources → Origin
+- get_contents → TemplateDoesNotExist
+- get_template_sources → Origin
+- find_template → TemplateDoesNotExist
+- ... and 10 more
+
+**references:**
+- get_template → TemplateDoesNotExist
+- get_template_directories → DjangoTemplates
+- test_no_directory_traversal → TemplateDoesNotExist
+- test_render_tag_error_in_extended_block → TemplateDoesNotExist
+- test_render_to_string_with_list_empty → TemplateDoesNotExist
+- test_get_template_nonexistent → TemplateDoesNotExist
+- extend_nodelist → TextNode
+- render → TextNode
+- test_textnode_repr → TextNode
+- reset_loaders → DjangoTemplates
+- ... and 2 more
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`django/shortcuts.py`** — calls(calls), instantiates(instantiates), render(function)
+
+```python
+15	from django.utils.functional import Promise
+16	
+17	
+18	def render(
+19	    request, template_name, context=None, content_type=None, status=None, using=None
+20	):
+21	    """
+22	    Return an HttpResponse whose content is filled with the result of calling
+23	    django.template.loader.render_to_string() with the passed arguments.
+24	    """
+25	    content = loader.render_to_string(template_name, context, request, using=using)
+26	    return HttpResponse(content, content_type, status)
+27	
+28	
+29	def redirect(to, *args, permanent=False, preserve_request=False, **kwargs):
+```
+
+**`django/template/loader.py`** — select_template(function), get_template(function)
+
+```python
+1	from . import engines
+2	from .exceptions import TemplateDoesNotExist
+3	
+4	
+5	def get_template(template_name, using=None):
+6	    """
+7	    Load and return a template for the given name.
+8	
+9	    Raise TemplateDoesNotExist if no such template exists.
+10	    """
+11	    chain = []
+12	    engines = _engine_list(using)
+13	    for engine in engines:
+14	        try:
+15	            return engine.get_template(template_name)
+16	        except TemplateDoesNotExist as e:
+17	            chain.append(e)
+18	
+19	    raise TemplateDoesNotExist(template_name, chain=chain)
+20	
+21	
+22	def select_template(template_name_list, using=None):
+23	    """
+24	    Load and return a template for one of the given names.
+25	
+26	    Try names in order and return the first template found.
+27	
+28	    Raise TemplateDoesNotExist if no such template exists.
+29	    """
+30	    if isinstance(template_name_list, str):
+31	        raise TypeError(
+32	            "select_template() takes an iterable of template names but got a "
+33	            "string: %r. Use get_template() if you want to load a single "
+34	            "template by name." % template_name_list
+35	        )
+36	
+37	    chain = []
+38	    engines = _engine_list(using)
+39	    for template_name in template_name_list:
+40	        for engine in engines:
+41	            try:
+42	                return engine.get_template(template_name)
+43	            except TemplateDoesNotExist as e:
+44	                chain.append(e)
+45	
+46	    if template_name_list:
+47	        raise TemplateDoesNotExist(", ".join(template_name_list), chain=chain)
+48	    else:
+49	        raise TemplateDoesNotExist("No template names provided")
+50	
+51	
+52	def render_to_string(template_name, context=None, request=None, using=None):
+53	    """
+54	    Load a template and render it with a context. Return a string.
+55	
+56	    template_name may be a string or a list of strings.
+57	    """
+58	    if isinstance(template_name, (list, tuple)):
+59	        template = select_template(template_name, using=using)
+60	    else:
+61	        template = get_template(template_name, using=using)
+62	    return template.render(context, request)
+63	
+64	
+65	def _engine_list(using=None):
+66	    return engines.all() if using is None else [engines[using]]
+```
+
+**`django/template/base.py`** — render, Node, Template, Origin, NodeList, render_annotated, _render, get_nodes_by_type, parse, TextNode · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+110	class Origin:
+138	class Template:
+162	def _render(self, context):
+463	def parse(self, parse_until=None):
+533	def extend_nodelist(self, nodelist, node, token):
+956	class Node:
+963	def render(self, context):
+969	def render_annotated(self, context):
+995	def get_nodes_by_type(self, nodetype):
+1010	class NodeList(list):
+1015	def render(self, context):
+1018	def get_nodes_by_type(self, nodetype):
+1026	class TextNode(Node):
+1029	def __init__(self, s):
+1032	def __repr__(self):
+1035	def render(self, context):
+1038	def render_annotated(self, context):
+1064	class VariableNode(Node):
+```
+
+**`django/template/loaders/base.py`** — Loader(class), __init__(method), get_template(method), get_template_sources(method), reset(method)
+
+```python
+1	from django.template import Template, TemplateDoesNotExist
+2	
+3	
+4	class Loader:
+5	    def __init__(self, engine):
+6	        self.engine = engine
+7	
+8	    def get_template(self, template_name, skip=None):
+9	        """
+10	        Call self.get_template_sources() and return a Template object for
+11	        the first template matching template_name. If skip is provided, ignore
+12	        template origins in skip. This is used to avoid recursion during
+13	        template extending.
+14	        """
+15	        tried = []
+16	
+17	        for origin in self.get_template_sources(template_name):
+18	            if skip is not None and origin in skip:
+19	                tried.append((origin, "Skipped to avoid recursion"))
+20	                continue
+21	
+22	            try:
+23	                contents = self.get_contents(origin)
+24	            except TemplateDoesNotExist:
+25	                tried.append((origin, "Source does not exist"))
+26	                continue
+27	            else:
+28	                return Template(
+29	                    contents,
+30	                    origin,
+31	                    origin.template_name,
+32	                    self.engine,
+33	                )
+34	
+35	        raise TemplateDoesNotExist(template_name, tried=tried)
+36	
+37	    def get_template_sources(self, template_name):
+38	        """
+39	        An iterator that yields possible matching template paths for a
+40	        template name.
+41	        """
+42	        raise NotImplementedError(
+43	            "subclasses of Loader must provide a get_template_sources() method"
+44	        )
+45	
+46	    def reset(self):
+47	        """
+48	        Reset any state maintained by the loader instance (e.g. cached
+49	        templates or cached loader modules).
+50	        """
+51	        pass
+```
+
+**`django/template/loaders/filesystem.py`** — Loader, get_dirs, get_template_sources, __init__, get_contents, filesystem.py · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+1	"""
+12	class Loader(BaseLoader):
+13	def __init__(self, engine, dirs=None):
+17	def get_dirs(self):
+20	def get_contents(self, origin):
+27	def get_template_sources(self, template_name):
+```
+
+**`django/template/defaulttags.py`** — LoadNode, verbatim, render, ifchanged, __init__, nodelist, LoremNode, WithNode, WidthRatioNode, IfChangedNode · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+52	def render(self, context):
+138	def render(self, context):
+145	class FirstOfNode(Node):
+166	def __init__(
+188	def render(self, context):
+253	class IfChangedNode(Node):
+313	def nodelist(self):
+316	def render(self, context):
+332	class LoremNode(Node):
+384	class LoadNode(Node):
+387	def render(self, context):
+407	class ResetCycleNode(Node):
+416	class SpacelessNode(Node):
+420	def render(self, context):
+445	class URLNode(Node):
+502	class WidthRatioNode(Node):
+535	class WithNode(Node):
+547	def render(self, context):
+992	def ifchanged(parser, token):
+1071	def load(parser, token):
+… +1 more (signatures elided)
+```
+
+**`django/template/loaders/cached.py`** — Loader, get_contents, get_template_sources, get_template, get_dirs, generate_hash, reset, __init__, cache_key, cached.py · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+1	"""
+14	class Loader(BaseLoader):
+15	def __init__(self, engine, loaders):
+20	def get_dirs(self):
+25	def get_contents(self, origin):
+28	def get_template(self, template_name, skip=None):
+68	def get_template_sources(self, template_name):
+72	def cache_key(self, template_name, skip=None):
+95	def generate_hash(self, values):
+98	def reset(self):
+```
+
+**`django/template/loaders/locmem.py`** — Loader, get_contents, get_template_sources, __init__, locmem.py · skeleton (signatures only — codegraph_explore a name for its full body; do NOT Read)
+
+```python
+1	"""
+10	class Loader(BaseLoader):
+11	def __init__(self, engine, templates_dict):
+15	def get_contents(self, origin):
+21	def get_template_sources(self, template_name):
+```
+
+**Not shown above — explore these names for their source**
+
+- django/template/loaders/app_directories.py: Loader:11, get_dirs:12, app_directories.py:1
+- django/templatetags/tz.py: render:118, render:101
+- django/template/loader_tags.py: render:51, render:133, BlockNode:42, ExtendsNode:85
+- django/template/exceptions.py: TemplateDoesNotExist:9, __init__:28
+- django/template/autoreload.py: reset_loaders:33, get_template_directories:10, watch_for_template_changes:49, template_changed:55
+- django/template/library.py: get_resolved_arguments:335, TagHelperNode:291
+- django/templatetags/cache.py: render:16, CacheNode:8
+- django/template/engine.py: find_template:155, get_template_loaders:133, select_template:199
+- django/template/backends/django.py: copy_exception:112, reraise:125, DjangoTemplates:16
+- django/templatetags/l10n.py: render:31
+- ... and 24 more files
+
+---
+> **Verbatim source for 8 files is included above — treat it as already Read.** Trimmed for size: `template/base.py`, `loaders/filesystem.py`, `defaulttags.py` +2 more; gap markers and file headers name what was elided (e.g. `NodeList.render`, `TextNode.render`). For those, or anything under "Not shown above", make ANOTHER codegraph_explore with those exact names instead of reading the files — it returns their source with line numbers.
+
+> **Exploration guidance — advisory only, NOT a quota: this project (~2,894 files indexed) is usually covered in ≈2 focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another codegraph_explore on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.

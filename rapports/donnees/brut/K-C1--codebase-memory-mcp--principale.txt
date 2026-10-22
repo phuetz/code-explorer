@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-cbm/ky && codebase-memory-mcp cli --quiet trace_path "{\"project\": \"tmp-claude-0-ce-repos-cbm-ky\", \"function_name\": \"normalizeRetryOptions\", \"direction\": \"inbound\", \"depth\": 3}")
+# code=0 durée=1.022s
+function: normalizeRetryOptions
+direction: inbound
+callers_total: 8
+callers_total_relation: eq
+callers: 8  (rows: name hop; qn = group prefix empty ? name : prefix + "." + name; "" marks empty prefix)
+tmp-claude-0-ce-repos-cbm-ky.source.core.Ky.Ky:
+  #calculateRetryDelay 1
+  #fetch 1
+  #retry 2
+  #retryFromError 2
+  #run 1
+  constructor 1
+  create 2
+tmp-claude-0-ce-repos-cbm-ky.source:
+  createRequest 3
+

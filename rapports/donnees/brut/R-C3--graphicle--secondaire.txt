@@ -1,0 +1,13 @@
+$ (cd $BANC/repos-gc/ripgrep && graphicle graph explain jaccard_index)
+# code=0 durée=0.041s
+Node: jaccard_index()
+  ID:        crates_core_flags_parse_jaccard_index
+  Source:    crates/core/flags/parse.rs L454
+  Type:      code
+  Community: 35
+  Degree:    3
+
+Connections (3):
+  <-- parse.rs [contains] [EXTRACTED] crates/core/flags/parse.rs:L454
+  <-- find_similar_names() [calls] [EXTRACTED] crates/core/flags/parse.rs:L431
+  --> BagOfWords [references] [EXTRACTED] crates/core/flags/parse.rs:L454

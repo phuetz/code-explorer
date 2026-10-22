@@ -1,0 +1,10 @@
+$ (cd $BANC/repos-cbm/django && codebase-memory-mcp cli --quiet search_graph "{\"project\": \"tmp-claude-0-ce-repos-cbm-django\", \"name_pattern\": \"salted_hmac\"}")
+# code=0 durée=1.010s
+results: 2  (cols: qn label file lines in out)
+  tmp-claude-0-ce-repos-cbm-django.django.utils.crypto.salted_hmac Function django/utils/crypto.py 19-45 5 5
+  tmp-claude-0-ce-repos-cbm-django.tests.utils_tests.test_crypto.TestUtilsCryptoMisc.test_salted_hmac Method tests/utils_tests/test_crypto.py 21-53 0 1
+total: 2
+returned: 2
+has_more: false
+truncated: false
+

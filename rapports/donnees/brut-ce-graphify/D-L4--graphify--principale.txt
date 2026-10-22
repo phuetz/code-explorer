@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-gf/django && graphify explain escape_leading_slashes)
+# code=0 durée=3.595s
+Node: escape_leading_slashes()
+  ID:        django_utils_http_escape_leading_slashes
+  Source:    django/utils/http.py L306
+  Type:      code
+  Community: 2
+  Degree:    8
+
+Connections (8):
+  <-- utils/http.py [contains] [EXTRACTED] django/utils/http.py:L306
+  <-- resolvers.py [imports] [EXTRACTED] django/urls/resolvers.py:L25
+  <-- utils_tests/test_http.py [imports] [EXTRACTED] tests/utils_tests/test_http.py:L8
+  <-- middleware/common.py [imports] [EXTRACTED] django/middleware/common.py:L10
+  <-- ._reverse_with_prefix() [calls] [EXTRACTED] django/urls/resolvers.py:L802
+  <-- .get_full_path_with_slash() [calls] [EXTRACTED] django/middleware/common.py:L85
+  <-- .test() [calls] [EXTRACTED] tests/utils_tests/test_http.py:L437
+  <-- If redirecting to an absolute path (two leading slashes), a slash must be… [rationale_for] [EXTRACTED] django/utils/http.py:L307

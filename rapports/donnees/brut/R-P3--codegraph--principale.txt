@@ -1,0 +1,412 @@
+$ (cd $BANC/repos-cg/ripgrep && codegraph.js explore files_parallel build)
+# code=0 durée=0.658s
+**Exploration: files_parallel build**
+
+Found 61 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `files_parallel` (crates/core/main.rs:271) — 1 caller in `crates/core/main.rs`; no tests found within 3 caller hops
+- `build_parallel` (crates/ignore/src/walk.rs:625) — 4 callers in `crates/core/main.rs`, `crates/ignore/src/walk.rs`; tests: `crates/ignore/examples/walk.rs`
+- `build` (crates/printer/src/hyperlink/mod.rs:433) — 3 callers in `crates/printer/src/hyperlink/mod.rs`; no tests found within 3 caller hops
+- `build` (crates/searcher/src/searcher/mod.rs:315) — 30 callers in `crates/printer/src/summary.rs`, `crates/printer/src/json.rs`, `crates/searcher/src/searcher/glue.rs`, `crates/searcher/src/searcher/mod.rs` +2 more; tested via callers: `crates/searcher/examples/search-stdin.rs`
+- `build` (crates/searcher/src/line_buffer.rs:121) — 22 callers in `crates/searcher/src/line_buffer.rs`, `crates/searcher/src/testutil.rs`, `crates/searcher/src/searcher/mod.rs`; no tests found within 3 caller hops
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`crates/core/main.rs`** — WalkState(references), stdout(calls), haystack_builder(calls), walk_builder(calls), build_from_result(calls), +21 more
+
+```rust
+74	/// abstractions, for example, instead of representing the `-g/--glob` flag
+75	/// as a `Vec<String>` (as in the low level representation), the globs are
+76	/// converted into a single matcher.
+77	fn run(result: crate::flags::ParseResult<HiArgs>) -> anyhow::Result<ExitCode> {
+78	    use crate::flags::{Mode, ParseResult};
+79	
+80	    let args = match result {
+81	        ParseResult::Err(err) => return Err(err),
+82	        ParseResult::Special(mode) => return special(mode),
+83	        ParseResult::Ok(args) => args,
+84	    };
+85	    let matched = match args.mode() {
+86	        Mode::Search(_) if !args.matches_possible() => false,
+87	        Mode::Search(mode) if args.threads() == 1 => search(&args, mode)?,
+88	        Mode::Search(mode) => search_parallel(&args, mode)?,
+… lines 89-101 of `run` elided — codegraph_explore `crates/core/main.rs:89-101` returns them
+
+... (gap) ...
+
+268	///
+269	/// Requesting a sorted output from ripgrep (such as with `--sort path`) will
+270	/// automatically disable parallelism and hence sorting is not handled here.
+271	fn files_parallel(args: &HiArgs) -> anyhow::Result<bool> {
+272	    use std::{
+273	        sync::{
+274	            atomic::{AtomicBool, Ordering},
+275	            mpsc,
+276	        },
+277	        thread,
+278	    };
+279	
+280	    let haystack_builder = args.haystack_builder();
+281	    let mut path_printer = args.path_printer_builder().build(args.stdout());
+282	    let matched = AtomicBool::new(false);
+283	    let (tx, rx) = mpsc::channel::<crate::haystack::Haystack>();
+284	
+285	    // We spawn a single printing thread to make sure we don't tear writes.
+286	    // We use a channel here under the presumption that it's probably faster
+287	    // than using a mutex in the worker threads below, but this has never been
+288	    // seriously litigated.
+289	    let print_thread = thread::spawn(move || -> std::io::Result<()> {
+290	        for haystack in rx.iter() {
+291	            path_printer.write(haystack.path())?;
+292	        }
+293	        Ok(())
+294	    });
+295	    args.walk_builder()?.build_parallel().run(|| {
+296	        let haystack_builder = &haystack_builder;
+297	        let matched = &matched;
+298	        let tx = tx.clone();
+299	
+300	        Box::new(move |result| {
+301	            let haystack = match haystack_builder.build_from_result(result) {
+302	                Some(haystack) => haystack,
+303	                None => return WalkState::Continue,
+304	            };
+305	            matched.store(true, Ordering::SeqCst);
+306	            if args.quit_after_match() {
+307	                WalkState::Quit
+308	            } else {
+309	                match tx.send(haystack) {
+310	                    Ok(_) => WalkState::Continue,
+311	                    Err(_) => WalkState::Quit,
+312	                }
+313	            }
+314	        })
+315	    });
+316	    drop(tx);
+317	    if let Err(err) = print_thread.join().unwrap() {
+318	        // A broken pipe means graceful termination, so fall through.
+319	        // Otherwise, something bad happened while writing to stdout, so bubble
+320	        // it up.
+321	        if err.kind() != std::io::ErrorKind::BrokenPipe {
+322	            return Err(err.into());
+323	        }
+324	    }
+325	    Ok(matched.load(Ordering::SeqCst))
+326	}
+327	
+328	/// The top-level entry point for `--type-list`.
+329	fn types(args: &HiArgs) -> anyhow::Result<ExitCode> {
+330	    let mut count = 0;
+331	    let mut stdout = args.stdout();
+332	    for def in args.types().definitions() {
+333	        count += 1;
+334	        stdout.write_all(def.name().as_bytes())?;
+335	        stdout.write_all(b": ")?;
+336	
+337	        let mut first = true;
+338	        for glob in def.globs() {
+339	            if !first {
+340	                stdout.write_all(b", ")?;
+341	            }
+342	            stdout.write_all(glob.as_bytes())?;
+343	            first = false;
+344	        }
+345	        stdout.write_all(b"\n")?;
+346	    }
+347	    Ok(ExitCode::from(if count == 0 { 1 } else { 0 }))
+348	}
+349	
+350	/// Implements ripgrep's "generate" modes.
+351	///
+```
+
+**`crates/printer/src/path.rs`** — color_specs(method), ColorSpecs(references), hyperlink(method), HyperlinkConfig(references), separator(method), +22 more
+
+```rust
+18	}
+19	
+20	impl Default for Config {
+21	    fn default() -> Config {
+22	        Config {
+23	            colors: ColorSpecs::default(),
+24	            hyperlink: HyperlinkConfig::default(),
+25	            separator: None,
+26	            terminator: b'\n',
+27	        }
+28	    }
+29	}
+30	
+31	/// A builder for a printer that emits file paths.
+32	#[derive(Clone, Debug)]
+33	pub struct PathPrinterBuilder {
+34	    config: Config,
+35	}
+36	
+37	impl PathPrinterBuilder {
+38	    /// Return a new path printer builder with a default configuration.
+39	    pub fn new() -> PathPrinterBuilder {
+40	        PathPrinterBuilder { config: Config::default() }
+41	    }
+42	
+43	    /// Create a new path printer with the current configuration that writes
+44	    /// paths to the given writer.
+45	    pub fn build<W: WriteColor>(&self, wtr: W) -> PathPrinter<W> {
+46	        let interpolator =
+47	            hyperlink::Interpolator::new(&self.config.hyperlink);
+48	        PathPrinter { config: self.config.clone(), wtr, interpolator }
+49	    }
+50	
+51	    /// Set the user color specifications to use for coloring in this printer.
+52	    ///
+
+... (gap) ...
+
+139	/// * It allows setting the hyperlink format in a way that is consistent
+140	/// with the other printers in this crate.
+141	#[derive(Debug)]
+142	pub struct PathPrinter<W> {
+143	    config: Config,
+144	    wtr: W,
+145	    interpolator: hyperlink::Interpolator,
+146	}
+147	
+148	impl<W: WriteColor> PathPrinter<W> {
+149	    /// Write the given path to the underlying writer.
+150	    pub fn write(&mut self, path: &Path) -> io::Result<()> {
+151	        let ppath = PrinterPath::new(path.as_ref())
+152	            .with_separator(self.config.separator);
+153	        if !self.wtr.supports_color() {
+154	            self.wtr.write_all(ppath.as_bytes())?;
+155	        } else {
+156	            let status = self.start_hyperlink(&ppath)?;
+157	            self.wtr.set_color(self.config.colors.path())?;
+158	            self.wtr.write_all(ppath.as_bytes())?;
+… lines 159-163 of `write` elided — codegraph_explore `crates/printer/src/path.rs:159-163` returns them
+```
+
+**`crates/printer/src/hyperlink/mod.rs`** — HyperlinkFormatError(references), calls(calls), HyperlinkFormatError(instantiates), HyperlinkConfig(struct), format(method), +33 more
+
+```rust
+379	///
+380	/// Once a `HyperlinkFormat` is built, it is immutable.
+381	#[derive(Debug)]
+382	struct FormatBuilder {
+383	    parts: Vec<Part>,
+384	}
+385	
+386	impl FormatBuilder {
+387	    /// Creates a new hyperlink format builder.
+388	    fn new() -> FormatBuilder {
+389	        FormatBuilder { parts: vec![] }
+390	    }
+391	
+392	    /// Appends static text.
+393	    fn append_slice(&mut self, text: &[u8]) -> &mut FormatBuilder {
+394	        if let Some(Part::Text(contents)) = self.parts.last_mut() {
+395	            contents.extend_from_slice(text);
+396	        } else if !text.is_empty() {
+397	            self.parts.push(Part::Text(text.to_vec()));
+398	        }
+399	        self
+400	    }
+401	
+402	    /// Appends a single character.
+403	    fn append_char(&mut self, ch: char) -> &mut FormatBuilder {
+404	        self.append_slice(ch.encode_utf8(&mut [0; 4]).as_bytes())
+405	    }
+406	
+407	    /// Appends a variable with the given name. If the name isn't recognized,
+
+... (gap) ...
+
+409	    fn append_var(
+410	        &mut self,
+411	        name: &str,
+412	    ) -> Result<&mut FormatBuilder, HyperlinkFormatError> {
+413	        let part = match name {
+414	            "host" => Part::Host,
+415	            "wslprefix" => Part::WSLPrefix,
+
+... (gap) ...
+
+430	    }
+431	
+432	    /// Builds the format.
+433	    fn build(&self) -> Result<HyperlinkFormat, HyperlinkFormatError> {
+434	        self.validate()?;
+435	        Ok(HyperlinkFormat {
+436	            parts: self.parts.clone(),
+437	            is_line_dependent: self.parts.contains(&Part::Line),
+438	        })
+439	    }
+440	
+441	    /// Validate that the format is well-formed.
+442	    fn validate(&self) -> Result<(), HyperlinkFormatError> {
+443	        use self::HyperlinkFormatErrorKind::*;
+444	
+445	        let err = |kind| HyperlinkFormatError { kind };
+446	        // An empty format is fine. It just means hyperlink support is
+447	        // disabled.
+448	        if self.parts.is_empty() {
+449	            return Ok(());
+450	        }
+451	        // If all parts are just text, then there are no variables. It's
+452	        // likely a reference to an invalid alias.
+453	        if self.parts.iter().all(|p| matches!(*p, Part::Text(_))) {
+454	            return Err(err(NoVariables));
+455	        }
+456	        // Even if we have other variables, no path variable means the
+457	        // hyperlink can't possibly work the way it is intended.
+458	        if !self.parts.contains(&Part::Path) {
+459	            return Err(err(NoPathVariable));
+460	        }
+461	        // If the {column} variable is used, then we also need a {line}
+462	        // variable or else {column} can't possibly work.
+463	        if self.parts.contains(&Part::Column)
+464	            && !self.parts.contains(&Part::Line)
+465	        {
+466	            return Err(err(NoLineVariable));
+467	        }
+468	        self.validate_scheme()
+469	    }
+470	
+471	    /// Validate that the format starts with a valid scheme. Validation is done
+472	    /// according to how a scheme is defined in RFC 1738 sections 2.1[1] and
+```
+
+**`crates/printer/src/json.rs`** — sink(calls), pretty(method), always_begin_end(calls), always_begin_end(method), replacement(method), +23 more
+
+```rust
+51	///
+52	/// Once a `JSON` printer is built, its configuration cannot be changed.
+53	#[derive(Clone, Debug)]
+54	pub struct JSONBuilder {
+55	    config: Config,
+56	}
+57	
+58	impl JSONBuilder {
+59	    /// Return a new builder for configuring the JSON printer.
+60	    pub fn new() -> JSONBuilder {
+61	        JSONBuilder { config: Config::default() }
+62	    }
+63	
+64	    /// Create a JSON printer that writes results to the given writer.
+65	    pub fn build<W: io::Write>(&self, wtr: W) -> JSON<W> {
+66	        JSON {
+67	            config: self.config.clone(),
+68	            wtr: CounterWriter::new(wtr),
+69	            matches: vec![],
+70	        }
+71	    }
+72	
+73	    /// Print JSON in a pretty printed format.
+74	    ///
+
+... (gap) ...
+
+914	and exhibited clearly, with a label attached.
+915	";
+916	
+917	    fn printer_contents(printer: &mut JSON<Vec<u8>>) -> String {
+918	        String::from_utf8(printer.get_mut().to_owned()).unwrap()
+919	    }
+920	
+921	    #[test]
+
+... (gap) ...
+
+932	";
+933	
+934	        let matcher = RegexMatcher::new(r"Watson").unwrap();
+935	        let mut printer = JSONBuilder::new().build(vec![]);
+936	        SearcherBuilder::new()
+937	            .binary_detection(BinaryDetection::quit(b'\x00'))
+938	            .heap_limit(Some(80))
+939	            .build()
+
+... (gap) ...
+
+947	    }
+948	
+949	    #[test]
+950	    fn max_matches() {
+951	        let matcher = RegexMatcher::new(r"Watson").unwrap();
+952	        let mut printer = JSONBuilder::new().build(vec![]);
+953	        SearcherBuilder::new()
+954	            .max_matches(Some(1))
+955	            .build()
+956	            .search_reader(&matcher, SHERLOCK, printer.sink(&matcher))
+957	            .unwrap();
+958	        let got = printer_contents(&mut printer);
+959	
+960	        assert_eq!(got.lines().count(), 3);
+961	    }
+962	
+963	    #[test]
+964	    fn max_matches_after_context() {
+965	        let haystack = "\
+966	a
+967	b
+968	c
+969	d
+970	e
+971	d
+972	e
+973	d
+974	e
+975	d
+976	e
+977	";
+978	        let matcher = RegexMatcher::new(r"d").unwrap();
+979	        let mut printer = JSONBuilder::new().build(vec![]);
+980	        SearcherBuilder::new()
+981	            .after_context(2)
+982	            .max_matches(Some(1))
+983	            .build()
+984	            .search_reader(
+985	                &matcher,
+986	                haystack.as_bytes(),
+987	                printer.sink(&matcher),
+988	            )
+989	            .unwrap();
+990	        let got = printer_contents(&mut printer);
+991	
+992	        assert_eq!(got.lines().count(), 5);
+993	    }
+994	
+995	    #[test]
+996	    fn no_match() {
+997	        let matcher = RegexMatcher::new(r"DOES NOT MATCH").unwrap();
+998	        let mut printer = JSONBuilder::new().build(vec![]);
+999	        SearcherBuilder::new()
+1000	            .build()
+1001	            .search_reader(&matcher, SHERLOCK, printer.sink(&matcher))
+1002	            .unwrap();
+1003	        let got = printer_contents(&mut printer);
+1004	
+1005	        assert!(got.is_empty());
+1006	    }
+1007	
+1008	    #[test]
+1009	    fn always_begin_end_no_match() {
+```
+
+**Not shown above — explore these names for their source**
+
+- crates/searcher/src/line_buffer.rs: build:121, LineBufferBuilder:110, buffer_binary_convert4:948, buffer_limited_capacity1:706, buffer_limited_capacity3:765, buffer_binary_quit1:795, +17 more
+- crates/ignore/src/walk.rs: build_parallel:625, run:1331, WalkState:1228, WalkBuilder:483, get_or_set_current_dir:1007, walk_collect_entries_parallel:2115, +15 more
+- crates/ignore/src/types.rs: build:322, TypesBuilder:305, name:198, map:205, is_negated:191, definitions:367, +10 more
+- crates/searcher/src/searcher/mod.rs: build:315, SearcherBuilder:298, line_buffer:218, bom_sniffing:553, uft8_bom_sniffing:1073, config_error_heap_limit:1053, +3 more
+- crates/core/flags/hiargs.rs: stdout:831, haystack_builder:357, path_printer_builder:545, quit_after_match:686, walk_builder:874, HiArgs:36, +5 more
+- crates/printer/src/summary.rs: quiet:1106, path_with_match_found:1030, count_matches:1011, count_no_path_even_with_path:856, count_path_with_zero:895, count_no_path:841, +12 more
+- crates/globset/src/lib.rs: new:574, build:581, add:586
+- crates/searcher/src/searcher/glue.rs: scratch:1495, big_error_multi_line:679, regression_2260:1525, big_error_one_line:659
+- crates/globset/src/glob.rs: literal_separator:623, new:574, GlobBuilder:211
+- crates/ignore/src/lib.rs: map:470, Error:66, UnrecognizedFileType:115, Glob:103
+- ... and 13 more files
+
+> Some file sections were trimmed for size. Elided symbols are named inside gap markers as `name (file:line)` and preferred in the file header — run another `codegraph_explore` with those exact names for their source.

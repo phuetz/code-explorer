@@ -1,0 +1,61 @@
+$ (cd $BANC/repos-ce/django && code-explorer impact salted_hmac --direction upstream)
+# code=0 durée=1.138s
+Impact Analysis for 'salted_hmac' (direction: upstream)
+ID: Function:django/utils/crypto.py:salted_hmac
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (5 nodes):
+    Function _get_session_auth_hash (django/contrib/auth/base_user.py:145)
+    Function _make_token_with_timestamp (django/contrib/auth/tokens.py:84)
+    Function base64_hmac (django/core/signing.py:98)
+    Function test_invalid_algorithm (tests/utils_tests/test_crypto.py:55)
+    Function test_salted_hmac (tests/utils_tests/test_crypto.py:21)
+  Depth 2 (10 nodes):
+    Function get_session_auth_fallback_hash (django/contrib/auth/base_user.py:141)
+    Function get_session_auth_hash (django/contrib/auth/base_user.py:135)
+    Class AbstractBaseUser (django/contrib/auth/base_user.py:43)
+    Function check_token (django/contrib/auth/tokens.py:51)
+    Function make_token (django/contrib/auth/tokens.py:40)
+    Class PasswordResetTokenGenerator (django/contrib/auth/tokens.py:8)
+    Function signature (django/core/signing.py:199)
+    Function test_signature (tests/signing/tests.py:10)
+    Function test_signature_with_salt (tests/signing/tests.py:30)
+    Class TestUtilsCryptoMisc (tests/utils_tests/test_crypto.py:13)
+  Depth 3 (60 nodes):
+    Function aget_user (django/contrib/auth/__init__.py:339)
+    Function get_user (django/contrib/auth/__init__.py:295)
+    Function alogin (django/contrib/auth/__init__.py:200)
+    Function aupdate_session_auth_hash (django/contrib/auth/__init__.py:401)
+    Function login (django/contrib/auth/__init__.py:153)
+    Function update_session_auth_hash (django/contrib/auth/__init__.py:387)
+    Class AbstractUser (django/contrib/auth/models.py:446)
+    Class CustomPermissionsUser (tests/auth_tests/models/custom_permissions.py:23)
+    Class CustomUserCompositePrimaryKey (tests/auth_tests/models/custom_user.py:122)
+    Class CustomUserWithoutIsActiveField (tests/auth_tests/models/custom_user.py:113)
+    ... and 50 more
+  Depth 4 (136 nodes):
+    Function auser (django/contrib/auth/middleware.py:24)
+    Function alogout (django/test/client.py:930)
+    Function test_alogin (tests/async/test_async_auth.py:29)
+    Function test_alogin_new_user (tests/async/test_async_auth.py:52)
+    Function test_alogin_without_user_authenticated_request (tests/async/test_async_auth.py:109)
+    Function test_alogout (tests/async/test_async_auth.py:126)
+    Function test_change_password (tests/async/test_async_auth.py:142)
+    Function test_changed_password_invalidates_aget_user (tests/async/test_async_auth.py:37)
+    Function test_client_aforce_login (tests/async/test_async_auth.py:156)
+    Function test_client_aforce_login_backend (tests/async/test_async_auth.py:169)
+    ... and 126 more
+  Depth 5 (203 nodes):
+    Function _view_wrapper (django/contrib/auth/decorators.py:52)
+    Function test_auser (tests/auth_tests/test_middleware.py:53)
+    Class ClientMixin (django/test/client.py:782)
+    Class AsyncAuthTest (tests/async/test_async_auth.py:14)
+    Class TestGetUser (tests/auth_tests/test_basic.py:140)
+    Function test_logout (tests/test_client_regress/tests.py:922)
+    Function test_logout_with_custom_auth_backend (tests/test_client_regress/tests.py:970)
+    Function test_logout_with_custom_user (tests/test_client_regress/tests.py:946)
+    Function test_logout_with_user (tests/test_client_regress/tests.py:930)
+    Function test_logout_without_user (tests/test_client_regress/tests.py:988)
+    ... and 193 more
+  Total affected: 414 symbols

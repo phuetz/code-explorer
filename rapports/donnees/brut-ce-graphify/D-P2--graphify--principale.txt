@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gf/django && graphify path get_host is_same_domain)
+# code=0 durée=4.021s
+Shortest path (2 hops):
+  .get_host() --calls [EXTRACTED]--> validate_host() --calls [EXTRACTED]--> is_same_domain()

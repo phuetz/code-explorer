@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-gf/ky && graphify explain cloneDeep)
+# code=0 durée=0.223s
+Node: cloneDeep()
+  ID:        source_utils_merge_clonedeep
+  Source:    source/utils/merge.ts L129
+  Type:      code
+  Community: 36
+  Degree:    8
+
+Connections (8):
+  <-- source/index.ts [imports] [EXTRACTED] source/index.ts:L13
+  <-- Ky.ts [imports] [EXTRACTED] source/core/Ky.ts:L24
+  <-- utils/merge.ts [contains] [EXTRACTED] source/utils/merge.ts:L129
+  --> cloneDeep() [calls] [EXTRACTED] source/utils/merge.ts:L143
+  <-- cloneDeep() [calls] [EXTRACTED] source/utils/merge.ts:L143
+  <-- createInstance() [calls] [EXTRACTED] source/index.ts:L46
+  --> isMergeable() [calls] [EXTRACTED] source/utils/merge.ts:L130
+  <-- cloneInitHookOptions() [calls] [EXTRACTED] source/core/Ky.ts:L320

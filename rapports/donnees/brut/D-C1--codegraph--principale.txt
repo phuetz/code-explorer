@@ -1,0 +1,185 @@
+$ (cd $BANC/repos-cg/django && codegraph.js impact rotate_token)
+# code=0 durée=0.381s
+
+Impact of changing "rotate_token" — 73 affected symbols:
+
+function rotate_token (python) — django/middleware/csrf.py:117
+django/middleware/csrf.py
+  function    rotate_token:117
+
+django/contrib/auth/__init__.py
+  function    login:153
+  function    alogin:200
+  file        __init__.py:1
+
+tests/auth_tests/test_login.py
+  method      test_inactive_user:21
+  method      test_without_user_anonymous_request:50
+  method      test_without_user_no_request_user:30
+  method      test_user_login:17
+  method      test_without_user_authenticated_request:65
+  file        test_login.py:1
+
+django/contrib/auth/middleware.py
+  method      process_request:135
+  method      aprocess_request:192
+  file        middleware.py:1
+
+django/contrib/auth/views.py
+  method      form_valid:321
+  method      form_valid:106
+  file        views.py:1
+
+django/test/client.py
+  method      _login:871
+  method      _alogin:886
+
+tests/async/test_async_auth.py
+  method      test_alogin_without_user_anonymous_request:88
+  method      test_alogin:29
+  method      test_changed_password_invalidates_aget_user:37
+  method      test_alogin_without_user_authenticated_request:109
+  method      test_alogin_without_user_no_request_user:66
+  method      test_alogin_new_user:52
+  file        test_async_auth.py:1
+
+tests/csrf_tests/tests.py
+  method      test_rotate_token:125
+  file        tests.py:1
+
+tests/csrf_tests/views.py
+  method      process_response:28
+  file        views.py:1
+
+django/contrib/admin/options.py
+  file        options.py:1
+
+django/contrib/admin/sites.py
+  file        sites.py:1
+
+django/contrib/admin/views/decorators.py
+  file        decorators.py:1
+
+django/contrib/admindocs/views.py
+  file        views.py:1
+
+django/contrib/auth/admin.py
+  file        admin.py:1
+
+django/contrib/auth/apps.py
+  file        apps.py:1
+
+django/contrib/auth/backends.py
+  file        backends.py:1
+
+django/contrib/auth/base_user.py
+  file        base_user.py:1
+
+django/contrib/auth/decorators.py
+  file        decorators.py:1
+
+django/contrib/auth/forms.py
+  file        forms.py:1
+
+django/contrib/auth/handlers/modwsgi.py
+  file        modwsgi.py:1
+
+django/contrib/auth/management/__init__.py
+  file        __init__.py:1
+
+django/contrib/auth/management/commands/changepassword.py
+  file        changepassword.py:1
+
+django/contrib/auth/management/commands/createsuperuser.py
+  file        createsuperuser.py:1
+
+django/contrib/auth/migrations/0001_initial.py
+  file        0001_initial.py:1
+
+django/contrib/auth/migrations/0004_alter_user_username_opts.py
+  file        0004_alter_user_username_opts.py:1
+
+django/contrib/auth/migrations/0007_alter_validators_add_error_messages.py
+  file        0007_alter_validators_add_error_messages.py:1
+
+django/contrib/auth/migrations/0008_alter_user_username_max_length.py
+  file        0008_alter_user_username_max_length.py:1
+
+django/contrib/auth/mixins.py
+  file        mixins.py:1
+
+django/contrib/auth/models.py
+  file        models.py:1
+
+django/contrib/auth/urls.py
+  file        urls.py:1
+
+tests/admin_views/custom_has_permission_admin.py
+  file        custom_has_permission_admin.py:1
+
+tests/admin_views/test_templatetags.py
+  file        test_templatetags.py:1
+
+tests/admin_views/tests.py
+  file        tests.py:1
+
+tests/auth_tests/test_auth_backends.py
+  file        test_auth_backends.py:1
+
+tests/auth_tests/test_basic.py
+  file        test_basic.py:1
+
+tests/auth_tests/test_context_processors.py
+  file        test_context_processors.py:1
+
+tests/auth_tests/test_decorators.py
+  file        test_decorators.py:1
+
+tests/auth_tests/test_management.py
+  file        test_management.py:1
+
+tests/auth_tests/test_middleware.py
+  file        test_middleware.py:1
+
+tests/auth_tests/test_mixins.py
+  file        test_mixins.py:1
+
+tests/auth_tests/test_models.py
+  file        test_models.py:1
+
+tests/auth_tests/test_remote_user.py
+  file        test_remote_user.py:1
+
+tests/auth_tests/test_signals.py
+  file        test_signals.py:1
+
+tests/auth_tests/test_templates.py
+  file        test_templates.py:1
+
+tests/auth_tests/test_validators.py
+  file        test_validators.py:1
+
+tests/auth_tests/test_views.py
+  file        test_views.py:1
+
+tests/auth_tests/urls.py
+  file        urls.py:1
+
+tests/auth_tests/urls_custom_user_admin.py
+  file        urls_custom_user_admin.py:1
+
+tests/generic_views/urls.py
+  file        urls.py:1
+
+tests/m2m_regress/models.py
+  file        models.py:1
+
+tests/test_client/urls.py
+  file        urls.py:1
+
+tests/view_tests/generic_urls.py
+  file        generic_urls.py:1
+
+tests/csrf_tests/test_context_processor.py
+  file        test_context_processor.py:1
+

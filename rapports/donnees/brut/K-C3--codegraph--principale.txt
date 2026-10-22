@@ -1,0 +1,17 @@
+$ (cd $BANC/repos-cg/ky && codegraph.js impact getBodySize)
+# code=0 durée=0.338s
+
+Impact of changing "getBodySize" — 5 affected symbols:
+
+function getBodySize (typescript) — source/utils/body.ts:29
+source/utils/body.ts
+  function    getBodySize:29
+  function    streamRequest:217
+
+test/body-size.ts
+  file        body-size.ts:1
+
+source/core/Ky.ts
+  method      #wrapRequestWithUploadProgress:1369
+  file        Ky.ts:1
+
