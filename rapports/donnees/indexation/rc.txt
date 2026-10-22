@@ -1,0 +1,7 @@
+ce ky rc=0
+gf ky rc=0
+ce ripgrep rc=0
+gf ripgrep rc=0
+ce django rc=0
+gf django rc=0
+FIN

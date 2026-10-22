@@ -1,0 +1,74 @@
+# BFS par cypher (1 saut) depuis Function:django/http/request.py:get_host vers is_same_domain (django/utils/http.py)
+# résultat : {"id": "D-P2", "trouve": true, "chemin": ["Function:django/http/request.py:get_host", "Function:django/http/request.py:validate_host", "Function:django/utils/http.py:is_same_domain"], "appels_cypher": 5, "noeuds_visites": 10, "secondes": 7.208, "caracteres": 1379, "jetons_approx": 345}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/http/request.py:get_host' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/core/exceptions.py",
+    "b.id": "Class:django/core/exceptions.py:DisallowedHost",
+    "b.name": "DisallowedHost"
+  },
+  {
+    "b.filePath": "django/http/request.py",
+    "b.id": "Function:django/http/request.py:_get_raw_host",
+    "b.name": "_get_raw_host"
+  },
+  {
+    "b.filePath": "django/http/request.py",
+    "b.id": "Function:django/http/request.py:split_domain_port",
+    "b.name": "split_domain_port"
+  },
+  {
+    "b.filePath": "django/http/request.py",
+    "b.id": "Function:django/http/request.py:validate_host",
+    "b.name": "validate_host"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/core/exceptions.py:DisallowedHost' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/http/request.py:_get_raw_host' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/http/request.py",
+    "b.id": "Function:django/http/request.py:get_port",
+    "b.name": "get_port"
+  },
+  {
+    "b.filePath": "django/http/request.py",
+    "b.id": "Function:django/http/request.py:is_secure",
+    "b.name": "is_secure"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/http/request.py:split_domain_port' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/models.py",
+    "b.id": "Function:django/contrib/auth/models.py:groups",
+    "b.name": "groups"
+  },
+  {
+    "b.filePath": "django/template/defaultfilters.py",
+    "b.id": "Function:django/template/defaultfilters.py:lower",
+    "b.name": "lower"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/http/request.py:validate_host' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/utils/http.py",
+    "b.id": "Function:django/utils/http.py:is_same_domain",
+    "b.name": "is_same_domain"
+  }
+]

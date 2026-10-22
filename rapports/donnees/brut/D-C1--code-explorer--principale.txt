@@ -1,0 +1,51 @@
+$ (cd $BANC/repos-ce/django && code-explorer impact rotate_token --direction upstream)
+# code=0 durée=1.124s
+Impact Analysis for 'rotate_token' (direction: upstream)
+ID: Function:django/middleware/csrf.py:rotate_token
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (4 nodes):
+    Function alogin (django/contrib/auth/__init__.py:200)
+    Function login (django/contrib/auth/__init__.py:153)
+    Function test_rotate_token (tests/csrf_tests/tests.py:125)
+    Function process_response (tests/csrf_tests/views.py:28)
+  Depth 2 (31 nodes):
+    Function aprocess_request (django/contrib/auth/middleware.py:192)
+    Function test_alogin (tests/async/test_async_auth.py:29)
+    Function test_alogin_new_user (tests/async/test_async_auth.py:52)
+    Function test_alogin_without_user_anonymous_request (tests/async/test_async_auth.py:88)
+    Function test_alogin_without_user_authenticated_request (tests/async/test_async_auth.py:109)
+    Function test_alogin_without_user_no_request_user (tests/async/test_async_auth.py:66)
+    Function test_alogout (tests/async/test_async_auth.py:126)
+    Function test_change_password (tests/async/test_async_auth.py:142)
+    Function test_changed_password_invalidates_aget_user (tests/async/test_async_auth.py:37)
+    Function test_client_alogout (tests/async/test_async_auth.py:134)
+    ... and 21 more
+  Depth 3 (25 nodes):
+    Function __acall__ (django/contrib/auth/middleware.py:174)
+    Class RemoteUserMiddleware (django/contrib/auth/middleware.py:94)
+    Class AsyncAuthTest (tests/async/test_async_auth.py:14)
+    Class UUIDUserTests (tests/auth_tests/test_auth_backends.py:650)
+    Class TestGetUser (tests/auth_tests/test_basic.py:140)
+    Class PersistentRemoteUserTest (tests/auth_tests/test_remote_user.py:456)
+    Class RemoteUserTest (tests/auth_tests/test_remote_user.py:20)
+    Function __call__ (django/contrib/auth/middleware.py:129)
+    Class AuthenticationMiddleware (django/contrib/auth/middleware.py:30)
+    Class LoginView (django/contrib/auth/views.py:66)
+    ... and 15 more
+  Depth 4 (16 nodes):
+    Function test_passing_explicit_none (tests/auth_tests/test_remote_user.py:40)
+    Class PersistentRemoteUserMiddleware (django/contrib/auth/middleware.py:280)
+    Class CustomHeaderMiddleware (tests/auth_tests/test_remote_user.py:438)
+    Class CustomProcessRequestMiddlewareSyncOnly (tests/auth_tests/test_remote_user.py:494)
+    Class CustomProcessRequestMiddleware (tests/auth_tests/test_remote_user.py:500)
+    Class AllowAllUsersRemoteUserBackendTest (tests/auth_tests/test_remote_user.py:351)
+    Class CustomHeaderRemoteUserTest (tests/auth_tests/test_remote_user.py:446)
+    Class RemoteUserCustomTest (tests/auth_tests/test_remote_user.py:392)
+    Class RemoteUserNoCreateTest (tests/auth_tests/test_remote_user.py:328)
+    Function setUp (tests/auth_tests/test_middleware.py:72)
+    ... and 6 more
+  Depth 5 (1 nodes):
+    Class TestAuthenticationMiddleware (tests/auth_tests/test_middleware.py:14)
+  Total affected: 77 symbols

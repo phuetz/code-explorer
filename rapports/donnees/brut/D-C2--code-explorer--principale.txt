@@ -1,0 +1,62 @@
+$ (cd $BANC/repos-ce/django && code-explorer impact is_same_domain --direction upstream)
+# code=0 durée=1.262s
+Impact Analysis for 'is_same_domain' (direction: upstream)
+ID: Function:django/utils/http.py:is_same_domain
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (5 nodes):
+    Function validate_host (django/http/request.py:817)
+    Function _check_referer (django/middleware/csrf.py:297)
+    Function _origin_verified (django/middleware/csrf.py:271)
+    Function test_bad (tests/utils_tests/test_http.py:313)
+    Function test_good (tests/utils_tests/test_http.py:302)
+  Depth 2 (16 nodes):
+    Function get_host (django/http/request.py:182)
+    Function assertRedirects (django/test/testcases.py:425)
+    Function process_view (django/middleware/csrf.py:414)
+    Function _check_referer_rejects (tests/csrf_tests/tests.py:644)
+    Function test_https_malformed_host (tests/csrf_tests/tests.py:662)
+    Class CsrfViewMiddleware (django/middleware/csrf.py:165)
+    Function test_bad_origin_bad_domain (tests/csrf_tests/tests.py:899)
+    Function test_bad_origin_bad_protocol (tests/csrf_tests/tests.py:927)
+    Function test_bad_origin_cannot_be_parsed (tests/csrf_tests/tests.py:976)
+    Function test_bad_origin_csrf_trusted_origin_bad_protocol (tests/csrf_tests/tests.py:950)
+    ... and 6 more
+  Depth 3 (283 nodes):
+    Function get_success_url_allowed_hosts (django/contrib/auth/views.py:55)
+    Function _get_site_by_request (django/contrib/sites/models.py:34)
+    Function __init__ (django/contrib/sites/requests.py:10)
+    Function _current_scheme_host (django/http/request.py:295)
+    Function get_full_path_with_slash (django/middleware/common.py:76)
+    Function process_request (django/middleware/common.py:34)
+    Function process_response (django/middleware/common.py:119)
+    Function process_request (django/middleware/security.py:21)
+    Function set_language (django/views/i18n.py:30)
+    Function test_get_host_suggestion_of_allowed_host (tests/requests_tests/tests.py:1294)
+    ... and 273 more
+  Depth 4 (1160 nodes):
+    Function get_redirect_url (django/contrib/auth/views.py:43)
+    Class RedirectURLMixin (django/contrib/auth/views.py:35)
+    Function get_current (django/contrib/sites/models.py:48)
+    Class SiteManager (django/contrib/sites/models.py:25)
+    Class RequestSite (django/contrib/sites/requests.py:1)
+    Class CommonMiddleware (django/middleware/common.py:13)
+    Function test_append_slash_disabled_custom_urlconf (tests/middleware/tests.py:273)
+    Function test_append_slash_have_slash (tests/middleware/tests.py:43)
+    Function test_append_slash_have_slash_custom_urlconf (tests/middleware/tests.py:208)
+    Function test_append_slash_leading_slashes (tests/middleware/tests.py:163)
+    ... and 1150 more
+  Depth 5 (451 nodes):
+    Function get_context_data (django/contrib/auth/views.py:348)
+    Function get_success_url (django/contrib/auth/views.py:40)
+    Function test_get_default_redirect_url_no_next_page (tests/auth_tests/test_views.py:53)
+    Class LoginView (django/contrib/auth/views.py:66)
+    Class LogoutView (django/contrib/auth/views.py:125)
+    Class RedirectURLView (tests/auth_tests/test_views.py:48)
+    Function items (django/contrib/flatpages/sitemaps.py:7)
+    Function get_domain (django/contrib/sitemaps/__init__.py:85)
+    Function get_current_site (django/contrib/sites/shortcuts.py:6)
+    Function _get_next_prev (django/views/generic/dates.py:728)
+    ... and 441 more
+  Total affected: 1915 symbols

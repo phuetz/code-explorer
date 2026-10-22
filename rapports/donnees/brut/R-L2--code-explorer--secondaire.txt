@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer query search_reader --limit 5)
+# code=0 durée=0.053s
+Found 5 results for 'search_reader' (page 1):
+
+    1. [Function  ] search_reader                   crates/core/search.rs:416-449
+       preuve: fn search_reader<M: Matcher, R: io::Read, W: WriteColor>(
+    2. [Function  ] search_reader                   crates/searcher/src/testutil.rs:693-706
+       preuve: fn search_reader(&self, haystack: &str) -> String {
+    3. [Function  ] search_reader                   crates/searcher/src/searcher/mod.rs:727-765
+       preuve: pub fn search_reader<M, R, S>(
+    4. [Function  ] search                          crates/core/search.rs:245-267
+       preuve: pub(crate) fn search(
+    5. [Function  ] parse_reader                    crates/core/flags/config.rs:78-102
+       preuve: fn parse_reader<R: std::io::Read>(
+Next page: --page 2

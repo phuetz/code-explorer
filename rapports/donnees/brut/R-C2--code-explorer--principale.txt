@@ -1,0 +1,12 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer impact strip_dot_prefix --direction upstream)
+# code=0 durée=0.049s
+Impact Analysis for 'strip_dot_prefix' (direction: upstream)
+ID: Function:crates/core/haystack.rs:strip_dot_prefix
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (1 nodes):
+    Struct HaystackBuilder (crates/core/haystack.rs:16)
+  Depth 2 (1 nodes):
+    Function new (crates/core/haystack.rs:22)
+  Total affected: 2 symbols

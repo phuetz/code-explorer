@@ -1,0 +1,16 @@
+$ (cd $BANC/repos-gf/django && graphify explain validate_host)
+# code=0 durée=3.397s
+Node: validate_host()
+  ID:        django_http_request_validate_host
+  Source:    django/http/request.py L817
+  Type:      code
+  Community: 2
+  Degree:    6
+
+Connections (6):
+  <-- .assertRedirects() [calls] [EXTRACTED] django/test/testcases.py:L507
+  <-- testcases.py [imports] [EXTRACTED] django/test/testcases.py:L45
+  <-- request.py [contains] [EXTRACTED] django/http/request.py:L817
+  <-- .get_host() [calls] [EXTRACTED] django/http/request.py:L192
+  --> is_same_domain() [calls] [EXTRACTED] django/http/request.py:L833
+  <-- Validate the given host for this site. Check that the host looks valid and… [rationale_for] [EXTRACTED] django/http/request.py:L818

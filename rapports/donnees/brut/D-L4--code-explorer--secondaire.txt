@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-ce/django && code-explorer query escape_leading_slashes --limit 5)
+# code=0 durée=1.129s
+Found 5 results for 'escape_leading_slashes' (page 1):
+
+    1. [Function  ] escape_leading_slashes          django/utils/http.py:306-314
+       preuve: def escape_leading_slashes(url):
+    2. [Function  ] has_leading_dir                 django/utils/archive.py:129-143
+       preuve: def has_leading_dir(self, paths):
+    3. [Function  ] split_leading_dir               django/utils/archive.py:117-127
+       preuve: def split_leading_dir(self, path):
+    4. [Function  ] escape                          django/utils/html.py:50-59
+       preuve: def escape(text):
+    5. [Function  ] escape_filter                   django/template/defaultfilters.py:454-456
+       preuve: def escape_filter(value):
+Next page: --page 2

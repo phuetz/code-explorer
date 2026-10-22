@@ -1,0 +1,39 @@
+$ (cd $BANC/repos-ce/django && code-explorer context rotate_token)
+# code=0 durée=0.990s
+Symbol: rotate_token (Function)
+ID:     Function:django/middleware/csrf.py:rotate_token
+File:   django/middleware/csrf.py
+Lines:  117-122
+
+Callers (4):
+  <- Function alogin [confiance 0.95; named-import @ django/contrib/auth/__init__.py:239]
+  <- Function login [confiance 0.95; named-import @ django/contrib/auth/__init__.py:196]
+  <- Function test_rotate_token [confiance 0.95; named-import @ tests/csrf_tests/tests.py:129]
+  <- Function process_response [confiance 0.95; named-import @ tests/csrf_tests/views.py:29]
+
+Caller paths (2 hops):
+  <- alogin <- aprocess_request
+  <- alogin <- test_alogin
+  <- alogin <- test_alogin_new_user
+  <- alogin <- test_alogin_without_user_anonymous_request
+  <- alogin <- test_alogin_without_user_authenticated_request
+  <- alogin <- test_alogin_without_user_no_request_user
+  <- alogin <- test_alogout
+  <- alogin <- test_change_password
+  <- alogin <- test_changed_password_invalidates_aget_user
+  <- alogin <- test_client_alogout
+  <- alogin <- test_invalid_login
+  <- alogin <- test_alogin
+
+Callees (1):
+  -> Function _add_new_csrf_cookie [confiance 1.00; same-file @ django/middleware/csrf.py:122]
+
+Callee paths (2 hops):
+  -> _add_new_csrf_cookie -> update
+  -> _add_new_csrf_cookie -> _get_new_csrf_string
+
+Incoming relationships:
+  <--[DEFINES]-- File csrf.py
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community middleware

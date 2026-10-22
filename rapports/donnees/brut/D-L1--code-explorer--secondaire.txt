@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-ce/django && code-explorer query validate_host --limit 5)
+# code=0 durée=0.997s
+Found 5 results for 'validate_host' (page 1):
+
+    1. [Function  ] validate_host                   django/http/request.py:817-834
+       preuve: def validate_host(host, allowed_hosts):
+    2. [Function  ] get_host                        django/http/request.py:182-202
+       preuve: def get_host(self):
+    3. [Function  ] _current_scheme_host            django/http/request.py:295-296
+       preuve: def _current_scheme_host(self):
+    4. [Function  ] _get_raw_host                   django/http/request.py:164-180
+       preuve: def _get_raw_host(self):
+    5. [Function  ] validate                        django/forms/fields.py:1119-1120
+       preuve: def validate(self, value):
+Next page: --page 2

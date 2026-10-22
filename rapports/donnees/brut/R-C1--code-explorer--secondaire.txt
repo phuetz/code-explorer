@@ -1,0 +1,19 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer context build_from_result)
+# code=0 durée=0.051s
+Symbol: build_from_result (Function)
+ID:     Function:crates/core/haystack.rs:build_from_result
+File:   crates/core/haystack.rs
+Lines:  31-42
+
+Callees (1):
+  -> Function build [confiance 0.93; same-file @ crates/core/haystack.rs:36]
+
+Callee paths (2 hops):
+  -> build -> Haystack
+
+Incoming relationships:
+  <--[DEFINES]-- File haystack.rs
+  <--[HAS_METHOD]-- Struct HaystackBuilder
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community core

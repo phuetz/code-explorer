@@ -1,0 +1,345 @@
+# BFS par cypher (1 saut) depuis Function:django/core/signing.py:dumps vers salted_hmac (django/utils/crypto.py)
+# résultat : {"id": "D-P4", "trouve": true, "chemin": ["Function:django/core/signing.py:dumps", "Function:django/core/signing.py:sign_object", "Function:django/core/signing.py:sign", "Function:django/core/signing.py:signature", "Function:django/core/signing.py:base64_hmac", "Function:django/utils/crypto.py:salted_hmac"], "appels_cypher": 24, "noeuds_visites": 31, "secondes": 36.293, "caracteres": 6769, "jetons_approx": 1692}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/signing.py:dumps' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Class:django/core/signing.py:TimestampSigner",
+    "b.name": "TimestampSigner"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:encode",
+    "b.name": "encode"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:dumps",
+    "b.name": "dumps"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:sign_object",
+    "b.name": "sign_object"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/core/signing.py:TimestampSigner' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/hashers.py:encode' RETURN b.id, b.name, b.filePath"
+OK 7 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:_check_encode_args",
+    "b.name": "_check_encode_args"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:_load_library",
+    "b.name": "_load_library"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:decode",
+    "b.name": "decode"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:encode",
+    "b.name": "encode"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:params",
+    "b.name": "params"
+  },
+  {
+    "b.filePath": "django/utils/crypto.py",
+    "b.id": "Function:django/utils/crypto.py:pbkdf2",
+    "b.name": "pbkdf2"
+  },
+  {
+    "b.filePath": "django/forms/fields.py",
+    "b.id": "Property:django/forms/fields.py:strip",
+    "b.name": "strip"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/signing.py:sign_object' RETURN b.id, b.name, b.filePath"
+OK 6 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:decode",
+    "b.name": "decode"
+  },
+  {
+    "b.filePath": "django/contrib/postgres/forms/ranges.py",
+    "b.id": "Function:django/contrib/postgres/forms/ranges.py:compress",
+    "b.name": "compress"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:b64_encode",
+    "b.name": "b64_encode"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:dumps",
+    "b.name": "dumps"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:sign",
+    "b.name": "sign"
+  },
+  {
+    "b.filePath": "django/contrib/sessions/backends/base.py",
+    "b.id": "Property:django/contrib/sessions/backends/base.py:serializer",
+    "b.name": "serializer"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/hashers.py:_check_encode_args' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/hashers.py:_load_library' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "tests/serializers/test_yaml.py",
+    "b.id": "Function:tests/serializers/test_yaml.py:import_module",
+    "b.name": "import_module"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/hashers.py:decode' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:_load_library",
+    "b.name": "_load_library"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:decode",
+    "b.name": "decode"
+  },
+  {
+    "b.filePath": "tests/i18n/tests.py",
+    "b.id": "Function:tests/i18n/tests.py:split",
+    "b.name": "split"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/auth/hashers.py:params' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:_load_library",
+    "b.name": "_load_library"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/utils/crypto.py:pbkdf2' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/utils/encoding.py",
+    "b.id": "Function:django/utils/encoding.py:force_bytes",
+    "b.name": "force_bytes"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Property:django/forms/fields.py:strip' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/postgres/forms/ranges.py:compress' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/core/exceptions.py",
+    "b.id": "Class:django/core/exceptions.py:ValidationError",
+    "b.name": "ValidationError"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/signing.py:b64_encode' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/forms/fields.py",
+    "b.id": "Property:django/forms/fields.py:strip",
+    "b.name": "strip"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/signing.py:sign' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:sign",
+    "b.name": "sign"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:signature",
+    "b.name": "signature"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:timestamp",
+    "b.name": "timestamp"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:super",
+    "b.name": "super"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Property:django/contrib/sessions/backends/base.py:serializer' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:tests/serializers/test_yaml.py:import_module' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "tests/serializers/test_yaml.py",
+    "b.id": "Property:tests/serializers/test_yaml.py:_import_module",
+    "b.name": "_import_module"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:tests/i18n/tests.py:split' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "tests/i18n/tests.py",
+    "b.id": "Function:tests/i18n/tests.py:split",
+    "b.name": "split"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/utils/encoding.py:force_bytes' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:decode",
+    "b.name": "decode"
+  },
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:encode",
+    "b.name": "encode"
+  },
+  {
+    "b.filePath": "django/utils/encoding.py",
+    "b.id": "Function:django/utils/encoding.py:is_protected_type",
+    "b.name": "is_protected_type"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/core/exceptions.py:ValidationError' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/signing.py:signature' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:base64_hmac",
+    "b.name": "base64_hmac"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/signing.py:timestamp' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:b62_encode",
+    "b.name": "b62_encode"
+  },
+  {
+    "b.filePath": "django/template/defaultfilters.py",
+    "b.id": "Function:django/template/defaultfilters.py:time",
+    "b.name": "time"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/loader_tags.py:super' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/template/exceptions.py",
+    "b.id": "Class:django/template/exceptions.py:TemplateSyntaxError",
+    "b.name": "TemplateSyntaxError"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:get_block",
+    "b.name": "get_block"
+  },
+  {
+    "b.filePath": "django/template/loader_tags.py",
+    "b.id": "Function:django/template/loader_tags.py:render",
+    "b.name": "render"
+  },
+  {
+    "b.filePath": "django/utils/safestring.py",
+    "b.id": "Function:django/utils/safestring.py:mark_safe",
+    "b.name": "mark_safe"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Property:tests/serializers/test_yaml.py:_import_module' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/utils/encoding.py:is_protected_type' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/core/signing.py:base64_hmac' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/contrib/auth/hashers.py",
+    "b.id": "Function:django/contrib/auth/hashers.py:decode",
+    "b.name": "decode"
+  },
+  {
+    "b.filePath": "django/core/signing.py",
+    "b.id": "Function:django/core/signing.py:b64_encode",
+    "b.name": "b64_encode"
+  },
+  {
+    "b.filePath": "django/utils/crypto.py",
+    "b.id": "Function:django/utils/crypto.py:salted_hmac",
+    "b.name": "salted_hmac"
+  }
+]

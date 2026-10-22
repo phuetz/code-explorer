@@ -1,0 +1,16 @@
+# BFS par cypher (1 saut) depuis Function:crates/core/main.rs:files_parallel vers build (crates/core/haystack.rs)
+# résultat : {"id": "R-P3", "trouve": false, "chemin": [], "appels_cypher": 2, "noeuds_visites": 2, "secondes": 0.14, "caracteres": 161, "jetons_approx": 40}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/main.rs:files_parallel' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "crates/core/haystack.rs",
+    "b.id": "Function:crates/core/haystack.rs:path",
+    "b.name": "path"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:crates/core/haystack.rs:path' RETURN b.id, b.name, b.filePath"
+WARN No results.

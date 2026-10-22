@@ -1,0 +1,952 @@
+[
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "normalizeRetryOptions",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "normalizeRetryOptions"
+  ]
+ },
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "normalizeRetryOptions"
+  ]
+ },
+ {
+  "id": "K-C1",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "normalizeRetryOptions"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "cloneDeep",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "cloneDeep"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "cloneDeep"
+  ]
+ },
+ {
+  "id": "K-C2",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "cloneDeep"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "getBodySize",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-C3",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-P1",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "createRequest",
+   "getBodySize"
+  ]
+ },
+ {
+  "id": "K-P2",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "create",
+   "getRetryTimingHeader"
+  ]
+ },
+ {
+  "id": "K-P3",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "createInstance",
+   "deepMerge"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "isRetryMarker"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "isRetryMarker",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "isRetryMarker"
+  ]
+ },
+ {
+  "id": "K-L1",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "isRetryMarker"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "limitResponseSize"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "limitResponseSize",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "limitResponseSize"
+  ]
+ },
+ {
+  "id": "K-L2",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "limitResponseSize"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "HTTPError"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "HTTPError",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "HTTPError"
+  ]
+ },
+ {
+  "id": "K-L3",
+  "depot": "ky",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "HTTPError"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "build_from_result",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "build_from_result"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "build_from_result"
+  ]
+ },
+ {
+  "id": "R-C1",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "build_from_result"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "strip_dot_prefix",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "strip_dot_prefix"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "strip_dot_prefix"
+  ]
+ },
+ {
+  "id": "R-C2",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "strip_dot_prefix"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "jaccard_index",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-C3",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-P1",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "main",
+   "args"
+  ]
+ },
+ {
+  "id": "R-P2",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "run",
+   "search_path"
+  ]
+ },
+ {
+  "id": "R-P3",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "files_parallel",
+   "build"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "jaccard_index",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-L1",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "jaccard_index"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "search_reader"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "search_reader",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "search_reader"
+  ]
+ },
+ {
+  "id": "R-L2",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "search_reader"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "eprint_nothing_searched"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "eprint_nothing_searched",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "eprint_nothing_searched"
+  ]
+ },
+ {
+  "id": "R-L3",
+  "depot": "ripgrep",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "eprint_nothing_searched"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "rotate_token",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "rotate_token"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "rotate_token"
+  ]
+ },
+ {
+  "id": "D-C1",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "rotate_token"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "is_same_domain",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-C2",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "salted_hmac",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-C3",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "impact",
+   "escape_leading_slashes",
+   "--direction",
+   "upstream"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "context",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "affected",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-C4",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "explain",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-P1",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "login",
+   "get_random_string"
+  ]
+ },
+ {
+  "id": "D-P2",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "get_host",
+   "is_same_domain"
+  ]
+ },
+ {
+  "id": "D-P3",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "render",
+   "get_template"
+  ]
+ },
+ {
+  "id": "D-P4",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "path",
+   "dumps",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "validate_host"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "validate_host",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "validate_host"
+  ]
+ },
+ {
+  "id": "D-L1",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "validate_host"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "salted_hmac",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L2",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "salted_hmac"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "CsrfViewMiddleware"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "CsrfViewMiddleware",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "CsrfViewMiddleware"
+  ]
+ },
+ {
+  "id": "D-L3",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "CsrfViewMiddleware"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "principale",
+  "args": [
+   "context",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "code-explorer",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "escape_leading_slashes",
+   "--limit",
+   "5"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "principale",
+  "args": [
+   "explain",
+   "escape_leading_slashes"
+  ]
+ },
+ {
+  "id": "D-L4",
+  "depot": "django",
+  "outil": "graphify",
+  "etiquette": "secondaire",
+  "args": [
+   "query",
+   "escape_leading_slashes"
+  ]
+ }
+]

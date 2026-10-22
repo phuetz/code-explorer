@@ -1,0 +1,30 @@
+$ (cd $BANC/repos-ce/ky && code-explorer impact getBodySize --direction upstream)
+# code=0 durée=0.017s
+Impact Analysis for 'getBodySize' (direction: upstream)
+ID: Function:source/utils/body.ts:getBodySize
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (2 nodes):
+    File body-size.ts (test/body-size.ts)
+    Function streamRequest (source/utils/body.ts:217)
+  Depth 2 (1 nodes):
+    File Ky.ts (source/core/Ky.ts)
+  Depth 3 (1 nodes):
+    File index.ts (source/index.ts)
+  Depth 4 (37 nodes):
+    File hooks.ts (source/types/hooks.ts)
+    File base-url.ts (test/base-url.ts)
+    File browser.ts (test/browser.ts)
+    File bytes.ts (test/bytes.ts)
+    File context.ts (test/context.ts)
+    File error-data.ts (test/error-data.ts)
+    File errors.ts (test/errors.ts)
+    File fetch.ts (test/fetch.ts)
+    File formdata-searchparams.ts (test/formdata-searchparams.ts)
+    File headers.ts (test/headers.ts)
+    ... and 27 more
+  Depth 5 (2 nodes):
+    File options.ts (source/types/options.ts)
+    File merge.ts (source/utils/merge.ts)
+  Total affected: 43 symbols

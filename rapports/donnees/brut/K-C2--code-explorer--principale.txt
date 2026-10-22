@@ -1,0 +1,42 @@
+$ (cd $BANC/repos-ce/ky && code-explorer impact cloneDeep --direction upstream)
+# code=0 durée=0.014s
+Impact Analysis for 'cloneDeep' (direction: upstream)
+ID: Function:source/utils/merge.ts:cloneDeep
+--------------------------------------------------
+
+Upstream (symbols that affect this):
+  Depth 1 (2 nodes):
+    Function cloneInitHookOptions (source/core/Ky.ts:312)
+    Function createInstance (source/index.ts:33)
+  Depth 2 (2 nodes):
+    Method create (source/core/Ky.ts:349)
+    File index.ts (source/index.ts)
+  Depth 3 (40 nodes):
+    Function createRequest (source/index.ts:17)
+    Class Ky (source/core/Ky.ts:348)
+    File hooks.ts (source/types/hooks.ts)
+    File base-url.ts (test/base-url.ts)
+    File body-size.ts (test/body-size.ts)
+    File browser.ts (test/browser.ts)
+    File bytes.ts (test/bytes.ts)
+    File context.ts (test/context.ts)
+    File error-data.ts (test/error-data.ts)
+    File errors.ts (test/errors.ts)
+    ... and 30 more
+  Depth 4 (3 nodes):
+    Function ky (source/index.ts:35)
+    File options.ts (source/types/options.ts)
+    File merge.ts (source/utils/merge.ts)
+  Depth 5 (15 nodes):
+    Function getHttpError (test/error-data.ts:11)
+    Function asyncValidationCaller (test/main.ts:667)
+    Function lateRetryDecision (test/retry.ts:4398)
+    Method test (test/retry.ts:2941)
+    File Ky.ts (source/core/Ky.ts)
+    File constants.ts (source/core/constants.ts)
+    File HTTPError.ts (source/errors/HTTPError.ts)
+    File ky.ts (source/types/ky.ts)
+    File retry.ts (source/types/retry.ts)
+    File body.ts (source/utils/body.ts)
+    ... and 5 more
+  Total affected: 62 symbols

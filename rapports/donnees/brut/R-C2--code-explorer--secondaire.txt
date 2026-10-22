@@ -1,0 +1,13 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer context strip_dot_prefix)
+# code=0 durée=0.048s
+Symbol: strip_dot_prefix (Function)
+ID:     Function:crates/core/haystack.rs:strip_dot_prefix
+File:   crates/core/haystack.rs
+Lines:  85-91
+
+Incoming relationships:
+  <--[DEFINES]-- File haystack.rs
+  <--[HAS_METHOD]-- Struct HaystackBuilder
+
+Other matches (use ID, Type.member or file:member):
+  Property:crates/core/haystack.rs:strip_dot_prefix  crates/core/haystack.rs:100

@@ -1,0 +1,6 @@
+$ (cd $BANC/repos-ce/ky && code-explorer query limitResponseSize --limit 5)
+# code=0 durée=0.018s
+Found 1 results for 'limitResponseSize' (page 1):
+
+    1. [Function  ] limitResponseSize               source/utils/body.ts:176-198
+       preuve: export const limitResponseSize = (response: Response, request: Request, maxResponseSize: number): Response => {

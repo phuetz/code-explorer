@@ -1,0 +1,109 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify query jaccard_index)
+# code=0 durée=0.481s
+Graph: graphify-out/graph.json (4108 nodes) | Traversal: BFS depth=2 | Start: ['jaccard_index()', 'Index'] | 37 nodes found
+
+[i] Complete answer over budget: all 37 nodes and 66 edges shown (~2914 tokens vs the requested ~2000-token budget). Edges are never dropped once every node fits, so this is already the full answer — raising --budget further will not shrink it. Narrow with context_filter=['call'] or use get_node for a specific symbol to reduce size instead.
+
+NODE jaccard_index() [src=crates/core/flags/parse.rs loc=L454 community=19]
+NODE Index [src= loc= community=62]
+NODE parse.rs [src=crates/core/flags/parse.rs loc=L1 community=19]
+NODE [u8] [src=crates/matcher/src/lib.rs loc=L158 community=62]
+NODE find_similar_names() [src=crates/core/flags/parse.rs loc=L418 community=19]
+NODE str [src=crates/matcher/src/lib.rs loc=L174 community=62]
+NODE BagOfWords [src= loc= community=19]
+NODE LowArgs [src=crates/core/flags/lowargs.rs loc=L33 community=37]
+NODE Flag [src=crates/core/flags/mod.rs loc=L71 community=11]
+NODE FlagValue [src=crates/core/flags/mod.rs loc=L261 community=3]
+NODE parse_low_raw() [src=crates/core/flags/parse.rs loc=L139 community=1]
+NODE HiArgs [src=crates/core/flags/hiargs.rs loc=L36 community=53]
+NODE flags/mod.rs [src=crates/core/flags/mod.rs loc=L1 community=57]
+NODE Match [src=crates/matcher/src/lib.rs loc=L69 community=62]
+NODE SpecialMode [src=crates/core/flags/lowargs.rs loc=L122 community=57]
+NODE ParseResult [src=crates/core/flags/parse.rs loc=L27 community=19]
+NODE osstring [src= loc= community=57]
+NODE parse_low() [src=crates/core/flags/parse.rs loc=L64 community=19]
+NODE FlagInfo [src=crates/core/flags/parse.rs loc=L328 community=19]
+NODE FlagLookup [src=crates/core/flags/parse.rs loc=L317 community=19]
+NODE Parser [src=crates/core/flags/parse.rs loc=L161 community=19]
+NODE LoggingMode [src=crates/core/flags/lowargs.rs loc=L646 community=32]
+NODE flags [src= loc= community=12]
+NODE cow [src= loc= community=26]
+NODE FlagInfoKind [src=crates/core/flags/parse.rs loc=L343 community=19]
+NODE parse() [src=crates/core/flags/parse.rs loc=L49 community=19]
+NODE FlagMap [src=crates/core/flags/parse.rs loc=L366 community=19]
+NODE lookup() [src=crates/core/flags/parse.rs loc=L148 community=19]
+NODE ngrams() [src=crates/core/flags/parse.rs loc=L466 community=19]
+NODE set_log_levels() [src=crates/core/flags/parse.rs loc=L116 community=19]
+NODE suggest() [src=crates/core/flags/parse.rs loc=L404 community=19]
+NODE context [src= loc= community=19]
+NODE .index() [src=crates/matcher/src/lib.rs loc=L178 community=62]
+NODE .index() [src=crates/matcher/src/lib.rs loc=L162 community=62]
+NODE .index_mut() [src=crates/matcher/src/lib.rs loc=L169 community=62]
+NODE btreeset [src= loc= community=19]
+NODE IndexMut [src= loc= community=62]
+EDGE find_similar_names() --calls [EXTRACTED context=call]--> jaccard_index() at=crates/core/flags/parse.rs:L431
+EDGE jaccard_index() --references [EXTRACTED context=parameter_type]--> BagOfWords at=crates/core/flags/parse.rs:L454
+EDGE parse.rs --contains [EXTRACTED]--> jaccard_index() at=crates/core/flags/parse.rs:L454
+EDGE str --implements [EXTRACTED]--> Index at=crates/matcher/src/lib.rs:L174
+EDGE [u8] --implements [EXTRACTED]--> Index at=crates/matcher/src/lib.rs:L158
+EDGE [u8] --references [EXTRACTED context=generic_arg]--> Match at=crates/matcher/src/lib.rs:L167
+EDGE [u8] --implements [EXTRACTED]--> IndexMut at=crates/matcher/src/lib.rs:L167
+EDGE [u8] --method [EXTRACTED]--> .index() at=crates/matcher/src/lib.rs:L162
+EDGE [u8] --method [EXTRACTED]--> .index_mut() at=crates/matcher/src/lib.rs:L169
+EDGE str --references [EXTRACTED context=generic_arg]--> Match at=crates/matcher/src/lib.rs:L174
+EDGE str --method [EXTRACTED]--> .index() at=crates/matcher/src/lib.rs:L178
+EDGE ngrams() --references [EXTRACTED context=return_type]--> BagOfWords at=crates/core/flags/parse.rs:L466
+EDGE flags/mod.rs --imports_from [EXTRACTED context=import]--> parse.rs at=crates/core/flags/mod.rs:L39
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> Flag at=crates/core/flags/parse.rs:L10
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> FlagValue at=crates/core/flags/parse.rs:L10
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> flags at=crates/core/flags/parse.rs:L11
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> HiArgs at=crates/core/flags/parse.rs:L12
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> LoggingMode at=crates/core/flags/parse.rs:L13
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> LowArgs at=crates/core/flags/parse.rs:L13
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> SpecialMode at=crates/core/flags/parse.rs:L13
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> btreeset at=crates/core/flags/parse.rs:L5
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> cow at=crates/core/flags/parse.rs:L5
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> osstring at=crates/core/flags/parse.rs:L5
+EDGE parse.rs --imports_from [EXTRACTED context=import]--> context at=crates/core/flags/parse.rs:L7
+EDGE parse.rs --contains [EXTRACTED]--> set_log_levels() at=crates/core/flags/parse.rs:L116
+EDGE parse.rs --contains [EXTRACTED]--> parse_low_raw() at=crates/core/flags/parse.rs:L139
+EDGE parse.rs --contains [EXTRACTED]--> lookup() at=crates/core/flags/parse.rs:L148
+EDGE parse.rs --contains [EXTRACTED]--> Parser at=crates/core/flags/parse.rs:L161
+EDGE parse.rs --contains [EXTRACTED]--> ParseResult at=crates/core/flags/parse.rs:L27
+EDGE parse.rs --contains [EXTRACTED]--> FlagLookup at=crates/core/flags/parse.rs:L317
+EDGE parse.rs --contains [EXTRACTED]--> FlagInfo at=crates/core/flags/parse.rs:L328
+EDGE parse.rs --contains [EXTRACTED]--> FlagInfoKind at=crates/core/flags/parse.rs:L343
+EDGE parse.rs --contains [EXTRACTED]--> FlagMap at=crates/core/flags/parse.rs:L366
+EDGE parse.rs --contains [EXTRACTED]--> suggest() at=crates/core/flags/parse.rs:L404
+EDGE parse.rs --contains [EXTRACTED]--> ngrams() at=crates/core/flags/parse.rs:L466
+EDGE parse.rs --contains [EXTRACTED]--> parse() at=crates/core/flags/parse.rs:L49
+EDGE parse.rs --contains [EXTRACTED]--> parse_low() at=crates/core/flags/parse.rs:L64
+EDGE find_similar_names() --calls [EXTRACTED context=call]--> ngrams() at=crates/core/flags/parse.rs:L427
+EDGE suggest() --calls [EXTRACTED context=call]--> find_similar_names() at=crates/core/flags/parse.rs:L405
+EDGE parse() --references [EXTRACTED context=generic_arg]--> HiArgs at=crates/core/flags/parse.rs:L49
+EDGE flags/mod.rs --imports_from [EXTRACTED context=import]--> HiArgs at=crates/core/flags/mod.rs:L37
+EDGE LowArgs --references [EXTRACTED context=generic_arg]--> LoggingMode at=crates/core/flags/lowargs.rs:L70
+EDGE LowArgs --references [EXTRACTED context=generic_arg]--> SpecialMode at=crates/core/flags/lowargs.rs:L35
+EDGE parse_low() --references [EXTRACTED context=generic_arg]--> LowArgs at=crates/core/flags/parse.rs:L64
+EDGE parse_low_raw() --references [EXTRACTED context=generic_arg]--> LowArgs at=crates/core/flags/parse.rs:L139
+EDGE set_log_levels() --references [EXTRACTED context=parameter_type]--> LowArgs at=crates/core/flags/parse.rs:L116
+EDGE ParseResult --references [EXTRACTED context=field]--> SpecialMode at=crates/core/flags/parse.rs:L28
+EDGE flags/mod.rs --imports_from [EXTRACTED context=import]--> SpecialMode at=crates/core/flags/mod.rs:L38
+EDGE flags/mod.rs --imports_from [EXTRACTED context=import]--> osstring at=crates/core/flags/mod.rs:L13
+EDGE flags/mod.rs --imports_from [EXTRACTED context=import]--> ParseResult at=crates/core/flags/mod.rs:L39
+EDGE flags/mod.rs --contains [EXTRACTED]--> FlagValue at=crates/core/flags/mod.rs:L261
+EDGE flags/mod.rs --contains [EXTRACTED]--> Flag at=crates/core/flags/mod.rs:L71
+EDGE FlagInfo --references [EXTRACTED context=field]--> Flag at=crates/core/flags/parse.rs:L330
+EDGE lookup() --references [EXTRACTED context=generic_arg]--> Flag at=crates/core/flags/parse.rs:L148
+EDGE parse.rs --contains [EXTRACTED]--> find_similar_names() at=crates/core/flags/parse.rs:L418
+EDGE FlagInfo --references [EXTRACTED context=field]--> FlagInfoKind at=crates/core/flags/parse.rs:L338
+EDGE FlagLookup --references [EXTRACTED context=field]--> FlagInfo at=crates/core/flags/parse.rs:L319
+EDGE Parser --references [EXTRACTED context=generic_arg]--> FlagInfo at=crates/core/flags/parse.rs:L168
+EDGE Parser --references [EXTRACTED context=field]--> FlagMap at=crates/core/flags/parse.rs:L165
+EDGE parse() --calls [EXTRACTED context=call]--> parse_low() at=crates/core/flags/parse.rs:L50
+EDGE parse() --references [EXTRACTED context=return_type]--> ParseResult at=crates/core/flags/parse.rs:L49
+EDGE parse_low() --calls [EXTRACTED context=call]--> set_log_levels() at=crates/core/flags/parse.rs:L80
+EDGE parse_low() --references [EXTRACTED context=return_type]--> ParseResult at=crates/core/flags/parse.rs:L64
+EDGE .index() --references [EXTRACTED context=parameter_type]--> Match at=crates/matcher/src/lib.rs:L178
+EDGE .index() --references [EXTRACTED context=parameter_type]--> Match at=crates/matcher/src/lib.rs:L162
+EDGE .index_mut() --references [EXTRACTED context=parameter_type]--> Match at=crates/matcher/src/lib.rs:L169

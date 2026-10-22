@@ -1,0 +1,15 @@
+$ (cd $BANC/repos-gf/ky && graphify affected normalizeRetryOptions)
+# code=0 durée=0.196s
+Affected nodes for normalizeRetryOptions()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+- .#calculateRetryDelay() [calls] source/core/Ky.ts:L689
+- .constructor() [calls] source/core/Ky.ts:L493
+- .#fetch() [calls] source/core/Ky.ts:L1223
+- .#run() [calls] source/core/Ky.ts:L595
+- Ky.ts [imports] source/core/Ky.ts:L33
+- test/normalize.ts [imports] test/normalize.ts:L2
+- .#retryFromError() [calls] source/core/Ky.ts:L1128
+- .#retry() [calls] source/core/Ky.ts:L1119
+- .create() [calls] source/core/Ky.ts:L362
+- source/index.ts [imports_from] source/index.ts:L3

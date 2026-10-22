@@ -1,0 +1,76 @@
+# BFS par cypher (1 saut) depuis Function:source/index.ts:createInstance vers deepMerge (source/utils/merge.ts)
+# résultat : {"id": "K-P3", "trouve": true, "chemin": ["Function:source/index.ts:createInstance", "Function:source/utils/merge.ts:validateAndMerge", "Function:source/utils/merge.ts:deepMerge"], "appels_cypher": 4, "noeuds_visites": 9, "secondes": 0.073, "caracteres": 1450, "jetons_approx": 362}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/index.ts:createInstance' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "source/index.ts",
+    "b.id": "Function:source/index.ts:createInstance",
+    "b.name": "createInstance"
+  },
+  {
+    "b.filePath": "source/index.ts",
+    "b.id": "Function:source/index.ts:createRequest",
+    "b.name": "createRequest"
+  },
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:cloneDeep",
+    "b.name": "cloneDeep"
+  },
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:validateAndMerge",
+    "b.name": "validateAndMerge"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/index.ts:createRequest' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "source/core/constants.ts",
+    "b.id": "Function:source/core/constants.ts:getSupportedResponseTypes",
+    "b.name": "getSupportedResponseTypes"
+  },
+  {
+    "b.filePath": "source/core/Ky.ts",
+    "b.id": "Method:source/core/Ky.ts:create",
+    "b.name": "create"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:cloneDeep' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:cloneDeep",
+    "b.name": "cloneDeep"
+  },
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:isMergeable",
+    "b.name": "isMergeable"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:validateAndMerge' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "source/utils/is.ts",
+    "b.id": "Function:source/utils/is.ts:isNonArrayObject",
+    "b.name": "isNonArrayObject"
+  },
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:deepMerge",
+    "b.name": "deepMerge"
+  }
+]

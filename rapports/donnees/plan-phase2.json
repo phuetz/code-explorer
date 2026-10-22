@@ -1,0 +1,12 @@
+[
+ {"id":"K-L1","depot":"ky","outil":"code-explorer","etiquette":"relance","args":["context","Function:source/core/constants.ts:isRetryMarker"]},
+ {"id":"K-L1","depot":"ky","outil":"graphify","etiquette":"relance","args":["explain","source_core_constants_isretrymarker"]},
+ {"id":"K-L2","depot":"ky","outil":"graphify","etiquette":"relance","args":["explain","source_utils_body_limitresponsesize"]},
+ {"id":"R-L2","depot":"ripgrep","outil":"graphify","etiquette":"relance","args":["explain","crates_core_search_search_reader"]},
+ {"id":"R-P1","depot":"ripgrep","outil":"graphify","etiquette":"relance","args":["path","crates/core/main.rs::main()","crates/core/flags/config.rs::args()"]},
+ {"id":"R-P2","depot":"ripgrep","outil":"graphify","etiquette":"relance","args":["path","crates/core/main.rs::run()","crates/core/search.rs::search_path()"]},
+ {"id":"R-P3","depot":"ripgrep","outil":"graphify","etiquette":"relance","args":["path","crates/core/main.rs::files_parallel()","crates/core/haystack.rs::.build()"]},
+ {"id":"D-P1","depot":"django","outil":"graphify","etiquette":"relance","args":["path","django/contrib/auth/__init__.py::login()","django/utils/crypto.py::get_random_string()"]},
+ {"id":"D-P3","depot":"django","outil":"graphify","etiquette":"relance","args":["path","django/shortcuts.py::render()","django/template/loader.py::get_template()"]},
+ {"id":"D-P4","depot":"django","outil":"graphify","etiquette":"relance","args":["path","django/core/signing.py::dumps()","django/utils/crypto.py::salted_hmac()"]}
+]

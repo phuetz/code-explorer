@@ -1,0 +1,4 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify path crates/core/main.rs::run() crates_core_search_search_path)
+# code=0 durée=0.501s
+Shortest path (5 hops):
+  run() --references [EXTRACTED]--> HiArgs --method [EXTRACTED]--> .matcher() --references [EXTRACTED]--> PatternMatcher <--contains [EXTRACTED]-- search.rs --contains [EXTRACTED]--> search_path()

@@ -1,0 +1,18 @@
+$ (cd $BANC/repos-ce/ripgrep && code-explorer context jaccard_index)
+# code=0 durée=0.046s
+Symbol: jaccard_index (Function)
+ID:     Function:crates/core/flags/parse.rs:jaccard_index
+File:   crates/core/flags/parse.rs
+Lines:  454-460
+
+Callers (1):
+  <- Function find_similar_names [confiance 1.00; same-file @ crates/core/flags/parse.rs:431]
+
+Caller paths (2 hops):
+  <- find_similar_names <- suggest
+
+Incoming relationships:
+  <--[DEFINES]-- File parse.rs
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community flags

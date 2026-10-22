@@ -1,0 +1,186 @@
+# BFS par cypher (1 saut) depuis Method:source/core/Ky.ts:create vers getRetryTimingHeader (source/core/retry-timing.ts)
+# résultat : {"id": "K-P2", "trouve": false, "chemin": [], "appels_cypher": 17, "noeuds_visites": 17, "secondes": 0.306, "caracteres": 3165, "jetons_approx": 791}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Method:source/core/Ky.ts:create' RETURN b.id, b.name, b.filePath"
+OK 6 results
+
+[
+  {
+    "b.filePath": "source/core/Ky.ts",
+    "b.id": "Class:source/core/Ky.ts:Ky",
+    "b.name": "Ky"
+  },
+  {
+    "b.filePath": "source/errors/TimeoutError.ts",
+    "b.id": "Class:source/errors/TimeoutError.ts:TimeoutError",
+    "b.name": "TimeoutError"
+  },
+  {
+    "b.filePath": "source/core/Ky.ts",
+    "b.id": "Function:source/core/Ky.ts:cloneInitHookOptions",
+    "b.name": "cloneInitHookOptions"
+  },
+  {
+    "b.filePath": "source/core/Ky.ts",
+    "b.id": "Function:source/core/Ky.ts:validateJsonWithSchema",
+    "b.name": "validateJsonWithSchema"
+  },
+  {
+    "b.filePath": "source/core/constants.ts",
+    "b.id": "Function:source/core/constants.ts:getSupportedResponseTypes",
+    "b.name": "getSupportedResponseTypes"
+  },
+  {
+    "b.filePath": "source/utils/body.ts",
+    "b.id": "Function:source/utils/body.ts:cancelBody",
+    "b.name": "cancelBody"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:source/core/Ky.ts:Ky' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:source/errors/TimeoutError.ts:TimeoutError' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/core/Ky.ts:cloneInitHookOptions' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:cloneDeep",
+    "b.name": "cloneDeep"
+  },
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:cloneSearchParameters",
+    "b.name": "cloneSearchParameters"
+  },
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:mergeHeaderContainers",
+    "b.name": "mergeHeaderContainers"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/core/Ky.ts:validateJsonWithSchema' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "source/errors/SchemaValidationError.ts",
+    "b.id": "Class:source/errors/SchemaValidationError.ts:SchemaValidationError",
+    "b.name": "SchemaValidationError"
+  },
+  {
+    "b.filePath": "source/utils/is.ts",
+    "b.id": "Function:source/utils/is.ts:isObject",
+    "b.name": "isObject"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/core/constants.ts:getSupportedResponseTypes' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/body.ts:cancelBody' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:cloneDeep' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:cloneDeep",
+    "b.name": "cloneDeep"
+  },
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:isMergeable",
+    "b.name": "isMergeable"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:cloneSearchParameters' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:cloneShallow",
+    "b.name": "cloneShallow"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:mergeHeaderContainers' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:toHeaderObject",
+    "b.name": "toHeaderObject"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:source/errors/SchemaValidationError.ts:SchemaValidationError' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/is.ts:isObject' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:isMergeable' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:isPlainObject",
+    "b.name": "isPlainObject"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:cloneShallow' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:isPlainObject",
+    "b.name": "isPlainObject"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:toHeaderObject' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "source/utils/merge.ts",
+    "b.id": "Function:source/utils/merge.ts:isPlainObject",
+    "b.name": "isPlainObject"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/merge.ts:isPlainObject' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "source/utils/is.ts",
+    "b.id": "Function:source/utils/is.ts:isNonArrayObject",
+    "b.name": "isNonArrayObject"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:source/utils/is.ts:isNonArrayObject' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "source/utils/is.ts",
+    "b.id": "Function:source/utils/is.ts:isObject",
+    "b.name": "isObject"
+  }
+]

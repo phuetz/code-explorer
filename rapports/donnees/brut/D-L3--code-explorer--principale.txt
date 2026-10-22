@@ -1,0 +1,95 @@
+$ (cd $BANC/repos-ce/django && code-explorer context CsrfViewMiddleware)
+# code=0 durée=1.228s
+Symbol: CsrfViewMiddleware (Class)
+ID:     Class:django/middleware/csrf.py:CsrfViewMiddleware
+File:   django/middleware/csrf.py
+Lines:  165-483
+
+Callers (54):
+  <- Function test_login_csrf_rotate [confiance 0.95; named-import @ tests/auth_tests/test_views.py:870]
+  <- Function test_sensitive_cookie_not_cached [confiance 0.95; named-import @ tests/cache/tests.py:2742]
+  <- Function _check_bad_or_missing_cookie [confiance 0.95; named-import @ tests/csrf_tests/tests.py:360]
+  <- Function _check_bad_or_missing_token [confiance 0.95; named-import @ tests/csrf_tests/tests.py:385]
+  <- Function _test_https_good_referer_behind_proxy [confiance 0.95; named-import @ tests/csrf_tests/tests.py:783]
+  <- Function _test_https_good_referer_matches_cookie_domain [confiance 0.95; named-import @ tests/csrf_tests/tests.py:844]
+  <- Function _test_https_good_referer_matches_cookie_domain_with_different_port [confiance 0.95; named-import @ tests/csrf_tests/tests.py:855]
+  <- Function test_bad_origin_bad_domain [confiance 0.95; named-import @ tests/csrf_tests/tests.py:904]
+  <- Function test_bad_origin_bad_protocol [confiance 0.95; named-import @ tests/csrf_tests/tests.py:933]
+  <- Function test_bad_origin_cannot_be_parsed [confiance 0.95; named-import @ tests/csrf_tests/tests.py:984]
+  <- Function test_bad_origin_csrf_trusted_origin_bad_protocol [confiance 0.95; named-import @ tests/csrf_tests/tests.py:959]
+  <- Function test_bad_origin_null_origin [confiance 0.95; named-import @ tests/csrf_tests/tests.py:918]
+  <- Function test_bare_secret_accepted_and_not_replaced [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1282]
+  <- Function test_cookie_not_reset_on_accepted_request [confiance 0.95; named-import @ tests/csrf_tests/tests.py:614]
+  <- Function test_csrf_cookie_age [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1111]
+  <- Function test_csrf_cookie_age_none [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1134]
+  <- Function test_csrf_cookie_samesite [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1145]
+  <- Function test_csrf_token_in_header [confiance 0.95; named-import @ tests/csrf_tests/tests.py:468]
+  <- Function test_csrf_token_in_header_with_customized_name [confiance 0.95; named-import @ tests/csrf_tests/tests.py:482]
+  <- Function test_ensures_csrf_cookie_with_middleware [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1088]
+  <- Function test_get_token_for_exempt_view [confiance 0.95; named-import @ tests/csrf_tests/tests.py:581]
+  <- Function test_good_origin_csrf_trusted_origin_allowed [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1028]
+  <- Function test_good_origin_insecure [confiance 0.95; named-import @ tests/csrf_tests/tests.py:998]
+  <- Function test_good_origin_secure [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1010]
+  <- Function test_good_origin_wildcard_csrf_trusted_origin_allowed [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1048]
+  <- Function test_https_bad_referer [confiance 0.95; named-import @ tests/csrf_tests/tests.py:635]
+  <- Function test_https_csrf_trusted_origin_allowed [confiance 0.95; named-import @ tests/csrf_tests/tests.py:816]
+  <- Function test_https_csrf_wildcard_trusted_origin_allowed [confiance 0.95; named-import @ tests/csrf_tests/tests.py:834]
+  <- Function test_https_good_referer_2 [confiance 0.95; named-import @ tests/csrf_tests/tests.py:766]
+  <- Function test_https_good_referer [confiance 0.95; named-import @ tests/csrf_tests/tests.py:750]
+  <- Function test_https_good_referer_malformed_host [confiance 0.95; named-import @ tests/csrf_tests/tests.py:798]
+  <- Function test_https_malformed_host [confiance 0.95; named-import @ tests/csrf_tests/tests.py:672]
+  <- Function test_https_malformed_referer [confiance 0.95; named-import @ tests/csrf_tests/tests.py:701]
+  <- Function test_https_no_referer [confiance 0.95; named-import @ tests/csrf_tests/tests.py:653]
+  <- Function test_https_reject_insecure_referer [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1331]
+  <- Function test_masked_secret_accepted_and_replaced [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1268]
+  <- Function test_masked_unmasked_combinations [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1216]
+  <- Function test_no_session_on_request [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1367]
+  <- Function test_origin_malformed_host [confiance 0.95; named-import @ tests/csrf_tests/tests.py:687]
+  <- Function test_process_request_csrf_cookie_and_token [confiance 0.95; named-import @ tests/csrf_tests/tests.py:447]
+  <- Function test_process_request_csrf_cookie_no_token_exempt_view [confiance 0.95; named-import @ tests/csrf_tests/tests.py:458]
+  <- Function test_process_response_get_token_not_used [confiance 0.95; named-import @ tests/csrf_tests/tests.py:349]
+  <- Function test_process_view_token_invalid_chars [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1185]
+  <- Function test_process_view_token_too_long [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1172]
+  <- Function test_put_and_delete_allowed [confiance 0.95; named-import @ tests/csrf_tests/tests.py:509]
+  <- Function test_put_and_delete_rejected [confiance 0.95; named-import @ tests/csrf_tests/tests.py:492]
+  <- Function test_reading_post_data_raises_os_error [confiance 0.95; named-import @ tests/csrf_tests/tests.py:891]
+  <- Function test_reading_post_data_raises_unreadable_post_error [confiance 0.95; named-import @ tests/csrf_tests/tests.py:874]
+  <- Function test_session_modify [confiance 0.95; named-import @ tests/csrf_tests/tests.py:1405]
+  <- Function test_token_node_empty_csrf_cookie [confiance 0.95; named-import @ tests/csrf_tests/tests.py:556]
+  <- Function test_token_node_with_csrf_cookie [confiance 0.95; named-import @ tests/csrf_tests/tests.py:570]
+  <- Function test_token_node_with_new_csrf_cookie [confiance 0.95; named-import @ tests/csrf_tests/tests.py:601]
+  <- Function test_repr [confiance 0.95; named-import @ tests/deprecation/test_middleware_mixin.py:75]
+  <- Function test_csrf_token [confiance 0.95; named-import @ tests/template_backends/test_dummy.py:87]
+
+Caller paths (2 hops):
+  <- _check_bad_or_missing_cookie <- test_bad_csrf_cookie_characters
+  <- _check_bad_or_missing_cookie <- test_bad_csrf_cookie_length
+  <- _check_bad_or_missing_cookie <- test_no_csrf_cookie
+  <- _check_bad_or_missing_token <- test_csrf_cookie_bad_or_missing_token
+  <- _check_bad_or_missing_token <- test_csrf_cookie_bad_token_custom_header
+  <- _test_https_good_referer_behind_proxy <- test_https_good_referer_behind_proxy
+  <- _test_https_good_referer_matches_cookie_domain <- test_https_good_referer_matches_cookie_domain
+  <- _test_https_good_referer_matches_cookie_domain_with_different_port <- test_https_good_referer_matches_cookie_domain_with_different_port
+
+Incoming relationships:
+  <--[DEFINES]-- File csrf.py
+  <--[EXTENDS]-- Class _EnsureCsrfCookie
+  <--[EXTENDS]-- Class _EnsureCsrfToken
+
+Outgoing relationships:
+  --[HAS_METHOD]--> Function _accept (django/middleware/csrf.py:202)
+  --[HAS_METHOD]--> Function _bad_token_message (django/middleware/csrf.py:342)
+  --[HAS_METHOD]--> Function _check_referer (django/middleware/csrf.py:297)
+  --[HAS_METHOD]--> Function _check_token (django/middleware/csrf.py:349)
+  --[HAS_METHOD]--> Function _get_secret (django/middleware/csrf.py:221)
+  --[HAS_METHOD]--> Function _origin_verified (django/middleware/csrf.py:271)
+  --[HAS_METHOD]--> Function _reject (django/middleware/csrf.py:209)
+  --[HAS_METHOD]--> Function _set_csrf_cookie (django/middleware/csrf.py:253)
+  --[HAS_METHOD]--> Function allowed_origin_subdomains (django/middleware/csrf.py:186)
+  --[HAS_METHOD]--> Function allowed_origins_exact (django/middleware/csrf.py:182)
+  --[HAS_METHOD]--> Function csrf_trusted_origins_hosts (django/middleware/csrf.py:175)
+  --[HAS_METHOD]--> Function process_request (django/middleware/csrf.py:401)
+  --[HAS_METHOD]--> Function process_response (django/middleware/csrf.py:471)
+  --[HAS_METHOD]--> Function process_view (django/middleware/csrf.py:414)
+  --[EXTENDS]--> Class MiddlewareMixin (django/utils/deprecation.py:86)
+  --[MEMBER_OF]--> Community csrf_tests

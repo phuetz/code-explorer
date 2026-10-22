@@ -1,0 +1,34 @@
+$ (cd $BANC/repos-ce/django && code-explorer context escape_leading_slashes)
+# code=0 durée=1.000s
+Symbol: escape_leading_slashes (Function)
+ID:     Function:django/utils/http.py:escape_leading_slashes
+File:   django/utils/http.py
+Lines:  306-314
+
+Callers (3):
+  <- Function get_full_path_with_slash [confiance 0.95; named-import @ django/middleware/common.py:85]
+  <- Function _reverse_with_prefix [confiance 0.95; named-import @ django/urls/resolvers.py:802]
+  <- Function test [confiance 0.95; named-import @ tests/utils_tests/test_http.py:437]
+
+Caller paths (2 hops):
+  <- get_full_path_with_slash <- process_request
+  <- get_full_path_with_slash <- process_response
+  <- _reverse_with_prefix <- reverse
+  <- _reverse_with_prefix <- reverse
+
+Callees (1):
+  -> Function format [confiance 0.50; global @ django/utils/http.py:313]
+
+Callee paths (2 hops):
+  -> format -> DateFormat
+  -> format -> type
+  -> format -> append
+  -> format -> join
+  -> format -> format
+  -> format -> split
+
+Incoming relationships:
+  <--[DEFINES]-- File http.py
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community utils_tests

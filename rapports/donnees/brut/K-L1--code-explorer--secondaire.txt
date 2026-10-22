@@ -1,0 +1,8 @@
+$ (cd $BANC/repos-ce/ky && code-explorer query isRetryMarker --limit 5)
+# code=0 durée=0.017s
+Found 2 results for 'isRetryMarker' (page 1):
+
+    1. [Function  ] isRetryMarker                   source/core/constants.ts:175-176
+       preuve: export const isRetryMarker = (value: unknown): value is RetryMarker =>
+    2. [Method    ] isRetryMarker                   source/core/constants.ts:164-166
+       preuve: get isRetryMarker(): true {

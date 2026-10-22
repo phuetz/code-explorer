@@ -1,0 +1,9 @@
+$ (cd $BANC/repos-ce/ky && code-explorer query HTTPError --limit 5)
+# code=0 durée=0.017s
+Found 3 results for 'HTTPError' (page 1):
+
+    1. [Class     ] HTTPError                       source/errors/HTTPError.ts:15-34
+       preuve: export class HTTPError<T = unknown> extends KyError {
+    2. [Method    ] constructor                     source/errors/HTTPError.ts:22-33
+       preuve: constructor(response: Response, request: Request, options: Readonly<NormalizedOptions>) {
+    3. [File      ] HTTPError.ts                    source/errors/HTTPError.ts

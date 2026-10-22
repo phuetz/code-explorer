@@ -1,0 +1,7 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify affected jaccard_index)
+# code=0 durée=0.226s
+Affected nodes for jaccard_index()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+- find_similar_names() [calls] crates/core/flags/parse.rs:L431
+- suggest() [calls] crates/core/flags/parse.rs:L405

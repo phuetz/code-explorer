@@ -1,0 +1,7 @@
+K-P1 -> aucun chemin `calls`
+K-P2 -> .create() → .#run() → .#retryFromError() → .#calculateRetryDelay() → getRetryTimingHeader()
+R-P1 -> aucun chemin `calls`
+R-P2 -> aucun chemin `calls`
+R-P3 -> aucun chemin `calls`
+D-P1 -> login() → rotate_token() → _add_new_csrf_cookie() → _get_new_csrf_string() → get_random_string()
+D-P4 -> aucun chemin `calls`

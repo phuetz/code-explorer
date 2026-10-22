@@ -1,0 +1,214 @@
+# BFS par cypher (1 saut) depuis Function:django/shortcuts.py:render vers get_template (django/template/loader.py)
+# résultat : {"id": "D-P3", "trouve": false, "chemin": [], "appels_cypher": 19, "noeuds_visites": 19, "secondes": 28.598, "caracteres": 4117, "jetons_approx": 1029}
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/shortcuts.py:render' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/http/response.py",
+    "b.id": "Class:django/http/response.py:HttpResponse",
+    "b.name": "HttpResponse"
+  },
+  {
+    "b.filePath": "django/template/engine.py",
+    "b.id": "Function:django/template/engine.py:render_to_string",
+    "b.name": "render_to_string"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/http/response.py:HttpResponse' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/engine.py:render_to_string' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/template/context.py",
+    "b.id": "Class:django/template/context.py:Context",
+    "b.name": "Context"
+  },
+  {
+    "b.filePath": "django/template/backends/django.py",
+    "b.id": "Function:django/template/backends/django.py:render",
+    "b.name": "render"
+  },
+  {
+    "b.filePath": "django/template/engine.py",
+    "b.id": "Function:django/template/engine.py:get_template",
+    "b.name": "get_template"
+  },
+  {
+    "b.filePath": "django/template/engine.py",
+    "b.id": "Function:django/template/engine.py:select_template",
+    "b.name": "select_template"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/template/context.py:Context' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/backends/django.py:render' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/template/backends/django.py",
+    "b.id": "Function:django/template/backends/django.py:render",
+    "b.name": "render"
+  },
+  {
+    "b.filePath": "django/template/backends/django.py",
+    "b.id": "Function:django/template/backends/django.py:reraise",
+    "b.name": "reraise"
+  },
+  {
+    "b.filePath": "django/template/context.py",
+    "b.id": "Function:django/template/context.py:make_context",
+    "b.name": "make_context"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/engine.py:get_template' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/template/base.py",
+    "b.id": "Class:django/template/base.py:Template",
+    "b.name": "Template"
+  },
+  {
+    "b.filePath": "django/template/engine.py",
+    "b.id": "Function:django/template/engine.py:find_template",
+    "b.name": "find_template"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/engine.py:select_template' RETURN b.id, b.name, b.filePath"
+OK 4 results
+
+[
+  {
+    "b.filePath": "django/template/exceptions.py",
+    "b.id": "Class:django/template/exceptions.py:TemplateDoesNotExist",
+    "b.name": "TemplateDoesNotExist"
+  },
+  {
+    "b.filePath": "django/contrib/gis/geos/mutable_list.py",
+    "b.id": "Function:django/contrib/gis/geos/mutable_list.py:append",
+    "b.name": "append"
+  },
+  {
+    "b.filePath": "django/db/models/functions/json.py",
+    "b.id": "Function:django/db/models/functions/json.py:join",
+    "b.name": "join"
+  },
+  {
+    "b.filePath": "django/template/engine.py",
+    "b.id": "Function:django/template/engine.py:get_template",
+    "b.name": "get_template"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/backends/django.py:reraise' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/template/backends/django.py",
+    "b.id": "Function:django/template/backends/django.py:copy_exception",
+    "b.name": "copy_exception"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/context.py:make_context' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/template/context.py",
+    "b.id": "Class:django/template/context.py:Context",
+    "b.name": "Context"
+  },
+  {
+    "b.filePath": "django/template/context.py",
+    "b.id": "Class:django/template/context.py:RequestContext",
+    "b.name": "RequestContext"
+  },
+  {
+    "b.filePath": "django/template/context.py",
+    "b.id": "Function:django/template/context.py:push",
+    "b.name": "push"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/template/base.py:Template' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/engine.py:find_template' RETURN b.id, b.name, b.filePath"
+OK 3 results
+
+[
+  {
+    "b.filePath": "django/template/exceptions.py",
+    "b.id": "Class:django/template/exceptions.py:TemplateDoesNotExist",
+    "b.name": "TemplateDoesNotExist"
+  },
+  {
+    "b.filePath": "django/contrib/gis/geos/mutable_list.py",
+    "b.id": "Function:django/contrib/gis/geos/mutable_list.py:extend",
+    "b.name": "extend"
+  },
+  {
+    "b.filePath": "django/template/engine.py",
+    "b.id": "Function:django/template/engine.py:get_template",
+    "b.name": "get_template"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/template/exceptions.py:TemplateDoesNotExist' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/gis/geos/mutable_list.py:append' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/db/models/functions/json.py:join' RETURN b.id, b.name, b.filePath"
+OK 1 result
+
+[
+  {
+    "b.filePath": "django/db/models/functions/json.py",
+    "b.id": "Function:django/db/models/functions/json.py:join",
+    "b.name": "join"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/backends/django.py:copy_exception' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/template/context.py:RequestContext' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/template/context.py:push' RETURN b.id, b.name, b.filePath"
+OK 2 results
+
+[
+  {
+    "b.filePath": "django/template/context.py",
+    "b.id": "Class:django/template/context.py:ContextDict",
+    "b.name": "ContextDict"
+  },
+  {
+    "b.filePath": "django/contrib/gis/geos/mutable_list.py",
+    "b.id": "Function:django/contrib/gis/geos/mutable_list.py:append",
+    "b.name": "append"
+  }
+]
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Function:django/contrib/gis/geos/mutable_list.py:extend' RETURN b.id, b.name, b.filePath"
+WARN No results.
+
+$ code-explorer cypher "MATCH (a)-[:CALLS]->(b) WHERE a.id = 'Class:django/template/context.py:ContextDict' RETURN b.id, b.name, b.filePath"
+WARN No results.

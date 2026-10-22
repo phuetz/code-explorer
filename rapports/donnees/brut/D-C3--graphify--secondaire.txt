@@ -1,0 +1,24 @@
+$ (cd $BANC/repos-gf/django && graphify explain salted_hmac)
+# code=0 durée=3.544s
+Node: salted_hmac()
+  ID:        django_utils_crypto_salted_hmac
+  Source:    django/utils/crypto.py L19
+  Type:      code
+  Community: 372
+  Degree:    14
+
+Connections (14):
+  --> force_bytes() [calls] [EXTRACTED] django/utils/crypto.py:L30
+  <-- signing.py [imports] [EXTRACTED] django/core/signing.py:L43
+  <-- crypto.py [contains] [EXTRACTED] django/utils/crypto.py:L19
+  <-- base_user.py [imports] [EXTRACTED] django/contrib/auth/base_user.py:L17
+  <-- tokens.py [imports] [EXTRACTED] django/contrib/auth/tokens.py:L4
+  <-- test_crypto.py [imports] [EXTRACTED] tests/utils_tests/test_crypto.py:L5
+  --> InvalidAlgorithm [calls] [EXTRACTED] django/utils/crypto.py:L35
+  <-- ._make_token_with_timestamp() [calls] [EXTRACTED] django/contrib/auth/tokens.py:L88
+  <-- base64_hmac() [calls] [EXTRACTED] django/core/signing.py:L100
+  <-- ._get_session_auth_hash() [calls] [EXTRACTED] django/contrib/auth/base_user.py:L147
+  <-- .test_invalid_algorithm() [calls] [EXTRACTED] tests/utils_tests/test_crypto.py:L58
+  --> hmac [calls] [EXTRACTED] django/utils/crypto.py:L45
+  <-- .test_salted_hmac() [calls] [EXTRACTED] tests/utils_tests/test_crypto.py:L53
+  <-- Return the HMAC of 'value', using a key generated from key_salt and a secret… [rationale_for] [EXTRACTED] django/utils/crypto.py:L20

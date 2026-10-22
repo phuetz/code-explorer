@@ -1,0 +1,7 @@
+appelants/impact	code-explorer	6.09	10	4.8	0.06	4687	392	10	
+appelants/impact	graphify	6.81	10	7.3	0.28	4244	258	10	
+chemin	code-explorer	4	10	155.8	0.83	11440	672	169	
+chemin	graphify	3	10	36.4	1.06	390	40	18	
+local	code-explorer	10	10	4.3	0.05	4087	238	11	 ; juste au 1er coup 9/10
+local	graphify	10	10	16.3	0.65	2571	212	13	 ; juste au 1er coup 7/10
+{('ky', 'code-explorer'): 5.42, ('ky', 'graphify'): 6.23, ('ripgrep', 'code-explorer'): 3.67, ('ripgrep', 'graphify'): 3.58, ('django', 'code-explorer'): 11.0, ('django', 'graphify'): 10.0}

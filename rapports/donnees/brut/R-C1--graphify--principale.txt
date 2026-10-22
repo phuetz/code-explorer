@@ -1,0 +1,6 @@
+$ (cd $BANC/repos-gf/ripgrep && graphify affected build_from_result)
+# code=0 durée=0.268s
+Affected nodes for .build_from_result()
+Relations: calls, indirect_call, references, imports, imports_from, dynamic_import, re_exports, inherits, extends, implements, uses, mixes_in, embeds, defines, requires
+Depth: 2
+No affected nodes found.

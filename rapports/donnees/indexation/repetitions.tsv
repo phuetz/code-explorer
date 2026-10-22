@@ -1,0 +1,20 @@
+outil	depot	essai	secondes	rss_max_ko
+code-explorer	ky	1	4.82	297648
+graphify	ky	1	2.62	93876
+code-explorer	ripgrep	1	1.20	80148
+graphify	ripgrep	1	3.01	97996
+code-explorer	django	1	22.83	868996
+graphify	django	1	88.46	1704524
+code-explorer	ky	2	4.73	297408
+graphify	ky	2	2.53	95052
+code-explorer	ripgrep	2	1.09	82520
+graphify	ripgrep	2	2.65	98344
+code-explorer	django	2	20.67	866264
+graphify	django	2	85.61	1704384
+code-explorer	ky	3	5.09	301380
+graphify	ky	3	2.58	93088
+code-explorer	ripgrep	3	1.12	79136
+graphify	ripgrep	3	2.85	98308
+code-explorer	django	3	21.11	867368
+graphify	django	3	83.40	1704420
+FIN

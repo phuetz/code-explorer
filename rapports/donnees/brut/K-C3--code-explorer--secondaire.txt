@@ -1,0 +1,23 @@
+$ (cd $BANC/repos-ce/ky && code-explorer context getBodySize)
+# code=0 durée=0.013s
+Symbol: getBodySize (Function)
+ID:     Function:source/utils/body.ts:getBodySize
+File:   source/utils/body.ts
+Lines:  29-76
+
+Callers (2):
+  <- File body-size.ts [confiance 0.95; named-import @ test/body-size.ts:7]
+  <- Function streamRequest [confiance 1.00; same-file @ source/utils/body.ts:231]
+
+Caller paths (2 hops):
+  <- streamRequest <- Ky.ts
+
+Callees (2):
+  -> Function escapeFormDataName [confiance 1.00; same-file @ source/utils/body.ts:40]
+  -> Function normalizeLineBreaks [confiance 1.00; same-file @ source/utils/body.ts:40]
+
+Incoming relationships:
+  <--[DEFINES]-- File body.ts
+
+Outgoing relationships:
+  --[MEMBER_OF]--> Community utils
