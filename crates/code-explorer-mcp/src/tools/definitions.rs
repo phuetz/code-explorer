@@ -74,6 +74,11 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "type": "string",
                         "description": "Case-sensitive symbol name, Type.member, file:member or exact node ID. Ambiguity returns explicit candidates."
                     },
+                    "exclude_tests": {
+                        "type": "boolean",
+                        "description": "Exclude recognised test files and inline test symbols before selection and traversal (default: false)",
+                        "default": false
+                    },
                     "repo": {
                         "type": "string",
                         "description": "Repository name or path"
@@ -100,6 +105,11 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                     "target": {
                         "type": "string",
                         "description": "Symbol name or node ID to analyze"
+                    },
+                    "exclude_tests": {
+                        "type": "boolean",
+                        "description": "Exclude recognised test files and inline test symbols before selection and traversal (default: false)",
+                        "default": false
                     },
                     "repo": {
                         "type": "string",

@@ -5,9 +5,10 @@ use std::path::Path;
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::storage::repo_manager;
-use code_explorer_core::symbol::selection::select_symbol;
+use code_explorer_core::symbol::selection::select_symbol_with_test_filter;
+use code_explorer_core::test_paths::is_test_symbol;
 
-pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
+pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow::Result<()> {
     let repo_path = resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
     let storage = repo_manager::get_storage_paths(&repo_path);
@@ -20,7 +21,7 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
-    let Some(node) = select_symbol(&graph, name, None)? else {
+    let Some(node) = select_symbol_with_test_filter(&graph, name, None, exclude_tests)? else {
         println!("Symbol '{}' not found.", name);
         return Ok(());
     };
@@ -38,15 +39,24 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
             .liveness_status
             .as_deref()
             .unwrap_or("unknown"),
-        node.properties.liveness_reason.as_deref().unwrap_or(
-            if matches!(node.label, NodeLabel::Function | NodeLabel::Method) {
-                "no liveness provenance recorded; reindex to assess static references"
-            } else {
-                "liveness is not assessed for this symbol kind"
-            }
-        )
+        if exclude_tests {
+            "full-graph provenance omitted with --exclude-tests"
+        } else {
+            node.properties.liveness_reason.as_deref().unwrap_or(
+                if matches!(node.label, NodeLabel::Function | NodeLabel::Method) {
+                    "no liveness provenance recorded; reindex to assess static references"
+                } else {
+                    "liveness is not assessed for this symbol kind"
+                },
+            )
+        }
     );
-    if let Some(notes) = &node.properties.ambiguous_calls {
+    if let Some(notes) = node
+        .properties
+        .ambiguous_calls
+        .as_ref()
+        .filter(|_| !exclude_tests)
+    {
         println!("\nAmbiguous calls ({}):", notes.len());
         for note in notes {
             println!("  {note}");
@@ -62,6 +72,15 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
     let mut callee_evidence = HashMap::new();
 
     for rel in graph.iter_relationships() {
+        if exclude_tests
+            && [&rel.source_id, &rel.target_id].iter().any(|id| {
+                graph
+                    .get_node(id)
+                    .is_some_and(|n| is_test_symbol(&n.properties))
+            })
+        {
+            continue;
+        }
         if rel.target_id == *node_id {
             match rel.rel_type {
                 RelationshipType::Calls => {
@@ -109,6 +128,9 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
                 .filter(|r| r.target_id == *caller_id && r.rel_type == RelationshipType::Calls)
             {
                 if let Some(source) = graph.get_node(&rel.source_id) {
+                    if exclude_tests && is_test_symbol(&source.properties) {
+                        continue;
+                    }
                     paths.push(format!(
                         "  <- {} <- {}",
                         caller.properties.name, source.properties.name
@@ -156,6 +178,9 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
                 .filter(|r| r.source_id == *callee_id && r.rel_type == RelationshipType::Calls)
             {
                 if let Some(next) = graph.get_node(&rel.target_id) {
+                    if exclude_tests && is_test_symbol(&next.properties) {
+                        continue;
+                    }
                     paths.push(format!(
                         "  -> {} -> {}",
                         callee.properties.name, next.properties.name
@@ -199,6 +224,9 @@ pub async fn run(name: &str, repo: Option<&str>) -> anyhow::Result<()> {
                 .filter(|r| r.target_id == *sid && r.rel_type == RelationshipType::DependsOn)
             {
                 if let Some(source) = graph.get_node(&rel.source_id) {
+                    if exclude_tests && is_test_symbol(&source.properties) {
+                        continue;
+                    }
                     paths.push(format!(
                         "  <-- {} <-- {}",
                         intermediate.properties.name, source.properties.name

@@ -16,6 +16,7 @@ pub async fn run(
     repo: Option<&str>,
     direction: &str,
     no_owner_expansion: bool,
+    exclude_tests: bool,
 ) -> anyhow::Result<()> {
     let repo_path = resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
@@ -29,7 +30,12 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
-    code_explorer_core::symbol::selection::select_symbol(&graph, target, None)?;
+    code_explorer_core::symbol::selection::select_symbol_with_test_filter(
+        &graph,
+        target,
+        None,
+        exclude_tests,
+    )?;
     let max_depth = 5;
     let Some(impact) = analyze_impact_with_options(
         &graph,
@@ -37,6 +43,7 @@ pub async fn run(
         max_depth,
         ImpactOptions {
             expand_owners: !no_owner_expansion,
+            exclude_tests,
         },
     ) else {
         println!("Symbol '{}' not found.", target);

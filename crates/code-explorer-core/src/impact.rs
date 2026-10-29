@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::graph::types::{NodeLabel, RelationshipType};
 use crate::graph::KnowledgeGraph;
-use crate::symbol::selection::find_symbols;
+use crate::symbol::selection::select_symbol_with_test_filter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImpactTarget {
@@ -52,12 +52,14 @@ pub struct ImpactAnalysis {
 #[derive(Debug, Clone, Copy)]
 pub struct ImpactOptions {
     pub expand_owners: bool,
+    pub exclude_tests: bool,
 }
 
 impl Default for ImpactOptions {
     fn default() -> Self {
         Self {
             expand_owners: true,
+            exclude_tests: false,
         }
     }
 }
@@ -76,8 +78,15 @@ pub fn analyze_impact_with_options(
     max_depth: usize,
     options: ImpactOptions,
 ) -> Option<ImpactAnalysis> {
-    let target_node = resolve_impact_target(graph, target)?;
-    let seed_ids = collect_impact_seed_ids(graph, &target_node);
+    let target_node = resolve_impact_target(graph, target, options.exclude_tests)?;
+    let mut seed_ids = collect_impact_seed_ids(graph, &target_node);
+    if options.exclude_tests {
+        seed_ids.retain(|id| {
+            graph
+                .get_node(id)
+                .is_some_and(|n| !crate::test_paths::is_test_symbol(&n.properties))
+        });
+    }
     let (forward, reverse) = build_impact_adjacency(graph, options);
 
     Some(ImpactAnalysis {
@@ -114,9 +123,12 @@ pub fn is_impact_traversal_edge(rel_type: RelationshipType) -> bool {
     )
 }
 
-fn resolve_impact_target(graph: &KnowledgeGraph, target: &str) -> Option<ImpactTarget> {
-    let node =
-        crate::symbol::selection::unique_symbol(target, find_symbols(graph, target)).ok()??;
+fn resolve_impact_target(
+    graph: &KnowledgeGraph,
+    target: &str,
+    exclude_tests: bool,
+) -> Option<ImpactTarget> {
+    let node = select_symbol_with_test_filter(graph, target, None, exclude_tests).ok()??;
     Some(ImpactTarget {
         id: node.id.clone(),
         name: node.properties.name.clone(),
@@ -171,6 +183,15 @@ fn build_impact_adjacency(
 
     for rel in graph.iter_relationships() {
         if !is_impact_traversal_edge(rel.rel_type) {
+            continue;
+        }
+        if options.exclude_tests
+            && [&rel.source_id, &rel.target_id].iter().any(|id| {
+                graph
+                    .get_node(id)
+                    .is_some_and(|n| crate::test_paths::is_test_symbol(&n.properties))
+            })
+        {
             continue;
         }
         // Method-level IMPLEMENTS represents runtime dispatch from the
@@ -382,6 +403,60 @@ mod tests {
     }
 
     #[test]
+    fn regression_exclude_tests_prunes_member_seeds_and_transit() {
+        let mut graph = KnowledgeGraph::new();
+        for (id, label, path) in [
+            ("owner", NodeLabel::Class, "src/app.rs"),
+            ("member", NodeLabel::Method, "src/app.rs"),
+            ("inline", NodeLabel::Method, "src/app.rs"),
+            ("test", NodeLabel::Function, "tests/app.rs"),
+            ("prod", NodeLabel::Function, "src/app.rs"),
+            ("beyond", NodeLabel::Function, "src/app.rs"),
+        ] {
+            let mut n = node(id, label, id, path);
+            n.properties.is_test = (id == "inline").then_some(true);
+            graph.add_node(n);
+        }
+        for (id, source, target, kind) in [
+            ("a", "owner", "member", RelationshipType::HasMethod),
+            ("b", "owner", "inline", RelationshipType::HasMethod),
+            ("c", "prod", "member", RelationshipType::Calls),
+            ("d", "test", "member", RelationshipType::Calls),
+            ("e", "beyond", "test", RelationshipType::Calls),
+        ] {
+            graph.add_relationship(rel(id, source, target, kind));
+        }
+        let options = ImpactOptions {
+            exclude_tests: true,
+            ..ImpactOptions::default()
+        };
+        let impact = analyze_impact_with_options(&graph, "owner", 5, options).unwrap();
+        assert!(!impact.seed_ids.contains(&"inline".into()));
+        assert_eq!(
+            impact
+                .upstream
+                .nodes
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["prod"]
+        );
+        assert!(analyze_impact_with_options(&graph, "test", 5, options).is_none());
+        let unfiltered = analyze_impact(&graph, "owner", 5).unwrap();
+        let explicit = analyze_impact_with_options(
+            &graph,
+            "owner",
+            5,
+            ImpactOptions {
+                exclude_tests: false,
+                ..options
+            },
+        )
+        .unwrap();
+        assert_eq!(unfiltered, explicit);
+    }
+
+    #[test]
     fn first_hour_method_impact_does_not_require_owner() {
         let mut graph = KnowledgeGraph::new();
         for (id, label, name) in [
@@ -416,6 +491,7 @@ mod tests {
             5,
             ImpactOptions {
                 expand_owners: false,
+                ..ImpactOptions::default()
             },
         )
         .unwrap();
@@ -435,6 +511,7 @@ mod tests {
             5,
             ImpactOptions {
                 expand_owners: false,
+                ..ImpactOptions::default()
             },
         )
         .unwrap();

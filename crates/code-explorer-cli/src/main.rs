@@ -244,6 +244,9 @@ enum Commands {
         /// Repository name or path
         #[arg(short, long)]
         repo: Option<String>,
+        /// Exclude recognised test files and inline test symbols
+        #[arg(long)]
+        exclude_tests: bool,
     },
     /// Estimate graph output vs whole-file context (not a measured agent session)
     #[command(
@@ -272,6 +275,9 @@ enum Commands {
         /// Do not expand upstream through the owning class or struct
         #[arg(long)]
         no_owner_expansion: bool,
+        /// Exclude recognised test files and inline test symbols
+        #[arg(long)]
+        exclude_tests: bool,
     },
     /// Execute a raw Cypher query
     Cypher {
@@ -779,8 +785,12 @@ async fn async_main() -> anyhow::Result<()> {
             )
             .await
         }
-        Commands::Context { name, repo } => {
-            commands::context_cmd::run(&name, repo.as_deref()).await
+        Commands::Context {
+            name,
+            repo,
+            exclude_tests,
+        } => {
+            commands::context_cmd::run(&name, repo.as_deref(), exclude_tests).await
         }
         Commands::Demo { path, symbol } => {
             commands::demo::run(path.as_deref(), symbol.as_deref()).await
@@ -790,7 +800,10 @@ async fn async_main() -> anyhow::Result<()> {
             repo,
             direction,
             no_owner_expansion,
-        } => commands::impact_cmd::run(&target, repo.as_deref(), &direction, no_owner_expansion).await,
+            exclude_tests,
+        } => commands::impact_cmd::run(
+            &target, repo.as_deref(), &direction, no_owner_expansion, exclude_tests,
+        ).await,
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }
