@@ -15,6 +15,8 @@ pub async fn run(
     target: &str,
     repo: Option<&str>,
     direction: &str,
+    max_depth: usize,
+    options: ImpactOptions,
     no_owner_expansion: bool,
 ) -> anyhow::Result<()> {
     let repo_path = resolve_repo_path(repo)?;
@@ -29,16 +31,13 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
-    code_explorer_core::symbol::selection::select_symbol(&graph, target, None)?;
-    let max_depth = 5;
-    let Some(impact) = analyze_impact_with_options(
+    code_explorer_core::symbol::selection::select_symbol_with_test_filter(
         &graph,
         target,
-        max_depth,
-        ImpactOptions {
-            expand_owners: !no_owner_expansion,
-        },
-    ) else {
+        None,
+        options.exclude_tests,
+    )?;
+    let Some(impact) = analyze_impact_with_options(&graph, target, max_depth, options) else {
         println!("Symbol '{}' not found.", target);
         return Ok(());
     };

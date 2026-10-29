@@ -2437,3 +2437,137 @@ fn mcp_install_manages_both_instruction_files_without_losing_user_guidance() {
         fs::read_to_string(repo.path().join("AGENTS.md")).unwrap()
     );
 }
+
+#[test]
+fn regression_exclude_tests_cli_filters_paths_and_inline_symbols() {
+    use code_explorer_core::graph::{
+        GraphNode, GraphRelationship, KnowledgeGraph, NodeLabel, NodeProperties, RelationshipType,
+    };
+    let repo = TestRepo::new("exclude-tests");
+    let mut graph = KnowledgeGraph::new();
+    for (id, path, inline) in [
+        ("process_order", "src/lib.rs", false),
+        ("prod_entry", "src/lib.rs", false),
+        ("inline_test", "src/lib.rs", true),
+        ("nested_helper", "src/lib.rs", true),
+        ("external_test", "tests/service_test.rs", false),
+        ("two_hop_test", "src/lib.rs", true),
+    ] {
+        graph.add_node(GraphNode {
+            id: id.into(),
+            label: NodeLabel::Function,
+            properties: NodeProperties {
+                name: id.into(),
+                file_path: path.into(),
+                is_test: inline.then_some(true),
+                ..Default::default()
+            },
+        });
+    }
+    for (i, source, target) in [
+        ("a", "prod_entry", "process_order"),
+        ("b", "inline_test", "process_order"),
+        ("c", "nested_helper", "process_order"),
+        ("d", "external_test", "process_order"),
+        ("e", "two_hop_test", "prod_entry"),
+    ] {
+        graph.add_relationship(GraphRelationship {
+            id: i.into(),
+            source_id: source.into(),
+            target_id: target.into(),
+            rel_type: RelationshipType::Calls,
+            confidence: 1.0,
+            reason: "fixture".into(),
+            step: None,
+        });
+    }
+    code_explorer_db::snapshot::save_snapshot(&graph, &repo.path().join(".codeexplorer/graph.bin"))
+        .unwrap();
+    let path = repo.path().to_str().unwrap();
+    for tool in ["context", "impact"] {
+        let mut args = vec![tool, "process_order", "--repo", path];
+        let plain = repo.explorer(&args);
+        assert_success(&plain, tool);
+        let text = String::from_utf8_lossy(&plain.stdout);
+        for name in [
+            "prod_entry",
+            "inline_test",
+            "external_test",
+            "nested_helper",
+        ] {
+            assert!(text.contains(name), "{text}");
+        }
+        if let Ok(binary) = std::env::var("CE_BASELINE_BINARY") {
+            let base = Command::new(binary)
+                .args(&args)
+                .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+                .output()
+                .unwrap();
+            assert_success(&base, "baseline default output");
+            assert_eq!(plain.stdout, base.stdout, "{tool}: default bytes changed");
+        }
+        args.push("--exclude-tests");
+        let filtered = repo.explorer(&args);
+        assert_success(&filtered, "exclude-tests");
+        let text = String::from_utf8_lossy(&filtered.stdout);
+        assert!(text.contains("prod_entry"), "{text}");
+        for name in [
+            "inline_test",
+            "external_test",
+            "nested_helper",
+            "two_hop_test",
+            "service_test.rs",
+        ] {
+            assert!(!text.contains(name), "{tool} leaked {name}: {text}");
+        }
+        let excluded = repo.explorer(&[tool, "inline_test", "--repo", path, "--exclude-tests"]);
+        assert_success(&excluded, "excluded target");
+        assert!(String::from_utf8_lossy(&excluded.stdout).contains("not found"));
+    }
+}
+
+#[test]
+fn regression_impact_cli_depth_and_owner_opt_in() {
+    let repo = TestRepo::new("impact-depth");
+    fs::write(repo.path().join("src/app.ts"), "class Owner { run() {} }\nfunction direct(o: Owner) { o.run(); }\nfunction consumer() { return new Owner(); }\nfunction caller() { direct(null); }\nfunction outer() { caller(); }\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "analyze owners",
+    );
+    let output = repo.explorer(&[
+        "impact",
+        "Owner.run",
+        "--repo",
+        path,
+        "--direction",
+        "upstream",
+        "--depth",
+        "2",
+    ]);
+    assert_success(&output, "impact depth");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("direct"), "{text}");
+    assert!(text.contains("caller"), "{text}");
+    assert!(!text.contains("outer"), "{text}");
+    assert!(!text.contains("consumer"), "{text}");
+    let expanded = repo.explorer(&[
+        "impact",
+        "Owner.run",
+        "--repo",
+        path,
+        "--direction",
+        "upstream",
+        "--depth",
+        "2",
+        "--expand-owners",
+    ]);
+    assert_success(&expanded, "explicit owner expansion");
+    assert!(String::from_utf8_lossy(&expanded.stdout).contains("consumer"));
+    for depth in ["0", "11"] {
+        assert!(!repo
+            .explorer(&["impact", "Owner.run", "--repo", path, "--depth", depth])
+            .status
+            .success());
+    }
+}

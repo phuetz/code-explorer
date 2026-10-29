@@ -976,13 +976,21 @@ impl LocalBackend {
     }
 
     async fn tool_context(&mut self, args: &Value) -> Result<Value> {
-        let name = args.get("name").and_then(|v| v.as_str()).ok_or_else(|| {
-            McpError::InvalidArguments {
-                tool: "context".into(),
-                reason: "Missing required 'name' parameter".into(),
-            }
-        })?;
+        let name =
+            args.get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| McpError::InvalidArguments {
+                    tool: "context".into(),
+                    reason: "Missing required 'name' parameter".into(),
+                })?;
 
+        let exclude_tests = args
+            .get("exclude_tests")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_excluded = |n: &code_explorer_core::graph::types::GraphNode| {
+            exclude_tests && code_explorer_core::test_paths::is_test_symbol(&n.properties)
+        };
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let uid = args.get("uid").and_then(|v| v.as_str());
         let file_filter = args.get("file").and_then(|v| v.as_str());
@@ -1000,8 +1008,13 @@ impl LocalBackend {
         let query_start = Instant::now();
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        let node_id =
-            select_symbol(&graph, uid.unwrap_or(name), file_filter)?.map(|n| n.id.clone());
+        let node_id = code_explorer_core::symbol::selection::select_symbol_with_test_filter(
+            &graph,
+            uid.unwrap_or(name),
+            file_filter,
+            exclude_tests,
+        )?
+        .map(|n| n.id.clone());
 
         let Some(node_id) = node_id else {
             let duration = query_start.elapsed();
@@ -1026,6 +1039,13 @@ impl LocalBackend {
         let mut outgoing: Vec<Value> = Vec::new();
         let mut incoming: Vec<Value> = Vec::new();
         for rel in graph.iter_relationships() {
+            if exclude_tests
+                && [&rel.source_id, &rel.target_id]
+                    .iter()
+                    .any(|id| graph.get_node(id).is_some_and(&is_excluded))
+            {
+                continue;
+            }
             let rel_type = rel.rel_type.as_str();
             if rel.source_id == node_id && outgoing_seen.insert((rel_type, rel.target_id.clone())) {
                 let target_name = graph
@@ -1084,10 +1104,13 @@ impl LocalBackend {
             "startLine": p.start_line,
             "endLine": p.end_line,
             "livenessStatus":p.liveness_status.as_deref().unwrap_or("unknown"),
-            "livenessReason":p.liveness_reason,
+            "livenessReason": if exclude_tests { None } else { p.liveness_reason.as_ref() },
         });
 
-        let enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
+        let mut enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
+        if exclude_tests {
+            enrichment["livenessReason"] = Value::Null;
+        }
         let duration = query_start.elapsed();
         if duration.as_secs() > 5 {
             tracing::warn!(
@@ -1098,16 +1121,16 @@ impl LocalBackend {
         }
 
         let dispatches_to: Vec<_> = graph.iter_relationships().filter(|r| r.target_id == node_id && r.rel_type == RelationshipType::Implements)
-            .filter(|r| graph.get_node(&r.source_id).is_some_and(|n| n.label == NodeLabel::Method))
-            .map(|r| {
-                let owners: Vec<_> = graph.iter_relationships().filter(|owner| owner.target_id == r.source_id && owner.rel_type == RelationshipType::HasMethod)
-                    .map(|owner| owner.source_id.as_str()).collect();
-                let registrations: Vec<_> = graph.iter_relationships().filter(|di| owners.contains(&di.target_id.as_str()) && di.rel_type == RelationshipType::DependsOn)
-                    .filter_map(|di| graph.get_node(&di.source_id)).filter(|n| n.properties.framework.as_deref() == Some("aspnet-di"))
-                    .map(|n| json!({"id":n.id,"filePath":n.properties.file_path,"startLine":n.properties.start_line})).collect();
-                json!({"targetId":r.source_id,"confidence":r.confidence,"reason":r.reason,
-                    "kind":"structural-dispatch-candidate", "diRegistrations":registrations})
-            }).collect();
+                .filter(|r| graph.get_node(&r.source_id).is_some_and(|n| n.label == NodeLabel::Method && !is_excluded(n)))
+                .map(|r| {
+                    let owners: Vec<_> = graph.iter_relationships().filter(|owner| owner.target_id == r.source_id && owner.rel_type == RelationshipType::HasMethod)
+                        .map(|owner| owner.source_id.as_str()).collect();
+                    let registrations: Vec<_> = graph.iter_relationships().filter(|di| owners.contains(&di.target_id.as_str()) && di.rel_type == RelationshipType::DependsOn)
+                        .filter_map(|di| graph.get_node(&di.source_id)).filter(|n| n.properties.framework.as_deref() == Some("aspnet-di") && !is_excluded(n))
+                        .map(|n| json!({"id":n.id,"filePath":n.properties.file_path,"startLine":n.properties.start_line})).collect();
+                    json!({"targetId":r.source_id,"confidence":r.confidence,"reason":r.reason,
+                        "kind":"structural-dispatch-candidate", "diRegistrations":registrations})
+                }).collect();
 
         let results = vec![json!({
             "n": node_json,
@@ -1130,13 +1153,18 @@ impl LocalBackend {
     }
 
     async fn tool_impact(&mut self, args: &Value) -> Result<Value> {
-        let target = args.get("target").and_then(|v| v.as_str()).ok_or_else(|| {
-            McpError::InvalidArguments {
-                tool: "impact".into(),
-                reason: "Missing required 'target' parameter".into(),
-            }
-        })?;
+        let target =
+            args.get("target")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| McpError::InvalidArguments {
+                    tool: "impact".into(),
+                    reason: "Missing required 'target' parameter".into(),
+                })?;
 
+        let exclude_tests = args
+            .get("exclude_tests")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let direction = args
             .get("direction")
@@ -1153,11 +1181,27 @@ impl LocalBackend {
             std::path::Path::new(&entry.storage_path).join("graph.bin")
         };
         let graph = self.load_cached_snapshot(&snap_path)?;
-        let target_node = select_symbol(&graph, target, None)?
-            .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
-        let expand_owners = args.get("expand_owners").and_then(Value::as_bool).unwrap_or(true);
-        let impact = analyze_impact_with_options(graph.as_ref(), &target_node.id, max_depth, ImpactOptions { expand_owners })
-            .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found in graph", target)))?;
+        let target_node = code_explorer_core::symbol::selection::select_symbol_with_test_filter(
+            &graph,
+            target,
+            None,
+            exclude_tests,
+        )?
+        .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
+        let expand_owners = args
+            .get("expand_owners")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let impact = analyze_impact_with_options(
+            graph.as_ref(),
+            &target_node.id,
+            max_depth,
+            ImpactOptions {
+                expand_owners,
+                exclude_tests,
+            },
+        )
+        .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found in graph", target)))?;
 
         let format_rows = |rows: &[ImpactNode]| -> Vec<Value> {
             rows.iter()
@@ -1220,6 +1264,7 @@ impl LocalBackend {
             }
         }))
     }
+
 
     async fn tool_detect_changes(&mut self, args: &Value) -> Result<Value> {
         let repo_name = args.get("repo").and_then(|v| v.as_str());
@@ -2434,8 +2479,8 @@ impl LocalBackend {
                         .or(node.properties.start_line.map(|s| s + 50)),
                 );
 
-                let callers = Self::collect_neighbors(&graph, &indexes.incoming, &hit.node_id, 5);
-                let callees = Self::collect_neighbors(&graph, &indexes.outgoing, &hit.node_id, 5);
+                let (callers, callers_total) = Self::collect_neighbors_with_total(&graph, &indexes.incoming, &hit.node_id, 5);
+                let (callees, callees_total) = Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &hit.node_id, 5);
 
                 results.push(json!({
                     "nodeId": hit.node_id,
@@ -2446,7 +2491,11 @@ impl LocalBackend {
                     "endLine": node.properties.end_line,
                     "score": hit.score,
                     "snippet": snippet,
+                    "callers_total": callers_total,
+                    "callers_truncated": callers_total > callers.len(),
                     "callers": callers,
+                    "callees_total": callees_total,
+                    "callees_truncated": callees_total > callees.len(),
                     "callees": callees,
                     "enrichment": Self::collect_enrichment_for_node(&graph, &hit.node_id),
                 }));
@@ -2478,6 +2527,8 @@ impl LocalBackend {
                             .end_line
                             .or(node.properties.start_line.map(|s| s + 50)),
                     );
+                    let (callers, callers_total) = Self::collect_neighbors_with_total(&graph, &indexes.incoming, &node.id, 5);
+                    let (callees, callees_total) = Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &node.id, 5);
                     results.push(json!({
                         "nodeId": node.id,
                         "name": node.properties.name,
@@ -2486,6 +2537,12 @@ impl LocalBackend {
                         "startLine": node.properties.start_line,
                         "endLine": node.properties.end_line,
                         "score": 0.0,
+                        "callers_total": callers_total,
+                        "callers_truncated": callers_total > callers.len(),
+                        "callers": callers,
+                        "callees_total": callees_total,
+                        "callees_truncated": callees_total > callees.len(),
+                        "callees": callees,
                         "snippet": snippet,
                         "enrichment": Self::collect_enrichment_for_node(&graph, &node.id),
                     }));
@@ -3379,6 +3436,23 @@ impl LocalBackend {
         }))
     }
 
+    /// Count the same call-neighbor entries that can appear in the preview.
+    /// Structural edges and unresolved nodes are not callers/callees.
+    fn collect_neighbors_with_total(
+        graph: &KnowledgeGraph,
+        adjacency: &HashMap<String, Vec<(String, RelationshipType)>>,
+        node_id: &str,
+        limit: usize,
+    ) -> (Vec<Value>, usize) {
+        let total = adjacency.get(node_id).map_or(0, |edges| {
+            edges.iter().filter(|(id, rt)| {
+                matches!(rt, RelationshipType::Calls | RelationshipType::CallsAction | RelationshipType::CallsService)
+                    && graph.get_node(id).is_some()
+            }).count()
+        });
+        (Self::collect_neighbors(graph, adjacency, node_id, limit), total)
+    }
+
     /// Collect neighbor names from an adjacency list (incoming or outgoing).
     fn collect_neighbors(
         graph: &KnowledgeGraph,
@@ -3399,6 +3473,7 @@ impl LocalBackend {
                                 | RelationshipType::CallsService
                         )
                     })
+                    .filter(|(nid, _)| graph.get_node(nid).is_some())
                     .take(limit)
                     .filter_map(|(nid, rt)| {
                         graph.get_node(nid).map(|n| {
@@ -4060,6 +4135,160 @@ mod tests {
         assert_eq!(rows[0]["n"]["id"], "prod");
     }
 
+    #[tokio::test]
+    async fn regression_search_code_reports_neighbor_totals() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        // Function uses FTS; Const exercises the name-contains fallback.
+        for (id, label, name) in [("hub", NodeLabel::Function, "regressionhub"),
+                                  ("fallback", NodeLabel::Const, "regressionfallback"),
+                                  ("empty", NodeLabel::Function, "regressionempty")] {
+            graph.add_node(test_node(id, label, name, "src/app.rs"));
+        }
+        for i in 0..8 {
+            let id = format!("caller{i}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "src/app.rs"));
+            for target in ["hub", "fallback"] {
+                let kind = [RelationshipType::Calls, RelationshipType::CallsAction, RelationshipType::CallsService][i % 3];
+                graph.add_relationship(test_rel(&format!("{target}{i}"), &id, target, kind));
+            }
+        }
+        // Exactly five callees: not truncated. Non-call relationships don't count.
+        for i in 0..5 {
+            for source in ["hub", "fallback"] {
+                graph.add_relationship(test_rel(&format!("out{source}{i}"), source, &format!("caller{i}"), RelationshipType::Calls));
+            }
+        }
+        graph.add_relationship(test_rel("not-a-call", "empty", "hub", RelationshipType::Imports));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "regression".into(), path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(), indexed_at: String::new(),
+            last_commit: String::new(), stats: None,
+        });
+        for (query, total) in [("regressionhub", 8), ("regressionfallback", 8), ("regressionempty", 0)] {
+            let result = backend.call_tool("search_code", &json!({"repo":"regression", "query":query})).await.unwrap();
+            let rows: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let hit = rows.as_array().unwrap().iter().find(|v| v["name"] == query).unwrap();
+            assert_eq!(hit["callers_total"], total, "{query}: {hit}");
+            assert_eq!(hit["callers"].as_array().unwrap().len(), total.min(5) as usize);
+            assert_eq!(hit["callers_truncated"], total > 5);
+            assert_eq!(hit["callees_total"], if total == 0 { 0 } else { 5 });
+            assert_eq!(hit["callees_truncated"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_exclude_tests_mcp_filters_graph_and_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for (id, name, path, inline) in [
+            ("target", "process_order", "src/app.rs", false),
+            ("prod", "prod_entry", "src/app.rs", false),
+            ("test", "external_test", "tests/app.rs", false),
+            ("inline", "inline_test", "src/app.rs", true),
+            ("hop", "two_hop_test", "src/app.rs", true),
+            ("leaf", "leaf", "src/app.rs", false),
+        ] {
+            let mut n = test_node(id, NodeLabel::Function, name, path);
+            n.properties.is_test = inline.then_some(true);
+            graph.add_node(n);
+        }
+        for (id, source, target) in [
+            ("a", "prod", "target"),
+            ("b", "test", "target"),
+            ("c", "inline", "target"),
+            ("d", "hop", "prod"),
+            ("e", "target", "leaf"),
+        ] {
+            graph.add_relationship(test_rel(id, source, target, RelationshipType::Calls));
+        }
+        // Production must not be reachable through an excluded test bridge.
+        graph.add_relationship(test_rel("bridge", "leaf", "test", RelationshipType::Calls));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "regression".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for tool in ["context", "impact"] {
+            let mut args = json!({"repo":"regression", "name":"process_order", "target":"process_order", "direction":"upstream"});
+            let plain = backend.call_tool(tool, &args).await.unwrap();
+            args["exclude_tests"] = json!(false);
+            let explicit = backend.call_tool(tool, &args).await.unwrap();
+            assert_eq!(
+                plain["content"], explicit["content"],
+                "default output bytes must stay identical"
+            );
+            assert!(plain["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("external_test"));
+            args["exclude_tests"] = json!(true);
+            let filtered = backend.call_tool(tool, &args).await.unwrap();
+            let text = filtered["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("prod_entry"), "{text}");
+            for name in ["external_test", "inline_test", "two_hop_test"] {
+                assert!(!text.contains(name), "{tool} leaked {name}: {text}");
+            }
+            if tool == "impact" {
+                assert!(!text.contains("leaf"), "test bridge must be pruned: {text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_impact_mcp_owner_expansion_opt_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for (id, label) in [
+            ("owner", NodeLabel::Class),
+            ("method", NodeLabel::Method),
+            ("direct", NodeLabel::Function),
+            ("consumer", NodeLabel::Function),
+        ] {
+            graph.add_node(test_node(id, label, id, "src/app.ts"));
+        }
+        for (id, source, target, kind) in [
+            ("a", "owner", "method", RelationshipType::HasMethod),
+            ("b", "direct", "method", RelationshipType::Calls),
+            ("c", "consumer", "owner", RelationshipType::Calls),
+        ] {
+            graph.add_relationship(test_rel(id, source, target, kind));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "regression".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let mut args = json!({"repo":"regression","target":"method","direction":"upstream"});
+        let plain = backend.call_tool("impact", &args).await.unwrap();
+        assert!(!plain["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("consumer"));
+        assert_eq!(plain["_meta"]["expandOwners"], false);
+        args["expand_owners"] = json!(true);
+        let expanded = backend.call_tool("impact", &args).await.unwrap();
+        assert!(expanded["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("consumer"));
+    }
+
     #[test]
     fn test_local_backend_new() {
         let backend = LocalBackend::new();
@@ -4693,6 +4922,7 @@ mod tests {
                     "repo": "test-impact",
                     "target": "executePlan",
                     "direction": "both",
+                    "expand_owners": true,
                     "max_depth": 5
                 }),
             )
