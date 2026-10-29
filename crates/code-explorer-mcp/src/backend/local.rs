@@ -1191,7 +1191,7 @@ impl LocalBackend {
         let expand_owners = args
             .get("expand_owners")
             .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
         let impact = analyze_impact_with_options(
             graph.as_ref(),
             &target_node.id,
@@ -4244,6 +4244,51 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn regression_impact_mcp_owner_expansion_opt_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for (id, label) in [
+            ("owner", NodeLabel::Class),
+            ("method", NodeLabel::Method),
+            ("direct", NodeLabel::Function),
+            ("consumer", NodeLabel::Function),
+        ] {
+            graph.add_node(test_node(id, label, id, "src/app.ts"));
+        }
+        for (id, source, target, kind) in [
+            ("a", "owner", "method", RelationshipType::HasMethod),
+            ("b", "direct", "method", RelationshipType::Calls),
+            ("c", "consumer", "owner", RelationshipType::Calls),
+        ] {
+            graph.add_relationship(test_rel(id, source, target, kind));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "regression".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let mut args = json!({"repo":"regression","target":"method","direction":"upstream"});
+        let plain = backend.call_tool("impact", &args).await.unwrap();
+        assert!(!plain["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("consumer"));
+        assert_eq!(plain["_meta"]["expandOwners"], false);
+        args["expand_owners"] = json!(true);
+        let expanded = backend.call_tool("impact", &args).await.unwrap();
+        assert!(expanded["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("consumer"));
+    }
+
     #[test]
     fn test_local_backend_new() {
         let backend = LocalBackend::new();
@@ -4877,6 +4922,7 @@ mod tests {
                     "repo": "test-impact",
                     "target": "executePlan",
                     "direction": "both",
+                    "expand_owners": true,
                     "max_depth": 5
                 }),
             )

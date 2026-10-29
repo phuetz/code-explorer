@@ -2525,3 +2525,49 @@ fn regression_exclude_tests_cli_filters_paths_and_inline_symbols() {
         assert!(String::from_utf8_lossy(&excluded.stdout).contains("not found"));
     }
 }
+
+#[test]
+fn regression_impact_cli_depth_and_owner_opt_in() {
+    let repo = TestRepo::new("impact-depth");
+    fs::write(repo.path().join("src/app.ts"), "class Owner { run() {} }\nfunction direct(o: Owner) { o.run(); }\nfunction consumer() { return new Owner(); }\nfunction caller() { direct(null); }\nfunction outer() { caller(); }\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "analyze owners",
+    );
+    let output = repo.explorer(&[
+        "impact",
+        "Owner.run",
+        "--repo",
+        path,
+        "--direction",
+        "upstream",
+        "--depth",
+        "2",
+    ]);
+    assert_success(&output, "impact depth");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("direct"), "{text}");
+    assert!(text.contains("caller"), "{text}");
+    assert!(!text.contains("outer"), "{text}");
+    assert!(!text.contains("consumer"), "{text}");
+    let expanded = repo.explorer(&[
+        "impact",
+        "Owner.run",
+        "--repo",
+        path,
+        "--direction",
+        "upstream",
+        "--depth",
+        "2",
+        "--expand-owners",
+    ]);
+    assert_success(&expanded, "explicit owner expansion");
+    assert!(String::from_utf8_lossy(&expanded.stdout).contains("consumer"));
+    for depth in ["0", "11"] {
+        assert!(!repo
+            .explorer(&["impact", "Owner.run", "--repo", path, "--depth", depth])
+            .status
+            .success());
+    }
+}

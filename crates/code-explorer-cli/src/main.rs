@@ -272,8 +272,14 @@ enum Commands {
         /// upstream: called by / potentially impacted; downstream: calls / dependencies
         #[arg(short, long, default_value = "both", value_parser = ["upstream", "downstream", "both"])]
         direction: String,
-        /// Do not expand upstream through the owning class or struct
-        #[arg(long)]
+        /// Maximum traversal depth (1-10)
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=10))]
+        depth: u32,
+        /// Expand upstream through owning classes/structs; can add unrelated consumers
+        #[arg(long, conflicts_with = "no_owner_expansion")]
+        expand_owners: bool,
+        /// Retained for compatibility: owner expansion is disabled by default
+        #[arg(long, conflicts_with = "expand_owners")]
         no_owner_expansion: bool,
         /// Exclude recognised test files and inline test symbols
         #[arg(long)]
@@ -801,8 +807,18 @@ async fn async_main() -> anyhow::Result<()> {
             direction,
             no_owner_expansion,
             exclude_tests,
+            depth,
+            expand_owners,
         } => commands::impact_cmd::run(
-            &target, repo.as_deref(), &direction, no_owner_expansion, exclude_tests,
+            &target,
+            repo.as_deref(),
+            &direction,
+            depth as usize,
+            code_explorer_core::impact::ImpactOptions {
+                expand_owners,
+                exclude_tests,
+            },
+            no_owner_expansion,
         ).await,
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await

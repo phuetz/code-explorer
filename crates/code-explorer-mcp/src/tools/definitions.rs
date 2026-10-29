@@ -123,8 +123,8 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                     },
                     "expand_owners": {
                         "type": "boolean",
-                        "description": "Expand upstream through owning classes/structs (default: true). False reduces ownership noise but can omit constructor-mediated callers.",
-                        "default": true
+                        "description": "Expand upstream through owning classes/structs (default: false). True includes broader type consumers and constructor-mediated callers.",
+                        "default": false
                     },
                     "max_depth": {
                         "type": "number",

@@ -15,8 +15,9 @@ pub async fn run(
     target: &str,
     repo: Option<&str>,
     direction: &str,
+    max_depth: usize,
+    options: ImpactOptions,
     no_owner_expansion: bool,
-    exclude_tests: bool,
 ) -> anyhow::Result<()> {
     let repo_path = resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
@@ -34,18 +35,9 @@ pub async fn run(
         &graph,
         target,
         None,
-        exclude_tests,
+        options.exclude_tests,
     )?;
-    let max_depth = 5;
-    let Some(impact) = analyze_impact_with_options(
-        &graph,
-        target,
-        max_depth,
-        ImpactOptions {
-            expand_owners: !no_owner_expansion,
-            exclude_tests,
-        },
-    ) else {
+    let Some(impact) = analyze_impact_with_options(&graph, target, max_depth, options) else {
         println!("Symbol '{}' not found.", target);
         return Ok(());
     };
