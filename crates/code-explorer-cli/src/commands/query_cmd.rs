@@ -4,9 +4,10 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
-use code_explorer_core::graph::types::NodeLabel;
+use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager;
+use code_explorer_core::symbol::selection::find_symbols;
 use code_explorer_db::inmemory::fts::{is_exact_name, FtsIndex, FtsResult};
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::fusion;
@@ -40,6 +41,18 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
+    if let Some(symbol) = callers_intent(query) {
+        print_callers(
+            &graph,
+            &repo_path,
+            &symbol,
+            file_type,
+            (offset, page_size),
+            page,
+            compact,
+        );
+        return Ok(());
+    }
     let fts = FtsIndex::build(&graph);
 
     // Pull a larger pool when reranking or fusing so there's room to reorder.
@@ -207,6 +220,93 @@ pub async fn run(
     }
 
     Ok(())
+}
+
+fn callers_intent(query: &str) -> Option<String> {
+    let words: Vec<_> = query
+        .trim()
+        .trim_end_matches('?')
+        .split_whitespace()
+        .collect();
+    let symbol = match words.as_slice() {
+        [a, b] if b.eq_ignore_ascii_case("callers") => *a,
+        [a, b, c]
+            if (a.eq_ignore_ascii_case("callers") && b.eq_ignore_ascii_case("of"))
+                || (a.eq_ignore_ascii_case("who") && b.eq_ignore_ascii_case("calls"))
+                || (a.eq_ignore_ascii_case("qui") && b.eq_ignore_ascii_case("appelle")) =>
+        {
+            *c
+        }
+        _ => return None,
+    };
+    let mut chars = symbol.chars();
+    if !matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_' || c == '$')
+        || !chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
+        return None;
+    }
+    Some(symbol.to_owned())
+}
+
+fn print_callers(
+    graph: &KnowledgeGraph,
+    repo: &Path,
+    symbol: &str,
+    file_type: Option<&str>,
+    window: (usize, usize),
+    page: usize,
+    compact: bool,
+) {
+    let targets: HashSet<_> = find_symbols(graph, symbol)
+        .into_iter()
+        .filter(|n| n.properties.name.eq_ignore_ascii_case(symbol))
+        .map(|n| n.id.as_str())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut callers: Vec<_> = graph
+        .iter_relationships()
+        .filter(|r| r.rel_type == RelationshipType::Calls && targets.contains(r.target_id.as_str()))
+        .filter_map(|r| graph.get_node(&r.source_id))
+        .filter(|n| seen.insert(n.id.as_str()))
+        .filter(|n| file_type.is_none() || is_source_file(&n.properties.file_path, file_type))
+        .collect();
+    callers.sort_by(|a, b| {
+        a.properties
+            .file_path
+            .cmp(&b.properties.file_path)
+            .then(a.properties.start_line.cmp(&b.properties.start_line))
+            .then(a.id.cmp(&b.id))
+    });
+    println!("Callers of {symbol}:");
+    for (i, caller) in callers.iter().enumerate().skip(window.0).take(window.1) {
+        let p = &caller.properties;
+        let location = p
+            .start_line
+            .map(|line| format!("{}:{line}", p.file_path))
+            .unwrap_or_else(|| p.file_path.clone());
+        let evidence = source_excerpt(repo, &p.file_path, p.start_line).unwrap_or_default();
+        if compact {
+            println!(
+                "{} [{:<10}] {} | {}",
+                location,
+                caller.label.as_str(),
+                p.name,
+                evidence
+            );
+        } else {
+            println!(
+                "    {}. [{:<10}] {} {}",
+                i + 1,
+                caller.label.as_str(),
+                p.name,
+                location
+            );
+            println!("       preuve: {}", evidence);
+        }
+    }
+    if callers.len() > window.0 + window.1 {
+        println!("Next page: --page {}", page + 1);
+    }
 }
 
 fn third_party_file(repo: &Path, path: &str) -> bool {
@@ -436,7 +536,8 @@ fn is_source_file(path: &str, file_type: Option<&str>) -> bool {
         ));
     }
     [
-        ".rs", ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".cpp", ".c", ".h",
+        ".rs", ".cs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".go", ".java", ".cpp",
+        ".c", ".h",
     ]
     .iter()
     .any(|extension| lower.ends_with(extension))
@@ -446,6 +547,21 @@ fn is_source_file(path: &str, file_type: Option<&str>) -> bool {
 mod pagination_tests {
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, NodeProperties};
+
+    #[test]
+    fn recognizes_callers_questions() {
+        for question in ["hideLisaBubble callers", "callers of hideLisaBubble", "who calls hideLisaBubble", "qui appelle hideLisaBubble ?"] {
+            assert_eq!(callers_intent(question).as_deref(), Some("hideLisaBubble"));
+        }
+        assert_eq!(callers_intent("who calls X in file"), None);
+        assert_eq!(callers_intent("who calls X.Y"), None);
+    }
+
+    #[test]
+    fn recognizes_module_sources() {
+        assert!(is_source_file("app.mjs", None));
+        assert!(is_source_file("app.cjs", None));
+    }
 
     #[test]
     fn pages_are_bounded_and_do_not_overlap() {
