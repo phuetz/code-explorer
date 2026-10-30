@@ -107,9 +107,10 @@ impl<'a> ResolutionContext<'a> {
             // JS/TS module member aliases are also indexed as constants. The
             // binding describes their callable target, so do not let that new
             // Const node mask the named import resolution.
-            let member_alias = (from_file.ends_with(".js") || from_file.ends_with(".ts")
-                || from_file.ends_with(".jsx") || from_file.ends_with(".tsx")
-                || from_file.ends_with(".mjs") || from_file.ends_with(".cjs"))
+            let member_alias = matches!(
+                from_file.to_ascii_lowercase().rsplit('.').next(),
+                Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")
+            )
                 && defs.iter().all(|def| def.symbol_type == crate::graph::NodeLabel::Const)
                 && self.named_import_map.get(from_file).is_some_and(|bindings| bindings.contains_key(name));
             if !defs.is_empty() && !member_alias {
@@ -342,6 +343,45 @@ mod tests {
         assert_eq!(resolved.tier, ResolutionTier::Global);
         assert_eq!(resolved.candidates.len(), 1);
         assert_eq!(resolved.candidates[0].symbol_type, NodeLabel::Function);
+    }
+
+    #[test]
+    fn test_mts_cts_member_alias_resolves_callable_target() {
+        for file in ["app.mts", "app.cts"] {
+            let mut symbols = SymbolTable::new();
+            symbols.add(
+                "execute".into(),
+                make_def("alias", file, NodeLabel::Const, false),
+            );
+            symbols.add(
+                "run".into(),
+                make_def("target", "api.ts", NodeLabel::Function, true),
+            );
+            let imports = ImportMap::new();
+            let packages = PackageMap::new();
+            let mut named = NamedImportMap::new();
+            named.entry(file.into()).or_default().insert(
+                "execute".into(),
+                NamedImportBinding {
+                    source_path: "api.ts".into(),
+                    exported_name: "run".into(),
+                    is_type_only: false,
+                },
+            );
+            let re_exports = ReExportMap::new();
+            let aliases = ModuleAliasMap::new();
+            let mut ctx = ResolutionContext::new(
+                &symbols,
+                &imports,
+                &packages,
+                &named,
+                &re_exports,
+                &aliases,
+            );
+            let resolved = ctx.resolve("execute", file).unwrap();
+            assert_eq!(resolved.tier, ResolutionTier::NamedImport, "{file}");
+            assert_eq!(resolved.candidates[0].node_id, "target");
+        }
     }
 
     #[test]
