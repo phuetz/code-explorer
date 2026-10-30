@@ -6421,4 +6421,46 @@ export const SERVER_CONSTANTS = {
         cleanup(&dir);
     }
 
+    async fn symbol_regression_fixture() -> (std::path::PathBuf, PipelineResult) {
+        let dir = create_test_dir();
+        fs::write(dir.join("constantes.py"), "PAYS_AMBIGUS = {\"FR\": \"France\"}\n").unwrap();
+        fs::write(dir.join("config.js"), "const CONFIG = { driftGrip: 1, point: 2 };\nfunction point() { send({ queued: true }); }\n").unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default()).await.unwrap();
+        (dir, result)
+    }
+
+    #[tokio::test]
+    async fn regression_module_python_constant_search() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(&result.graph, "PAYS_AMBIGUS", None, 10);
+        assert!(hits.iter().any(|h| h.name == "PAYS_AMBIGUS" && h.label == "Const"), "{hits:?}");
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_module_config_key_search() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(&result.graph, "driftGrip", None, 10);
+        assert!(hits.iter().any(|h| h.name == "driftGrip" && h.label == "Property"), "{hits:?}");
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_local_call_argument_not_indexed() {
+        let (dir, result) = symbol_regression_fixture().await;
+        assert!(result.graph.iter_nodes().any(|n| n.properties.name == "driftGrip" && n.label == NodeLabel::Property), "module property must be indexed");
+        assert!(!result.graph.iter_nodes().any(|n| n.properties.name == "queued" && n.label == NodeLabel::Property), "local call argument must not be indexed");
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_function_point_precedes_property() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(&result.graph, "point", None, 10);
+        let function = hits.iter().position(|h| h.name == "point" && h.label == "Function");
+        let property = hits.iter().position(|h| h.name == "point" && h.label == "Property");
+        assert!(matches!((function, property), (Some(f), Some(p)) if f < p), "{hits:?}");
+        cleanup(&dir);
+    }
+
 }
