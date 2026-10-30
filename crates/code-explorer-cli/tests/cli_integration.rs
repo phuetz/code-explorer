@@ -2642,3 +2642,29 @@ fn query_finds_shell_functions_without_executing_script() {
         "{stdout}"
     );
 }
+
+#[test]
+fn query_flags_mismatched_module_excerpt_after_source_changes() {
+    let repo = TestRepo::new("stale-module-excerpt");
+    let source = repo.path().join("src/lib.rs");
+    fs::write(&source, "mod tracked_module { fn example() {} }\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    fs::write(
+        &source,
+        "// inserted line\nmod tracked_module { fn example() {} }\n",
+    )
+    .unwrap();
+    let output = repo.explorer(&[
+        "query",
+        "tracked_module",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("extrait non concordant"), "{stdout}");
+    assert!(!stdout.contains("preuve: // inserted line"), "{stdout}");
+}
