@@ -808,7 +808,7 @@ pub fn resolve_calls(
     );
 
     let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
-    let python_index = super::python_calls::PythonIndex::build(file_entries);
+    let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
     let ts_external_imported_type_names = build_ts_external_imported_type_names(extracted);
     let (ts_type_envs, ts_callable_parameter_names, ts_opaque_local_callable_names, ts_scopes) =
@@ -1442,7 +1442,7 @@ pub fn resolve_calls(
 
             if let Some(target_def) = target {
                 if call.file_path.ends_with(".py") {
-                    let member = graph.iter_relationships().any(|r| r.target_id == target_def.node_id && r.rel_type == RelationshipType::HasMethod);
+                    let member = target_def.owner_id.is_some();
                     if member {
                         note_ambiguous_call(graph, &call.source_id, &call.file_path,
                             &format!("unresolved-python-bound-member-without-type:{}", call.called_name));

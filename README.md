@@ -123,7 +123,7 @@ It is not a tokenizer benchmark or an agent cost measurement.
 |---|---|---:|---:|---:|---:|---:|
 | [kubernetes](https://github.com/kubernetes/kubernetes) | Go | 17,280 | 3.6M | ~38 min | 296,358 | 1,097,538 |
 | [mastodon](https://github.com/mastodon/mastodon) | Ruby | 4,055 | 264K | 17 s | 23,598 | 75,151 |
-| [django](https://github.com/django/django) | Python | 3,031 | 522K | 41 s | 50,380 | 210,177 |
+| [django](https://github.com/django/django) | Python | 2,863 | — | 22.48 s | 42,955 | 125,689 |
 | [laravel](https://github.com/laravel/framework) | PHP | 2,960 | 528K | 29 s | 50,801 | 211,444 |
 | [langchain4j](https://github.com/langchain4j/langchain4j) | Java | 2,869 | 376K | 16 s | 42,953 | 140,648 |
 | [jellyfin](https://github.com/jellyfin/jellyfin) | C# | 2,095 | 318K | 8 s | 22,128 | 46,153 |
@@ -133,7 +133,9 @@ It is not a tokenizer benchmark or an agent cost measurement.
 | [TypeScript](https://github.com/microsoft/TypeScript) | TypeScript | 707 | 453K | 19 s | 30,664 | 89,976 |
 | [okhttp](https://github.com/square/okhttp) | Kotlin | 640 | 133K | 4 s | 15,060 | 57,542 |
 
-Indexing is mostly linear in file count up to a few thousand files (3–30 s); Kubernetes (17k files, a 1.1M-edge graph) is the outlier where community/process detection dominates — a one-time cost, then queries stay sub-second.
+Django: measured on 2026-10-30 on a shared AMD Ryzen AI 9 HX 470 machine with a release build and a 2,863-file corpus, using `code-explorer analyze <django-copy> --force --skip-git`. Total 22.48 s, including 8.899 s in `calls`. A historical run on the same-sized corpus measured 1,268.6 s total and 1,251.9 s in `calls` under contention; the runs used different code revisions and workloads and are not a controlled comparison.
+
+Index times vary substantially with language, repository and workload; Django and Kubernetes illustrate different costly phases. These historical measurements are not performance guarantees.
 
 For a reproducible token comparison, follow [the pinned callers benchmark](docs/bench/ollama-callers.md).
 For a local exploratory estimate:
