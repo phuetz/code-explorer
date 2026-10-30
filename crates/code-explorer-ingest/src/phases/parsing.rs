@@ -554,13 +554,22 @@ pub(super) fn process_match(
             // Arrow/function values and React wrappers are already extracted as
             // callable nodes; do not emit a duplicate constant for them.
             if label == NodeLabel::Const && lang == SupportedLanguage::JavaScript {
-                if let Some(value) = name_node.parent().and_then(|parent| parent.child_by_field_name("value")) {
+                if let Some(value) = name_node
+                    .parent()
+                    .and_then(|parent| parent.child_by_field_name("value"))
+                {
                     if matches!(value.kind(), "arrow_function" | "function_expression") {
                         return;
                     }
                     if value.kind() == "call_expression" {
-                        let callee = value.child_by_field_name("function").and_then(|n| n.utf8_text(file.content.as_bytes()).ok()).unwrap_or("");
-                        if matches!(callee, "memo" | "forwardRef" | "React.memo" | "React.forwardRef") {
+                        let callee = value
+                            .child_by_field_name("function")
+                            .and_then(|n| n.utf8_text(file.content.as_bytes()).ok())
+                            .unwrap_or("");
+                        if matches!(
+                            callee,
+                            "memo" | "forwardRef" | "React.memo" | "React.forwardRef"
+                        ) {
                             return;
                         }
                     }
@@ -1134,9 +1143,12 @@ fn create_definition_node(
             parameter_count,
             complexity,
             description: if label == NodeLabel::Const && lang == SupportedLanguage::JavaScript {
-                node.parent().and_then(|parent| parent.utf8_text(file.content.as_bytes()).ok())
+                node.parent()
+                    .and_then(|parent| parent.utf8_text(file.content.as_bytes()).ok())
                     .map(|text| text.chars().take(4096).collect())
-            } else { None },
+            } else {
+                None
+            },
             ..Default::default()
         },
     };
