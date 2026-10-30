@@ -2362,6 +2362,52 @@ fn reprise_status_text_matches_json_for_dirty_and_committed_changes() {
 }
 
 #[test]
+fn reprise_status_non_git_uses_source_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.py");
+    fs::write(&source, "def first():\n    pass\n").unwrap();
+    let run = |args: &[&str]| {
+        code_explorer()
+            .args(args)
+            .env("CODE_EXPLORER_HOME", dir.path().join("explorer-home"))
+            .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+            .output()
+            .unwrap()
+    };
+    let path = dir.path().to_str().unwrap();
+    let analyze = || assert_success(&run(&["analyze", path, "--skip-git"]), "analyze non-git");
+    let check = |expected: &str| {
+        let plain = run(&["status", path]);
+        assert_success(&plain, "status non-git text");
+        let json = run(&["status", path, "--json"]);
+        assert_success(&json, "status non-git json");
+        let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert!(json["current_commit"].is_null(), "{json}");
+        assert_eq!(json["status"], expected, "{json}");
+        assert_eq!(json["up_to_date"], expected == "INDEXED");
+        assert!(String::from_utf8_lossy(&plain.stdout)
+            .lines().any(|line| line.trim() == format!("Status: {expected}")));
+    };
+    analyze();
+    check("INDEXED");
+    fs::write(&source, "def edited():\n    pass\n").unwrap();
+    check("STALE");
+    analyze();
+    check("INDEXED");
+    let extra = dir.path().join("extra.py");
+    fs::write(&extra, "EXTRA = 1\n").unwrap();
+    check("STALE");
+    analyze();
+    fs::remove_file(&extra).unwrap();
+    check("STALE");
+    analyze();
+    check("INDEXED");
+    let storage = code_explorer_core::storage::repo_manager::get_storage_path(dir.path());
+    fs::remove_file(code_explorer_ingest::manifest::manifest_path(&storage)).unwrap();
+    check("STALE");
+}
+
+#[test]
 fn prelaunch_class_context_does_not_misdiagnose_fresh_index_as_legacy() {
     let repo = TestRepo::new("prelaunch-class-provenance");
     fs::write(
