@@ -2498,6 +2498,28 @@ fn query_prioritizes_application_symbols_but_keeps_vendored_symbols() {
     assert!(String::from_utf8_lossy(&vendor.stdout).contains("finishVendor"));
 }
 
+#[test]
+fn query_pasted_exact_name_precedes_project_partials() {
+    let repo = TestRepo::new("query-pasted-exact");
+    fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
+    fs::write(repo.path().join("src/app.js"), "function HTTPServer() {}\n").unwrap();
+    fs::write(
+        repo.path().join("node_modules/pkg/index.js"),
+        "function server() {}\n",
+    )
+    .unwrap();
+    let indexed = repo.explorer(&["analyze", repo.path().to_str().unwrap()]);
+    assert_success(&indexed, "analyze");
+    for query in ["server;", "\"server\"", "SERVER()"] {
+        let output = repo.explorer(&["query", query, "--repo", repo.path().to_str().unwrap()]);
+        assert_success(&output, "query");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let exact = stdout.find("node_modules/pkg/index.js").expect(&stdout);
+        let partial = stdout.find("src/app.js").expect(&stdout);
+        assert!(exact < partial, "{query}: {stdout}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn context_with_closed_stdout_exits_silently() {

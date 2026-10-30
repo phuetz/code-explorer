@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use code_explorer_core::graph::types::NodeLabel;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager;
-use code_explorer_db::inmemory::fts::{FtsIndex, FtsResult};
+use code_explorer_db::inmemory::fts::{is_exact_name, FtsIndex, FtsResult};
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::fusion;
 use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
@@ -127,7 +127,7 @@ pub async fn run(
     };
     candidates.sort_by_key(|candidate| {
         (
-            !candidate.name.eq_ignore_ascii_case(query.trim()),
+            !is_exact_name(&candidate.name, query),
             !include_third_party && is_third_party(&candidate.file_path),
         )
     });
