@@ -194,6 +194,17 @@ impl FtsIndex {
         // Accumulate BM25 scores per document
         let mut scores: HashMap<&str, f64> = HashMap::new();
         let mut matched_terms: HashMap<&str, usize> = HashMap::new();
+        // A single compound identifier may fall back to its parts, but only
+        // if all parts match; otherwise unrelated symbols leak into results.
+        let whole = query.trim().to_lowercase();
+        let compound = !whole.is_empty()
+            && whole
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            && query_tokens.len() > 1;
+        let part_count = query_tokens.iter().filter(|token| **token != whole).count();
+        let mut matched_parts: HashMap<&str, usize> = HashMap::new();
+        let mut matched_whole = std::collections::HashSet::new();
 
         for token in &query_tokens {
             if let Some(postings) = self.inverted.get(token.as_str()) {
@@ -212,6 +223,13 @@ impl FtsIndex {
 
                     *scores.entry(doc_id.as_str()).or_insert(0.0) += bm25;
                     *matched_terms.entry(doc_id.as_str()).or_insert(0) += 1;
+                    if compound {
+                        if *token == whole {
+                            matched_whole.insert(doc_id.as_str());
+                        } else {
+                            *matched_parts.entry(doc_id.as_str()).or_insert(0) += 1;
+                        }
+                    }
                 }
             }
         }
@@ -223,6 +241,12 @@ impl FtsIndex {
             .into_iter()
             .filter_map(|(node_id, score)| {
                 let node = graph.get_node(node_id)?;
+                if compound
+                    && !matched_whole.contains(node_id)
+                    && matched_parts.get(node_id).copied().unwrap_or(0) < part_count
+                {
+                    return None;
+                }
                 // Apply table filter early so we don't weight nodes we'll drop.
                 if let Some(filter) = table_filter {
                     if node.label.as_str() != filter {
@@ -259,6 +283,15 @@ impl FtsIndex {
                 Some((node_id, weighted_score, node))
             })
             .collect();
+
+        // When the query is a complete symbol name, do not leak results that
+        // match only its component words. Respect the filters applied above.
+        let exact = |node: &code_explorer_core::graph::types::GraphNode| {
+            node.properties.name.eq_ignore_ascii_case(query.trim())
+        };
+        if weighted.iter().any(|(_, _, node)| exact(node)) {
+            weighted.retain(|(_, _, node)| exact(node));
+        }
 
         weighted.sort_by(|a, b| {
             let exact = |node: &code_explorer_core::graph::types::GraphNode| {
@@ -1030,7 +1063,6 @@ mod identifier_search_regression {
             ("HTTPServer", "src/http.rs"),
             ("vec3Add", "src/vector.rs"),
             ("snake_case", "src/snake.rs"),
-            ("Fern", "src/exact.rs"),
         ] {
             graph.add_node(GraphNode {
                 id: name.into(),
@@ -1064,7 +1096,34 @@ mod identifier_search_regression {
                 assert_eq!(results[0].name, expected);
             }
         }
-        assert_eq!(index.search(&graph, "Fern", None, 30)[0].name, "Fern");
+    }
+    #[test]
+    fn exact_identifier_does_not_expand_to_partial_matches() {
+        let mut graph = KnowledgeGraph::new();
+        for name in ["OldSymbol", "old_method", "HTTPServer", "HTTPServerHelper"] {
+            graph.add_node(GraphNode {
+                id: name.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: "src/example.rs".into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        for exact in ["OldSymbol", "HTTPServer"] {
+            let results = index.search(&graph, exact, None, 10);
+            assert_eq!(
+                results.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+                vec![exact]
+            );
+        }
+        assert!(index.search(&graph, "MissingSymbol", None, 10).is_empty());
+        assert!(index
+            .search(&graph, "server", None, 10)
+            .iter()
+            .any(|r| r.name == "HTTPServer"));
     }
     #[test]
     fn project_subword_precedes_third_party_subword() {
