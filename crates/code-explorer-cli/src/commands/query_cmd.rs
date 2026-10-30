@@ -638,7 +638,12 @@ fn shell_declaration_hits(repo: &Path, query: &str, file_type: Option<&str>) -> 
         .filter(|part| part.len() >= 3)
         .map(str::to_ascii_lowercase)
         .collect();
-    if terms.len() < 2 {
+    let exact = query.trim();
+    let is_identifier = !exact.is_empty()
+        && exact
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if terms.len() < 2 && !is_identifier {
         return Vec::new();
     }
     let pattern = regex::Regex::new(r"(?m)^[ \t]*(?:function[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t]*\{)").unwrap();
@@ -671,7 +676,7 @@ fn shell_declaration_hits(repo: &Path, query: &str, file_type: Option<&str>) -> 
                 .map(str::to_ascii_lowercase)
                 .collect();
             let score = tokens.intersection(&terms).count();
-            if score < 2 {
+            if score < 2 && !is_exact_name(name.as_str(), query) {
                 continue;
             }
             let line = (content[..name.start()]

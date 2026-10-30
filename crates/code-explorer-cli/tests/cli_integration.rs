@@ -2617,7 +2617,7 @@ fn query_finds_shell_functions_without_executing_script() {
     let repo = TestRepo::new("shell-declarations");
     fs::write(
         repo.path().join("setup.sh"),
-        "build_release() { :; }\nfunction publish_release { :; }\n",
+        "build_release() { :; }\nfunction publish_release { :; }\ngo() { :; }\n",
     )
     .unwrap();
     fs::write(repo.path().join("src/main.rs"), "fn unrelated() {}\n").unwrap();
@@ -2641,6 +2641,9 @@ fn query_finds_shell_functions_without_executing_script() {
         stdout.contains("setup.sh:1") && stdout.contains("setup.sh:2"),
         "{stdout}"
     );
+    let exact = repo.explorer(&["query", "go", "--repo", repo.path().to_str().unwrap()]);
+    assert_success(&exact, "query shell by exact name");
+    assert!(String::from_utf8_lossy(&exact.stdout).contains("setup.sh:3"));
 }
 
 #[test]
