@@ -6775,4 +6775,55 @@ export const SERVER_CONSTANTS = {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    #[tokio::test]
+    async fn regression_skipped_property_does_not_guess_imported_module_member() {
+        // `onUpdate` is a destructured parameter, which the index does not
+        // hold. Skipping the homonymous property must not turn the call into
+        // a name-only match on `sync`, imported for `connect` only.
+        let mut failures = Vec::new();
+        for (extension, declaration, parameter) in [
+            ("js", "const DEFAULTS = { onUpdate: null };", "{ onUpdate }"),
+            (
+                "ts",
+                "interface DialogProps { onUpdate: () => void; }",
+                "{ onUpdate }: DialogProps",
+            ),
+        ] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("sync.{extension}")),
+                "export function connect() { return 1; }\nexport function onUpdate() { return 2; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("dialog.{extension}")),
+                format!(
+                    "import {{ connect }} from './sync';\n{declaration}\nexport function useDialog({parameter}) {{ connect(); onUpdate(); }}\n"
+                ),
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "onUpdate");
+            let calls = calls_from(graph, "useDialog");
+            let expected = vec![(
+                NodeLabel::Function,
+                format!("sync.{extension}"),
+                "connect".to_string(),
+                "named-import".to_string(),
+            )];
+            if !property_present || calls != expected {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from useDialog={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
 }
