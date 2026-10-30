@@ -198,11 +198,7 @@ pub async fn run(
             _ => r.file_path.clone(),
         };
         let evidence = source_excerpt(&repo_path, &r.file_path, r.start_line).map(|line| {
-            if matches!(
-                r.label.as_str(),
-                "Function" | "Method" | "Class" | "Interface" | "Const" | "Source"
-            ) && !line.contains(&r.name)
-            {
+            if r.label != "File" && !line.contains(&r.name) {
                 "(extrait non concordant ; index potentiellement perime)".to_string()
             } else {
                 line
