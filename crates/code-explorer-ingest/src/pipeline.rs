@@ -6463,4 +6463,64 @@ export const SERVER_CONSTANTS = {
         cleanup(&dir);
     }
 
+    #[tokio::test]
+    async fn regression_global_constant_is_not_a_call_target() {
+        let dir = create_test_dir();
+        fs::write(dir.join("a.py"), "PAYS = 1\n").unwrap();
+        fs::write(
+            dir.join("b.py"),
+            "def main():\n    PAYS = lambda x: x\n    return PAYS(1)\n",
+        )
+        .unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        let graph = &result.graph;
+        assert!(graph
+            .iter_nodes()
+            .any(|n| n.label == NodeLabel::Const && n.properties.name == "PAYS"));
+        let false_calls: Vec<_> = graph
+            .iter_relationships()
+            .filter(|r| {
+                r.rel_type == RelationshipType::Calls
+                    && graph
+                        .get_node(&r.source_id)
+                        .is_some_and(|n| n.properties.name == "main")
+                    && graph
+                        .get_node(&r.target_id)
+                        .is_some_and(|n| n.label == NodeLabel::Const && n.properties.name == "PAYS")
+            })
+            .collect();
+        assert!(
+            false_calls.is_empty(),
+            "false global calls: {false_calls:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_and_no_local_call_argument() {
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("config.{extension}")),
+                "export const CONFIG = { driftGrip: 1 };\nfunction submit() { send({ queued: true }); }\n",
+            ).unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let properties: Vec<_> = result
+                .graph
+                .iter_nodes()
+                .filter(|n| n.label == NodeLabel::Property)
+                .map(|n| n.properties.name.as_str())
+                .collect();
+            let module_present = properties.contains(&"driftGrip");
+            let local_present = properties.contains(&"queued");
+            assert!(module_present && !local_present,
+                "{extension}: module_present={module_present}, local_present={local_present}, properties={properties:?}");
+            cleanup(&dir);
+        }
+    }
+
 }

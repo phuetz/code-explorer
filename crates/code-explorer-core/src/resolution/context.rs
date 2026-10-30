@@ -197,7 +197,16 @@ impl<'a> ResolutionContext<'a> {
 
         // Tier 3: Global fuzzy
         if let Some(defs) = self.symbols.lookup_global(name) {
-            let exported: Vec<_> = defs.iter().filter(|d| d.is_exported).cloned().collect();
+            // A global name match is not evidence that a constant or property
+            // is callable. Keep these searchable graph nodes out of this
+            // fallback; explicit bindings and same-file aliases use earlier tiers.
+            let exported: Vec<_> = defs
+                .iter()
+                .filter(|d| d.is_exported)
+                .filter(|d| !matches!(d.symbol_type,
+                    crate::graph::NodeLabel::Const | crate::graph::NodeLabel::Property))
+                .cloned()
+                .collect();
             if !exported.is_empty() {
                 return Some(TieredCandidates {
                     tier: ResolutionTier::Global,
@@ -308,6 +317,31 @@ mod tests {
             owner_id: None,
             is_exported: exported,
         }
+    }
+
+    #[test]
+    fn test_global_resolution_excludes_const_and_property() {
+        let mut symbols = SymbolTable::new();
+        for label in [NodeLabel::Const, NodeLabel::Property] {
+            symbols.add("data".into(), make_def("data", "config.py", label, true));
+            symbols.add("shared".into(), make_def("data", "config.py", label, true));
+        }
+        symbols.add(
+            "shared".into(),
+            make_def("function", "library.py", NodeLabel::Function, true),
+        );
+        let imports = ImportMap::new();
+        let packages = PackageMap::new();
+        let named = NamedImportMap::new();
+        let re_exports = ReExportMap::new();
+        let aliases = ModuleAliasMap::new();
+        let mut ctx =
+            ResolutionContext::new(&symbols, &imports, &packages, &named, &re_exports, &aliases);
+        assert!(ctx.resolve("data", "app.py").is_none());
+        let resolved = ctx.resolve("shared", "app.py").unwrap();
+        assert_eq!(resolved.tier, ResolutionTier::Global);
+        assert_eq!(resolved.candidates.len(), 1);
+        assert_eq!(resolved.candidates[0].symbol_type, NodeLabel::Function);
     }
 
     #[test]
