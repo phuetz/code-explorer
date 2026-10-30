@@ -25,6 +25,31 @@ fn parent_kind<'a>(mut node: Node<'a>, kind: &str) -> Option<Node<'a>> {
     }
 }
 impl PythonIndex {
+    /// Evidence for a local callable alias: the last assignment before the
+    /// call must read an attribute bearing the same name as the local.
+    pub(crate) fn attribute_callable_alias(&self, call: &ExtractedCall) -> bool {
+        if call.receiver_name.is_some() {
+            return false;
+        }
+        let Some((tree, source)) = self.trees.get(&call.file_path) else {
+            return false;
+        };
+        let Some(byte) = call.start_byte else {
+            return false;
+        };
+        let Some(node) = tree.root_node().descendant_for_byte_range(byte, byte) else {
+            return false;
+        };
+        let Some(scope) = parent_kind(node, "function_definition") else {
+            return false;
+        };
+        let mut assignments = Vec::new();
+        collect_alias_assignments(scope, &call.called_name, byte, source, &mut assignments);
+        assignments
+            .into_iter()
+            .max_by_key(|(pos, _)| *pos)
+            .is_some_and(|(_, alias)| alias)
+    }
     /// Reject function-local parameters and assignments shadowing an imported
     /// module. Python determines local bindings for the whole function scope.
     pub(crate) fn module_binding_visible(&self, call: &ExtractedCall) -> bool {
@@ -298,6 +323,51 @@ impl PythonIndex {
         result.sort();
         result.dedup();
         result
+    }
+}
+fn collect_alias_assignments(
+    node: Node<'_>,
+    name: &str,
+    byte: usize,
+    source: &str,
+    out: &mut Vec<(usize, bool)>,
+) {
+    if node.start_byte() >= byte {
+        return;
+    }
+    if node.kind() == "assignment"
+        && node
+            .child_by_field_name("left")
+            .is_some_and(|n| text(n, source) == name)
+    {
+        fn has_attribute(node: Node<'_>, name: &str, source: &str) -> bool {
+            if node.kind() == "attribute" {
+                return node
+                    .child_by_field_name("attribute")
+                    .is_some_and(|n| text(n, source) == name);
+            }
+            if node.kind() != "boolean_operator" && node.kind() != "parenthesized_expression" {
+                return false;
+            }
+            let mut cursor = node.walk();
+            let found = node
+                .named_children(&mut cursor)
+                .any(|child| has_attribute(child, name, source));
+            found
+        }
+        let alias = node
+            .child_by_field_name("right")
+            .is_some_and(|rhs| has_attribute(rhs, name, source));
+        out.push((node.start_byte(), alias));
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if !matches!(
+            child.kind(),
+            "function_definition" | "class_definition" | "lambda"
+        ) {
+            collect_alias_assignments(child, name, byte, source, out);
+        }
     }
 }
 /// `TimestampSigner(...).sign_object()` has the same receiver evidence as
