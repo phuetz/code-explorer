@@ -1,6 +1,7 @@
 //! In-memory full-text search index with BM25 scoring.
 
 use std::collections::{HashMap, HashSet};
+use unicode_normalization_alignments::{char::is_combining_mark, UnicodeNormalization};
 
 use code_explorer_core::graph::types::NodeLabel;
 use code_explorer_core::graph::KnowledgeGraph;
@@ -513,6 +514,14 @@ impl Default for FtsIndex {
     }
 }
 
+fn normalize_token(value: &str) -> String {
+    value
+        .nfd()
+        .filter_map(|(ch, _)| (!is_combining_mark(ch)).then_some(ch))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// Index complete identifiers as well as their constituent words.
 fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
@@ -520,10 +529,10 @@ fn tokenize(text: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
         .filter(|s| !s.is_empty())
     {
-        tokens.push(identifier.to_lowercase());
+        tokens.push(normalize_token(identifier));
         for word in identifier.split(['_', '-']).filter(|s| !s.is_empty()) {
             if word != identifier {
-                tokens.push(word.to_lowercase());
+                tokens.push(normalize_token(word));
             }
             let chars: Vec<(usize, char)> = word.char_indices().collect();
             let mut start = 0;
@@ -537,12 +546,12 @@ fn tokenize(text: &str) -> Vec<String> {
                         && next.is_some_and(char::is_lowercase))
                     || (prev.is_numeric() != current.is_numeric());
                 if boundary {
-                    tokens.push(word[start..chars[i].0].to_lowercase());
+                    tokens.push(normalize_token(&word[start..chars[i].0]));
                     start = chars[i].0;
                 }
             }
             if start > 0 {
-                tokens.push(word[start..].to_lowercase());
+                tokens.push(normalize_token(&word[start..]));
             }
         }
     }
@@ -858,6 +867,12 @@ mod tests {
             let results = index.search(&graph, name, None, 10);
             assert_eq!(results[0].name, name);
         }
+    }
+
+    #[test]
+    fn accents_are_ignored_in_index_and_query_tokens() {
+        assert_eq!(tokenize("atmosphère"), tokenize("atmosphere"));
+        assert_eq!(tokenize_query("Éclairage"), tokenize_query("eclairage"));
     }
 
     #[test]
