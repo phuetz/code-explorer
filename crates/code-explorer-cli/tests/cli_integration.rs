@@ -2558,3 +2558,27 @@ fn context_with_closed_stdout_exits_silently() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn query_callers_falls_back_for_non_callable_symbols() {
+    let repo = TestRepo::new("callers-fallback");
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "mod pagination_tests { fn paging() {} }\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "pagination_tests callers",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("pagination_tests"), "{stdout}");
+    assert!(!stdout.contains("Callers of pagination_tests:"), "{stdout}");
+}

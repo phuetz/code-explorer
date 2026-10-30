@@ -41,7 +41,12 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
-    if let Some(symbol) = callers_intent(query) {
+    if let Some(symbol) = callers_intent(query).filter(|symbol| {
+        find_symbols(&graph, symbol).iter().any(|node| {
+            node.properties.name.eq_ignore_ascii_case(symbol)
+                && matches!(node.label, NodeLabel::Function | NodeLabel::Method)
+        })
+    }) {
         print_callers(
             &graph,
             &repo_path,
@@ -267,6 +272,7 @@ fn print_callers(
         .iter_relationships()
         .filter(|r| r.rel_type == RelationshipType::Calls && targets.contains(r.target_id.as_str()))
         .filter_map(|r| graph.get_node(&r.source_id))
+        .filter(|n| matches!(n.label, NodeLabel::Function | NodeLabel::Method))
         .filter(|n| seen.insert(n.id.as_str()))
         .filter(|n| file_type.is_none() || is_source_file(&n.properties.file_path, file_type))
         .collect();
@@ -550,7 +556,12 @@ mod pagination_tests {
 
     #[test]
     fn recognizes_callers_questions() {
-        for question in ["hideLisaBubble callers", "callers of hideLisaBubble", "who calls hideLisaBubble", "qui appelle hideLisaBubble ?"] {
+        for question in [
+            "hideLisaBubble callers",
+            "callers of hideLisaBubble",
+            "who calls hideLisaBubble",
+            "qui appelle hideLisaBubble ?",
+        ] {
             assert_eq!(callers_intent(question).as_deref(), Some("hideLisaBubble"));
         }
         assert_eq!(callers_intent("who calls X in file"), None);
