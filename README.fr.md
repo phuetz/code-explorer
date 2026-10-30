@@ -157,16 +157,22 @@ build-release.bat desktop   # Desktop uniquement
 ./build-release.sh cli      # CLI uniquement
 ```
 
-Scripts Windows pour travailler en local rapidement :
+Sous Windows, après compilation et ajout du binaire au `PATH` :
 
 ```powershell
-.\config-chatgpt.cmd        # Configure ChatGPT OAuth avec gpt-5.5
-.\login-chatgpt.cmd         # Connexion OAuth ChatGPT
-.\code-explorer.cmd chat         # Backend 3010 + chat React 5176
-.\code-explorer.cmd chat -ChatPort 5174  # Compatibilite avec un ancien onglet
-.\start-desktop.cmd         # UI desktop + Tauri
-.\check-code-explorer.cmd        # Lint/tests/build principaux
+code-explorer analyze D:\chemin\vers\projet
+code-explorer serve --port 3010 --no-auth  # local mono-utilisateur
 ```
+
+Dans un second terminal, depuis le dépôt, démarrez le chat React :
+
+```powershell
+npm ci --prefix chat-ui
+$env:VITE_MCP_URL = "http://127.0.0.1:3010"
+npm --prefix chat-ui run dev -- --host 127.0.0.1 --port 5176
+```
+
+Pour lancer les tests Rust : `cargo test --workspace`.
 
 Le chat React affiche le LLM/modèle/niveau de raisonnement actif, horodate les messages, rend Mermaid et le code colorisé, exporte les conversations en Markdown/PDF, et propose un diagnostic copiable quand le backend ou la liste des projets est inaccessible.
 
