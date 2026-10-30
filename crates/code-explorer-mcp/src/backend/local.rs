@@ -880,9 +880,13 @@ impl LocalBackend {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let snap_path = {
+        let (snap_path, stale_warning) = {
             let entry = self.resolve_repo(repo_name)?;
-            std::path::Path::new(&entry.storage_path).join("graph.bin")
+            let head = code_explorer_core::storage::git::current_commit(std::path::Path::new(&entry.path));
+            let warning = head.filter(|head| *head != entry.last_commit).map(|head| {
+                format!("index perime (commit {}, HEAD {})", entry.last_commit, head)
+            });
+            (std::path::Path::new(&entry.storage_path).join("graph.bin"), warning)
         };
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
@@ -898,7 +902,8 @@ impl LocalBackend {
                 }],
                 "_meta": {
                     "hint": hints::hint_for("query"),
-                    "resultCount": results.len()
+                    "resultCount": results.len(),
+                    "staleWarning": stale_warning
                 }
             }));
         }
@@ -971,6 +976,7 @@ impl LocalBackend {
                 "hint": hints::hint_for("query"),
                 "resultCount": results.len(),
                 "processCount": processes_vec.len(),
+                "staleWarning": stale_warning,
             }
         }))
     }
