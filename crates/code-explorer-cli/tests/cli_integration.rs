@@ -2499,7 +2499,7 @@ fn query_prioritizes_application_symbols_but_keeps_vendored_symbols() {
 }
 
 #[test]
-fn query_application_results_precede_third_party_exact_names() {
+fn query_pasted_exact_name_precedes_project_partials() {
     let repo = TestRepo::new("query-pasted-exact");
     fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
     fs::write(repo.path().join("src/app.js"), "function HTTPServer() {}\n").unwrap();
@@ -2516,7 +2516,7 @@ fn query_application_results_precede_third_party_exact_names() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let exact = stdout.find("node_modules/pkg/index.js").expect(&stdout);
         let partial = stdout.find("src/app.js").expect(&stdout);
-        assert!(partial < exact, "{query}: {stdout}");
+        assert!(exact < partial, "{query}: {stdout}");
     }
 }
 
@@ -2579,8 +2579,61 @@ fn query_callers_falls_back_for_non_callable_symbols() {
     ]);
     assert_success(&output, "query");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("pagination_tests"), "{stdout}");
+    // The header echoes the query, so only a result location proves the fallback.
+    assert!(stdout.contains("src/lib.rs"), "{stdout}");
     assert!(!stdout.contains("Callers of pagination_tests:"), "{stdout}");
+}
+
+#[test]
+fn query_lists_indexed_callers_of_a_function() {
+    let repo = TestRepo::new("callers-listed");
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function helper() {}\nfunction alpha() { helper(); }\nfunction beta() { helper(); }\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    for query in [
+        "who calls helper",
+        "helper callers",
+        "callers of helper?",
+        "qui appelle helper",
+    ] {
+        let output = repo.explorer(&["query", query, "--repo", repo.path().to_str().unwrap()]);
+        assert_success(&output, "query");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("Callers of helper:"), "{query}: {stdout}");
+        assert!(stdout.contains("alpha src/app.js:2"), "{query}: {stdout}");
+        assert!(stdout.contains("beta src/app.js:3"), "{query}: {stdout}");
+        assert!(!stdout.contains("src/app.js:1"), "{query}: {stdout}");
+    }
+}
+
+#[test]
+fn query_callers_falls_back_when_no_caller_is_indexed() {
+    let repo = TestRepo::new("callers-none");
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function lonely() {}\nfunction other() {}\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "who calls lonely",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("Callers of lonely:"), "{stdout}");
+    assert!(stdout.contains("src/app.js:1"), "{stdout}");
 }
 
 #[test]
@@ -2605,8 +2658,14 @@ fn query_finds_explicit_declarations_added_after_indexing() {
     ]);
     assert_success(&output, "query");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    // The header echoes the query, so check result locations and evidence.
     assert!(
-        stdout.contains("freshThing") && stdout.contains("newThing"),
+        stdout.contains("src/app.js:2") && stdout.contains("src/app.js:3"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("preuve: function freshThing() {}")
+            && stdout.contains("preuve: function newThing() {}"),
         "{stdout}"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("index perime"));

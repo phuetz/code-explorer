@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
-use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
+use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager;
 use code_explorer_core::symbol::selection::find_symbols;
@@ -41,22 +41,21 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
-    if let Some(symbol) = callers_intent(query).filter(|symbol| {
-        find_symbols(&graph, symbol).iter().any(|node| {
-            node.properties.name.eq_ignore_ascii_case(symbol)
-                && matches!(node.label, NodeLabel::Function | NodeLabel::Method)
-        })
-    }) {
-        print_callers(
-            &graph,
-            &repo_path,
-            &symbol,
-            file_type,
-            (offset, page_size),
-            page,
-            compact,
-        );
-        return Ok(());
+    if let Some(symbol) = callers_intent(query) {
+        let callers = indexed_callers(&graph, &symbol, file_type);
+        if !callers.is_empty() {
+            print_callers(
+                &repo_path,
+                &symbol,
+                &callers,
+                (offset, page_size),
+                page,
+                compact,
+            );
+            return Ok(());
+        }
+        // An empty caller list would hide what the plain search can still find.
+        eprintln!("Aucun appelant indexé pour {symbol} ; recherche normale.");
     }
     let fts = FtsIndex::build(&graph);
 
@@ -155,8 +154,8 @@ pub async fn run(
     };
     candidates.sort_by_key(|candidate| {
         (
-            !include_third_party && is_third_party(&candidate.file_path),
             !is_exact_name(&candidate.name, query),
+            !include_third_party && is_third_party(&candidate.file_path),
         )
     });
     let start = offset.min(candidates.len());
@@ -269,18 +268,18 @@ fn callers_intent(query: &str) -> Option<String> {
     Some(symbol.to_owned())
 }
 
-fn print_callers(
-    graph: &KnowledgeGraph,
-    repo: &Path,
+/// Functions and methods with an indexed CALLS edge into a callable named `symbol`.
+fn indexed_callers<'g>(
+    graph: &'g KnowledgeGraph,
     symbol: &str,
     file_type: Option<&str>,
-    window: (usize, usize),
-    page: usize,
-    compact: bool,
-) {
+) -> Vec<&'g GraphNode> {
     let targets: HashSet<_> = find_symbols(graph, symbol)
         .into_iter()
-        .filter(|n| n.properties.name.eq_ignore_ascii_case(symbol))
+        .filter(|n| {
+            n.properties.name.eq_ignore_ascii_case(symbol)
+                && matches!(n.label, NodeLabel::Function | NodeLabel::Method)
+        })
         .map(|n| n.id.as_str())
         .collect();
     let mut seen = HashSet::new();
@@ -299,6 +298,17 @@ fn print_callers(
             .then(a.properties.start_line.cmp(&b.properties.start_line))
             .then(a.id.cmp(&b.id))
     });
+    callers
+}
+
+fn print_callers(
+    repo: &Path,
+    symbol: &str,
+    callers: &[&GraphNode],
+    window: (usize, usize),
+    page: usize,
+    compact: bool,
+) {
     println!("Callers of {symbol}:");
     for (i, caller) in callers.iter().enumerate().skip(window.0).take(window.1) {
         let p = &caller.properties;
