@@ -50,7 +50,7 @@ inscrits au registre. `mcp --repo <nom-ou-chemin>` fixe un défaut explicite ; l
 `repo` de chaque appel reste prioritaire. Hors dépôt, le repli sur un unique dépôt
 inscrit est conservé. Le chat web garde son périmètre de dépôt unique.
 
-Le catalogue par défaut contient 27 outils. `mcp --sfd-tools` rétablit les trois
+Le catalogue par défaut contient 7 outils essentiels ; `mcp --all-tools` active le catalogue complet. `mcp --sfd-tools` rétablit les trois
 outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) et leur exécution.
 L’API HTTP accepte la même activation explicite : `code-explorer serve --sfd-tools`.
 L’authentification et l’écoute locale gardent leurs réglages existants.
@@ -71,7 +71,7 @@ code-explorer impact 'Function:src/flask/app.py:make_response' --direction upstr
 code-explorer impact TrimShortHTML --direction upstream --no-owner-expansion
 ```
 
-En MCP : `impact` avec `"expand_owners": false`. Le défaut reste `true`.
+L’expansion des propriétaires est désactivée par défaut ; `--expand-owners` l’active (en MCP : `"expand_owners": true`). `--depth` limite la profondeur et `--exclude-tests` exclut les tests.
 Seules les arêtes d’appartenance (`HasMethod`, `HasProperty`, `HasAction`) vers
 l’amont sont retirées du parcours. Le parcours aval et les méthodes utilisées
 comme points de départ d’une requête de classe restent identiques.

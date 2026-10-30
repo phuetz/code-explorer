@@ -54,7 +54,7 @@ code-explorer analyze . --no-docs          # never index prose
 ```
 
 `analyze` and `status` print the document count; `doctor` reports it in the
-`coverage` check and tells you when prose is sitting unindexed.
+`coverage` check and warns whenever prose is sitting unindexed, including in code-heavy repositories where the default intentionally skips it. This warning highlights that prose search is unavailable; use `--include-docs` if those documents matter.
 
 ## Cost
 
