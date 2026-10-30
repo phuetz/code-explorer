@@ -515,6 +515,9 @@ impl Default for FtsIndex {
 }
 
 fn normalize_token(value: &str) -> String {
+    if value.is_ascii() {
+        return value.to_ascii_lowercase();
+    }
     value
         .nfd()
         .filter_map(|(ch, _)| (!is_combining_mark(ch)).then_some(ch))
