@@ -6728,4 +6728,51 @@ export const SERVER_CONSTANTS = {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    #[tokio::test]
+    async fn regression_module_property_does_not_capture_heritage() {
+        // `class Child extends Base` names two identifiers; the keys of
+        // `KINDS` spelled the same are neither the class nor its parent.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("base.{extension}")),
+                "export class Base { run() { return 1; } }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("child.{extension}")),
+                "import { Base } from './base';\nconst KINDS = { Base: 'b', Child: 'c' };\nexport class Child extends Base {}\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let keys = graph
+                .iter_nodes()
+                .filter(|n| {
+                    n.label == NodeLabel::Property
+                        && matches!(n.properties.name.as_str(), "Base" | "Child")
+                })
+                .count();
+            let heritage: Vec<_> = graph
+                .iter_relationships()
+                .filter(|rel| {
+                    matches!(rel.rel_type, RelationshipType::Extends | RelationshipType::Implements)
+                })
+                .map(|rel| (rel.source_id.clone(), rel.target_id.clone()))
+                .collect();
+            let expected = vec![(
+                format!("Class:child.{extension}:Child"),
+                format!("Class:base.{extension}:Base"),
+            )];
+            if keys != 2 || heritage != expected {
+                failures.push(format!("{extension}: keys={keys}, heritage={heritage:?}"));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
 }
