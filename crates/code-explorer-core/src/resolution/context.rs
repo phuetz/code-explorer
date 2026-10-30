@@ -158,7 +158,7 @@ impl<'a> ResolutionContext<'a> {
             let mut candidates = Vec::new();
             if let Some(global_defs) = self.symbols.lookup_global(name) {
                 for def in global_defs {
-                    if def.is_exported {
+                    if def.is_exported && compatible_languages(from_file, &def.file_path) {
                         for pkg_dir in package_dirs {
                             // Use path-segment boundary matching rather than
                             // raw substring containment: `models` must not
@@ -189,7 +189,11 @@ impl<'a> ResolutionContext<'a> {
 
         // Tier 3: Global fuzzy
         if let Some(defs) = self.symbols.lookup_global(name) {
-            let exported: Vec<_> = defs.iter().filter(|d| d.is_exported).cloned().collect();
+            let exported: Vec<_> = defs
+                .iter()
+                .filter(|d| d.is_exported && compatible_languages(from_file, &d.file_path))
+                .cloned()
+                .collect();
             if !exported.is_empty() {
                 return Some(TieredCandidates {
                     tier: ResolutionTier::Global,
@@ -265,6 +269,19 @@ impl<'a> ResolutionContext<'a> {
     }
 }
 
+// Fuzzy resolution needs a language boundary; explicit imports remain authoritative.
+fn compatible_languages(from: &str, to: &str) -> bool {
+    use crate::config::languages::SupportedLanguage as L;
+    match (L::from_filename(from), L::from_filename(to)) {
+        (Some(a), Some(b)) if a == b => true,
+        (Some(L::JavaScript | L::TypeScript), Some(L::JavaScript | L::TypeScript)) => true,
+        (Some(L::C | L::CPlusPlus), Some(L::C | L::CPlusPlus)) => true,
+        (Some(L::CSharp | L::Razor), Some(L::CSharp | L::Razor)) => true,
+        (Some(_), Some(_)) => false,
+        _ => true,
+    }
+}
+
 fn dedupe_candidates(candidates: &mut Vec<std::sync::Arc<crate::symbol::SymbolDefinition>>) {
     let mut seen = HashSet::new();
     candidates.retain(|candidate| seen.insert(candidate.node_id.clone()));
@@ -300,6 +317,34 @@ mod tests {
             owner_id: None,
             is_exported: exported,
         }
+    }
+
+    #[test]
+    fn global_resolution_does_not_cross_language_families() {
+        let mut symbols = SymbolTable::new();
+        symbols.add(
+            "c".into(),
+            make_def("Function:go:c", "colors.go", NodeLabel::Function, true),
+        );
+        symbols.add(
+            "c".into(),
+            make_def("Function:js:c", "helper.ts", NodeLabel::Function, true),
+        );
+        symbols.add(
+            "Error".into(),
+            make_def("Function:go:Error", "colors.go", NodeLabel::Function, true),
+        );
+        let imports = ImportMap::new();
+        let packages = PackageMap::new();
+        let named = NamedImportMap::new();
+        let reexports = ReExportMap::new();
+        let aliases = ModuleAliasMap::new();
+        let mut ctx =
+            ResolutionContext::new(&symbols, &imports, &packages, &named, &reexports, &aliases);
+        let resolved = ctx.resolve("c", "livereload.js").unwrap();
+        assert_eq!(resolved.candidates.len(), 1);
+        assert_eq!(resolved.candidates[0].file_path, "helper.ts");
+        assert!(ctx.resolve("Error", "livereload.js").is_none());
     }
 
     #[test]
@@ -629,21 +674,40 @@ mod tests {
     fn import_scoped_candidate_order_is_stable() {
         let mut symbols = SymbolTable::new();
         for file in ["a.ts", "z.ts"] {
-            symbols.add("destroy".into(),
-                make_def(&format!("Method:{file}:destroy"), file, NodeLabel::Method, true));
+            symbols.add(
+                "destroy".into(),
+                make_def(
+                    &format!("Method:{file}:destroy"),
+                    file,
+                    NodeLabel::Method,
+                    true,
+                ),
+            );
         }
         let packages = PackageMap::new();
         let named = NamedImportMap::new();
         let re_exports = ReExportMap::new();
         let aliases = ModuleAliasMap::new();
         for _ in 0..32 {
-            let imports = ImportMap::from([("main.ts".into(),
-                HashSet::from(["z.ts".into(), "a.ts".into()]))]);
-            let mut context = ResolutionContext::new(&symbols, &imports, &packages,
-                &named, &re_exports, &aliases);
+            let imports = ImportMap::from([(
+                "main.ts".into(),
+                HashSet::from(["z.ts".into(), "a.ts".into()]),
+            )]);
+            let mut context = ResolutionContext::new(
+                &symbols,
+                &imports,
+                &packages,
+                &named,
+                &re_exports,
+                &aliases,
+            );
             let result = context.resolve("destroy", "main.ts").unwrap();
             assert_eq!(result.tier, ResolutionTier::ImportScoped);
-            let ids: Vec<_> = result.candidates.iter().map(|c| c.node_id.as_str()).collect();
+            let ids: Vec<_> = result
+                .candidates
+                .iter()
+                .map(|c| c.node_id.as_str())
+                .collect();
             assert_eq!(ids, ["Method:a.ts:destroy", "Method:z.ts:destroy"]);
         }
     }
