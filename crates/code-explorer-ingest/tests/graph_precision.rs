@@ -129,3 +129,9 @@ async fn go_package_documentation_explains_generic_conversion_methods() {
     assert!(desc.contains("Package documentation: // Package goldmark converts Markdown to HTML."));
     assert!(!desc.contains("Copyright"));
 }
+
+#[tokio::test]
+async fn python_nested_homonymous_class_does_not_borrow_sibling_method() {
+    let g = fixture().await;
+    assert!(!calls(&g, "band_admin_without_form", "BandAdmin.get_form"));
+}

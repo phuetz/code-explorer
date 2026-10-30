@@ -20,3 +20,13 @@ class BuiltinHomonym:
 
 def builtin_sets():
     return set([])
+
+def band_admin_without_form():
+    class BandAdmin:
+        pass
+    BandAdmin().get_form()
+
+def band_admin_with_form():
+    class BandAdmin:
+        def get_form(self):
+            pass

@@ -10,6 +10,7 @@ pub(crate) struct PythonIndex {
     classes: HashMap<String, Vec<String>>,
     methods: HashMap<String, HashMap<String, Vec<String>>>,
     bases: HashMap<String, Vec<String>>,
+    ambiguous_classes: HashSet<String>,
     imports: HashMap<String, Vec<(String, String)>>,
 }
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -91,12 +92,18 @@ impl PythonIndex {
             }
         }
         let mut raw_bases: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut class_counts: HashMap<(String, String), usize> = HashMap::new();
         let mut imports: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for (file_path, (tree, source)) in &trees {
             let mut file_imports = Vec::new();
             let mut stack = vec![tree.root_node()];
             while let Some(node) = stack.pop() {
                 if node.kind() == "class_definition" {
+                    if let Some(name) = node.child_by_field_name("name") {
+                        *class_counts
+                            .entry((file_path.clone(), text(name, source).to_string()))
+                            .or_default() += 1;
+                    }
                     if let (Some(name_node), Some(superclasses)) = (
                         node.child_by_field_name("name"),
                         node.child_by_field_name("superclasses"),
@@ -169,11 +176,26 @@ impl PythonIndex {
                 bases.insert(class_node.id.clone(), resolved);
             }
         }
+        // Class IDs omit lexical scope; methods and bases from duplicate names
+        // are merged in the graph. Never use that merged evidence as a class.
+        let ambiguous_classes = graph
+            .iter_nodes()
+            .filter(|n| n.label == NodeLabel::Class)
+            .filter(|n| {
+                class_counts
+                    .get(&(n.properties.file_path.clone(), n.properties.name.clone()))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1
+            })
+            .map(|n| n.id.clone())
+            .collect();
         Self {
             trees,
             classes,
             methods,
             bases,
+            ambiguous_classes,
             imports,
         }
     }
@@ -254,7 +276,7 @@ impl PythonIndex {
     }
 
     fn members(&self, class: &str, name: &str, seen: &mut HashSet<String>) -> Vec<String> {
-        if !seen.insert(class.into()) {
+        if self.ambiguous_classes.contains(class) || !seen.insert(class.into()) {
             return Vec::new();
         }
         let members = self
