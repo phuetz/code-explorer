@@ -1,5 +1,6 @@
 pub mod ast_cache;
 pub mod grammar;
+pub mod freshness;
 pub mod incremental;
 pub mod manifest;
 pub mod phases;

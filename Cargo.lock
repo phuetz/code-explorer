@@ -761,6 +761,7 @@ dependencies = [
  "code-explorer-core",
  "code-explorer-db",
  "code-explorer-git",
+ "code-explorer-ingest",
  "code-explorer-rag",
  "code-explorer-search",
  "futures-util",
