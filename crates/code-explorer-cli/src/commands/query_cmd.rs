@@ -75,8 +75,15 @@ pub async fn run(
         pool = pool.max(5000);
     }
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
+    let live_matches = if !rerank && !hybrid_mode {
+        let mut matches = live_declaration_hits(&graph, &repo_path, query, file_type);
+        matches.extend(shell_declaration_hits(&repo_path, query, file_type));
+        matches
+    } else {
+        Vec::new()
+    };
 
-    if bm25.is_empty() && !hybrid_mode {
+    if bm25.is_empty() && live_matches.is_empty() && !hybrid_mode {
         println!("No results for '{query}'.");
         return Ok(());
     }
@@ -94,7 +101,7 @@ pub async fn run(
         bm25.clone()
     };
 
-    if fused.is_empty() {
+    if fused.is_empty() && live_matches.is_empty() {
         println!("No results for '{query}'.");
         return Ok(());
     }
@@ -121,6 +128,9 @@ pub async fn run(
             candidates.splice(0..0, source_matches);
         }
     }
+    if !live_matches.is_empty() {
+        candidates.splice(0..0, live_matches);
+    }
     if let Some(extension) = file_type {
         candidates.retain(|candidate| {
             candidate.file_path.to_ascii_lowercase().ends_with(&format!(
@@ -145,8 +155,8 @@ pub async fn run(
     };
     candidates.sort_by_key(|candidate| {
         (
-            !is_exact_name(&candidate.name, query),
             !include_third_party && is_third_party(&candidate.file_path),
+            !is_exact_name(&candidate.name, query),
         )
     });
     let start = offset.min(candidates.len());
@@ -187,7 +197,17 @@ pub async fn run(
             (Some(s), None) => format!("{}:{}", r.file_path, s),
             _ => r.file_path.clone(),
         };
-        let evidence = source_excerpt(&repo_path, &r.file_path, r.start_line);
+        let evidence = source_excerpt(&repo_path, &r.file_path, r.start_line).map(|line| {
+            if matches!(
+                r.label.as_str(),
+                "Function" | "Method" | "Class" | "Interface" | "Const" | "Source"
+            ) && !line.contains(&r.name)
+            {
+                "(extrait non concordant ; index potentiellement perime)".to_string()
+            } else {
+                line
+            }
+        });
         if compact {
             println!(
                 "{} [{:<10}] {} | {}",
@@ -520,6 +540,172 @@ fn source_code_hits(
         }
     }
     hits.sort_by(|a, b| a.file_path.cmp(&b.file_path));
+    hits
+}
+
+/// Supplement an incomplete snapshot with explicit identifier declarations in current sources.
+/// This is deliberately limited to questions naming multiple distinctive code identifiers.
+fn live_declaration_hits(
+    graph: &KnowledgeGraph,
+    repo: &Path,
+    query: &str,
+    file_type: Option<&str>,
+) -> Vec<Candidate> {
+    let names: Vec<&str> = query
+        .split_whitespace()
+        .filter(|word| {
+            word.len() >= 3
+                && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && (word.contains('_') || word.chars().skip(1).any(|c| c.is_ascii_uppercase()))
+        })
+        .take(4)
+        .collect();
+    if names.len() < 2
+        || names
+            .iter()
+            .all(|name| graph.iter_nodes().any(|n| n.properties.name == *name))
+    {
+        return Vec::new();
+    }
+    let pattern = format!(
+        r"(?m)^\s*(?:(?:export|pub|async|static|readonly|declare|default)\s+)*(?:function|interface|class|struct|enum|fn|const|let|var|type)\s+({})\b",
+        names
+            .iter()
+            .map(|name| regex::escape(name))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    let Ok(pattern) = regex::Regex::new(&pattern) else {
+        return Vec::new();
+    };
+    let Ok(files) = code_explorer_ingest::phases::structure::walk_repository(repo) else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    for file in files {
+        if !is_source_file(&file.path, file_type)
+            || !pattern.is_match(&file.content)
+            || third_party_file(repo, &file.path)
+        {
+            continue;
+        }
+        // Text selects a small candidate set; the parser confirms declarations so
+        // matching text inside comments and strings cannot become a result.
+        let mut parsed = KnowledgeGraph::new();
+        if code_explorer_ingest::phases::parsing::parse_files(
+            &mut parsed,
+            std::slice::from_ref(&file),
+            None,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        for node in parsed.iter_nodes().filter(|node| {
+            names.contains(&node.properties.name.as_str())
+                && matches!(
+                    node.label,
+                    NodeLabel::Function
+                        | NodeLabel::Method
+                        | NodeLabel::Class
+                        | NodeLabel::Interface
+                        | NodeLabel::Struct
+                        | NodeLabel::Enum
+                        | NodeLabel::Const
+                        | NodeLabel::Variable
+                        | NodeLabel::TypeAlias
+                )
+        }) {
+            hits.push(Candidate {
+                node_id: format!("source:{}:{}", file.path, node.properties.name),
+                name: node.properties.name.clone(),
+                label: "Source".into(),
+                file_path: file.path.clone(),
+                start_line: node.properties.start_line,
+                end_line: node.properties.start_line,
+                score: 0.0,
+                rank: 0,
+                snippet: None,
+            });
+        }
+    }
+    hits
+}
+
+/// Find shell function declarations without interpreting or executing scripts.
+fn shell_declaration_hits(repo: &Path, query: &str, file_type: Option<&str>) -> Vec<Candidate> {
+    if file_type.is_some_and(|ext| !ext.trim_start_matches('.').eq_ignore_ascii_case("sh")) {
+        return Vec::new();
+    }
+    let terms: HashSet<String> = query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| part.len() >= 3)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if terms.len() < 2 {
+        return Vec::new();
+    }
+    let pattern = regex::Regex::new(r"(?m)^[ \t]*(?:function[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t]*\{)").unwrap();
+    let rules = code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo);
+    let mut hits = Vec::new();
+    for entry in code_explorer_ingest::phases::structure::build_walker(repo, &rules).flatten() {
+        if !entry.file_type().is_some_and(|kind| kind.is_file())
+            || entry.path().extension().is_none_or(|ext| ext != "sh")
+        {
+            continue;
+        }
+        if entry.metadata().map_or(true, |m| m.len() > 2_000_000) {
+            continue;
+        }
+        let Ok(path) = entry.path().strip_prefix(repo) else {
+            continue;
+        };
+        let path = path.to_string_lossy().replace('\\', "/");
+        let Ok(content) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let mut candidates = Vec::new();
+        for capture in pattern.captures_iter(&content) {
+            let Some(name) = capture.get(1).or_else(|| capture.get(2)) else {
+                continue;
+            };
+            let tokens: HashSet<String> = name
+                .as_str()
+                .split('_')
+                .map(str::to_ascii_lowercase)
+                .collect();
+            let score = tokens.intersection(&terms).count();
+            if score < 2 {
+                continue;
+            }
+            let line = (content[..name.start()]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count()
+                + 1) as u32;
+            candidates.push(Candidate {
+                node_id: format!("shell:{path}:{}", name.as_str()),
+                name: name.as_str().into(),
+                label: "Function".into(),
+                file_path: path.clone(),
+                start_line: Some(line),
+                end_line: Some(line),
+                score: score as f64,
+                rank: 0,
+                snippet: None,
+            });
+        }
+        if !candidates.is_empty() && !third_party_file(repo, &path) {
+            hits.extend(candidates);
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(a.file_path.cmp(&b.file_path))
+            .then(a.start_line.cmp(&b.start_line))
+    });
+    hits.truncate(20);
     hits
 }
 

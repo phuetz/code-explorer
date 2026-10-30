@@ -2499,7 +2499,7 @@ fn query_prioritizes_application_symbols_but_keeps_vendored_symbols() {
 }
 
 #[test]
-fn query_pasted_exact_name_precedes_project_partials() {
+fn query_application_results_precede_third_party_exact_names() {
     let repo = TestRepo::new("query-pasted-exact");
     fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
     fs::write(repo.path().join("src/app.js"), "function HTTPServer() {}\n").unwrap();
@@ -2516,7 +2516,7 @@ fn query_pasted_exact_name_precedes_project_partials() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let exact = stdout.find("node_modules/pkg/index.js").expect(&stdout);
         let partial = stdout.find("src/app.js").expect(&stdout);
-        assert!(exact < partial, "{query}: {stdout}");
+        assert!(partial < exact, "{query}: {stdout}");
     }
 }
 
@@ -2581,4 +2581,64 @@ fn query_callers_falls_back_for_non_callable_symbols() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("pagination_tests"), "{stdout}");
     assert!(!stdout.contains("Callers of pagination_tests:"), "{stdout}");
+}
+
+#[test]
+fn query_finds_explicit_declarations_added_after_indexing() {
+    let repo = TestRepo::new("live-declarations");
+    let source = repo.path().join("src/app.js");
+    fs::write(&source, "function existing() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    fs::write(
+        &source,
+        "function existing() {}\nfunction freshThing() {}\nfunction newThing() {}\n",
+    )
+    .unwrap();
+    let output = repo.explorer(&[
+        "query",
+        "freshThing newThing",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("freshThing") && stdout.contains("newThing"),
+        "{stdout}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("index perime"));
+}
+
+#[test]
+fn query_finds_shell_functions_without_executing_script() {
+    let repo = TestRepo::new("shell-declarations");
+    fs::write(
+        repo.path().join("setup.sh"),
+        "build_release() { :; }\nfunction publish_release { :; }\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join("src/main.rs"), "fn unrelated() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "build_release publish_release",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("build_release") && stdout.contains("publish_release"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("setup.sh:1") && stdout.contains("setup.sh:2"),
+        "{stdout}"
+    );
 }
