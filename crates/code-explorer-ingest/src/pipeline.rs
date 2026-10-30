@@ -102,8 +102,8 @@ pub async fn run_pipeline(
     // Phase 1b: Create File/Folder nodes
     let manifests = phases::structure::scan_manifests(repo_path, &exclusions);
     phases::structure::create_structure_nodes_with(&mut graph, &file_entries, &manifests);
-    // Retain File metadata as audit provenance, but keep excluded source code
-    // out of AST extraction, calls, communities and business processes.
+    // Preserve vendor and minified symbols for search. Generated or explicitly
+    // excluded files keep metadata but do not participate in AST extraction.
     let mut excluded_sources = std::collections::BTreeMap::new();
     if !options.include_generated && !options.third_party.include_all {
         let policy = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
@@ -111,11 +111,13 @@ pub async fn run_pipeline(
         );
         file_entries.retain(|file| {
             if let Some((kind, _)) = policy.entry_of(&file.path) {
-                *excluded_sources.entry(kind.as_str().to_string()).or_insert(0) += 1;
-                false
-            } else {
-                true
+                use code_explorer_core::config::third_party::ThirdPartyKind;
+                if matches!(kind, ThirdPartyKind::Generated | ThirdPartyKind::Declared) {
+                    *excluded_sources.entry(kind.as_str().to_string()).or_insert(0) += 1;
+                    return false;
+                }
             }
+            true
         });
     }
     let total_files = file_entries.len();

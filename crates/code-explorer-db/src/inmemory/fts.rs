@@ -153,6 +153,19 @@ impl FtsIndex {
         file_type: Option<&str>,
         limit: usize,
     ) -> Vec<FtsResult> {
+        self.search_with_options(graph, query, table_filter, file_type, limit, false)
+    }
+
+    /// Search with the optional third-party path penalty disabled.
+    pub fn search_with_options(
+        &self,
+        graph: &KnowledgeGraph,
+        query: &str,
+        table_filter: Option<&str>,
+        file_type: Option<&str>,
+        limit: usize,
+        include_third_party: bool,
+    ) -> Vec<FtsResult> {
         let mut query_tokens = tokenize_query(query);
         // Natural questions often inflect identifiers: "converted" vs Convert,
         // "parsed" vs Parse. Only use a base form actually present in this
@@ -232,7 +245,14 @@ impl FtsIndex {
                     * (matched_terms.get(node_id).copied().unwrap_or(0) as f64
                         / query_tokens.len() as f64)
                         .powi(2)
-                    * path_weight(&node.properties.file_path)
+                    * {
+                        let weight = path_weight(&node.properties.file_path);
+                        if include_third_party && weight == 0.1 {
+                            1.0
+                        } else {
+                            weight
+                        }
+                    }
                     * test_intent_weight(&node.properties.file_path, &query_tokens)
                     * label_weight(node.label)
                     * entry_intent_weight(node, &query_tokens);
@@ -423,16 +443,40 @@ impl Default for FtsIndex {
 
 /// Tokenize text: lowercase, split on non-alphanumeric characters, filter empty tokens.
 fn tokenize(text: &str) -> Vec<String> {
-    text.to_lowercase()
+    let mut tokens = Vec::new();
+    for word in text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect()
+    {
+        tokens.push(word.to_lowercase());
+        let mut start = 0;
+        let mut previous = None;
+        for (index, ch) in word.char_indices() {
+            if ch.is_uppercase()
+                && previous.is_some_and(|c: char| c.is_lowercase() || c.is_numeric())
+            {
+                tokens.push(word[start..index].to_lowercase());
+                start = index;
+            }
+            previous = Some(ch);
+        }
+        if start > 0 {
+            tokens.push(word[start..].to_lowercase());
+        }
+    }
+    tokens
 }
 
 /// Filter question scaffolding only on queries. Keep the index intact and
 /// preserve one-token lookups such as `Where`, `Is`, or `To`.
 fn tokenize_query(text: &str) -> Vec<String> {
+    let words: Vec<_> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if words.len() == 1 {
+        return vec![words[0].to_lowercase()];
+    }
     let tokens = tokenize(text);
     if tokens.len() <= 1 {
         return tokens;
@@ -742,7 +786,10 @@ mod tests {
     #[test]
     fn test_tokenize() {
         let tokens = tokenize("handleLogin src/auth.ts");
-        assert_eq!(tokens, vec!["handlelogin", "src", "auth", "ts"]);
+        assert_eq!(
+            tokens,
+            vec!["handlelogin", "handle", "login", "src", "auth", "ts"]
+        );
     }
 
     #[test]
@@ -929,5 +976,24 @@ mod tests {
             results[0].label, "Method",
             "business code must outrank minified"
         );
+    }
+}
+
+#[cfg(test)]
+mod camel_regression {
+    #[test]
+    fn single_identifier_query_stays_exact() {
+        assert_eq!(super::tokenize_query("OldSymbol"), vec!["oldsymbol"]);
+    }
+
+    #[test]
+    fn identifier_parts_are_searchable_without_losing_exact_name() {
+        let tokens = super::tokenize("toggleAutopilot bindTouchButton showFinishScreen");
+        for expected in ["toggleautopilot", "autopilot", "touch", "finish"] {
+            assert!(
+                tokens.iter().any(|token| token == expected),
+                "missing {expected}: {tokens:?}"
+            );
+        }
     }
 }

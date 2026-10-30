@@ -1,8 +1,8 @@
 //! Directories the indexer must not walk into.
 //!
 //! `.gitignore` covers a well-kept repository. It does not cover the two cases
-//! that actually cost an indexing run: a legacy checkout where `node_modules/`
-//! or `target/` was never ignored, and a backup directory (`_archive/`,
+//! that actually cost an indexing run: a legacy checkout where `target/`
+//! was never ignored, and a backup directory (`_archive/`,
 //! `backups/`) that git tracks on purpose but that nobody wants in a code
 //! graph. Both used to be paid for at full price — the walker descended into
 //! them and the parser chewed through them.
@@ -19,8 +19,7 @@ use std::path::Path;
 /// The first block is the mission list; the second preserves the hard-coded
 /// legacy ASP.NET skips that used to live inside the walker.
 pub const DEFAULT_EXCLUDE_DIRS: &[&str] = &[
-    // Package managers and build output.
-    "node_modules",
+    // Build output. Third-party source remains searchable when not gitignored.
     "dist",
     "build",
     "target",
@@ -49,8 +48,8 @@ pub const CONFIG_FILE: &str = "config";
 /// A resolved set of exclusion rules.
 ///
 /// Patterns match a **path segment**, case-insensitively — never a substring
-/// of one. `node_modules` therefore drops `a/node_modules/b.js` and leaves
-/// `src/node_modules_helper.ts` alone.
+/// of one. Explicit exclusions such as `vendor` drop `a/vendor/b.js` but
+/// leave `src/vendor_helper.ts` alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExclusionRules {
     /// Patterns that exclude. Literal names and `*` globs both live here.
@@ -259,8 +258,8 @@ mod tests {
     #[test]
     fn defaults_drop_the_usual_suspects() {
         let r = ExclusionRules::with_defaults();
-        assert!(r.is_excluded("node_modules/react/index.js"));
-        assert!(r.is_excluded("frontend/node_modules/react/index.js"));
+        assert!(!r.is_excluded("node_modules/react/index.js"));
+        assert!(!r.is_excluded("frontend/node_modules/react/index.js"));
         assert!(r.is_excluded("_archive/old/app.ts"));
         assert!(r.is_excluded("target/debug/build.rs"));
         assert!(r.is_excluded("coverage/lcov-report/index.html"));
@@ -295,7 +294,7 @@ mod tests {
     fn include_wins_over_exclude() {
         let r = ExclusionRules::from_parts(true, &[] as &[&str], &["build"]);
         assert!(!r.is_excluded("build/generated/app.ts"));
-        assert!(r.is_excluded("node_modules/react/index.js"));
+        assert!(!r.is_excluded("node_modules/react/index.js"));
     }
 
     #[test]
@@ -314,7 +313,7 @@ mod tests {
     #[test]
     fn excluded_by_names_the_rule() {
         let r = ExclusionRules::with_defaults();
-        assert_eq!(r.excluded_by("web/node_modules/a.js"), Some("node_modules"));
+        assert_eq!(r.excluded_by("web/target/a.js"), Some("target"));
         assert_eq!(r.excluded_by("src/a.ts"), None);
     }
 
@@ -355,7 +354,7 @@ mod tests {
         assert!(r.is_excluded("vendor/a.php"));
         assert!(r.is_excluded("legacy/a.php"));
         assert!(!r.is_excluded("coverage/a.ts"));
-        assert!(r.is_excluded("node_modules/a.js"));
+        assert!(!r.is_excluded("node_modules/a.js"));
 
         std::fs::remove_dir_all(&dir).ok();
     }

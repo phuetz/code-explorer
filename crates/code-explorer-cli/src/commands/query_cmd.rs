@@ -23,6 +23,7 @@ pub async fn run(
     file_type: Option<&str>,
     page: usize,
     compact: bool,
+    include_third_party: bool,
     rerank: bool,
     hybrid_mode: bool,
 ) -> anyhow::Result<()> {
@@ -34,7 +35,7 @@ pub async fn run(
 
     if !snap.exists() {
         return Err(anyhow::anyhow!(
-            "No graph snapshot found. Run 'code-explorer analyze' first."
+            "No graph snapshot found. Run 'code-explorer analyze' here, or use --repo PATH / cd to an indexed repository."
         ));
     }
 
@@ -50,7 +51,12 @@ pub async fn run(
     if asks_for_files(query) && !rerank && !hybrid_mode {
         pool = pool.max(200);
     }
-    let bm25 = fts.search_with_file_type(&graph, query, None, file_type, pool);
+    // Retrieve enough candidates before demoting third-party files, otherwise
+    // a vendor-heavy top-K can hide every application result.
+    if !rerank && !hybrid_mode {
+        pool = pool.max(5000);
+    }
+    let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
 
     if bm25.is_empty() && !hybrid_mode {
         println!("No results for '{query}'.");
@@ -109,6 +115,19 @@ pub async fn run(
         distinct_files(&mut candidates);
     }
 
+    let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+        &graph,
+        &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
+    );
+    let mut classified = std::collections::HashMap::new();
+    let mut is_third_party = |path: &str| -> bool {
+        *classified.entry(path.to_string()).or_insert_with(|| {
+            third_party.is_third_party(path) || third_party_file(&repo_path, path)
+        })
+    };
+    if !include_third_party {
+        candidates.sort_by_key(|candidate| is_third_party(&candidate.file_path));
+    }
     let start = offset.min(candidates.len());
     let end = (start + page_size).min(candidates.len());
     let display = &candidates[start..end];
@@ -172,8 +191,95 @@ pub async fn run(
     if candidates.len() > end {
         println!("Next page: --page {}", page + 1);
     }
+    if !include_third_party {
+        let hidden = candidates[end..]
+            .iter()
+            .filter(|c| is_third_party(&c.file_path))
+            .count();
+        if hidden > 0 {
+            println!(
+                "{hidden} résultats tiers masqués sur cette page (utiliser --include-third-party)."
+            );
+        }
+    }
 
     Ok(())
+}
+
+fn third_party_file(repo: &Path, path: &str) -> bool {
+    let relative = Path::new(path.split('#').next().unwrap_or(path));
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return false;
+    }
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    if normalized
+        .split('/')
+        .any(|part| matches!(part, "vendor" | "third_party" | "node_modules"))
+        || normalized.contains(".min.")
+    {
+        return true;
+    }
+    let full = repo.join(relative);
+    if let Ok(file) = std::fs::File::open(&full) {
+        if BufReader::new(file)
+            .lines()
+            .any(|line| line.is_ok_and(|line| line.len() >= 1000))
+        {
+            return true;
+        }
+    }
+    // Attributes are applied in directory order; later matches override earlier ones.
+    let mut vendored = false;
+    let mut dir = repo.to_path_buf();
+    let parents: Vec<_> = relative
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .collect();
+    for depth in 0..=parents.len() {
+        if depth > 0 {
+            dir.push(parents[depth - 1].as_os_str());
+        }
+        let Ok(attributes) = std::fs::read_to_string(dir.join(".gitattributes")) else {
+            continue;
+        };
+        let Ok(local) = full.strip_prefix(&dir) else {
+            continue;
+        };
+        let local = local.to_string_lossy().replace('\\', "/");
+        for line in attributes
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let mut fields = line.split_whitespace();
+            let Some(pattern) = fields.next() else {
+                continue;
+            };
+            let target = if pattern.contains('/') {
+                local.as_str()
+            } else {
+                local.rsplit('/').next().unwrap_or("")
+            };
+            if glob::Pattern::new(pattern.trim_start_matches('/')).is_ok_and(|p| p.matches(target))
+            {
+                for attr in fields {
+                    match attr {
+                        "linguist-vendored" | "linguist-vendored=true" => vendored = true,
+                        "-linguist-vendored" | "!linguist-vendored" | "linguist-vendored=false" => {
+                            vendored = false
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    vendored
 }
 
 fn page_window(page: usize, limit: usize) -> anyhow::Result<(usize, usize, usize)> {
@@ -527,5 +633,29 @@ pub fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<PathBuf> {
             Ok(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
         }
         None => Ok(std::env::current_dir()?),
+    }
+}
+
+#[cfg(test)]
+mod third_party_query_tests {
+    use super::third_party_file;
+    use std::fs;
+
+    #[test]
+    fn detects_paths_long_lines_and_attributes() {
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(
+            repo.path().join(".gitattributes"),
+            "assets/*.js linguist-vendored\n",
+        )
+        .unwrap();
+        fs::write(repo.path().join("bundle.js"), "x".repeat(1000)).unwrap();
+        fs::write(repo.path().join("own.js"), "function own() {}\n").unwrap();
+        assert!(third_party_file(repo.path(), "vendor/lib.js"));
+        assert!(third_party_file(repo.path(), "third_party/lib.js"));
+        assert!(third_party_file(repo.path(), "node_modules/pkg/a.js"));
+        assert!(third_party_file(repo.path(), "bundle.js"));
+        assert!(third_party_file(repo.path(), "assets/library.js"));
+        assert!(!third_party_file(repo.path(), "own.js"));
     }
 }

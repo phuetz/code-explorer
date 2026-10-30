@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn defaults_are_on_without_flags() {
         let rules = WalkOptions::default().resolve(Path::new("/nonexistent-repo"));
-        assert!(rules.is_excluded("node_modules/react/index.js"));
+        assert!(rules.is_excluded("target/debug/build.rs"));
         assert!(rules.is_excluded("_archive/old.ts"));
         assert!(!rules.is_excluded("src/app.ts"));
     }
@@ -488,7 +488,7 @@ mod tests {
             ..Default::default()
         };
         let rules = opts.resolve(Path::new("/nonexistent-repo"));
-        assert!(rules.is_excluded("node_modules/react/index.js"));
+        assert!(rules.is_excluded("target/debug/build.rs"));
         assert!(rules.is_excluded("vendor/lib.php"));
         assert!(rules.is_excluded("tests/fixtures/big.ts"));
     }
@@ -501,7 +501,7 @@ mod tests {
         };
         let rules = opts.resolve(Path::new("/nonexistent-repo"));
         assert!(!rules.is_excluded("build/generated/app.ts"));
-        assert!(rules.is_excluded("node_modules/react/index.js"));
+        assert!(rules.is_excluded("target/debug/build.rs"));
     }
 
     #[test]
@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn describe_truncates_the_long_default_list() {
         let line = describe(&ExclusionRules::with_defaults());
-        assert!(line.contains("node_modules"));
+        assert!(line.contains("target"));
         assert!(line.contains("more"));
     }
 }
