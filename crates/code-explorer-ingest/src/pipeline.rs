@@ -6312,4 +6312,113 @@ app.MapGet("/admin", (AnswerCache answers, Other other) => {
         );
         cleanup(&dir);
     }
+
+    #[tokio::test]
+    async fn test_pipeline_python_module_constants_and_js_object_keys_and_template_consts() {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("constantes.py"),
+            r#"
+PAYS_AMBIGUS = {
+    "FR": "France",
+    "BE": "Belgique",
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("config.js"),
+            r#"
+const MARK_FS = `
+void main() {
+    gl_FragColor = vec4(1.0);
+}
+`;
+
+const EFFECTS = {
+    blink: { duration: 0.15, interval: 4.0 },
+    point: 1,
+};
+
+function point(x, y) {
+    return { localNoise: x + y };
+}
+
+export { MARK_FS, EFFECTS, point };
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("constants.ts"),
+            r#"
+export const SERVER_CONSTANTS = {
+    DEFAULT_PORT: 3000,
+} as const;
+"#,
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("Pipeline should succeed");
+        let graph = &result.graph;
+
+        let names: Vec<(&str, NodeLabel)> = graph
+            .iter_nodes()
+            .map(|n| (n.properties.name.as_str(), n.label))
+            .collect();
+
+        assert!(
+            names.iter().any(|(name, _)| *name == "PAYS_AMBIGUS"),
+            "Should index Python module constant PAYS_AMBIGUS, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "MARK_FS"),
+            "Should index JS template literal constant MARK_FS, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "blink"),
+            "Should index JS module-level object key blink, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "DEFAULT_PORT"),
+            "Should index TS as const module-level object key DEFAULT_PORT, found: {:?}",
+            names
+        );
+        assert!(
+            !names.iter().any(|(name, _)| *name == "localNoise"),
+            "Must NOT index inline local object key inside function, found: {:?}",
+            names
+        );
+
+        let fts = code_explorer_db::inmemory::fts::FtsIndex::build(graph);
+        for sym in ["PAYS_AMBIGUS", "MARK_FS", "blink", "DEFAULT_PORT"] {
+            let hits = fts.search(graph, sym, None, 10);
+            assert!(
+                hits.iter().any(|h| h.name == sym),
+                "FtsIndex::search('{sym}') must return '{sym}', got: {:?}",
+                hits
+            );
+        }
+
+        let point_hits = fts.search(graph, "point", None, 10);
+        assert!(
+            point_hits.len() >= 2,
+            "Expected both Function and Property for 'point', got: {:?}",
+            point_hits
+        );
+        assert_eq!(
+            point_hits[0].label, "Function",
+            "Function must rank ahead of Property of same name (label_weight 1.5 vs 0.8): {:?}",
+            point_hits
+        );
+
+        cleanup(&dir);
+    }
+
 }

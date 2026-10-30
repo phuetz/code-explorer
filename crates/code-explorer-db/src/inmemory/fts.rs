@@ -20,6 +20,8 @@ const FTS_LABELS: &[NodeLabel] = &[
     NodeLabel::Trait,
     NodeLabel::Enum,
     NodeLabel::Variable,
+    NodeLabel::Const,
+    NodeLabel::Property,
     NodeLabel::Type,
     NodeLabel::Module,
     NodeLabel::Route,
@@ -406,6 +408,8 @@ fn label_weight(label: NodeLabel) -> f64 {
         | NodeLabel::Service
         | NodeLabel::Repository
         | NodeLabel::Route => 1.5,
+        // Constants and properties: searchable, but rank below callable/type definitions
+        NodeLabel::Const | NodeLabel::Property => 0.8,
         // Noisy / lightweight
         NodeLabel::ScriptFile
         | NodeLabel::Import

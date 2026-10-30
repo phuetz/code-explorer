@@ -104,7 +104,15 @@ impl<'a> ResolutionContext<'a> {
     fn resolve_uncached(&self, name: &str, from_file: &str) -> Option<TieredCandidates> {
         // Tier 1: Same-file exact match
         if let Some(defs) = self.symbols.lookup_in_file(from_file, name) {
-            if !defs.is_empty() {
+            // JS/TS module member aliases are also indexed as constants. The
+            // binding describes their callable target, so do not let that new
+            // Const node mask the named import resolution.
+            let member_alias = (from_file.ends_with(".js") || from_file.ends_with(".ts")
+                || from_file.ends_with(".jsx") || from_file.ends_with(".tsx")
+                || from_file.ends_with(".mjs") || from_file.ends_with(".cjs"))
+                && defs.iter().all(|def| def.symbol_type == crate::graph::NodeLabel::Const)
+                && self.named_import_map.get(from_file).is_some_and(|bindings| bindings.contains_key(name));
+            if !defs.is_empty() && !member_alias {
                 return Some(TieredCandidates {
                     tier: ResolutionTier::SameFile,
                     candidates: defs.to_vec(),
