@@ -650,7 +650,7 @@ fn shell_declaration_hits(repo: &Path, query: &str, file_type: Option<&str>) -> 
     let mut hits = Vec::new();
     for entry in code_explorer_ingest::phases::structure::build_walker(repo, &rules).flatten() {
         if !entry.file_type().is_some_and(|kind| kind.is_file())
-            || entry.path().extension().is_none_or(|ext| ext != "sh")
+            || entry.path().extension().map_or(true, |ext| ext != "sh")
         {
             continue;
         }

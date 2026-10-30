@@ -61,7 +61,7 @@ pub fn indexed_sources_changed(repo_path: &Path) -> bool {
         return true;
     }
     entries.iter().any(|entry| {
-        old.files.get(&entry.path).is_none_or(|previous| {
+        old.files.get(&entry.path).map_or(true, |previous| {
             manifest::compute_hash_from_content(&entry.content) != previous.hash
         })
     })
