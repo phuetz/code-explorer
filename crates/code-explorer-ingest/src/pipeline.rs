@@ -880,6 +880,20 @@ public class HomeController : Controller
     }
 
     #[tokio::test]
+    async fn test_pipeline_javascript_template_constant_is_searchable() {
+        let dir = create_test_dir();
+        fs::write(dir.join("shader.js"), "const EARTH_FS = `ocean lighting color`;\nfunction local() { const HIDDEN = `private`; }\n").unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default()).await.unwrap();
+        let constant = result.graph.iter_nodes().find(|node| node.properties.name == "EARTH_FS").expect("top-level constant");
+        assert_eq!(constant.label, NodeLabel::Const);
+        assert!(constant.properties.description.as_deref().unwrap_or_default().contains("ocean lighting"));
+        let fts = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph);
+        assert!(fts.search(&result.graph, "ocean lighting", None, 5).iter().any(|hit| hit.name == "EARTH_FS"));
+        assert!(!result.graph.iter_nodes().any(|node| node.properties.name == "HIDDEN"));
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
     async fn test_pipeline_javascript_functions() {
         let dir = create_test_dir();
         let js_file = dir.join("app.js");

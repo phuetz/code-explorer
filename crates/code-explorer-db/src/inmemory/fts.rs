@@ -20,6 +20,7 @@ const FTS_LABELS: &[NodeLabel] = &[
     NodeLabel::Trait,
     NodeLabel::Enum,
     NodeLabel::Variable,
+    NodeLabel::Const,
     NodeLabel::Type,
     NodeLabel::Module,
     NodeLabel::Route,

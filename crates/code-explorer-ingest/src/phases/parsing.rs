@@ -1118,6 +1118,10 @@ fn create_definition_node(
                 || definition_is_test(*node, file.content.as_bytes(), lang)).then_some(true),
             parameter_count,
             complexity,
+            description: if label == NodeLabel::Const && lang == SupportedLanguage::JavaScript {
+                node.parent().and_then(|parent| parent.utf8_text(file.content.as_bytes()).ok())
+                    .map(|text| text.chars().take(4096).collect())
+            } else { None },
             ..Default::default()
         },
     };

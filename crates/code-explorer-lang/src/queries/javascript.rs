@@ -8,6 +8,16 @@ pub const QUERIES: &str = r#"
 (method_definition
   name: (property_identifier) @name) @definition.method
 
+; Top-level constants containing multiline strings, such as embedded shaders.
+(program
+  (lexical_declaration "const"
+    (variable_declarator name: (identifier) @name value: (template_string)))) @definition.const
+
+(program
+  (export_statement declaration:
+    (lexical_declaration "const"
+      (variable_declarator name: (identifier) @name value: (template_string))))) @definition.const
+
 (lexical_declaration
   (variable_declarator
     name: (identifier) @name
