@@ -6523,4 +6523,209 @@ export const SERVER_CONSTANTS = {
         }
     }
 
+    /// CALLS edges leaving every node named `source`, as
+    /// `(target label, target file, target name, resolution tier)`.
+    fn calls_from(graph: &KnowledgeGraph, source: &str) -> Vec<(NodeLabel, String, String, String)> {
+        graph
+            .iter_relationships()
+            .filter(|rel| rel.rel_type == RelationshipType::Calls)
+            .filter(|rel| {
+                graph
+                    .get_node(&rel.source_id)
+                    .is_some_and(|node| node.properties.name == source)
+            })
+            .filter_map(|rel| {
+                let target = graph.get_node(&rel.target_id)?;
+                Some((
+                    target.label,
+                    target.properties.file_path.clone(),
+                    target.properties.name.clone(),
+                    reason_tier(&rel.reason).to_string(),
+                ))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_mask_named_import_call() {
+        // A free call names the imported binding, never a key of a module
+        // object, whether the object is a literal or a call argument
+        // (`createContext({ ... })`, as in a real React context file).
+        let declarations = [
+            "const TUNING = { compute: 1, speed: 2 };",
+            "const ThemeContext = createContext({ compute: false });",
+        ];
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            for declaration in declarations {
+                let dir = create_test_dir();
+                fs::write(
+                    dir.join(format!("util.{extension}")),
+                    "export function compute(value) { return value * 2; }\n",
+                )
+                .unwrap();
+                fs::write(
+                    dir.join(format!("config.{extension}")),
+                    format!(
+                        "import {{ compute }} from './util';\n{declaration}\nexport function run() {{ return compute(3); }}\n"
+                    ),
+                )
+                .unwrap();
+                let result = run_pipeline(&dir, None, PipelineOptions::default())
+                    .await
+                    .unwrap();
+                let graph = &result.graph;
+                let property_present = graph.iter_nodes().any(|n| {
+                    n.label == NodeLabel::Property && n.properties.name == "compute"
+                });
+                let calls = calls_from(graph, "run");
+                let util = format!("util.{extension}");
+                let imported = calls.len() == 1
+                    && calls.iter().all(|(label, file, name, tier)| {
+                        *label == NodeLabel::Function
+                            && *file == util
+                            && name == "compute"
+                            && tier == "named-import"
+                    });
+                if !(property_present && imported) {
+                    failures.push(format!(
+                        "{extension} `{declaration}`: property_present={property_present}, calls from run={calls:?}"
+                    ));
+                }
+                cleanup(&dir);
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_capture_imported_constructor() {
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("engine.{extension}")),
+                "export class Engine { start() { return 1; } }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("boot.{extension}")),
+                "import { Engine } from './engine';\nconst REGISTRY = { Engine: 'v8' };\nexport function boot() { return new Engine(); }\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "Engine");
+            let calls = calls_from(graph, "boot");
+            let engine = format!("engine.{extension}");
+            let imported = calls.len() == 1
+                && calls.iter().all(|(_, file, name, tier)| {
+                    *file == engine && name == "Engine" && tier == "named-import"
+                });
+            if !(property_present && imported) {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from boot={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_member_call_keeps_class_field_while_free_call_follows_import() {
+        // Same name, two call forms: `this.handler()` reads the class field,
+        // `handler()` reads the import. Neither may borrow the other's target.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("util.{extension}")),
+                "export function handler() { return 1; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("widget.{extension}")),
+                "import { handler } from './util';\nfunction makeHandler() { return () => 2; }\nexport class Widget {\n  handler = makeHandler();\n  viaField() { return this.handler(); }\n  viaImport() { return handler(); }\n}\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let util = format!("util.{extension}");
+            let widget = format!("widget.{extension}");
+            let via_field = calls_from(graph, "viaField");
+            let via_import = calls_from(graph, "viaImport");
+            let field_ok = via_field.len() == 1
+                && via_field.iter().all(|(label, file, name, _)| {
+                    *label == NodeLabel::Property && *file == widget && name == "handler"
+                });
+            let import_ok = via_import.len() == 1
+                && via_import.iter().all(|(label, file, name, tier)| {
+                    *label == NodeLabel::Function
+                        && *file == util
+                        && name == "handler"
+                        && tier == "named-import"
+                });
+            if !(field_ok && import_ok) {
+                failures.push(format!(
+                    "{extension}: viaField={via_field:?}, viaImport={via_import:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_mask_default_object_member() {
+        // `api.run()` follows `export default { run: execute }` back to the
+        // identifier `execute` in api, which names the import, not the key
+        // of `LIMITS`.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("impl.{extension}")),
+                "export function execute() { return 1; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("api.{extension}")),
+                "import { execute } from './impl';\nconst LIMITS = { execute: 3 };\nexport default { run: execute };\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("main.{extension}")),
+                "import api from './api';\nexport function load() { return api.run(); }\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "execute");
+            let calls = calls_from(graph, "load");
+            let implementation = format!("impl.{extension}");
+            let imported = calls.len() == 1
+                && calls.iter().all(|(label, file, name, _)| {
+                    *label == NodeLabel::Function && *file == implementation && name == "execute"
+                });
+            if !(property_present && imported) {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from load={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
 }

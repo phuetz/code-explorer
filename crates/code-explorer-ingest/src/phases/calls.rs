@@ -1421,8 +1421,14 @@ pub fn resolve_calls(
             continue;
         }
 
-        // Tiers 1-3: Standard resolution
-        if let Some(resolved) = ctx.resolve(&call.called_name, &call.file_path) {
+        // Tiers 1-3: Standard resolution. A member name (`this.x()`) may be a
+        // same-file property; a free call or `new X()` reads a lexical binding.
+        let resolved = if matches!(call.call_form, CallForm::Member) {
+            ctx.resolve(&call.called_name, &call.file_path)
+        } else {
+            ctx.resolve_lexical(&call.called_name, &call.file_path)
+        };
+        if let Some(resolved) = resolved {
             if should_skip_ts_global_fallback(call, &resolved, &ts_global_fallback_blocked_names) {
                 continue;
             }
@@ -1722,7 +1728,8 @@ fn resolve_ts_exported_object_member_call_target(
         &call.called_name,
         &mut HashSet::new(),
     )?;
-    let resolved = ctx.resolve(&local_name, &source_file)?;
+    // `{ run: execute }` reads the identifier `execute` in its module.
+    let resolved = ctx.resolve_lexical(&local_name, &source_file)?;
     let target_def = select_call_target(
         call,
         &resolved,
