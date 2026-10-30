@@ -59,6 +59,9 @@ pub struct LocalBackend {
     /// Cached full-text search index, built lazily.
     fts_cache: HashMap<PathBuf, Arc<FtsIndex>>,
     browse_cache: HashMap<PathBuf, Arc<BrowseIndex>>,
+    /// Sources already compared with each repository's manifest, so repeated
+    /// queries on a clean index only stat files instead of re-hashing them.
+    verified_sources: HashMap<PathBuf, code_explorer_ingest::freshness::VerifiedSources>,
 }
 
 #[derive(Default)]
@@ -176,6 +179,7 @@ impl LocalBackend {
             indexes_cache: HashMap::new(),
             fts_cache: HashMap::new(),
             browse_cache: HashMap::new(),
+            verified_sources: HashMap::new(),
         }
     }
 
@@ -894,7 +898,10 @@ impl LocalBackend {
                         head,
                     )
             });
-            let dirty = code_explorer_ingest::freshness::indexed_sources_changed(path);
+            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
+                path,
+                self.verified_sources.entry(path.to_path_buf()).or_default(),
+            );
             let warning = (commit_changed || dirty).then(|| {
                 format!(
                     "index perime (commit {}, HEAD {}{})",
