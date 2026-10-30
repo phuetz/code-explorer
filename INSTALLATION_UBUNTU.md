@@ -212,7 +212,7 @@ Terminal 1:
 
 ```bash
 export CODE_EXPLORER_HTTP_TOKEN='changer-cette-valeur'
-code-explorer serve --port 3010 --no-auth  # local mono-utilisateur uniquement
+code-explorer serve --port 3010
 ```
 
 Depuis la version suivant l'audit du 2026-10-08, `serve` exige un token meme sur
