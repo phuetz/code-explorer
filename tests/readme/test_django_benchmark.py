@@ -8,10 +8,12 @@ class DjangoBenchmarkTest(unittest.TestCase):
         readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
         row = next(line for line in readme.splitlines() if re.match(r"\| \[django\]", line))
         self.assertIn("2,863", row)
-        self.assertIn("1,268.6 s", row)
+        self.assertIn("22.48 s", row)
         self.assertNotIn("41 s", row)
         self.assertIn("1,251.9 s", readme)
-        self.assertIn("overlap", readme.lower())
+        self.assertNotIn("cc8a8f1", readme)
+        self.assertNotIn("docs/bench/python-calls-cache.md", readme)
+        self.assertIn("2026-10-30", readme)
 
 
 if __name__ == "__main__":
