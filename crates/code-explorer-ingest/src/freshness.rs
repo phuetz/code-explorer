@@ -54,15 +54,40 @@ pub fn indexed_sources_changed(repo_path: &Path) -> bool {
             Some(ExclusionRules::from_parts(false, &patterns, &includes))
         })
         .unwrap_or_else(|| ExclusionRules::for_repo(repo_path));
-    let Ok(entries) = structure::walk_repository_with(repo_path, &rules) else {
-        return true;
-    };
-    if entries.len() != old.files.len() {
-        return true;
+    // Compare while walking: once any indexed source differs there is no
+    // need to read or hash the rest of the tree. Keep the same filters and
+    // text decoding as the indexing walk, and check removals at the end.
+    let mut seen = 0usize;
+    for entry in structure::build_walker(repo_path, &rules) {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(relative) = path.strip_prefix(repo_path) else {
+            return true;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let Ok(metadata) = entry.metadata() else {
+            return true;
+        };
+        if metadata.len() > 2 * 1024 * 1024
+            || crate::phases::file_type::detect_language_for_path(path, &relative).is_none()
+        {
+            continue;
+        }
+        seen += 1;
+        let Some(previous) = old.files.get(&relative) else {
+            return true;
+        };
+        let Ok(content) = code_explorer_core::storage::text::read_text(path) else {
+            return true;
+        };
+        if manifest::compute_hash_from_content(&content) != previous.hash {
+            return true;
+        }
     }
-    entries.iter().any(|entry| {
-        old.files.get(&entry.path).map_or(true, |previous| {
-            manifest::compute_hash_from_content(&entry.content) != previous.hash
-        })
-    })
+    seen != old.files.len()
 }
