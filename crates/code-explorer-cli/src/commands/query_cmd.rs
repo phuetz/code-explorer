@@ -39,6 +39,7 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
+    super::utils::warn_if_no_symbols(&graph);
     let fts = FtsIndex::build(&graph);
 
     // Pull a larger pool when reranking or fusing so there's room to reorder.

@@ -319,6 +319,7 @@ pub async fn run(
             println!("  Files:       {}", result.total_file_count);
             println!("  Parsed:      {}", result.parsed_files);
             println!("  Nodes:       {}", result.graph.node_count());
+            super::utils::warn_if_no_symbols(&result.graph);
             println!("  Edges:       {}", result.graph.relationship_count());
             if result.doc_stats.documents > 0 {
                 println!(
