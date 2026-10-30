@@ -261,10 +261,15 @@ impl FtsIndex {
             .collect();
 
         weighted.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.2.properties.file_path.cmp(&b.2.properties.file_path))
-                .then_with(|| a.0.cmp(b.0))
+            let exact = |node: &code_explorer_core::graph::types::GraphNode| {
+                node.properties.name.eq_ignore_ascii_case(query.trim())
+            };
+            exact(b.2).cmp(&exact(a.2)).then_with(|| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.2.properties.file_path.cmp(&b.2.properties.file_path))
+                    .then_with(|| a.0.cmp(b.0))
+            })
         });
 
         weighted
@@ -441,50 +446,55 @@ impl Default for FtsIndex {
     }
 }
 
-/// Tokenize text: lowercase, split on non-alphanumeric characters, filter empty tokens.
+/// Index complete identifiers as well as their constituent words.
 fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
-    for word in text
-        .split(|c: char| !c.is_alphanumeric())
+    for identifier in text
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
         .filter(|s| !s.is_empty())
     {
-        tokens.push(word.to_lowercase());
-        let mut start = 0;
-        let mut previous = None;
-        for (index, ch) in word.char_indices() {
-            if ch.is_uppercase()
-                && previous.is_some_and(|c: char| c.is_lowercase() || c.is_numeric())
-            {
-                tokens.push(word[start..index].to_lowercase());
-                start = index;
+        tokens.push(identifier.to_lowercase());
+        for word in identifier.split(['_', '-']).filter(|s| !s.is_empty()) {
+            if word != identifier {
+                tokens.push(word.to_lowercase());
             }
-            previous = Some(ch);
-        }
-        if start > 0 {
-            tokens.push(word[start..].to_lowercase());
+            let chars: Vec<(usize, char)> = word.char_indices().collect();
+            let mut start = 0;
+            for i in 1..chars.len() {
+                let prev = chars[i - 1].1;
+                let current = chars[i].1;
+                let next = chars.get(i + 1).map(|c| c.1);
+                let boundary = (prev.is_lowercase() && current.is_uppercase())
+                    || (prev.is_uppercase()
+                        && current.is_uppercase()
+                        && next.is_some_and(char::is_lowercase))
+                    || (prev.is_numeric() != current.is_numeric());
+                if boundary {
+                    tokens.push(word[start..chars[i].0].to_lowercase());
+                    start = chars[i].0;
+                }
+            }
+            if start > 0 {
+                tokens.push(word[start..].to_lowercase());
+            }
         }
     }
     tokens
 }
 
-/// Filter question scaffolding only on queries. Keep the index intact and
-/// preserve one-token lookups such as `Where`, `Is`, or `To`.
+/// Filter question scaffolding only for multi-word queries.
 fn tokenize_query(text: &str) -> Vec<String> {
-    let words: Vec<_> = text
-        .split(|c: char| !c.is_alphanumeric())
+    let words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
         .filter(|s| !s.is_empty())
-        .collect();
-    if words.len() == 1 {
-        return vec![words[0].to_lowercase()];
+        .count();
+    let mut tokens = tokenize(text);
+    if words > 1 {
+        tokens.retain(|token| !is_query_stopword(token));
     }
-    let tokens = tokenize(text);
-    if tokens.len() <= 1 {
-        return tokens;
-    }
+    tokens.sort();
+    tokens.dedup();
     tokens
-        .into_iter()
-        .filter(|token| !is_query_stopword(token))
-        .collect()
 }
 
 fn is_query_stopword(token: &str) -> bool {
@@ -983,7 +993,10 @@ mod tests {
 mod camel_regression {
     #[test]
     fn single_identifier_query_stays_exact() {
-        assert_eq!(super::tokenize_query("OldSymbol"), vec!["oldsymbol"]);
+        assert_eq!(
+            super::tokenize_query("OldSymbol"),
+            vec!["old", "oldsymbol", "symbol"]
+        );
     }
 
     #[test]
@@ -995,5 +1008,89 @@ mod camel_regression {
                 "missing {expected}: {tokens:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod identifier_search_regression {
+    use super::FtsIndex;
+    use code_explorer_core::graph::{
+        types::{GraphNode, NodeLabel, NodeProperties},
+        KnowledgeGraph,
+    };
+
+    #[test]
+    fn identifier_parts_and_exact_ranking() {
+        let mut graph = KnowledgeGraph::new();
+        for (name, path) in [
+            ("buildFernRosetteGeo", "src/forest.js"),
+            ("createFernFrondTexture", "src/forest.js"),
+            ("bulleLisa", "src/kart.js"),
+            ("texteLisa", "src/kart.js"),
+            ("HTTPServer", "src/http.rs"),
+            ("vec3Add", "src/vector.rs"),
+            ("snake_case", "src/snake.rs"),
+            ("Fern", "src/exact.rs"),
+        ] {
+            graph.add_node(GraphNode {
+                id: name.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: path.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        for (query, expected) in [
+            ("Fern", "buildFernRosetteGeo"),
+            ("fern rosette", "buildFernRosetteGeo"),
+            ("Lisa", "bulleLisa"),
+            ("HTTP", "HTTPServer"),
+            ("server", "HTTPServer"),
+            ("3", "vec3Add"),
+            ("vec3 add", "vec3Add"),
+            ("case", "snake_case"),
+            ("snake-case", "snake_case"),
+            ("buildFernRosetteGeo", "buildFernRosetteGeo"),
+        ] {
+            let results = index.search(&graph, query, None, 30);
+            assert!(
+                results.iter().any(|r| r.name == expected),
+                "{query}: {results:?}"
+            );
+            if query == "fern rosette" || query == "buildFernRosetteGeo" {
+                assert_eq!(results[0].name, expected);
+            }
+        }
+        assert_eq!(index.search(&graph, "Fern", None, 30)[0].name, "Fern");
+    }
+    #[test]
+    fn project_subword_precedes_third_party_subword() {
+        let mut graph = KnowledgeGraph::new();
+        for (id, path) in [
+            ("project", "src/forest.js"),
+            ("vendor", "node_modules/lib/forest.js"),
+        ] {
+            graph.add_node(GraphNode {
+                id: id.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: "buildFernRosetteGeo".into(),
+                    file_path: path.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        let results = index.search(&graph, "Fern", None, 10);
+        assert_eq!(
+            results
+                .iter()
+                .map(|r| r.node_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["project", "vendor"]
+        );
     }
 }

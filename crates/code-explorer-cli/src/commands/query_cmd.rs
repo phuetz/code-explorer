@@ -125,9 +125,12 @@ pub async fn run(
             third_party.is_third_party(path) || third_party_file(&repo_path, path)
         })
     };
-    if !include_third_party {
-        candidates.sort_by_key(|candidate| is_third_party(&candidate.file_path));
-    }
+    candidates.sort_by_key(|candidate| {
+        (
+            !candidate.name.eq_ignore_ascii_case(query.trim()),
+            !include_third_party && is_third_party(&candidate.file_path),
+        )
+    });
     let start = offset.min(candidates.len());
     let end = (start + page_size).min(candidates.len());
     let display = &candidates[start..end];
