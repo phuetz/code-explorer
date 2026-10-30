@@ -2483,7 +2483,10 @@ fn query_prioritizes_application_symbols_but_keeps_vendored_symbols() {
     for name in ["toggleAutopilot", "bindTouchButton", "showFinishScreen"] {
         assert!(stdout.contains(name), "{stdout}");
     }
-    assert!(stdout.contains("résultats tiers masqués"), "{stdout}");
+    assert!(
+        stdout.contains("3 résultats tiers masqués au-delà de cette page"),
+        "{stdout}"
+    );
     let vendor = repo.explorer(&[
         "query",
         "finishVendor",

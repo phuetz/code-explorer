@@ -73,7 +73,7 @@ enum Commands {
         /// Repeatable, and wins over every exclusion.
         #[arg(long = "include", value_name = "PATTERN")]
         include: Vec<String>,
-        /// Do not apply the built-in exclusions (node_modules, dist, build,
+        /// Do not apply the built-in exclusions (dist, build,
         /// target, .next, .venv, venv, __pycache__, coverage, _archive,
         /// backup*, *.bak, ...). --exclude still applies.
         #[arg(long)]
@@ -795,7 +795,10 @@ async fn async_main() -> anyhow::Result<()> {
             repo,
             direction,
             no_owner_expansion,
-        } => commands::impact_cmd::run(&target, repo.as_deref(), &direction, no_owner_expansion).await,
+        } => {
+            commands::impact_cmd::run(&target, repo.as_deref(), &direction, no_owner_expansion)
+                .await
+        }
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }

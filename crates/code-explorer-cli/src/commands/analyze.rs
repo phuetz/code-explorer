@@ -105,19 +105,24 @@ pub async fn run(
         let storage = repo_manager::get_storage_path(&repo_path);
         let meta = repo_manager::load_meta(&storage)?;
         let head = git::current_commit(&repo_path);
-        let same_revision = meta.as_ref().zip(head.as_ref())
+        let same_revision = meta
+            .as_ref()
+            .zip(head.as_ref())
             .is_some_and(|(meta, head)| meta.last_commit == *head);
         let old_manifest = code_explorer_ingest::manifest::load_manifest(
             &code_explorer_ingest::manifest::manifest_path(&storage),
-        ).ok().flatten();
-        let entries = code_explorer_ingest::phases::structure::walk_repository_with(
-            &repo_path, &exclusions,
-        )?;
-        let current_manifest = code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
+        )
+        .ok()
+        .flatten();
+        let entries =
+            code_explorer_ingest::phases::structure::walk_repository_with(&repo_path, &exclusions)?;
+        let current_manifest =
+            code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
         let same_sources = old_manifest.as_ref().is_some_and(|old| {
             code_explorer_ingest::manifest::diff_manifests(old, &current_manifest).is_empty()
         });
-        let same_options = std::fs::read(storage.join("analyze.json")).ok()
+        let same_options = std::fs::read(storage.join("analyze.json"))
+            .ok()
             .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
             .is_some_and(|saved| saved["source_options"] == source_options);
         if same_revision && same_sources && same_options {
@@ -160,15 +165,16 @@ pub async fn run(
     let llm_config = if llm_enrich {
         match super::generate::load_llm_config() {
             Some(cfg) => {
-                let mut enrich_cfg = code_explorer_ingest::phases::llm_enrichment::LlmEnrichmentConfig {
-                    base_url: cfg.base_url,
-                    api_key: cfg.api_key,
-                    model: cfg.model,
-                    max_tokens: cfg.max_tokens,
-                    reasoning_effort: cfg.reasoning_effort,
-                    temperature: cfg.temperature,
-                    ..Default::default()
-                };
+                let mut enrich_cfg =
+                    code_explorer_ingest::phases::llm_enrichment::LlmEnrichmentConfig {
+                        base_url: cfg.base_url,
+                        api_key: cfg.api_key,
+                        model: cfg.model,
+                        max_tokens: cfg.max_tokens,
+                        reasoning_effort: cfg.reasoning_effort,
+                        temperature: cfg.temperature,
+                        ..Default::default()
+                    };
                 if let Some(budget) = llm_token_budget {
                     enrich_cfg.token_budget = budget;
                 }
@@ -285,7 +291,11 @@ pub async fn run(
             let csv_start = std::time::Instant::now();
             let csv_dir = storage_paths.storage_path.join("csv");
             std::fs::create_dir_all(&csv_dir)?;
-            code_explorer_db::csv_generator::generate_all_csvs(&result.graph, &repo_path, &csv_dir)?;
+            code_explorer_db::csv_generator::generate_all_csvs(
+                &result.graph,
+                &repo_path,
+                &csv_dir,
+            )?;
             println!("  CSVs saved ({} ms)", csv_start.elapsed().as_millis());
 
             // Load CSVs into KuzuDB (when the kuzu-backend feature is enabled)
@@ -300,7 +310,8 @@ pub async fn run(
                 println!("  KuzuDB loaded successfully.");
             }
 
-            std::fs::write(storage_paths.storage_path.join("analyze.json"),
+            std::fs::write(
+                storage_paths.storage_path.join("analyze.json"),
                 serde_json::to_vec_pretty(&serde_json::json!({
                     "parsed_files": result.parsed_files,
                     "total_files": result.total_file_count,
@@ -309,7 +320,8 @@ pub async fn run(
                     "resolution_scope": "repository",
                     "local_enrichments": result.local_enrichments,
                     "source_options": source_options
-                }))?)?;
+                }))?,
+            )?;
             repo_manager::register_repo(&repo_path, &meta)?;
             // Publish freshness only after all required persistence succeeds.
             repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
@@ -405,9 +417,7 @@ fn over_budget_message(
     let suggestion: Vec<String> = largest
         .iter()
         .filter(|d| {
-            d.path != "."
-                && d.candidates > 0
-                && dominant.map_or(true, |dom| dom.path != d.path)
+            d.path != "." && d.candidates > 0 && dominant.map_or(true, |dom| dom.path != d.path)
         })
         .take(3)
         .map(|d| format!("--exclude {}", d.path))
@@ -511,10 +521,30 @@ mod tests {
             candidates: 61_234,
             walked: 70_000,
             dirs: vec![
-                DirTally { path: "node_modules".into(), candidates: 41_200, walked: 48_000, bytes: 2_200_000_000 },
-                DirTally { path: "_archive".into(), candidates: 15_000, walked: 15_500, bytes: 14_000_000 },
-                DirTally { path: "src".into(), candidates: 5_000, walked: 6_000, bytes: 30_000_000 },
-                DirTally { path: ".".into(), candidates: 34, walked: 500, bytes: 900_000 },
+                DirTally {
+                    path: "node_modules".into(),
+                    candidates: 41_200,
+                    walked: 48_000,
+                    bytes: 2_200_000_000,
+                },
+                DirTally {
+                    path: "_archive".into(),
+                    candidates: 15_000,
+                    walked: 15_500,
+                    bytes: 14_000_000,
+                },
+                DirTally {
+                    path: "src".into(),
+                    candidates: 5_000,
+                    walked: 6_000,
+                    bytes: 30_000_000,
+                },
+                DirTally {
+                    path: ".".into(),
+                    candidates: 34,
+                    walked: 500,
+                    bytes: 900_000,
+                },
             ],
         };
         let msg = over_budget_message(Path::new("/repo"), &scan, 50_000);
@@ -540,9 +570,24 @@ mod tests {
             candidates: 5_525,
             walked: 7_003,
             dirs: vec![
-                DirTally { path: "src".into(), candidates: 5_342, walked: 5_394, bytes: 64_000_000 },
-                DirTally { path: "e2e".into(), candidates: 82, walked: 106, bytes: 664_000 },
-                DirTally { path: "scripts".into(), candidates: 38, walked: 103, bytes: 621_000 },
+                DirTally {
+                    path: "src".into(),
+                    candidates: 5_342,
+                    walked: 5_394,
+                    bytes: 64_000_000,
+                },
+                DirTally {
+                    path: "e2e".into(),
+                    candidates: 82,
+                    walked: 106,
+                    bytes: 664_000,
+                },
+                DirTally {
+                    path: "scripts".into(),
+                    candidates: 38,
+                    walked: 103,
+                    bytes: 621_000,
+                },
             ],
         };
         let msg = over_budget_message(Path::new("/repo"), &scan, 1);
@@ -551,7 +596,10 @@ mod tests {
             msg.contains("'src' alone holds 5342 of the 5525 candidates"),
             "the message must name the dominant directory:\n{msg}"
         );
-        assert!(!msg.contains("--exclude src"), "never suggest excluding it:\n{msg}");
+        assert!(
+            !msg.contains("--exclude src"),
+            "never suggest excluding it:\n{msg}"
+        );
         assert!(msg.contains("--exclude e2e --exclude scripts"));
         assert!(
             msg.contains("Raise the ceiling — this repository really is that big"),
@@ -563,7 +611,11 @@ mod tests {
     #[test]
     fn over_budget_message_survives_a_repository_with_no_subdirectory() {
         use code_explorer_ingest::phases::structure::CandidateScan;
-        let scan = CandidateScan { candidates: 10, walked: 10, dirs: Vec::new() };
+        let scan = CandidateScan {
+            candidates: 10,
+            walked: 10,
+            dirs: Vec::new(),
+        };
         let msg = over_budget_message(Path::new("/repo"), &scan, 5);
         assert!(msg.contains("--exclude <directory>"));
         assert!(!msg.contains("Largest directories"));

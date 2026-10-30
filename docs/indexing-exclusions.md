@@ -134,9 +134,14 @@ second instead of being discovered half an hour later.
 Source under `vendor`, `third_party` and `node_modules` is parsed when it is
 not excluded by `.gitignore` or an explicit rule. Indexing a large dependency
 tree can exceed `--max-files`; exclude it explicitly if needed. `query` puts
-third-party results after application results and reports those hidden on the
-current page. Use `query ... --include-third-party` to give them equal ranking.
+third-party results after application results and reports third-party results
+beyond the current page. Use `query ... --include-third-party` to give them equal ranking.
 Files matched by `linguist-vendored` in `.gitattributes`, names containing
 `.min.`, and files with a line of at least 1,000 bytes are also treated as
 third-party by `query`. Long business-data lines can therefore be misclassified.
 Existing snapshots need reindexing to recover symbols previously skipped.
+
+A file proven to be vendored remains third-party even if `--exclude-file` or a
+`drop` decision in `third-party.json` says otherwise: proof takes precedence
+over that classification decision. To keep such a file out of the index, use
+`--exclude` (for example, `--exclude vendor`) or a `.gitignore` rule.

@@ -198,7 +198,7 @@ pub async fn run(
             .count();
         if hidden > 0 {
             println!(
-                "{hidden} résultats tiers masqués sur cette page (utiliser --include-third-party)."
+                "{hidden} résultats tiers masqués au-delà de cette page (utiliser --include-third-party)."
             );
         }
     }
