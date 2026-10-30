@@ -882,13 +882,18 @@ public class HomeController : Controller
     #[tokio::test]
     async fn test_pipeline_javascript_template_constant_is_searchable() {
         let dir = create_test_dir();
-        fs::write(dir.join("shader.js"), "const EARTH_FS = `ocean lighting color`;\nfunction local() { const HIDDEN = `private`; }\n").unwrap();
+        fs::write(dir.join("shader.js"), "const EARTH_FS = `ocean lighting color`;\nconst LIMIT = 42;\nconst SETTINGS = { enabled: true };\nconst VALUE = makeValue();\nconst run = () => 1;\nfunction local() { const HIDDEN = `private`; }\n").unwrap();
         let result = run_pipeline(&dir, None, PipelineOptions::default()).await.unwrap();
         let constant = result.graph.iter_nodes().find(|node| node.properties.name == "EARTH_FS").expect("top-level constant");
         assert_eq!(constant.label, NodeLabel::Const);
         assert!(constant.properties.description.as_deref().unwrap_or_default().contains("ocean lighting"));
         let fts = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph);
         assert!(fts.search(&result.graph, "ocean lighting", None, 5).iter().any(|hit| hit.name == "EARTH_FS"));
+        for name in ["LIMIT", "SETTINGS", "VALUE"] {
+            assert!(result.graph.iter_nodes().any(|node| node.label == NodeLabel::Const && node.properties.name == name), "missing constant {name}");
+        }
+        assert!(result.graph.iter_nodes().any(|node| node.label == NodeLabel::Function && node.properties.name == "run"));
+        assert!(!result.graph.iter_nodes().any(|node| node.label == NodeLabel::Const && node.properties.name == "run"));
         assert!(!result.graph.iter_nodes().any(|node| node.properties.name == "HIDDEN"));
         cleanup(&dir);
     }
