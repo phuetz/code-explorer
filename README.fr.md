@@ -564,9 +564,12 @@ changement et citer des preuves `fichier:ligne` au lieu de grepper à l'aveugle 
 sans plugin :
 
 ```bash
-# Claude Code (par projet, ou ~/.claude/skills pour tous les projets)
+# Depuis ce dépôt source ; remplacer /chemin/vers/votre/depot par le chemin de votre projet.
+# Claude Code (par projet ; utiliser ~/.claude/skills pour tous les projets)
+mkdir -p /chemin/vers/votre/depot/.claude/skills
 cp -r .claude/skills/code-explorer /chemin/vers/votre/depot/.claude/skills/
-# Codex
+# Codex (tous les projets)
+mkdir -p ~/.codex/skills
 cp -r .codex/skills/code-explorer ~/.codex/skills/
 # skills.sh
 npx skills add phuetz/code-explorer
