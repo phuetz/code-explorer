@@ -330,7 +330,7 @@ The skill checks `code-explorer status`, indexes if needed, then answers with `c
 |---|---|
 | **Knowledge Graph** | 50+ node types, 27 typed relationship kinds (calls, imports, inheritance, ownership), O(1) lookup, persisted snapshots |
 | **14 Languages** | JS, TS, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Razor — tree-sitter parsers with per-language structural nesting & call resolution |
-| **MCP Server** | 27 tools by default (30 with SFD), stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
+| **MCP Server** | 7 essential tools by default (27 with `--all-tools`, +3 SFD tools with `--sfd-tools`), stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
 | **Hybrid Search** | BM25 lexical + optional ONNX semantic embeddings, fused via Reciprocal Rank Fusion; optional LLM reranker |
 | **Impact / Blast Radius** | Upstream callers, downstream callees, transitive reach of any symbol |
 | **Git Analytics** | Hotspots (churn), temporal coupling, ownership, single-score health report (A–E) |
