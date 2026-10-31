@@ -16,6 +16,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Publication privacy guard
+        run: |
+          python3 scripts/check-publication.py --self-test
+          python3 -m unittest discover -s scripts -p test_publication.py
+
       # The Rust output crate embeds the existing locked Mermaid dependency.
       - uses: actions/setup-node@v4
         with:
@@ -32,6 +41,9 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Mermaid sandbox regression
+        run: node --test crates/code-explorer-output/tests/render-mermaid.test.cjs
 
       - name: cargo check
         run: cargo check --workspace --exclude code-explorer-desktop

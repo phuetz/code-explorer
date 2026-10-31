@@ -993,8 +993,13 @@ fn a_cycle_through_an_external_receiver_is_not_proven() {
     f.explorer_ok(&["analyze", &f.p()]);
     let audit = dead_ids(&f);
     let items = audit["cycles"]["items"].as_array().unwrap();
-    assert!(items.is_empty(), "external receivers must not form local cycles: {items:?}");
-    assert!(!audit["actions"].to_string().contains("appels sont retrouvés dans le code"));
+    assert!(
+        items.is_empty(),
+        "external receivers must not form local cycles: {items:?}"
+    );
+    assert!(!audit["actions"]
+        .to_string()
+        .contains("appels sont retrouvés dans le code"));
 }
 
 #[test]
@@ -1201,7 +1206,10 @@ fn a_system_type_is_not_the_local_class_with_the_same_short_name() {
         "class Random\n{\n private System.Random service = new System.Random();\n public int Ping(int n)\n {\n  return service.Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n",
     );
     let items = audit["cycles"]["items"].as_array().unwrap();
-    assert!(items.is_empty(), "the typed resolver must reject the false cycle: {items:?}");
+    assert!(
+        items.is_empty(),
+        "the typed resolver must reject the false cycle: {items:?}"
+    );
 }
 
 #[test]
@@ -1247,7 +1255,10 @@ fn a_variable_named_like_the_class_does_not_prove_a_static_call() {
         "class Calculator\n{\n public int Ping(int n)\n {\n  System.Random Calculator = new System.Random();\n  return Calculator.Next(n);\n }\n public int Next(int n)\n {\n  return Ping(n);\n }\n}\n",
     );
     let items = audit["cycles"]["items"].as_array().unwrap();
-    assert!(items.is_empty(), "the typed resolver must reject the false cycle: {items:?}");
+    assert!(
+        items.is_empty(),
+        "the typed resolver must reject the false cycle: {items:?}"
+    );
 }
 
 // ─── Reprise 5: the generated text promises only what the contract covers ─
@@ -1476,7 +1487,10 @@ fn overloads_split_across_lines_are_not_a_unique_target() {
         "overload-layout",
         &[("src/Calculator.cs", "public class Calculator\n{\n    public int Ping(int n)\n    {\n        return Next(n);\n    }\n    public int\n        Next(int n)\n    {\n        return n;\n    }\n    public int Next(string s)\n    {\n        return Ping(s.Length);\n    }\n}\n")],
     );
-    assert!(items.is_empty(), "distinct overloads must not create a false cycle: {items:?}");
+    assert!(
+        items.is_empty(),
+        "distinct overloads must not create a false cycle: {items:?}"
+    );
     assert!(!plan.contains("appels sont retrouvés dans le code"));
 }
 

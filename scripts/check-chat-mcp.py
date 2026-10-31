@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import secrets
 import signal
@@ -40,7 +41,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     home = Path(os.environ['HOME']).resolve()
-    if home == Path('/home/user'):
+    if home == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
         parser.error('HOME isolé requis')
     env = os.environ.copy()
     env['CODE_EXPLORER_HOME'] = str(home / 'ce-chat-contract')

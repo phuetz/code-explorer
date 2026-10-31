@@ -1053,8 +1053,10 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
     for n in graph
         .iter_nodes()
         // A static unknown is a review candidate, never proof of dead code.
-        .filter(|n| n.properties.is_dead_candidate == Some(true)
-            || n.properties.liveness_status.as_deref() == Some("unknown"))
+        .filter(|n| {
+            n.properties.is_dead_candidate == Some(true)
+                || n.properties.liveness_status.as_deref() == Some("unknown")
+        })
         .filter(|n| in_scope(&n.properties.file_path))
     {
         if is_test_path(&n.properties.file_path) {

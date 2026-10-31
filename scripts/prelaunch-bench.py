@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import os
+import pwd
 from pathlib import Path
 import shutil
 import subprocess
@@ -226,14 +227,18 @@ def main():
     parser.add_argument('--arms', nargs='+', choices=['nu', 'ce', 'gfy', 'ce-full', 'ce-unprompted'],
                         default=['nu', 'ce', 'gfy'])
     parser.add_argument('--repetitions', type=int, default=3)
-    parser.add_argument('--claude', default='/home/user/.local/bin/claude')
+    parser.add_argument('--claude', default=os.environ.get('CODE_EXPLORER_CLAUDE', shutil.which('claude') or 'claude'))
+    parser.add_argument('--sandbox-root', type=Path,
+                        default=os.environ.get('CODE_EXPLORER_BENCH_ROOT'),
+                        help='racine autorisée du HOME isolé (défaut : parent du dossier --output)')
     parser.add_argument('--model', default='sonnet')
     args = parser.parse_args()
     if args.repetitions < 1:
         parser.error('au moins une répétition : 10 sessions par bras')
     home = Path(os.environ['HOME']).resolve()
-    if home == Path('/home/user') or not home.is_relative_to(Path('/data/user')):
-        parser.error('HOME isolé sous /data/user requis')
+    sandbox = (args.sandbox_root or args.output.resolve().parent).resolve()
+    if home == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() or not home.is_relative_to(sandbox):
+        parser.error('HOME isolé sous la racine du banc requis (--sandbox-root)')
     args.output = args.output.resolve()
     args.binary = args.binary.resolve()
     args.before = args.before.resolve() if args.before else None

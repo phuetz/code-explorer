@@ -213,9 +213,19 @@ async fn select_model(
     let provider = selected_provider(&state, &selection)?;
     Ok(config_for(&state, &provider))
 }
-fn selected_provider(state: &ChatState, selection: &Selection) -> Result<Provider, (StatusCode, &'static str)> {
-    state.providers.iter().find(|p| p.id == selection.provider && p.model == selection.model)
-        .cloned().ok_or((StatusCode::BAD_REQUEST, "Profil de modèle non autorisé par le serveur"))
+fn selected_provider(
+    state: &ChatState,
+    selection: &Selection,
+) -> Result<Provider, (StatusCode, &'static str)> {
+    state
+        .providers
+        .iter()
+        .find(|p| p.id == selection.provider && p.model == selection.model)
+        .cloned()
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "Profil de modèle non autorisé par le serveur",
+        ))
 }
 
 async fn mcp(State(state): State<ChatState>, body: Bytes) -> Response {

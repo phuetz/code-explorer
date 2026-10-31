@@ -242,7 +242,7 @@ To replay the stdio catalog contract and measure its fixed schema budget without
 python3 scripts/check-mcp-catalogue.py --binary target/debug/code-explorer --output _qa/mcp-catalogue
 ```
 
-Use an isolated `HOME`. The script saves the actual `tools/list` results as compact UTF-8 JSON with sorted keys, calls every published tool, and estimates schema tokens with `utf8-4-v1` (one token per four bytes, rounded up). This deterministic approximation excludes provider framing and does not measure Claude's actual context usage.
+Use an isolated `HOME` (the login account’s home is refused). For `scripts/prelaunch-bench.py`, place it under the output directory’s parent or set `--sandbox-root` / `CODE_EXPLORER_BENCH_ROOT` explicitly. The Claude binary defaults to `CODE_EXPLORER_CLAUDE` or the `PATH`. The script saves the actual `tools/list` results as compact UTF-8 JSON with sorted keys, calls every published tool, and estimates schema tokens with `utf8-4-v1` (one token per four bytes, rounded up). This deterministic approximation excludes provider framing and does not measure Claude's actual context usage.
 
 **Claude Code**
 

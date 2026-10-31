@@ -152,7 +152,11 @@ fn build_html(repo_label: &str, nodes_json: &str, edges_json: &str) -> String {
     // so node labels containing arbitrary characters cannot inject markup.
     // HTML tokenization happens before JavaScript/JSON decoding. Escaping every
     // '<' also closes the mixed-case </script> and <!-- script-state variants.
-    let script_json = |json: &str| json.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026");
+    let script_json = |json: &str| {
+        json.replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+    };
     let nodes_json = script_json(nodes_json);
     let edges_json = script_json(edges_json);
     let escaped_label = repo_label
@@ -295,5 +299,4 @@ mod tests {
         assert!(!html.contains("<script>document.title="));
         assert!(html.contains("const NODES ="));
     }
-
 }

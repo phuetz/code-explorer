@@ -268,16 +268,23 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
 
 fn read_number(chars: &[char], i: &mut usize) -> Result<Token, String> {
     let start = *i;
-    if chars[*i] == '-' { *i += 1; }
+    if chars[*i] == '-' {
+        *i += 1;
+    }
     let mut dot_seen = false;
     while *i < chars.len() && (chars[*i].is_ascii_digit() || (chars[*i] == '.' && !dot_seen)) {
-        if chars[*i] == '.' { dot_seen = true; }
+        if chars[*i] == '.' {
+            dot_seen = true;
+        }
         *i += 1;
     }
     let literal: String = chars[start..*i].iter().collect();
     let error = || format!("Invalid numeric literal '{literal}' at position {start}");
     if dot_seen {
-        literal.parse::<f64>().map(Token::Float).map_err(|_| error())
+        literal
+            .parse::<f64>()
+            .map(Token::Float)
+            .map_err(|_| error())
     } else {
         literal.parse::<i64>().map(Token::Int).map_err(|_| error())
     }
@@ -703,8 +710,9 @@ impl CypherParser {
             };
             if negative {
                 value = match value {
-                    CypherValue::Int(n) => CypherValue::Int(n.checked_neg().ok_or_else(||
-                        parse_err("Invalid numeric literal: negation overflows i64".to_string()))?),
+                    CypherValue::Int(n) => CypherValue::Int(n.checked_neg().ok_or_else(|| {
+                        parse_err("Invalid numeric literal: negation overflows i64".to_string())
+                    })?),
                     CypherValue::Float(n) => CypherValue::Float(-n),
                     _ => return Err(parse_err("Expected number after '-'".to_string())),
                 };
@@ -2193,15 +2201,29 @@ mod tests {
         let g = make_test_graph();
         let indexes = GraphIndexes::build(&g);
         let fts = super::super::fts::FtsIndex::new();
-        for condition in ["n.startLine > -9223372036854775808", "n.startLine < 9223372036854775807"] {
+        for condition in [
+            "n.startLine > -9223372036854775808",
+            "n.startLine < 9223372036854775807",
+        ] {
             let q = format!("MATCH (n) WHERE {condition} RETURN n.name");
-            assert_eq!(execute(&parse(&q).unwrap(), &g, &indexes, &fts).unwrap().len(), 4);
+            assert_eq!(
+                execute(&parse(&q).unwrap(), &g, &indexes, &fts)
+                    .unwrap()
+                    .len(),
+                4
+            );
         }
         for literal in ["9223372036854775808", "-9223372036854775809"] {
-            let error = parse(&format!("MATCH (n) WHERE n.startLine < {literal} RETURN n.name")).unwrap_err().to_string();
-            assert!(error.contains(literal), "integer overflow must name the offending literal: {error}");
+            let error = parse(&format!(
+                "MATCH (n) WHERE n.startLine < {literal} RETURN n.name"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains(literal),
+                "integer overflow must name the offending literal: {error}"
+            );
             assert!(error.contains("Invalid numeric literal"), "{error}");
         }
     }
-
 }

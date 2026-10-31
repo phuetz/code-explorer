@@ -107,11 +107,14 @@ pub async fn run_pipeline(
     let mut excluded_sources = std::collections::BTreeMap::new();
     if !options.include_generated && !options.third_party.include_all {
         let policy = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
-            &graph, &options.third_party,
+            &graph,
+            &options.third_party,
         );
         file_entries.retain(|file| {
             if let Some((kind, _)) = policy.entry_of(&file.path) {
-                *excluded_sources.entry(kind.as_str().to_string()).or_insert(0) += 1;
+                *excluded_sources
+                    .entry(kind.as_str().to_string())
+                    .or_insert(0) += 1;
                 false
             } else {
                 true
@@ -5971,17 +5974,20 @@ public static class Endpoints
                 .any(|e| e.contains("src/App/IDialogService.cs")),
             "the typed call should reach the production interface, got {to_real:?}"
         );
-        assert!(graph.iter_relationships().any(|rel| {
-            rel.rel_type == code_explorer_core::graph::RelationshipType::Implements
-                && graph.get_node(&rel.source_id).is_some_and(|n| {
-                    n.properties.file_path == "src/App/DialogService.cs"
-                        && n.properties.name == "ShowInputDialogAsync"
-                })
-                && graph.get_node(&rel.target_id).is_some_and(|n| {
-                    n.properties.file_path == "src/App/IDialogService.cs"
-                        && n.properties.name == "ShowInputDialogAsync"
-                })
-        }), "the production implementation must dispatch through the interface");
+        assert!(
+            graph.iter_relationships().any(|rel| {
+                rel.rel_type == code_explorer_core::graph::RelationshipType::Implements
+                    && graph.get_node(&rel.source_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/DialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+                    && graph.get_node(&rel.target_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/IDialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+            }),
+            "the production implementation must dispatch through the interface"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -3,9 +3,15 @@
 All notable changes to Code Explorer are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.0] - 2026-10-31
 
 ### Fixed
+
+- Local Mermaid rendering honors `CODE_EXPLORER_PDF_NO_SANDBOX=1` and
+  `CODE_EXPLORER_CHROMIUM_NO_SANDBOX=1`, matching PDF rendering. The sandbox
+  remains enabled by default.
+- Publication checks reject private filesystem paths, workstation names and
+  non-example tailnet addresses in tracked files; benchmark paths are portable.
 
 - C# calls through explicitly typed fields, properties, parameters and locals now
   target the declared interface method. Method-level `IMPLEMENTS` links expose

@@ -48,8 +48,11 @@ impl Provider {
             "Provider id and model required"
         );
         anyhow::ensure!(
-            self.model.trim() == self.model && self.model.len() <= 160 &&
-                !["MODELE_", "VOTRE_", "YOUR_"].iter().any(|prefix| self.model.starts_with(prefix)),
+            self.model.trim() == self.model
+                && self.model.len() <= 160
+                && !["MODELE_", "VOTRE_", "YOUR_"]
+                    .iter()
+                    .any(|prefix| self.model.starts_with(prefix)),
             "Replace the placeholder with an installed or provider-supported model id"
         );
         anyhow::ensure!(
@@ -441,7 +444,9 @@ mod tests {
         let mut provider = Provider::ollama();
         for model in ["qwen3:4b-instruct", "another-installed-model"] {
             provider.model = model.into();
-            assert!(request_body(&provider, &[], &[], None).get("reasoning_effort").is_none());
+            assert!(request_body(&provider, &[], &[], None)
+                .get("reasoning_effort")
+                .is_none());
         }
         for model in ["MODELE_ANTHROPIC", "VOTRE_MODELE", "YOUR_MODEL"] {
             provider.model = model.into();

@@ -90,8 +90,10 @@ async fn zero_incoming_is_unknown_and_reanalysis_clears_stale_dead_flags() {
 #[tokio::test]
 async fn python_builtin_set_is_not_an_implicit_bound_method() {
     let g = fixture().await;
-    assert!(!calls(&g, "builtin_sets", "BuiltinHomonym.set"),
-        "a bare builtin call cannot invoke an instance method without a receiver");
+    assert!(
+        !calls(&g, "builtin_sets", "BuiltinHomonym.set"),
+        "a bare builtin call cannot invoke an instance method without a receiver"
+    );
 }
 
 #[tokio::test]

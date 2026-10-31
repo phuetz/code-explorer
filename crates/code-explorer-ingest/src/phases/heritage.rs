@@ -38,7 +38,9 @@ pub fn process_heritage(
     for heritage in &extracted.heritage {
         // C# bases are resolved by their declared type and lexical namespace
         // in CsharpIndex, without export/name-prefix guesses.
-        if heritage.file_path.ends_with(".cs") { continue; }
+        if heritage.file_path.ends_with(".cs") {
+            continue;
+        }
         ctx.enable_cache(&heritage.file_path);
 
         // Resolve the class
@@ -64,9 +66,10 @@ pub fn process_heritage(
                 "trait" | "heritage.trait" | "uses" => RelationshipType::Implements,
                 _ => {
                     // Check language-specific interface patterns
-                    let lang = code_explorer_core::config::languages::SupportedLanguage::from_filename(
-                        &heritage.file_path,
-                    );
+                    let lang =
+                        code_explorer_core::config::languages::SupportedLanguage::from_filename(
+                            &heritage.file_path,
+                        );
                     if let Some(lang) = lang {
                         let provider = get_provider(lang);
                         if let Some(pattern) = provider.interface_name_pattern() {

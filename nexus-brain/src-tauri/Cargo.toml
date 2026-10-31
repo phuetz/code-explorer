@@ -4,7 +4,7 @@
 
 [package]
 name = "nexus-brain"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 description = "Software Knowledge IDE — The Obsidian-like frontend for Code Explorer"
 authors = ["Agile Up <contact@example.invalid>"]

@@ -26,12 +26,6 @@ git clone https://github.com/phuetz/code-explorer.git
 cd code-explorer
 ```
 
-Si vous travaillez dans le workspace actuel de Patrice:
-
-```powershell
-cd D:\projects\code-explorer-from-c
-```
-
 ## 3. Diagnostic initial
 
 Lancez d'abord le diagnostic. Il verifie la configuration, les ports courants, le fichier ChatGPT OAuth et le fichier `.env.local` du chat React.
