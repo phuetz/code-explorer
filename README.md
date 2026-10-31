@@ -292,7 +292,7 @@ The full catalog is opt-in: use `code-explorer mcp --all-tools` (MCP client `arg
 
 The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). For HTTP, use `code-explorer serve --sfd-tools`; for the desktop shared chat backend, launch with `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop`. They add three tools to either catalog and cannot be called until enabled.
 
-For a narrower upstream impact, use `impact <symbol> --direction upstream --no-owner-expansion` (MCP: `expand_owners: false`). This can omit constructor-mediated callers; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
+Upstream impact uses call-only chains by default: owner expansion is disabled in both the CLI and MCP. To include callers reached through owning classes/structs, use `impact <symbol> --direction upstream --expand-owners` (MCP: `expand_owners: true`); this can add unrelated consumers. `--no-owner-expansion` is retained for compatibility and keeps the default behavior (MCP: omit `expand_owners` or set it to `false`). The default can omit constructor-mediated callers; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
 
 **Any MCP client** — point it at `code-explorer mcp` (stdio), or `CODE_EXPLORER_HTTP_TOKEN=<secret> code-explorer serve --port 3010` for the HTTP transport (a fresh session token is generated when none is configured; `--no-auth` opts out on loopback only).
 
