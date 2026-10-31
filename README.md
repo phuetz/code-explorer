@@ -219,9 +219,12 @@ measure the blast radius of a change, and cite `file:line` evidence instead of
 grepping blindly — no plugin required:
 
 ```bash
-# Claude Code (project-scoped, or ~/.claude/skills for every project)
+# Run from this checkout; replace /path/to/your/repo with your project path.
+# Claude Code (project-scoped; use ~/.claude/skills for every project)
+mkdir -p /path/to/your/repo/.claude/skills
 cp -r .claude/skills/code-explorer /path/to/your/repo/.claude/skills/
-# Codex
+# Codex (all projects)
+mkdir -p ~/.codex/skills
 cp -r .codex/skills/code-explorer ~/.codex/skills/
 # skills.sh
 npx skills add phuetz/code-explorer
@@ -314,9 +317,12 @@ When something does not answer, `code-explorer doctor <path>` says why in one pa
 There are also bundled skills for **Claude Code** (`.claude/skills/code-explorer`) and **Codex** (`.codex/skills/code-explorer`) so the agent knows when to reach for the graph on natural-language code questions.
 
 ```bash
-# Claude Code (project-scoped, or ~/.claude/skills for every project)
+# Run from this checkout; replace /path/to/your/repo with your project path.
+# Claude Code (project-scoped; use ~/.claude/skills for every project)
+mkdir -p /path/to/your/repo/.claude/skills
 cp -r .claude/skills/code-explorer /path/to/your/repo/.claude/skills/
-# Codex
+# Codex (all projects)
+mkdir -p ~/.codex/skills
 cp -r .codex/skills/code-explorer ~/.codex/skills/
 ```
 
