@@ -4145,10 +4145,7 @@ fn build_system_prompt(graph: &KnowledgeGraph, repo_path: &Path) -> String {
     }
 
     // ── Methodology (the "three sources" pattern) ───────────────
-    // This prompt mirrors METHODOLOGIE-PRODUCTION-DOC.md v1.0 (12/04/2026),
-    // the doc Patrice wrote during the "Nuit des 500 pages" while producing
-    // the Sample v2 functional documentation. The same discipline applies
-    // here: every factual claim must be grounded in one of three sources,
+    // Every factual claim must be grounded in one of the three sources below,
     // never in guesswork.
     prompt.push_str(
         "# Methodology — the three-sources principle\n\n\
