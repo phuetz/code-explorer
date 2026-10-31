@@ -118,9 +118,13 @@ Les cinq appelants directs de `TrimShortHTML` restent présents dans les deux mo
 Le mode sans expansion perd trois wrappers vrais trouvés avec expansion.
 
 Oracle et preuves de lecture : [public-oracle.json](../tests/first-hour/public-oracle.json).
-Le [script historique du banc](../scripts/first-hour-bench.py) conserve les
-conventions de l’ancien défaut CLI ; il ne constitue pas un rejeu de cette
-comparaison avec le défaut actuel. Pour comparer les modes sur un index existant,
+Le [script du banc](../scripts/first-hour-bench.py) passe explicitement
+`--expand-owners` pour son mode `legacy` (MCP : `"expand_owners": true`) et
+`--no-owner-expansion` pour `no-owner` (MCP : `"expand_owners": false`).
+Sa parité CLI/MCP a été rejouée sur une fixture synthétique ; le banc complet
+Flask/Hugo/ky n’a pas été rejoué ici : il nécessite les dépôts aux révisions
+figées dans l’oracle. Les chiffres ci-dessus restent historiques.
+Pour comparer les modes sur un index existant,
 choisir explicitement le mode avec expansion, puis le défaut sans expansion :
 
 ```bash
