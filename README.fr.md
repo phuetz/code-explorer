@@ -347,7 +347,7 @@ Les `.docx` générés embarquent désormais un en-tête configurable (nom clien
 
 Un `brand.json` absent ou mal formé bascule silencieusement vers les défauts `example.invalid` — le binaire reste utilisable sans configuration. Surcharger l'emplacement du fichier via `$CODE_EXPLORER_BRAND_FILE`.
 
-Les diagrammes Mermaid présents dans le markdown source sont rendus en PNG via [Kroki](https://kroki.io) et embarqués inline dans le `.docx`. Définir `CODE_EXPLORER_MERMAID_PLACEHOLDER=1` pour conserver le fallback texte historique (sans appel réseau), ou `CODE_EXPLORER_KROKI_URL=<url>` pour pointer sur une instance Kroki self-hostée.
+Les diagrammes Mermaid présents dans le markdown source sont rendus en PNG **localement par défaut**, avec Node.js, Playwright/Chromium et le bundle Mermaid embarqué, puis intégrés dans le `.docx` sans appel réseau. Pour utiliser explicitement [Kroki](https://kroki.io), définir `CODE_EXPLORER_KROKI_URL=<url>` (par exemple une instance auto-hébergée) ; en cas d’échec de Kroki, le rendu local est tenté. Définir `CODE_EXPLORER_MERMAID_PLACEHOLDER=1` pour forcer le texte de remplacement, sans rendu de diagramme ni appel réseau.
 
 ### Validation pré-livraison (`validate-docs`)
 
