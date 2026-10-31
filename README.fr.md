@@ -116,7 +116,7 @@ Le site HTML inclut :
 
 | Dépendance | Version | Nécessaire pour | Installation |
 |-----------|---------|----------------|--------------|
-| **Rust** | 1.75+ | Tout | [rustup.rs](https://rustup.rs/) |
+| **Rust** | 1.88+ | Tout | [rustup.rs](https://rustup.rs/) |
 | **Compilateur C/C++** | - | Grammaires tree-sitter | Windows: Visual Studio Build Tools. Linux: `apt install build-essential`. macOS: `xcode-select --install` |
 | **Node.js** | 18+ | Frontend de l'app desktop | [nodejs.org](https://nodejs.org/) |
 | **git** | 2.0+ | Analytics git (hotspots, couplage, ownership) | Déjà installé sur la plupart des systèmes |

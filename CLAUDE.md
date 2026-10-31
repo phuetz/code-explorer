@@ -189,6 +189,6 @@ Stdio and HTTP transports. `LocalBackend` coordinates registry loading and tool 
 
 ## Rust Version and Toolchain
 
-- MSRV: 1.75
+- MSRV: 1.88
 - Edition: 2021
 - Release profile: thin LTO, single codegen unit, stripped binaries, opt-level 3

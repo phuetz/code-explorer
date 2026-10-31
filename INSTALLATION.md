@@ -11,7 +11,7 @@ Pour une installation sur une machine Ubuntu neuve, voir aussi [INSTALLATION_UBU
 | Outil | Version conseillee | Usage |
 | --- | --- | --- |
 | Git | 2.x+ | Cloner les depots et calculer les statistiques Git |
-| Rust stable | 1.75+ | Compiler le backend Rust et la CLI |
+| Rust stable | 1.88+ | Compiler le backend Rust et la CLI |
 | Visual Studio Build Tools C++ | Recent | Compiler les grammaires tree-sitter sous Windows |
 | Node.js | 18+ | Lancer les interfaces React |
 | npm | Version fournie avec Node | Installer les dependances frontend |
