@@ -414,12 +414,17 @@ Code Explorer is the map. [lm-resizer](https://github.com/phuetz/lm-resizer) fil
 
 ## License
 
-Code Explorer is released under the **[Business Source License 1.1](LICENSE)**. You may
-self-host and use it for internal and non-commercial purposes; providing it as a commercial
-Code Intelligence Service to third parties is not permitted. It converts to Apache 2.0 on 2030-08-31.
+Code Explorer is released under the **[Business Source License 1.1](LICENSE)**.
+Its Additional Use Grant states:
 
-- ✅ **Free** for any noncommercial use — personal projects, research, education, evaluation.
-- 💼 **Commercial use** (using it in a for-profit setting, or in a product/service) requires a separate license.
+> You may make production use of the Licensed Work for your own internal business
+> purposes and for personal or non-commercial purposes, PROVIDED THAT you do not
+> use the Licensed Work to provide a Code Intelligence Service to third parties.
+> A "Code Intelligence Service" is a commercial offering (hosted, managed,
+> embedded, or white-labeled) that allows third parties, other than your own
+> employees and contractors, to access the functionality of the Licensed Work,
+> or any commercial product or service whose value derives primarily from the
+> Licensed Work.
 
 Interested in a commercial license, a partnership, or integrating Code Explorer into your tooling? Reach out: **contact@example.invalid** · [example.invalid](https://example.invalid).
 

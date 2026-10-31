@@ -671,4 +671,12 @@ Code Explorer est sa propre base de code Rust, centrée sur :
 
 ## Licence
 
-Code Explorer est distribué sous la **[Business Source License 1.1](LICENSE)**. Vous pouvez l'auto-héberger et l'utiliser pour un usage interne ou non commercial ; le fournir à des tiers comme service commercial d'intelligence de code n'est pas permis. La licence bascule vers Apache 2.0 le 31/08/2030.
+Code Explorer est distribué sous la **[Business Source License 1.1](LICENSE)**.
+L'Additional Use Grant autorise l'utilisation en production de l'œuvre sous licence
+pour vos propres besoins internes en entreprise et à des fins personnelles ou non
+commerciales, À CONDITION de ne pas utiliser l'œuvre sous licence pour fournir un
+« service d'intelligence de code » à des tiers. Un « service d'intelligence de code »
+est une offre commerciale (hébergée, gérée, intégrée ou en marque blanche) permettant
+à des tiers, autres que vos propres employés et prestataires, d'accéder aux
+fonctionnalités de l'œuvre sous licence, ou tout produit ou service commercial dont
+la valeur découle principalement de l'œuvre sous licence.
