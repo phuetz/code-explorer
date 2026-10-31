@@ -795,9 +795,7 @@ async fn async_main() -> anyhow::Result<()> {
             name,
             repo,
             exclude_tests,
-        } => {
-            commands::context_cmd::run(&name, repo.as_deref(), exclude_tests).await
-        }
+        } => commands::context_cmd::run(&name, repo.as_deref(), exclude_tests).await,
         Commands::Demo { path, symbol } => {
             commands::demo::run(path.as_deref(), symbol.as_deref()).await
         }
@@ -809,17 +807,20 @@ async fn async_main() -> anyhow::Result<()> {
             exclude_tests,
             depth,
             expand_owners,
-        } => commands::impact_cmd::run(
-            &target,
-            repo.as_deref(),
-            &direction,
-            depth as usize,
-            code_explorer_core::impact::ImpactOptions {
-                expand_owners,
-                exclude_tests,
-            },
-            no_owner_expansion,
-        ).await,
+        } => {
+            commands::impact_cmd::run(
+                &target,
+                repo.as_deref(),
+                &direction,
+                depth as usize,
+                code_explorer_core::impact::ImpactOptions {
+                    expand_owners,
+                    exclude_tests,
+                },
+                no_owner_expansion,
+            )
+            .await
+        }
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }

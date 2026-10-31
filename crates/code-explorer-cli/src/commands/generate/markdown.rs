@@ -859,10 +859,47 @@ fn is_safe_passthrough_html_line(line: &str) -> bool {
 /// site and the PDF. Anything active or network-capable (`iframe`, `object`,
 /// `embed`, `meta`, `link`, `base`, `form`, `svg`, `style`, `video`...) is out.
 const PASSTHROUGH_TAGS: &[&str] = &[
-    "details", "summary", "div", "span", "p", "br", "hr", "a", "img", "b", "i", "u", "s", "em",
-    "strong", "code", "pre", "kbd", "small", "sub", "sup", "mark", "ul", "ol", "li", "table",
-    "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "blockquote", "center", "h1", "h2",
-    "h3", "h4", "h5", "h6",
+    "details",
+    "summary",
+    "div",
+    "span",
+    "p",
+    "br",
+    "hr",
+    "a",
+    "img",
+    "b",
+    "i",
+    "u",
+    "s",
+    "em",
+    "strong",
+    "code",
+    "pre",
+    "kbd",
+    "small",
+    "sub",
+    "sup",
+    "mark",
+    "ul",
+    "ol",
+    "li",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "td",
+    "th",
+    "caption",
+    "blockquote",
+    "center",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
 ];
 
 const PASSTHROUGH_ATTRS: &[&str] = &[
@@ -978,7 +1015,11 @@ fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
 fn passthrough_attr_is_safe(tag: &str, attr: &str, value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     // Entities can spell `file:` / `javascript:` past the literal checks.
-    if lower.contains("&#") || lower.contains("&colon") || lower.contains("&tab") || lower.contains("&newline") {
+    if lower.contains("&#")
+        || lower.contains("&colon")
+        || lower.contains("&tab")
+        || lower.contains("&newline")
+    {
         return false;
     }
     match attr {
@@ -1001,14 +1042,54 @@ fn is_plain_html_comment(line: &str) -> bool {
 }
 
 const PASSTHROUGH_STYLE_PROPS: &[&str] = &[
-    "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding",
-    "padding-top", "padding-right", "padding-bottom", "padding-left", "text-align", "color",
-    "background", "background-color", "font-size", "font-weight", "font-style", "font-family",
-    "line-height", "width", "height", "max-width", "min-width", "max-height", "min-height",
-    "border", "border-top", "border-right", "border-bottom", "border-left", "border-color",
-    "border-width", "border-style", "border-radius", "display", "vertical-align", "white-space",
-    "text-decoration", "opacity", "overflow", "overflow-x", "overflow-y", "float", "clear", "gap",
-    "text-indent", "letter-spacing", "word-break",
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "padding",
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+    "text-align",
+    "color",
+    "background",
+    "background-color",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-family",
+    "line-height",
+    "width",
+    "height",
+    "max-width",
+    "min-width",
+    "max-height",
+    "min-height",
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+    "border-color",
+    "border-width",
+    "border-style",
+    "border-radius",
+    "display",
+    "vertical-align",
+    "white-space",
+    "text-decoration",
+    "opacity",
+    "overflow",
+    "overflow-x",
+    "overflow-y",
+    "float",
+    "clear",
+    "gap",
+    "text-indent",
+    "letter-spacing",
+    "word-break",
 ];
 
 /// `style` is accepted only as plain declarations: a property from an
@@ -1029,7 +1110,10 @@ fn passthrough_style_is_plain(style: &str) -> bool {
             return false;
         }
         let value = value.trim().to_ascii_lowercase();
-        let value = value.strip_suffix("!important").map(str::trim_end).unwrap_or(&value);
+        let value = value
+            .strip_suffix("!important")
+            .map(str::trim_end)
+            .unwrap_or(&value);
         let chars: Vec<char> = value.chars().collect();
         let mut depth = 0usize;
         let mut ident = String::new();
@@ -1043,7 +1127,9 @@ fn passthrough_style_is_plain(style: &str) -> bool {
                     }
                 }
                 '(' => {
-                    if !["rgb", "rgba", "hsl", "hsla", "calc", "min", "max"].contains(&ident.as_str()) {
+                    if !["rgb", "rgba", "hsl", "hsla", "calc", "min", "max"]
+                        .contains(&ident.as_str())
+                    {
                         return false;
                     }
                     ident.clear();
@@ -1075,9 +1161,9 @@ fn passthrough_style_is_plain(style: &str) -> bool {
 fn passthrough_url_is_safe(url: &str, image: bool) -> bool {
     let url = url.trim();
     if url.is_empty()
-        || url
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '\\' | '`'))
+        || url.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '\\' | '`')
+        })
     {
         return false;
     }
@@ -1088,9 +1174,18 @@ fn passthrough_url_is_safe(url: &str, image: bool) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let Some(hex) = bytes.get(i + 1..i + 3).and_then(|v| std::str::from_utf8(v).ok()) else { return false; };
-            let Ok(byte) = u8::from_str_radix(hex, 16) else { return false; };
-            if matches!(byte, b'.' | b'/' | b'\\' | b':' | b'%' | 0..=31 | 127) { return false; }
+            let Some(hex) = bytes
+                .get(i + 1..i + 3)
+                .and_then(|v| std::str::from_utf8(v).ok())
+            else {
+                return false;
+            };
+            let Ok(byte) = u8::from_str_radix(hex, 16) else {
+                return false;
+            };
+            if matches!(byte, b'.' | b'/' | b'\\' | b':' | b'%' | 0..=31 | 127) {
+                return false;
+            }
             i += 3;
         } else {
             i += 1;
@@ -1100,7 +1195,10 @@ fn passthrough_url_is_safe(url: &str, image: bool) -> bool {
     if lower.starts_with('#') {
         return !image;
     }
-    if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         return !authority.is_empty() && !authority.contains('@');
     }
@@ -1372,7 +1470,10 @@ mod tests {
             let html = markdown_to_html(&format!("{line}\n"));
             // The whole line must come out as text: no raw tag of any kind.
             assert!(html.contains("&lt;"), "{line}\n=> {html}");
-            for active in ["<iframe", "<object", "<embed", "<meta", "<link", "<svg", "<div", "<details", "<img", "<a "] {
+            for active in [
+                "<iframe", "<object", "<embed", "<meta", "<link", "<svg", "<div", "<details",
+                "<img", "<a ",
+            ] {
                 assert!(!html.contains(active), "{line}\n=> {html}");
             }
         }
@@ -1387,10 +1488,22 @@ mod tests {
         );
         let html = markdown_to_html(md);
         assert!(html.contains("<details>"), "{html}");
-        assert!(html.contains("<div class=\"note\" style=\"margin:12px 0;text-align:center;\">"), "{html}");
-        assert!(html.contains("<a href=\"https://example.com/a?x=1&amp;y=2\">lien</a>"), "{html}");
-        assert!(html.contains("<img src=\"img/a.png\" alt=\"a\" width=\"40\">"), "{html}");
-        assert!(html.contains("<div align=\"center\"><b>gras</b> <code>code</code><br></div>"), "{html}");
+        assert!(
+            html.contains("<div class=\"note\" style=\"margin:12px 0;text-align:center;\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<a href=\"https://example.com/a?x=1&amp;y=2\">lien</a>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<img src=\"img/a.png\" alt=\"a\" width=\"40\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<div align=\"center\"><b>gras</b> <code>code</code><br></div>"),
+            "{html}"
+        );
     }
 
     // --- Reprise 2: refuse by default, not variant by variant -------------------
@@ -1444,7 +1557,10 @@ mod tests {
             r#"<div><img src="C:/Windows/win.ini"></div>"#,
         ] {
             let html = markdown_to_html(&format!("{line}\n"));
-            assert!(!html.contains("<img") && !html.contains("<a "), "{line}\n=> {html}");
+            assert!(
+                !html.contains("<img") && !html.contains("<a "),
+                "{line}\n=> {html}"
+            );
         }
         let ok = markdown_to_html("<div><img src=\"img/a.png\" alt=\"a\"><a href=\"#section\">s</a><a href=\"https://example.com/x\">e</a><img src=\"data:image/png;base64,AAAA\"></div>\n");
         assert!(ok.contains("<img src=\"img/a.png\""), "{ok}");
@@ -1459,13 +1575,31 @@ mod review_local_urls {
     use super::*;
     #[test]
     fn markdown_images_and_links_cannot_read_local_paths() {
-        for url in ["/tmp/pixel.gif", "../../tmp/pixel.gif", "../secret", "//host/x", "%2e%2e/secret", "images/%2e%2e/%2e%2e/secret", "%2ftmp/pixel.gif", "images/%252e%252e/secret", "file:///tmp/x", "C:/secret"] {
+        for url in [
+            "/tmp/pixel.gif",
+            "../../tmp/pixel.gif",
+            "../secret",
+            "//host/x",
+            "%2e%2e/secret",
+            "images/%2e%2e/%2e%2e/secret",
+            "%2ftmp/pixel.gif",
+            "images/%252e%252e/secret",
+            "file:///tmp/x",
+            "C:/secret",
+        ] {
             let html = markdown_to_html(&format!("![alt]({url})\n\n[link]({url})"));
             assert!(!html.contains("<img "), "image accepted: {url}: {html}");
             assert!(!html.contains("<a href="), "link accepted: {url}: {html}");
         }
-        for url in ["images/pixel.png", "https://example.invalid/pixel.png", "data:image/png;base64,AAAA"] {
-            assert!(markdown_to_html(&format!("![alt]({url})")).contains("<img "), "legitimate {url}");
+        for url in [
+            "images/pixel.png",
+            "https://example.invalid/pixel.png",
+            "data:image/png;base64,AAAA",
+        ] {
+            assert!(
+                markdown_to_html(&format!("![alt]({url})")).contains("<img "),
+                "legitimate {url}"
+            );
         }
         assert!(markdown_to_html("[section](#section)").contains("<a href="));
     }
@@ -1489,5 +1623,4 @@ mod review_local_urls {
         assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"));
         assert!(html.contains("<code>&lt;br&gt;</code>"));
     }
-
 }

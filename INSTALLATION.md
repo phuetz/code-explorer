@@ -11,7 +11,7 @@ Pour une installation sur une machine Ubuntu neuve, voir aussi [INSTALLATION_UBU
 | Outil | Version conseillee | Usage |
 | --- | --- | --- |
 | Git | 2.x+ | Cloner les depots et calculer les statistiques Git |
-| Rust stable | 1.75+ | Compiler le backend Rust et la CLI |
+| Rust stable | 1.88+ | Compiler le backend Rust et la CLI |
 | Visual Studio Build Tools C++ | Recent | Compiler les grammaires tree-sitter sous Windows |
 | Node.js | 18+ | Lancer les interfaces React |
 | npm | Version fournie avec Node | Installer les dependances frontend |
@@ -24,12 +24,6 @@ Sous Windows, installez le workload "Desktop development with C++" via Visual St
 ```powershell
 git clone https://github.com/phuetz/code-explorer.git
 cd code-explorer
-```
-
-Si vous travaillez dans le workspace actuel de Patrice:
-
-```powershell
-cd D:\projects\code-explorer-from-c
 ```
 
 ## 3. Diagnostic initial

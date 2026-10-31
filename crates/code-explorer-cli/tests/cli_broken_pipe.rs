@@ -1,7 +1,7 @@
-use std::process::{Command, Stdio};
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, Stdio};
 
 fn run_test(cmd: &str, args: &[&str]) {
     let mut child = Command::new(cmd)
@@ -26,7 +26,11 @@ fn run_test(cmd: &str, args: &[&str]) {
         let _ = stderr.read_to_string(&mut stderr_str);
     }
 
-    assert!(!stderr_str.contains("panicked"), "Found 'panicked' in stderr:\n{}", stderr_str);
+    assert!(
+        !stderr_str.contains("panicked"),
+        "Found 'panicked' in stderr:\n{}",
+        stderr_str
+    );
 
     #[cfg(unix)]
     {
@@ -37,7 +41,11 @@ fn run_test(cmd: &str, args: &[&str]) {
             assert_eq!(signal, 13, "Expected SIGPIPE (13), got {}", signal);
         } else {
             let code = status.code().unwrap_or(-1);
-            assert!(code != 101, "Expected not to exit with 101 (panic), got {}", code);
+            assert!(
+                code != 101,
+                "Expected not to exit with 101 (panic), got {}",
+                code
+            );
         }
     }
 
@@ -47,7 +55,11 @@ fn run_test(cmd: &str, args: &[&str]) {
         // fermé. Si le programme a fini d'écrire avant la fermeture, son code
         // normal est admis ; seule la panique (101) est exclue.
         let code = status.code().unwrap_or(-1);
-        assert!(code != 101, "Expected not to exit with 101 (panic), got {}", code);
+        assert!(
+            code != 101,
+            "Expected not to exit with 101 (panic), got {}",
+            code
+        );
     }
 }
 
@@ -80,7 +92,14 @@ fn argon_closed_stdout_exits_with_zero() {
     let output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
         .arg("status")
         .stdout(Stdio::from(writer))
-        .output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "{:?}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{:?}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
 }

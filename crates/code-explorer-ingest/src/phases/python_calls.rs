@@ -71,13 +71,23 @@ impl PythonIndex {
         }
         let mut classes: HashMap<String, Vec<String>> = HashMap::new();
         for node in graph.iter_nodes().filter(|n| n.label == NodeLabel::Class) {
-            classes.entry(node.properties.name.clone()).or_default().push(node.id.clone());
+            classes
+                .entry(node.properties.name.clone())
+                .or_default()
+                .push(node.id.clone());
         }
         let mut methods: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
-        for edge in graph.iter_relationships().filter(|e| e.rel_type == RelationshipType::HasMethod) {
+        for edge in graph
+            .iter_relationships()
+            .filter(|e| e.rel_type == RelationshipType::HasMethod)
+        {
             if let Some(method) = graph.get_node(&edge.target_id) {
-                methods.entry(edge.source_id.clone()).or_default()
-                    .entry(method.properties.name.clone()).or_default().push(method.id.clone());
+                methods
+                    .entry(edge.source_id.clone())
+                    .or_default()
+                    .entry(method.properties.name.clone())
+                    .or_default()
+                    .push(method.id.clone());
             }
         }
         let mut raw_bases: HashMap<(String, String), Vec<String>> = HashMap::new();
@@ -183,9 +193,16 @@ impl PythonIndex {
                 source,
             )
             .to_string()
-        } else if let Some(ty) = inline_constructor_receiver(node, source, receiver, &call.called_name) {
-            let constructor = ExtractedCall { receiver_name: Some(ty.clone()), ..call.clone() };
-            if !self.module_binding_visible(&constructor) { return None; }
+        } else if let Some(ty) =
+            inline_constructor_receiver(node, source, receiver, &call.called_name)
+        {
+            let constructor = ExtractedCall {
+                receiver_name: Some(ty.clone()),
+                ..call.clone()
+            };
+            if !self.module_binding_visible(&constructor) {
+                return None;
+            }
             ty
         } else {
             let scope = parent_kind(node, "function_definition").unwrap_or(tree.root_node());
@@ -198,8 +215,12 @@ impl PythonIndex {
                 receiver.to_string()
             }
         };
-        let classes: Vec<_> = self.classes.get(&ty)?.iter()
-            .filter_map(|id| graph.get_node(id)).collect();
+        let classes: Vec<_> = self
+            .classes
+            .get(&ty)?
+            .iter()
+            .filter_map(|id| graph.get_node(id))
+            .collect();
         let local: Vec<_> = classes
             .iter()
             .copied()
@@ -209,11 +230,7 @@ impl PythonIndex {
         if classes.len() != 1 {
             return None;
         }
-        Some(self.members(
-            &classes[0].id,
-            &call.called_name,
-            &mut HashSet::new(),
-        ))
+        Some(self.members(&classes[0].id, &call.called_name, &mut HashSet::new()))
     }
     pub(crate) fn module_receiver(&self, file: &str, receiver: &str, target_file: &str) -> bool {
         let Some(file_imports) = self.imports.get(file) else {
@@ -227,19 +244,16 @@ impl PythonIndex {
             if receiver == local && mod_tail == stem {
                 return true;
             }
-            if receiver.starts_with(&format!("{local}.")) && receiver.rsplit('.').next() == Some(stem) {
+            if receiver.starts_with(&format!("{local}."))
+                && receiver.rsplit('.').next() == Some(stem)
+            {
                 return true;
             }
         }
         false
     }
 
-    fn members(
-        &self,
-        class: &str,
-        name: &str,
-        seen: &mut HashSet<String>,
-    ) -> Vec<String> {
+    fn members(&self, class: &str, name: &str, seen: &mut HashSet<String>) -> Vec<String> {
         if !seen.insert(class.into()) {
             return Vec::new();
         }
@@ -267,16 +281,29 @@ impl PythonIndex {
 /// `TimestampSigner(...).sign_object()` has the same receiver evidence as
 /// `signer = TimestampSigner(...); signer.sign_object()`. Opaque factories
 /// stay unresolved; no global method fallback is introduced.
-fn inline_constructor_receiver(mut node: Node<'_>, source: &str, receiver: &str, method: &str) -> Option<String> {
+fn inline_constructor_receiver(
+    mut node: Node<'_>,
+    source: &str,
+    receiver: &str,
+    method: &str,
+) -> Option<String> {
     loop {
-        if node.kind() == "attribute" && node.child_by_field_name("attribute").is_some_and(|n| text(n, source) == method) {
+        if node.kind() == "attribute"
+            && node
+                .child_by_field_name("attribute")
+                .is_some_and(|n| text(n, source) == method)
+        {
             let object = node.child_by_field_name("object")?;
             if object.kind() == "call" && text(object, source) == receiver {
                 let function = object.child_by_field_name("function")?;
-                if function.kind() == "identifier" { return Some(text(function, source).to_string()); }
+                if function.kind() == "identifier" {
+                    return Some(text(function, source).to_string());
+                }
             }
         }
-        if node.kind() == "function_definition" { return None; }
+        if node.kind() == "function_definition" {
+            return None;
+        }
         node = node.parent()?;
     }
 }

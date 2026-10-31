@@ -152,7 +152,8 @@ fn has_unapproved_call(code: &str, allow_internal_fts: bool) -> bool {
         {
             continue;
         }
-        if !allow_internal_fts || !rest[..name_end].eq_ignore_ascii_case("QUERY_FTS_INDEX")
+        if !allow_internal_fts
+            || !rest[..name_end].eq_ignore_ascii_case("QUERY_FTS_INDEX")
             || !rest[name_end..].trim_start().starts_with('(')
         {
             return true;

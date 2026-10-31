@@ -445,12 +445,12 @@ async fn load_config(state: &AppState) -> ChatConfig {
 
 // ─── Tauri Commands ──────────────────────────────────────────────────
 
-use futures_util::{stream, StreamExt};
 use code_explorer_core::llm::openai::OpenAILlmProvider;
 use code_explorer_core::llm::{
     FunctionDefinition, LlmProvider, LlmResponseChunk, LlmStream, Message, Role, ToolCall,
     ToolDefinition,
 };
+use futures_util::{stream, StreamExt};
 
 struct ChatGptResponsesLlmProvider {
     client: reqwest::Client,
@@ -1073,7 +1073,9 @@ async fn execute_mcp_tool(
             };
             match code_explorer_db::inmemory::cypher::parse(query) {
                 Ok(stmt) => {
-                    match code_explorer_db::inmemory::cypher::execute(&stmt, graph, indexes, fts_index) {
+                    match code_explorer_db::inmemory::cypher::execute(
+                        &stmt, graph, indexes, fts_index,
+                    ) {
                         Ok(rows) => {
                             if rows.is_empty() {
                                 "Query returned 0 results.".to_string()
@@ -1136,7 +1138,9 @@ async fn execute_mcp_tool(
             );
             match code_explorer_db::inmemory::cypher::parse(&cypher) {
                 Ok(stmt) => {
-                    match code_explorer_db::inmemory::cypher::execute(&stmt, graph, indexes, fts_index) {
+                    match code_explorer_db::inmemory::cypher::execute(
+                        &stmt, graph, indexes, fts_index,
+                    ) {
                         Ok(rows) => {
                             if rows.is_empty() {
                                 format!("No business processes found for '{}'.", query)
@@ -1484,7 +1488,8 @@ pub async fn chat_ask(
     // `LlmProvider::stream_completion` accepts a request struct — today the
     // anti-stall heuristic at L1117+ catches "I'll search…" announcements as
     // a fallback, but `tool_choice` would let the API enforce it server-side.
-    let tools: Vec<ToolDefinition> = descriptors_to_llm_tools(&enabled_tool_descriptors(&state).await);
+    let tools: Vec<ToolDefinition> =
+        descriptors_to_llm_tools(&enabled_tool_descriptors(&state).await);
 
     let mut final_answer = String::new();
     let mut iteration = 0;
@@ -1747,12 +1752,17 @@ pub struct PublicChatConfig {
 fn public_chat_config(mut config: ChatConfig) -> PublicChatConfig {
     let has_api_key = !config.api_key.is_empty();
     config.api_key.clear();
-    PublicChatConfig { config, has_api_key }
+    PublicChatConfig {
+        config,
+        has_api_key,
+    }
 }
 
 fn retain_matching_key(mut config: ChatConfig, stored: &ChatConfig) -> ChatConfig {
-    if config.api_key.is_empty() && config.provider.eq_ignore_ascii_case(&stored.provider)
-        && config.base_url.trim_end_matches('/') == stored.base_url.trim_end_matches('/') {
+    if config.api_key.is_empty()
+        && config.provider.eq_ignore_ascii_case(&stored.provider)
+        && config.base_url.trim_end_matches('/') == stored.base_url.trim_end_matches('/')
+    {
         config.api_key = stored.api_key.clone();
     }
     config
@@ -1784,7 +1794,10 @@ pub struct ChatConnectionTestResult {
 /// validate provider + api_key + base_url + model from the UI. Mirrors what
 /// the CLI's `code-explorer config test` command does.
 #[tauri::command]
-pub async fn chat_test_connection(state: State<'_, AppState>, config: ChatConfig) -> Result<ChatConnectionTestResult, String> {
+pub async fn chat_test_connection(
+    state: State<'_, AppState>,
+    config: ChatConfig,
+) -> Result<ChatConnectionTestResult, String> {
     // Environment keys are hydrated only when loading trusted persisted
     // settings, then retained only for the unchanged endpoint.
     let config = retain_matching_key(config, &load_config(&state).await);
@@ -1825,11 +1838,8 @@ pub async fn chat_test_connection(state: State<'_, AppState>, config: ChatConfig
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     // Claude spends part of the budget on adaptive thinking: tiny budgets come
     // back empty, so it gets a floor.
-    let test_max_tokens = code_explorer_core::llm::compat::effective_max_tokens(
-        &config.base_url,
-        &config.model,
-        10,
-    );
+    let test_max_tokens =
+        code_explorer_core::llm::compat::effective_max_tokens(&config.base_url, &config.model, 10);
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": [
@@ -2365,7 +2375,9 @@ fn build_tool_descriptors() -> Vec<ChatToolDescriptor> {
 /// the desktop Tools panel to show capabilities to the user; does not
 /// touch the graph so it is cheap and can be called at any time.
 #[tauri::command]
-pub async fn list_chat_tools(state: State<'_, AppState>) -> Result<Vec<ChatToolDescriptor>, String> {
+pub async fn list_chat_tools(
+    state: State<'_, AppState>,
+) -> Result<Vec<ChatToolDescriptor>, String> {
     Ok(enabled_tool_descriptors(&state).await)
 }
 
@@ -3858,7 +3870,9 @@ fn read_code_snippet(
     start_line: Option<u32>,
     end_line: Option<u32>,
 ) -> Option<String> {
-    if code_explorer_core::llm::is_sensitive_file(Path::new(file_path)) { return None; }
+    if code_explorer_core::llm::is_sensitive_file(Path::new(file_path)) {
+        return None;
+    }
     let full_path = repo_path.join(file_path);
     // Path traversal guard: ensure the resolved path stays inside the repo.
     // The graph node `file_path` field is sourced from snapshots that may
@@ -3867,7 +3881,9 @@ fn read_code_snippet(
     // host filesystem in the LLM prompt context.
     let canonical_repo = repo_path.canonicalize().ok()?;
     let canonical_file = full_path.canonicalize().ok()?;
-    if !canonical_file.starts_with(&canonical_repo) || code_explorer_core::llm::is_sensitive_file(&canonical_file) {
+    if !canonical_file.starts_with(&canonical_repo)
+        || code_explorer_core::llm::is_sensitive_file(&canonical_file)
+    {
         return None;
     }
     let content = std::fs::read_to_string(&canonical_file).ok()?;
@@ -4129,10 +4145,7 @@ fn build_system_prompt(graph: &KnowledgeGraph, repo_path: &Path) -> String {
     }
 
     // ── Methodology (the "three sources" pattern) ───────────────
-    // This prompt mirrors METHODOLOGIE-PRODUCTION-DOC.md v1.0 (12/04/2026),
-    // the doc Patrice wrote during the "Nuit des 500 pages" while producing
-    // the Sample v2 functional documentation. The same discipline applies
-    // here: every factual claim must be grounded in one of three sources,
+    // Every factual claim must be grounded in one of the three sources below,
     // never in guesswork.
     prompt.push_str(
         "# Methodology — the three-sources principle\n\n\
@@ -4922,9 +4935,11 @@ mod tests {
         let stored = sample_config();
         let mut submitted = stored.clone();
         submitted.api_key.clear();
-        assert_eq!(retain_matching_key(submitted.clone(), &stored).api_key, stored.api_key);
+        assert_eq!(
+            retain_matching_key(submitted.clone(), &stored).api_key,
+            stored.api_key
+        );
         submitted.base_url = "https://attacker.invalid/v1".into();
         assert!(retain_matching_key(submitted, &stored).api_key.is_empty());
     }
-
 }

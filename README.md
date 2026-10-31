@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/phuetz/code-explorer/actions/workflows/ci.yml"><img src="https://github.com/phuetz/code-explorer/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-BSL_1.1-3b82f6?style=flat-square" alt="License: Business Source License 1.1"/></a>
-  <img src="https://img.shields.io/badge/Rust-1.75+-ce422b?style=flat-square&logo=rust" alt="Rust"/>
+  <img src="https://img.shields.io/badge/Rust-1.88+-ce422b?style=flat-square&logo=rust" alt="Rust"/>
   <img src="https://img.shields.io/badge/languages-14-22c55e?style=flat-square" alt="14 languages"/>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-7_essential_tools-a855f7?style=flat-square" alt="MCP server"/></a>
   <img src="https://img.shields.io/badge/tests-1007-16a34a?style=flat-square" alt="1007 tests"/>
@@ -242,7 +242,7 @@ To replay the stdio catalog contract and measure its fixed schema budget without
 python3 scripts/check-mcp-catalogue.py --binary target/debug/code-explorer --output _qa/mcp-catalogue
 ```
 
-Use an isolated `HOME`. The script saves the actual `tools/list` results as compact UTF-8 JSON with sorted keys, calls every published tool, and estimates schema tokens with `utf8-4-v1` (one token per four bytes, rounded up). This deterministic approximation excludes provider framing and does not measure Claude's actual context usage.
+Use an isolated `HOME` (the login account’s home is refused). For `scripts/prelaunch-bench.py`, place it under the output directory’s parent or set `--sandbox-root` / `CODE_EXPLORER_BENCH_ROOT` explicitly. The Claude binary defaults to `CODE_EXPLORER_CLAUDE` or the `PATH`. The script saves the actual `tools/list` results as compact UTF-8 JSON with sorted keys, calls every published tool, and estimates schema tokens with `utf8-4-v1` (one token per four bytes, rounded up). This deterministic approximation excludes provider framing and does not measure Claude's actual context usage.
 
 **Claude Code**
 
@@ -414,12 +414,17 @@ Code Explorer is the map. [lm-resizer](https://github.com/phuetz/lm-resizer) fil
 
 ## License
 
-Code Explorer is released under the **[Business Source License 1.1](LICENSE)**. You may
-self-host and use it for internal and non-commercial purposes; providing it as a commercial
-Code Intelligence Service to third parties is not permitted. It converts to Apache 2.0 on 2030-08-31.
+Code Explorer is released under the **[Business Source License 1.1](LICENSE)**.
+Its Additional Use Grant states:
 
-- ✅ **Free** for any noncommercial use — personal projects, research, education, evaluation.
-- 💼 **Commercial use** (using it in a for-profit setting, or in a product/service) requires a separate license.
+> You may make production use of the Licensed Work for your own internal business
+> purposes and for personal or non-commercial purposes, PROVIDED THAT you do not
+> use the Licensed Work to provide a Code Intelligence Service to third parties.
+> A "Code Intelligence Service" is a commercial offering (hosted, managed,
+> embedded, or white-labeled) that allows third parties, other than your own
+> employees and contractors, to access the functionality of the Licensed Work,
+> or any commercial product or service whose value derives primarily from the
+> Licensed Work.
 
 Interested in a commercial license, a partnership, or integrating Code Explorer into your tooling? Reach out: **contact@example.invalid** · [example.invalid](https://example.invalid).
 

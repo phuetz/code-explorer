@@ -10,7 +10,7 @@ Code Explorer is licensed under the [Business Source License 1.1](LICENSE). By c
 
 ### Prerequisites
 
-- **Rust** 1.75+ (`rustup` recommended)
+- **Rust** 1.88+ (`rustup` recommended)
 - **Node.js** 20+ (for the desktop app frontend)
 - **git** (for git analytics features)
 
