@@ -558,8 +558,8 @@ fn scan_bulk_dirs(repo_path: &Path) -> Vec<BulkDir> {
         })
         .map(|tally| {
             let excluded_by = rules.excluded_by(&tally.path).map(str::to_string);
-            let dominant =
-                excluded_by.is_none() && tally.candidates * 2 > indexed_candidates.max(1);
+            let dominant = excluded_by.is_none()
+                && (tally.path == "src" || tally.candidates * 2 > indexed_candidates.max(1));
             BulkDir {
                 tally,
                 excluded_by,
@@ -953,7 +953,7 @@ mod tests {
         let repo = sandbox.repo("app");
         seed(&repo, "src", 700); // the repository's own source: dominant
         seed(&repo, "vendor", 600); // neither gitignored nor excluded by default
-        seed(&repo, "node_modules/left-pad", 600); // excluded by default
+        seed(&repo, "node_modules/left-pad", 600); // searchable unless explicitly excluded
 
         let report = diagnose(&repo.display().to_string(), &sandbox.empty_registry());
         let bulk = check(&report, "bulk");
@@ -961,7 +961,7 @@ mod tests {
         assert_eq!(bulk.level, Level::Warn);
         assert!(
             bulk.summary
-                .contains("1 large directory would be indexed for nothing"),
+                .contains("2 large directories would be indexed for nothing"),
             "{}",
             bulk.summary
         );
@@ -982,15 +982,15 @@ mod tests {
             .details
             .iter()
             .find(|d| d.contains("node_modules"))
-            .expect("an already-dropped directory is still worth naming");
-        assert!(vendored.contains("dropped by 'node_modules'"), "{vendored}");
+            .expect("node_modules must be named");
+        assert!(
+            vendored.contains("consider --exclude node_modules"),
+            "{vendored}"
+        );
 
         let fix = bulk.fix.as_deref().expect("a warn must carry a fix");
         assert!(fix.contains("--exclude vendor"), "{fix}");
-        assert!(
-            !fix.contains("--exclude node_modules"),
-            "already handled: {fix}"
-        );
+        assert!(fix.contains("--exclude node_modules"), "{fix}");
         assert!(
             !fix.contains("--exclude src"),
             "never offer to drop the source: {fix}"

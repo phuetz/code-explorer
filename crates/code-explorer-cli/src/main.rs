@@ -73,7 +73,7 @@ enum Commands {
         /// Repeatable, and wins over every exclusion.
         #[arg(long = "include", value_name = "PATTERN")]
         include: Vec<String>,
-        /// Do not apply the built-in exclusions (node_modules, dist, build,
+        /// Do not apply the built-in exclusions (dist, build,
         /// target, .next, .venv, venv, __pycache__, coverage, _archive,
         /// backup*, *.bak, ...). --exclude still applies.
         #[arg(long)]
@@ -195,6 +195,9 @@ enum Commands {
         /// One result per line, with a short source excerpt.
         #[arg(long)]
         compact: bool,
+        /// Give third-party code equal ranking.
+        #[arg(long)]
+        include_third_party: bool,
         /// Post-process BM25 top-20 with an LLM reranker. Requires
         /// ~/.codeexplorer/chat-config.json. Returns only `limit` results.
         #[arg(long, default_value = "false")]
@@ -756,6 +759,7 @@ async fn async_main() -> anyhow::Result<()> {
             file_type,
             page,
             compact,
+            include_third_party,
             rerank,
             hybrid,
         } => {
@@ -766,6 +770,7 @@ async fn async_main() -> anyhow::Result<()> {
                 file_type.as_deref(),
                 page,
                 compact,
+                include_third_party,
                 rerank,
                 hybrid,
             )

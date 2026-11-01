@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+unicode-normalization-alignments = "0.1.12"
 kuzu = { workspace = true, optional = true }
 
 [build-dependencies]

@@ -80,7 +80,7 @@ En MCP, omettre `expand_owners` ou passer `"expand_owners": false` conserve ce
 défaut. Pour élargir le parcours amont aux consommateurs du type propriétaire,
 ajouter `--expand-owners` dans la CLI ou passer `"expand_owners": true` en MCP.
 L’option CLI `--no-owner-expansion` est conservée pour compatibilité et reproduit
-le défaut ; elle ne réduit pas davantage le résultat.
+le défaut ; elle ne réduit pas davantage le résultat. `--depth` limite la profondeur et `--exclude-tests` exclut les tests.
 
 Sans expansion, seules les arêtes d’appartenance (`HasMethod`, `HasProperty`,
 `HasAction`) vers l’amont sont retirées du parcours. Le parcours aval et les

@@ -25,8 +25,7 @@ pub fn walk_repository(repo_path: &Path) -> Result<Vec<FileEntry>, crate::Ingest
 }
 
 /// Build the walker every phase shares: `.gitignore` plus `rules`, with
-/// excluded directories **pruned** rather than filtered after the fact — a
-/// 2.2 GB `node_modules/` that git does not ignore is never descended into.
+/// explicitly excluded directories **pruned** rather than filtered after the fact.
 pub fn build_walker(repo_path: &Path, rules: &ExclusionRules) -> ignore::Walk {
     use ignore::WalkBuilder;
 

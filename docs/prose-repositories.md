@@ -16,8 +16,9 @@ Prose is now a first-class ingestion phase.
 | `.rst` | reStructuredText |
 
 The prose walker obeys the same rules as the code walker: `.gitignore`, the
-build-output and vendor exclusions (`obj/`, `bin/`, `node_modules/`,
-`packages/`, `.nuget/`), and the 2 MB per-file ceiling.
+built-in exclusions (such as `obj/` and `bin/`), explicit exclusions,
+and the 2 MB per-file ceiling. Dependency directories such as `node_modules/`
+are included unless ignored or explicitly excluded.
 
 For each document:
 
@@ -54,7 +55,7 @@ code-explorer analyze . --no-docs          # never index prose
 ```
 
 `analyze` and `status` print the document count; `doctor` reports it in the
-`coverage` check and tells you when prose is sitting unindexed.
+`coverage` check and warns whenever prose is sitting unindexed, including in code-heavy repositories where the default intentionally skips it. This warning highlights that prose search is unavailable; use `--include-docs` if those documents matter.
 
 ## Cost
 

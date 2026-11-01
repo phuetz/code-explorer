@@ -2,8 +2,7 @@
 //!
 //! This is the WorkflowBuilder shape reduced to something a test can build:
 //! a `node_modules/` nobody ignores and an `_archive/` of backups git tracks
-//! on purpose. Without default exclusions both are walked, read and parsed;
-//! with them, neither is.
+//! on purpose. Vendored sources are searchable; backups remain excluded.
 
 use std::path::{Path, PathBuf};
 
@@ -75,7 +74,7 @@ fn build_repo(root: &Path, node_modules_files: usize) {
 }
 
 #[test]
-fn default_exclusions_drop_node_modules_and_archive() {
+fn default_exclusions_keep_node_modules_and_drop_archive() {
     let sandbox = Sandbox::new("defaults");
     build_repo(&sandbox.root, 5_000);
 
@@ -83,8 +82,8 @@ fn default_exclusions_drop_node_modules_and_archive() {
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
 
     assert!(
-        !paths.iter().any(|p| p.starts_with("node_modules/")),
-        "node_modules must not be indexed, got {:?}",
+        paths.iter().any(|p| p.starts_with("node_modules/")),
+        "node_modules must be indexed, got {:?}",
         paths
             .iter()
             .filter(|p| p.starts_with("node_modules/"))
@@ -97,7 +96,7 @@ fn default_exclusions_drop_node_modules_and_archive() {
     );
     assert!(paths.contains(&"src/mod0.ts"));
     assert!(paths.contains(&"index.ts"));
-    assert_eq!(files.len(), 6, "only the six real sources survive");
+    assert_eq!(files.len(), 5_006, "vendored files and six sources survive");
 }
 
 #[test]
@@ -131,7 +130,8 @@ fn an_excluded_directory_is_never_descended_into() {
     let sandbox = Sandbox::new("prune");
     build_repo(&sandbox.root, 20);
 
-    let files = walk_repository_with(&sandbox.root, &ExclusionRules::with_defaults()).unwrap();
+    let rules = ExclusionRules::from_parts(true, &["node_modules"], &[] as &[&str]);
+    let files = walk_repository_with(&sandbox.root, &rules).unwrap();
     assert_eq!(files.len(), 6);
 
     #[cfg(unix)]
@@ -139,7 +139,7 @@ fn an_excluded_directory_is_never_descended_into() {
         use std::os::unix::fs::PermissionsExt;
         let vendored = sandbox.root.join("node_modules");
         std::fs::set_permissions(&vendored, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = walk_repository_with(&sandbox.root, &ExclusionRules::with_defaults());
+        let result = walk_repository_with(&sandbox.root, &rules);
         std::fs::set_permissions(&vendored, std::fs::Permissions::from_mode(0o755)).unwrap();
         let files = result.expect("an excluded directory must not be opened at all");
         assert_eq!(files.len(), 6);
@@ -160,7 +160,7 @@ fn an_explicit_include_reopens_a_default_exclusion() {
             .count(),
         40
     );
-    assert!(!files.iter().any(|f| f.path.starts_with("node_modules/")));
+    assert!(files.iter().any(|f| f.path.starts_with("node_modules/")));
 }
 
 #[test]
@@ -173,13 +173,10 @@ fn scanning_counts_the_job_without_reading_it() {
     write(&sandbox.root.join("src").join("notes.bin"), "\u{0}\u{1}");
 
     let with_defaults = scan_candidates(&sandbox.root, &ExclusionRules::with_defaults()).unwrap();
-    assert_eq!(with_defaults.candidates, 6);
-    assert_eq!(with_defaults.walked, 7);
+    assert_eq!(with_defaults.candidates, 5_006);
+    assert_eq!(with_defaults.walked, 5_007);
     assert!(
-        with_defaults
-            .dirs
-            .iter()
-            .all(|d| d.path != "node_modules" && d.path != "_archive"),
+        with_defaults.dirs.iter().all(|d| d.path != "_archive"),
         "excluded directories must not even be tallied"
     );
 

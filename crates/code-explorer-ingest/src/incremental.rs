@@ -199,7 +199,16 @@ pub fn incremental_update(
         code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(graph, &policy);
     let excluded: HashSet<String> = file_entries
         .iter()
-        .filter(|e| !include_generated && tagged.is_third_party(&e.path))
+        .filter(|e| {
+            !include_generated
+                && matches!(
+                    tagged.kind_of(&e.path),
+                    Some(
+                        code_explorer_core::config::third_party::ThirdPartyKind::Generated
+                            | code_explorer_core::config::third_party::ThirdPartyKind::Declared
+                    )
+                )
+        })
         .map(|e| e.path.clone())
         .collect();
 

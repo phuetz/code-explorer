@@ -1,6 +1,7 @@
 //! In-memory full-text search index with BM25 scoring.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use unicode_normalization_alignments::{char::is_combining_mark, UnicodeNormalization};
 
 use code_explorer_core::graph::types::NodeLabel;
 use code_explorer_core::graph::KnowledgeGraph;
@@ -20,6 +21,8 @@ const FTS_LABELS: &[NodeLabel] = &[
     NodeLabel::Trait,
     NodeLabel::Enum,
     NodeLabel::Variable,
+    NodeLabel::Const,
+    NodeLabel::Property,
     NodeLabel::Type,
     NodeLabel::Module,
     NodeLabel::Route,
@@ -153,27 +156,38 @@ impl FtsIndex {
         file_type: Option<&str>,
         limit: usize,
     ) -> Vec<FtsResult> {
-        let mut query_tokens = tokenize_query(query);
+        self.search_with_options(graph, query, table_filter, file_type, limit, false)
+    }
+
+    /// Search with the optional third-party path penalty disabled.
+    pub fn search_with_options(
+        &self,
+        graph: &KnowledgeGraph,
+        query: &str,
+        table_filter: Option<&str>,
+        file_type: Option<&str>,
+        limit: usize,
+        include_third_party: bool,
+    ) -> Vec<FtsResult> {
+        let symbol = trim_symbol(query);
+        let single_identifier = !symbol.is_empty()
+            && symbol
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        let raw_tokens = tokenize_query(if single_identifier { symbol } else { query });
         // Natural questions often inflect identifiers: "converted" vs Convert,
         // "parsed" vs Parse. Only use a base form actually present in this
         // index, and preserve exact one-token symbol lookups.
-        if query_tokens.len() > 1 {
-            for token in &mut query_tokens {
-                if !self.inverted.contains_key(token.as_str()) {
-                    let base = token.strip_suffix("ed").or_else(|| token.strip_suffix('s'));
-                    if let Some(base) = base.filter(|base| base.len() >= 3) {
-                        let restored_e = format!("{base}e");
-                        if self.inverted.contains_key(base) {
-                            *token = base.to_string();
-                        } else if self.inverted.contains_key(&restored_e) {
-                            *token = restored_e;
-                        }
-                    }
-                }
+        let indexed = |token: &str| {
+            if raw_tokens.len() > 1 {
+                self.indexed_form(token)
+            } else {
+                token.to_string()
             }
-            query_tokens.sort();
-            query_tokens.dedup();
-        }
+        };
+        let mut query_tokens: Vec<String> = raw_tokens.iter().map(|token| indexed(token)).collect();
+        query_tokens.sort();
+        query_tokens.dedup();
         if query_tokens.is_empty() {
             return Vec::new();
         }
@@ -181,6 +195,20 @@ impl FtsIndex {
         // Accumulate BM25 scores per document
         let mut scores: HashMap<&str, f64> = HashMap::new();
         let mut matched_terms: HashMap<&str, usize> = HashMap::new();
+        // A compound identifier (camelCase, snake_case, digits) matches its
+        // whole token or all of its parts, otherwise unrelated symbols leak
+        // into results. Whole and parts are told apart before inflection:
+        // `parseFiles` keeps `parseFile` (whole) and `parse_files` (parts).
+        let compound = single_identifier && raw_tokens.len() > 1;
+        let whole_raw = symbol.to_lowercase();
+        let whole = indexed(&whole_raw);
+        let parts: HashSet<String> = raw_tokens
+            .iter()
+            .filter(|token| **token != whole_raw)
+            .map(|token| indexed(token))
+            .collect();
+        let mut matched_parts: HashMap<&str, usize> = HashMap::new();
+        let mut matched_whole: HashSet<&str> = HashSet::new();
 
         for token in &query_tokens {
             if let Some(postings) = self.inverted.get(token.as_str()) {
@@ -199,6 +227,14 @@ impl FtsIndex {
 
                     *scores.entry(doc_id.as_str()).or_insert(0.0) += bm25;
                     *matched_terms.entry(doc_id.as_str()).or_insert(0) += 1;
+                    if compound {
+                        if *token == whole {
+                            matched_whole.insert(doc_id.as_str());
+                        }
+                        if parts.contains(token) {
+                            *matched_parts.entry(doc_id.as_str()).or_insert(0) += 1;
+                        }
+                    }
                 }
             }
         }
@@ -206,10 +242,16 @@ impl FtsIndex {
         // Apply relevance weighting (path + label) BEFORE sorting, then sort.
         // We look up every candidate node once to read its label + file_path —
         // O(n) cost, n = distinct docs that matched any query term.
-        let mut weighted: Vec<(&str, f64, &code_explorer_core::graph::types::GraphNode)> = scores
+        let mut weighted: Vec<_> = scores
             .into_iter()
             .filter_map(|(node_id, score)| {
                 let node = graph.get_node(node_id)?;
+                if compound
+                    && !matched_whole.contains(node_id)
+                    && matched_parts.get(node_id).copied().unwrap_or(0) < parts.len()
+                {
+                    return None;
+                }
                 // Apply table filter early so we don't weight nodes we'll drop.
                 if let Some(filter) = table_filter {
                     if node.label.as_str() != filter {
@@ -232,25 +274,43 @@ impl FtsIndex {
                     * (matched_terms.get(node_id).copied().unwrap_or(0) as f64
                         / query_tokens.len() as f64)
                         .powi(2)
-                    * path_weight(&node.properties.file_path)
+                    * {
+                        let weight = path_weight(&node.properties.file_path);
+                        if include_third_party && weight == 0.1 {
+                            1.0
+                        } else {
+                            weight
+                        }
+                    }
                     * test_intent_weight(&node.properties.file_path, &query_tokens)
                     * label_weight(node.label)
                     * entry_intent_weight(node, &query_tokens);
-                Some((node_id, weighted_score, node))
+                let exact = is_exact_name(&node.properties.name, symbol);
+                Some((node_id, weighted_score, node, exact))
             })
             .collect();
 
+        // The exact name always ranks first. A compound identifier that names
+        // an existing symbol also drops the symbols sharing only its parts; a
+        // plain word such as `config` keeps `loadConfig` behind `config`.
+        // Respect the filters applied above.
+        if compound && weighted.iter().any(|(.., exact)| *exact) {
+            weighted.retain(|(.., exact)| *exact);
+        }
+
         weighted.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.2.properties.file_path.cmp(&b.2.properties.file_path))
-                .then_with(|| a.0.cmp(b.0))
+            b.3.cmp(&a.3).then_with(|| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.2.properties.file_path.cmp(&b.2.properties.file_path))
+                    .then_with(|| a.0.cmp(b.0))
+            })
         });
 
         weighted
             .into_iter()
             .take(limit)
-            .map(|(node_id, score, node)| FtsResult {
+            .map(|(node_id, score, node, _)| FtsResult {
                 node_id: node_id.to_string(),
                 score,
                 name: node.properties.name.clone(),
@@ -261,6 +321,40 @@ impl FtsIndex {
             })
             .collect()
     }
+
+    /// Base form of an inflected query word, when only that form is indexed.
+    fn indexed_form(&self, token: &str) -> String {
+        if !self.inverted.contains_key(token) {
+            let base = token.strip_suffix("ed").or_else(|| token.strip_suffix('s'));
+            if let Some(base) = base.filter(|base| base.len() >= 3) {
+                if self.inverted.contains_key(base) {
+                    return base.to_string();
+                }
+                let restored_e = format!("{base}e");
+                if self.inverted.contains_key(&restored_e) {
+                    return restored_e;
+                }
+            }
+        }
+        token.to_string()
+    }
+}
+
+/// Strip the punctuation and quotes pasted around a symbol:
+/// `"HTTPServer"`, `HTTPServer()`, `server;`.
+fn trim_symbol(text: &str) -> &str {
+    text.trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+}
+
+/// True when `name` is the symbol typed in `query`, ignoring the punctuation
+/// around it and Unicode case (`FORÊT` names `Forêt`).
+pub fn is_exact_name(name: &str, query: &str) -> bool {
+    let (name, query) = (trim_symbol(name), trim_symbol(query));
+    !query.is_empty()
+        && name
+            .chars()
+            .flat_map(char::to_lowercase)
+            .eq(query.chars().flat_map(char::to_lowercase))
 }
 
 /// Favor a declared CLI branch when the question names that command and asks
@@ -406,6 +500,8 @@ fn label_weight(label: NodeLabel) -> f64 {
         | NodeLabel::Service
         | NodeLabel::Repository
         | NodeLabel::Route => 1.5,
+        // Constants and properties: searchable, but rank below callable/type definitions
+        NodeLabel::Const | NodeLabel::Property => 0.8,
         // Noisy / lightweight
         NodeLabel::ScriptFile
         | NodeLabel::Import
@@ -421,26 +517,66 @@ impl Default for FtsIndex {
     }
 }
 
-/// Tokenize text: lowercase, split on non-alphanumeric characters, filter empty tokens.
-fn tokenize(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+fn normalize_token(value: &str) -> String {
+    if value.is_ascii() {
+        return value.to_ascii_lowercase();
+    }
+    value
+        .nfd()
+        .filter_map(|(ch, _)| (!is_combining_mark(ch)).then_some(ch))
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
-/// Filter question scaffolding only on queries. Keep the index intact and
-/// preserve one-token lookups such as `Where`, `Is`, or `To`.
-fn tokenize_query(text: &str) -> Vec<String> {
-    let tokens = tokenize(text);
-    if tokens.len() <= 1 {
-        return tokens;
+/// Index complete identifiers as well as their constituent words.
+fn tokenize(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for identifier in text
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|s| !s.is_empty())
+    {
+        tokens.push(normalize_token(identifier));
+        for word in identifier.split(['_', '-']).filter(|s| !s.is_empty()) {
+            if word != identifier {
+                tokens.push(normalize_token(word));
+            }
+            let chars: Vec<(usize, char)> = word.char_indices().collect();
+            let mut start = 0;
+            for i in 1..chars.len() {
+                let prev = chars[i - 1].1;
+                let current = chars[i].1;
+                let next = chars.get(i + 1).map(|c| c.1);
+                let boundary = (prev.is_lowercase() && current.is_uppercase())
+                    || (prev.is_uppercase()
+                        && current.is_uppercase()
+                        && next.is_some_and(char::is_lowercase))
+                    || (prev.is_numeric() != current.is_numeric());
+                if boundary {
+                    tokens.push(normalize_token(&word[start..chars[i].0]));
+                    start = chars[i].0;
+                }
+            }
+            if start > 0 {
+                tokens.push(normalize_token(&word[start..]));
+            }
+        }
     }
     tokens
-        .into_iter()
-        .filter(|token| !is_query_stopword(token))
-        .collect()
+}
+
+/// Filter question scaffolding only for multi-word queries.
+fn tokenize_query(text: &str) -> Vec<String> {
+    let words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|s| !s.is_empty())
+        .count();
+    let mut tokens = tokenize(text);
+    if words > 1 {
+        tokens.retain(|token| !is_query_stopword(token));
+    }
+    tokens.sort();
+    tokens.dedup();
+    tokens
 }
 
 fn is_query_stopword(token: &str) -> bool {
@@ -740,9 +876,18 @@ mod tests {
     }
 
     #[test]
+    fn accents_are_ignored_in_index_and_query_tokens() {
+        assert_eq!(tokenize("atmosphère"), tokenize("atmosphere"));
+        assert_eq!(tokenize_query("Éclairage"), tokenize_query("eclairage"));
+    }
+
+    #[test]
     fn test_tokenize() {
         let tokens = tokenize("handleLogin src/auth.ts");
-        assert_eq!(tokens, vec!["handlelogin", "src", "auth", "ts"]);
+        assert_eq!(
+            tokens,
+            vec!["handlelogin", "handle", "login", "src", "auth", "ts"]
+        );
     }
 
     #[test]
@@ -929,5 +1074,238 @@ mod tests {
             results[0].label, "Method",
             "business code must outrank minified"
         );
+    }
+}
+
+#[cfg(test)]
+mod camel_regression {
+    #[test]
+    fn single_identifier_query_stays_exact() {
+        assert_eq!(
+            super::tokenize_query("OldSymbol"),
+            vec!["old", "oldsymbol", "symbol"]
+        );
+    }
+
+    #[test]
+    fn identifier_parts_are_searchable_without_losing_exact_name() {
+        let tokens = super::tokenize("toggleAutopilot bindTouchButton showFinishScreen");
+        for expected in ["toggleautopilot", "autopilot", "touch", "finish"] {
+            assert!(
+                tokens.iter().any(|token| token == expected),
+                "missing {expected}: {tokens:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod identifier_search_regression {
+    use super::FtsIndex;
+    use code_explorer_core::graph::{
+        types::{GraphNode, NodeLabel, NodeProperties},
+        KnowledgeGraph,
+    };
+
+    #[test]
+    fn identifier_parts_and_exact_ranking() {
+        let mut graph = KnowledgeGraph::new();
+        for (name, path) in [
+            ("buildFernRosetteGeo", "src/forest.js"),
+            ("createFernFrondTexture", "src/forest.js"),
+            ("bulleLisa", "src/kart.js"),
+            ("texteLisa", "src/kart.js"),
+            ("HTTPServer", "src/http.rs"),
+            ("vec3Add", "src/vector.rs"),
+            ("snake_case", "src/snake.rs"),
+        ] {
+            graph.add_node(GraphNode {
+                id: name.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: path.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        for (query, expected) in [
+            ("Fern", "buildFernRosetteGeo"),
+            ("fern rosette", "buildFernRosetteGeo"),
+            ("Lisa", "bulleLisa"),
+            ("HTTP", "HTTPServer"),
+            ("server", "HTTPServer"),
+            ("3", "vec3Add"),
+            ("vec3 add", "vec3Add"),
+            ("case", "snake_case"),
+            ("snake-case", "snake_case"),
+            ("buildFernRosetteGeo", "buildFernRosetteGeo"),
+        ] {
+            let results = index.search(&graph, query, None, 30);
+            assert!(
+                results.iter().any(|r| r.name == expected),
+                "{query}: {results:?}"
+            );
+            if query == "fern rosette" || query == "buildFernRosetteGeo" {
+                assert_eq!(results[0].name, expected);
+            }
+        }
+    }
+    #[test]
+    fn exact_identifier_does_not_expand_to_partial_matches() {
+        let mut graph = KnowledgeGraph::new();
+        for name in ["OldSymbol", "old_method", "HTTPServer", "HTTPServerHelper"] {
+            graph.add_node(GraphNode {
+                id: name.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: "src/example.rs".into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        for exact in ["OldSymbol", "HTTPServer"] {
+            let results = index.search(&graph, exact, None, 10);
+            assert_eq!(
+                results.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+                vec![exact]
+            );
+        }
+        assert!(index.search(&graph, "MissingSymbol", None, 10).is_empty());
+        assert!(index
+            .search(&graph, "server", None, 10)
+            .iter()
+            .any(|r| r.name == "HTTPServer"));
+    }
+    #[test]
+    fn project_subword_precedes_third_party_subword() {
+        let mut graph = KnowledgeGraph::new();
+        for (id, path) in [
+            ("project", "src/forest.js"),
+            ("vendor", "node_modules/lib/forest.js"),
+        ] {
+            graph.add_node(GraphNode {
+                id: id.into(),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: "buildFernRosetteGeo".into(),
+                    file_path: path.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let index = FtsIndex::build(&graph);
+        let results = index.search(&graph, "Fern", None, 10);
+        assert_eq!(
+            results
+                .iter()
+                .map(|r| r.node_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["project", "vendor"]
+        );
+    }
+
+    fn functions(nodes: &[(&str, &str)]) -> KnowledgeGraph {
+        let mut graph = KnowledgeGraph::new();
+        for (name, path) in nodes {
+            graph.add_node(GraphNode {
+                id: format!("Function:{path}:{name}"),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: (*name).into(),
+                    file_path: (*path).into(),
+                    ..Default::default()
+                },
+            });
+        }
+        graph
+    }
+
+    fn names(index: &FtsIndex, graph: &KnowledgeGraph, query: &str) -> Vec<String> {
+        index
+            .search(graph, query, None, 10)
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    }
+
+    #[test]
+    fn plural_compound_query_keeps_both_spellings() {
+        let graph = functions(&[
+            ("parseFile", "src/main.js"),
+            ("parse_files", "src/util.py"),
+            ("HTTPServer", "src/http.js"),
+        ]);
+        let index = FtsIndex::build(&graph);
+        let mut found = names(&index, &graph, "parseFiles");
+        found.sort();
+        assert_eq!(found, ["parseFile", "parse_files"]);
+        assert_eq!(names(&index, &graph, "HTTPServers"), ["HTTPServer"]);
+    }
+
+    #[test]
+    fn pasted_exact_name_ignores_surrounding_punctuation() {
+        let graph = functions(&[
+            ("HTTPServer", "src/server.js"),
+            ("HTTPServerHelper", "src/server.js"),
+            ("server", "src/main.js"),
+        ]);
+        let index = FtsIndex::build(&graph);
+        for query in [
+            "HTTPServer()",
+            "\"HTTPServer\"",
+            "'HTTPServer'",
+            "HTTPServer;",
+            "`HTTPServer`",
+        ] {
+            assert_eq!(names(&index, &graph, query), ["HTTPServer"], "{query}");
+        }
+        for query in ["server;", "\"server\"", "server()"] {
+            assert_eq!(names(&index, &graph, query)[0], "server", "{query}");
+        }
+    }
+
+    #[test]
+    fn exact_name_ignores_unicode_case() {
+        let graph = functions(&[
+            ("Forêt", "src/foret.js"),
+            ("ForêtHelper", "src/foret.js"),
+            ("ForêtFactory", "src/foret.js"),
+            ("ForêtFactoryHelper", "src/foret.js"),
+        ]);
+        let index = FtsIndex::build(&graph);
+        for query in ["ForêtFactory", "FORÊTFactory"] {
+            assert_eq!(names(&index, &graph, query), ["ForêtFactory"], "{query}");
+        }
+        assert_eq!(names(&index, &graph, "FORÊT")[0], "Forêt");
+    }
+
+    #[test]
+    fn generic_exact_name_ranks_first_without_hiding_partials() {
+        let mut graph = functions(&[
+            ("config", "src/main.js"),
+            ("loadConfig", "src/main.js"),
+            ("server", "src/main.js"),
+            ("HTTPServer", "src/http.js"),
+        ]);
+        graph.add_node(GraphNode {
+            id: "File:src/server.js".into(),
+            label: NodeLabel::File,
+            properties: NodeProperties {
+                name: "server.js".into(),
+                file_path: "src/server.js".into(),
+                ..Default::default()
+            },
+        });
+        let index = FtsIndex::build(&graph);
+        assert_eq!(names(&index, &graph, "config"), ["config", "loadConfig"]);
+        let server = names(&index, &graph, "server");
+        assert_eq!(server[0], "server", "{server:?}");
+        for partial in ["HTTPServer", "server.js"] {
+            assert!(server.iter().any(|name| name == partial), "{server:?}");
+        }
     }
 }

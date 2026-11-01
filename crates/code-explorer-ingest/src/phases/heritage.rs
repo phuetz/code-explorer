@@ -43,9 +43,10 @@ pub fn process_heritage(
         }
         ctx.enable_cache(&heritage.file_path);
 
-        // Resolve the class
+        // Resolve the class. Both names are identifiers, never object keys or
+        // class fields of the same file.
         let class_id =
-            if let Some(resolved) = ctx.resolve(&heritage.class_name, &heritage.file_path) {
+            if let Some(resolved) = ctx.resolve_lexical(&heritage.class_name, &heritage.file_path) {
                 resolved.candidates.first().map(|c| c.node_id.clone())
             } else {
                 None
@@ -53,7 +54,7 @@ pub fn process_heritage(
 
         // Resolve the parent
         let parent_id =
-            if let Some(resolved) = ctx.resolve(&heritage.parent_name, &heritage.file_path) {
+            if let Some(resolved) = ctx.resolve_lexical(&heritage.parent_name, &heritage.file_path) {
                 resolved.candidates.first().map(|c| c.node_id.clone())
             } else {
                 None

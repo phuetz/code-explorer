@@ -90,8 +90,8 @@ pub fn analyze_impact_with_options(
     let (forward, reverse) = build_impact_adjacency(graph, options);
 
     Some(ImpactAnalysis {
-        downstream: bfs_impact(graph, &seed_ids, &forward, max_depth),
-        upstream: bfs_impact(graph, &seed_ids, &reverse, max_depth),
+        downstream: bfs_impact(graph, &seed_ids, &forward, max_depth, false),
+        upstream: bfs_impact(graph, &seed_ids, &reverse, max_depth, true),
         seed_ids,
         target: target_node,
     })
@@ -174,12 +174,14 @@ fn collect_impact_seed_ids(graph: &KnowledgeGraph, target: &ImpactTarget) -> Vec
     seed_ids
 }
 
+type ImpactAdjacency = HashMap<String, Vec<(String, RelationshipType)>>;
+
 fn build_impact_adjacency(
     graph: &KnowledgeGraph,
     options: ImpactOptions,
-) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) {
-    let mut forward: HashMap<String, Vec<String>> = HashMap::new();
-    let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
+) -> (ImpactAdjacency, ImpactAdjacency) {
+    let mut forward: ImpactAdjacency = HashMap::new();
+    let mut reverse: ImpactAdjacency = HashMap::new();
 
     for rel in graph.iter_relationships() {
         if !is_impact_traversal_edge(rel.rel_type) {
@@ -211,7 +213,7 @@ fn build_impact_adjacency(
         forward
             .entry(source.clone())
             .or_default()
-            .push(target.clone());
+            .push((target.clone(), rel.rel_type));
         // Restrict only the reverse walk. Downstream traversal and class
         // target member seeds retain their existing behavior.
         if options.expand_owners
@@ -225,7 +227,7 @@ fn build_impact_adjacency(
             reverse
                 .entry(target.clone())
                 .or_default()
-                .push(source.clone());
+                .push((source.clone(), rel.rel_type));
         }
     }
 
@@ -235,29 +237,40 @@ fn build_impact_adjacency(
 fn bfs_impact(
     graph: &KnowledgeGraph,
     seed_ids: &[String],
-    adjacency: &HashMap<String, Vec<String>>,
+    adjacency: &ImpactAdjacency,
     max_depth: usize,
+    upstream: bool,
 ) -> ImpactDirectionResult {
-    let mut visited: HashSet<String> = HashSet::new();
-    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    let mut visited: HashSet<(String, bool)> = HashSet::new();
+    let mut reported: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<(String, usize, bool)> = VecDeque::new();
     let mut nodes = Vec::new();
     let mut depth_counts = vec![0; max_depth];
 
     for seed in seed_ids {
-        if visited.insert(seed.clone()) {
-            queue.push_back((seed.clone(), 0));
+        if visited.insert((seed.clone(), false)) {
+            reported.insert(seed.clone());
+            queue.push_back((seed.clone(), 0, false));
         }
     }
 
-    while let Some((node_id, depth)) = queue.pop_front() {
+    while let Some((node_id, depth, arrived_from_call)) = queue.pop_front() {
         if depth >= max_depth {
             continue;
         }
         let Some(neighbors) = adjacency.get(&node_id) else {
             continue;
         };
-        for neighbor in neighbors {
-            if visited.contains(neighbor) {
+        for (neighbor, rel_type) in neighbors {
+            // A module-level caller is a useful result, but its importers do not
+            // call the target symbol merely by importing that module.
+            if upstream
+                && arrived_from_call
+                && *rel_type == RelationshipType::Imports
+                && graph
+                    .get_node(neighbor)
+                    .is_some_and(|node| node.label == NodeLabel::File)
+            {
                 continue;
             }
             if let Some(node) = graph.get_node(neighbor) {
@@ -269,16 +282,25 @@ fn bfs_impact(
                 }
             }
 
-            visited.insert(neighbor.clone());
-            let result_depth = depth + 1;
-            nodes.push(ImpactNode {
-                id: neighbor.clone(),
-                depth: result_depth,
-            });
-            if let Some(count) = depth_counts.get_mut(result_depth - 1) {
-                *count += 1;
+            let called_from_file = upstream
+                && *rel_type == RelationshipType::Calls
+                && graph
+                    .get_node(neighbor)
+                    .is_some_and(|node| node.label == NodeLabel::File);
+            if !visited.insert((neighbor.clone(), called_from_file)) {
+                continue;
             }
-            queue.push_back((neighbor.clone(), result_depth));
+            let result_depth = depth + 1;
+            if reported.insert(neighbor.clone()) {
+                nodes.push(ImpactNode {
+                    id: neighbor.clone(),
+                    depth: result_depth,
+                });
+                if let Some(count) = depth_counts.get_mut(result_depth - 1) {
+                    *count += 1;
+                }
+            }
+            queue.push_back((neighbor.clone(), result_depth, called_from_file));
         }
     }
 

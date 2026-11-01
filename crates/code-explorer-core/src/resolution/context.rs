@@ -101,10 +101,73 @@ impl<'a> ResolutionContext<'a> {
         result
     }
 
+    /// Resolve a name read as a JS/TS identifier: a free call `x()`,
+    /// `new X()`, `extends X`, or the value of `{ run: execute }`.
+    /// [`Self::resolve`] also serves member names (`this.x()`), which must
+    /// keep same-file properties such as class fields.
+    ///
+    /// A property (object key, class field, interface member) is never the
+    /// binding a bare identifier reads, so same-file properties are skipped:
+    /// another same-file definition of the name wins, else the named import.
+    /// Without either, there is no target. The later tiers match by name
+    /// only, and a homonymous property usually means the identifier is a
+    /// local the index does not hold (destructured prop, parameter).
+    pub fn resolve_lexical(&mut self, name: &str, from_file: &str) -> Option<TieredCandidates> {
+        let resolved = self.resolve(name, from_file)?;
+        let has_property = resolved.tier == ResolutionTier::SameFile
+            && is_js_ts_file(from_file)
+            && resolved
+                .candidates
+                .iter()
+                .any(|def| def.symbol_type == crate::graph::NodeLabel::Property);
+        if !has_property {
+            return Some(resolved);
+        }
+        let bindings: Vec<_> = resolved
+            .candidates
+            .iter()
+            .filter(|def| def.symbol_type != crate::graph::NodeLabel::Property)
+            .cloned()
+            .collect();
+        if !bindings.is_empty() && !self.is_member_alias(&bindings, name, from_file) {
+            return Some(TieredCandidates {
+                tier: ResolutionTier::SameFile,
+                candidates: bindings,
+            });
+        }
+        self.resolve_named_import(name, from_file)
+    }
+
+    /// Tier 2a alone: follow the named import binding of `name` in `from_file`.
+    fn resolve_named_import(&self, name: &str, from_file: &str) -> Option<TieredCandidates> {
+        let binding = self.named_import_map.get(from_file)?.get(name)?;
+        let mut visited = HashSet::new();
+        let candidates =
+            self.resolve_module_export(&binding.source_path, &binding.exported_name, &mut visited);
+        (!candidates.is_empty()).then_some(TieredCandidates {
+            tier: ResolutionTier::NamedImport,
+            candidates,
+        })
+    }
+
+    /// JS/TS module member aliases are also indexed as constants. The
+    /// binding describes their callable target, so do not let that new
+    /// Const node mask the named import resolution.
+    fn is_member_alias(
+        &self,
+        defs: &[std::sync::Arc<crate::symbol::SymbolDefinition>],
+        name: &str,
+        from_file: &str,
+    ) -> bool {
+        is_js_ts_file(from_file)
+            && defs.iter().all(|def| def.symbol_type == crate::graph::NodeLabel::Const)
+            && self.named_import_map.get(from_file).is_some_and(|bindings| bindings.contains_key(name))
+    }
+
     fn resolve_uncached(&self, name: &str, from_file: &str) -> Option<TieredCandidates> {
         // Tier 1: Same-file exact match
         if let Some(defs) = self.symbols.lookup_in_file(from_file, name) {
-            if !defs.is_empty() {
+            if !defs.is_empty() && !self.is_member_alias(defs, name, from_file) {
                 return Some(TieredCandidates {
                     tier: ResolutionTier::SameFile,
                     candidates: defs.to_vec(),
@@ -113,21 +176,8 @@ impl<'a> ResolutionContext<'a> {
         }
 
         // Tier 2a: Named import binding chain
-        if let Some(bindings) = self.named_import_map.get(from_file) {
-            if let Some(binding) = bindings.get(name) {
-                let mut visited = HashSet::new();
-                let candidates = self.resolve_module_export(
-                    &binding.source_path,
-                    &binding.exported_name,
-                    &mut visited,
-                );
-                if !candidates.is_empty() {
-                    return Some(TieredCandidates {
-                        tier: ResolutionTier::NamedImport,
-                        candidates,
-                    });
-                }
-            }
+        if let Some(resolved) = self.resolve_named_import(name, from_file) {
+            return Some(resolved);
         }
 
         // Tier 2a: Import-scoped
@@ -189,9 +239,12 @@ impl<'a> ResolutionContext<'a> {
 
         // Tier 3: Global fuzzy
         if let Some(defs) = self.symbols.lookup_global(name) {
+// Both conditions are required for a safe global callable match.
             let exported: Vec<_> = defs
                 .iter()
                 .filter(|d| d.is_exported && compatible_languages(from_file, &d.file_path))
+                .filter(|d| !matches!(d.symbol_type,
+                    crate::graph::NodeLabel::Const | crate::graph::NodeLabel::Property))
                 .cloned()
                 .collect();
             if !exported.is_empty() {
@@ -287,6 +340,13 @@ fn dedupe_candidates(candidates: &mut Vec<std::sync::Arc<crate::symbol::SymbolDe
     candidates.retain(|candidate| seen.insert(candidate.node_id.clone()));
 }
 
+fn is_js_ts_file(path: &str) -> bool {
+    matches!(
+        path.to_ascii_lowercase().rsplit('.').next(),
+        Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolutionStats {
     pub cache_hits: u64,
@@ -345,6 +405,167 @@ mod tests {
         assert_eq!(resolved.candidates.len(), 1);
         assert_eq!(resolved.candidates[0].file_path, "helper.ts");
         assert!(ctx.resolve("Error", "livereload.js").is_none());
+    }
+
+    #[test]
+    fn test_global_resolution_excludes_const_and_property() {
+        let mut symbols = SymbolTable::new();
+        for label in [NodeLabel::Const, NodeLabel::Property] {
+            symbols.add("data".into(), make_def("data", "config.py", label, true));
+            symbols.add("shared".into(), make_def("data", "config.py", label, true));
+        }
+        symbols.add(
+            "shared".into(),
+            make_def("function", "library.py", NodeLabel::Function, true),
+
+        );
+        let imports = ImportMap::new();
+        let packages = PackageMap::new();
+        let named = NamedImportMap::new();
+        let re_exports = ReExportMap::new();
+        let aliases = ModuleAliasMap::new();
+        let mut ctx =
+            ResolutionContext::new(&symbols, &imports, &packages, &named, &re_exports, &aliases);
+        assert!(ctx.resolve("data", "app.py").is_none());
+        let resolved = ctx.resolve("shared", "app.py").unwrap();
+        assert_eq!(resolved.tier, ResolutionTier::Global);
+        assert_eq!(resolved.candidates.len(), 1);
+        assert_eq!(resolved.candidates[0].symbol_type, NodeLabel::Function);
+    }
+
+    #[test]
+    fn test_mts_cts_member_alias_resolves_callable_target() {
+        for file in ["app.mts", "app.cts"] {
+            let mut symbols = SymbolTable::new();
+            symbols.add(
+                "execute".into(),
+                make_def("alias", file, NodeLabel::Const, false),
+            );
+            symbols.add(
+                "run".into(),
+                make_def("target", "api.ts", NodeLabel::Function, true),
+            );
+            let imports = ImportMap::new();
+            let packages = PackageMap::new();
+            let mut named = NamedImportMap::new();
+            named.entry(file.into()).or_default().insert(
+                "execute".into(),
+                NamedImportBinding {
+                    source_path: "api.ts".into(),
+                    exported_name: "run".into(),
+                    is_type_only: false,
+                },
+            );
+            let re_exports = ReExportMap::new();
+            let aliases = ModuleAliasMap::new();
+            let mut ctx = ResolutionContext::new(
+                &symbols,
+                &imports,
+                &packages,
+                &named,
+                &re_exports,
+                &aliases,
+            );
+            let resolved = ctx.resolve("execute", file).unwrap();
+            assert_eq!(resolved.tier, ResolutionTier::NamedImport, "{file}");
+            assert_eq!(resolved.candidates[0].node_id, "target");
+        }
+    }
+
+    #[test]
+    fn test_lexical_resolution_skips_same_file_properties() {
+        for (file, js_ts) in [("config.js", true), ("config.ts", true), ("config.py", false)] {
+            let mut symbols = SymbolTable::new();
+            // `compute` (imported) and `scale`: only an object key here.
+            // `handler`: a method here. `Widget`: an object key and a class.
+            for (name, id, label) in [
+                ("compute", "key_compute", NodeLabel::Property),
+                ("scale", "key_scale", NodeLabel::Property),
+                ("handler", "local_handler", NodeLabel::Method),
+                ("Widget", "key_widget", NodeLabel::Property),
+                ("Widget", "class_widget", NodeLabel::Class),
+            ] {
+                symbols.add(name.into(), make_def(id, file, label, false));
+            }
+            for name in ["compute", "scale", "handler"] {
+                symbols.add(
+                    name.into(),
+                    make_def(&format!("util_{name}"), "util.ts", NodeLabel::Function, true),
+                );
+            }
+            let imports = ImportMap::new();
+            let packages = PackageMap::new();
+            let mut named = NamedImportMap::new();
+            for name in ["compute", "handler"] {
+                named.entry(file.into()).or_default().insert(
+                    name.into(),
+                    NamedImportBinding {
+                        source_path: "util.ts".into(),
+                        exported_name: name.into(),
+                        is_type_only: false,
+                    },
+                );
+            }
+            let re_exports = ReExportMap::new();
+            let aliases = ModuleAliasMap::new();
+            let mut ctx = ResolutionContext::new(
+                &symbols,
+                &imports,
+                &packages,
+                &named,
+                &re_exports,
+                &aliases,
+            );
+            fn lexical(
+                ctx: &mut ResolutionContext<'_>,
+                name: &str,
+                file: &str,
+            ) -> (ResolutionTier, Vec<String>) {
+                let resolved = ctx.resolve_lexical(name, file).unwrap();
+                let ids = resolved.candidates.iter().map(|c| c.node_id.clone()).collect();
+                (resolved.tier, ids)
+            }
+
+            // A member name keeps the same-file property (`this.compute()`).
+            let member = ctx.resolve("compute", file).unwrap();
+            assert_eq!(member.tier, ResolutionTier::SameFile, "{file}");
+            assert_eq!(member.candidates[0].node_id, "key_compute", "{file}");
+
+            if js_ts {
+                // Imported name: follow the import.
+                assert_eq!(
+                    lexical(&mut ctx, "compute", file),
+                    (ResolutionTier::NamedImport, vec!["util_compute".to_string()]),
+                    "{file}"
+                );
+                // No import: no name-only guess, though the global tier
+                // would match util_scale.
+                assert_eq!(
+                    ctx.resolve("scale", file).unwrap().tier,
+                    ResolutionTier::SameFile,
+                    "{file}"
+                );
+                assert!(ctx.resolve_lexical("scale", file).is_none(), "{file}");
+                // Same-file class next to a homonymous key: the class only.
+                assert_eq!(
+                    lexical(&mut ctx, "Widget", file),
+                    (ResolutionTier::SameFile, vec!["class_widget".to_string()]),
+                    "{file}"
+                );
+            } else {
+                // Other languages keep the plain resolution.
+                assert_eq!(lexical(&mut ctx, "compute", file).0, ResolutionTier::SameFile, "{file}");
+                assert_eq!(lexical(&mut ctx, "Widget", file).1.len(), 2, "{file}");
+            }
+
+            // A callable same-file definition is not overridden.
+            assert_eq!(
+                lexical(&mut ctx, "handler", file),
+                (ResolutionTier::SameFile, vec!["local_handler".to_string()]),
+                "{file}"
+            );
+        }
+
     }
 
     #[test]
