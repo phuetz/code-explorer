@@ -110,7 +110,7 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
                 let (confidence, reason) =
                     caller_evidence.get(caller_id).copied().unwrap_or((0.0, ""));
                 println!(
-                    "  <- {} {} [confiance {:.2}; {}]",
+                    "  <- {} {} [confidence {:.2}; {}]",
                     c.label.as_str(),
                     c.properties.name,
                     confidence,
@@ -159,7 +159,7 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
                 let (confidence, reason) =
                     callee_evidence.get(callee_id).copied().unwrap_or((0.0, ""));
                 println!(
-                    "  -> {} {} [confiance {:.2}; {}]",
+                    "  -> {} {} [confidence {:.2}; {}]",
                     c.label.as_str(),
                     c.properties.name,
                     confidence,
