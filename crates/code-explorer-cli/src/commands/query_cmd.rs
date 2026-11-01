@@ -41,6 +41,7 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
+    super::utils::warn_if_no_symbols(&graph);
     if let Some(symbol) = callers_intent(query) {
         let callers = indexed_callers(&graph, &symbol, file_type);
         if !callers.is_empty() {

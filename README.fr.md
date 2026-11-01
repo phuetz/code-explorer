@@ -60,7 +60,7 @@ n'est pas un facteur universel de gain. [Commandes et limites du rejeu](docs/ben
 - **Feedback par Page** — Widget de feedback intégré sur chaque page pour suivre la qualité et l'utilité du contenu.
 - **Application Desktop** — Application Tauri v2 avec visualisation interactive du graphe, vue treemap, chat intelligent et palette de commandes (Ctrl+K)
 - **Chat Intelligent** — Q&A de code assisté par IA avec réponses en streaming, analyse de complexité des requêtes, plans de recherche multi-étapes et mode recherche approfondie. Supporte Ollama, OpenAI, Anthropic, OpenRouter et Gemini (avec mode raisonnement)
-- **Serveur MCP** — 27 outils accessibles à tout agent IA compatible MCP (Claude, Cursor, VS Code, etc.)
+- **Serveur MCP** — 7 outils essentiels par défaut, et un catalogue complet avec `--all-tools`, accessibles à tout agent IA compatible MCP (Claude, Cursor, VS Code, etc.)
 - **Skill Claude Code** — Skill `/code-explorer` intégré qui permet à Claude d'interroger le graphe de connaissances pendant votre conversation, avec invocation automatique sur les questions en langage naturel
 - **Rapport de Santé du Code** — Commande `code-explorer report` combinant hotspots, couplage temporel, ownership et métriques du graphe en un score de santé (A-E)
 - **Recherche Hybride** — Recherche lexicale BM25 + embeddings sémantiques ONNX optionnels, fusionnés par Reciprocal Rank Fusion. Reranker LLM optionnel pour réordonner les résultats en post-traitement, avec repli automatique si le modèle est indisponible.
@@ -118,7 +118,7 @@ Le site HTML inclut :
 |-----------|---------|----------------|--------------|
 | **Rust** | 1.75+ | Tout | [rustup.rs](https://rustup.rs/) |
 | **Compilateur C/C++** | - | Grammaires tree-sitter | Windows: Visual Studio Build Tools. Linux: `apt install build-essential`. macOS: `xcode-select --install` |
-| **Node.js** | 18+ | Frontend de l'app desktop | [nodejs.org](https://nodejs.org/) |
+| **Node.js** | 22 LTS+ | Frontend de l'app desktop | [nodejs.org](https://nodejs.org/) |
 | **git** | 2.0+ | Analytics git (hotspots, couplage, ownership) | Déjà installé sur la plupart des systèmes |
 | **CMake** | 3.15+ | Backend KuzuDB (optionnel) | Windows: `winget install cmake`. Linux: `apt install cmake` |
 
@@ -129,7 +129,7 @@ Le site HTML inclut :
 git clone https://github.com/phuetz/code-explorer.git
 cd code-explorer
 
-# 2. Compiler la CLI (mode release, ~35 Mo)
+# 2. Compiler la CLI (mode release)
 cargo build --release -p code-explorer-cli
 
 # Le binaire se trouve à :
@@ -157,16 +157,22 @@ build-release.bat desktop   # Desktop uniquement
 ./build-release.sh cli      # CLI uniquement
 ```
 
-Scripts Windows pour travailler en local rapidement :
+Sous Windows, après compilation et ajout du binaire au `PATH` :
 
 ```powershell
-.\config-chatgpt.cmd        # Configure ChatGPT OAuth avec gpt-5.5
-.\login-chatgpt.cmd         # Connexion OAuth ChatGPT
-.\code-explorer.cmd chat         # Backend 3010 + chat React 5176
-.\code-explorer.cmd chat -ChatPort 5174  # Compatibilite avec un ancien onglet
-.\start-desktop.cmd         # UI desktop + Tauri
-.\check-code-explorer.cmd        # Lint/tests/build principaux
+code-explorer analyze D:\chemin\vers\projet
+code-explorer serve --port 3010 --no-auth  # local mono-utilisateur
 ```
+
+Dans un second terminal, depuis le dépôt, démarrez le chat React :
+
+```powershell
+npm ci --prefix chat-ui
+$env:VITE_MCP_URL = "http://127.0.0.1:3010"
+npm --prefix chat-ui run dev -- --host 127.0.0.1 --port 5176
+```
+
+Pour lancer les tests Rust : `cargo test --workspace`.
 
 Le chat React affiche le LLM/modèle/niveau de raisonnement actif, horodate les messages, rend Mermaid et le code colorisé, exporte les conversations en Markdown/PDF, et propose un diagnostic copiable quand le backend ou la liste des projets est inaccessible.
 
@@ -312,7 +318,7 @@ code-explorer generate --path D:\chemin\vers\projet html
 # Générer avec enrichissement LLM (nécessite un LLM configuré)
 code-explorer generate --path D:\chemin\vers\projet html --enrich
 code-explorer generate --path D:\chemin\vers\projet html --enrich --enrich-profile strict
-code-explorer generate --path D:\chemin\vers\projet html --enrich --lang en
+code-explorer generate --path D:\chemin\vers\projet html --enrich --lang en --enrich-lang en
 
 # Langue des documents : une seule par document (fr par défaut, ou en).
 # Titres, tableaux, légendes, couverture PDF et page de garde DOCX suivent --lang ;
@@ -536,8 +542,8 @@ En mode serveur MCP, Code Explorer expose ces outils :
 | `query` | Recherche en langage naturel dans le graphe |
 | `context` | Vue 360° d'un symbole : appelants, appelés, imports, exports, hiérarchie |
 | `impact` | Analyse de rayon d'impact — amont, aval ou les deux |
-| `detect_changes` | Analyser les changements non committés et leur impact |
-| `rename` | Trouver toutes les références à mettre à jour pour un renommage |
+| `search_code` | Rechercher du texte dans le code indexé |
+| `read_file` | Lire un fichier du dépôt indexé |
 | `cypher` | Exécuter une requête Cypher en lecture seule |
 
 ## Installer comme plugin Claude Code (une commande)
@@ -597,7 +603,7 @@ Le skill est défini dans `.claude/skills/code-explorer/SKILL.md` et fonctionne 
 
 ### 2. Serveur MCP (pour tout agent IA)
 
-Un serveur [Model Context Protocol](https://modelcontextprotocol.io/) standard exposant 27 outils. Compatible avec Claude Desktop, Cursor, VS Code Copilot, et tout agent MCP.
+Un serveur [Model Context Protocol](https://modelcontextprotocol.io/) standard exposant 7 outils essentiels par défaut ; `--all-tools` active le catalogue complet. Compatible avec Claude Desktop, Cursor, VS Code Copilot, et tout agent MCP.
 
 ```bash
 code-explorer mcp          # transport stdio

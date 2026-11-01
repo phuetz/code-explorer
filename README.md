@@ -292,7 +292,7 @@ The full catalog is opt-in: use `code-explorer mcp --all-tools` (MCP client `arg
 
 The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). For HTTP, use `code-explorer serve --sfd-tools`; for the desktop shared chat backend, launch with `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop`. They add three tools to either catalog and cannot be called until enabled.
 
-For a narrower upstream impact, use `impact <symbol> --direction upstream --no-owner-expansion` (MCP: `expand_owners: false`). This can omit constructor-mediated callers; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
+Upstream impact excludes owner expansion by default; use `--expand-owners` (MCP: `expand_owners: true`) to include it. Use `--depth` to limit traversal and `--exclude-tests` to exclude test symbols. Without owner expansion, constructor-mediated callers may be omitted; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
 
 **Any MCP client** — point it at `code-explorer mcp` (stdio), or `CODE_EXPLORER_HTTP_TOKEN=<secret> code-explorer serve --port 3010` for the HTTP transport (a fresh session token is generated when none is configured; `--no-auth` opts out on loopback only).
 
@@ -330,7 +330,7 @@ The skill checks `code-explorer status`, indexes if needed, then answers with `c
 |---|---|
 | **Knowledge Graph** | 50+ node types, 27 typed relationship kinds (calls, imports, inheritance, ownership), O(1) lookup, persisted snapshots |
 | **14 Languages** | JS, TS, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Razor — tree-sitter parsers with per-language structural nesting & call resolution |
-| **MCP Server** | 27 tools by default (30 with SFD), stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
+| **MCP Server** | 7 essential tools by default; `--all-tools` enables the full catalog and `--sfd-tools` adds SFD tools, stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
 | **Hybrid Search** | BM25 lexical + optional ONNX semantic embeddings, fused via Reciprocal Rank Fusion; optional LLM reranker |
 | **Impact / Blast Radius** | Upstream callers, downstream callees, transitive reach of any symbol |
 | **Git Analytics** | Hotspots (churn), temporal coupling, ownership, single-score health report (A–E) |

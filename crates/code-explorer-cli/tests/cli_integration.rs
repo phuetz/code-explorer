@@ -335,13 +335,14 @@ fn cli_ownership_on_self() {
 
 #[test]
 fn cli_cypher_no_index() {
-    // Cypher without an index should exit gracefully (not panic)
+    let empty_repo = tempfile::tempdir().expect("failed to create empty repository");
     let output = code_explorer()
+        .current_dir(empty_repo.path())
         .args(["cypher", "MATCH (n) RETURN n LIMIT 1"])
         .output()
         .expect("failed to run code-explorer cypher");
-    // Should succeed (prints error message but exits 0)
-    assert!(output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No index found"));
 }
 
 #[test]

@@ -32,3 +32,14 @@ pub fn check_and_warn_stale_index(repo_path: &Path) {
         }
     }
 }
+
+/// Warn when the snapshot contains no searchable symbols.
+pub fn warn_if_no_symbols(graph: &code_explorer_core::graph::KnowledgeGraph) {
+    use code_explorer_core::graph::types::NodeLabel;
+    if !graph.iter_nodes().any(|node| !matches!(node.label,
+        NodeLabel::Project | NodeLabel::Package | NodeLabel::Module | NodeLabel::Folder
+        | NodeLabel::File | NodeLabel::Import | NodeLabel::Community | NodeLabel::Process
+    )) {
+        eprintln!("Warning: index contains 0 symbols; check the supported files and exclusions.");
+    }
+}
