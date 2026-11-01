@@ -102,20 +102,25 @@ pub async fn run_pipeline(
     // Phase 1b: Create File/Folder nodes
     let manifests = phases::structure::scan_manifests(repo_path, &exclusions);
     phases::structure::create_structure_nodes_with(&mut graph, &file_entries, &manifests);
-    // Retain File metadata as audit provenance, but keep excluded source code
-    // out of AST extraction, calls, communities and business processes.
+    // Preserve vendor and minified symbols for search. Generated or explicitly
+    // excluded files keep metadata but do not participate in AST extraction.
     let mut excluded_sources = std::collections::BTreeMap::new();
     if !options.include_generated && !options.third_party.include_all {
         let policy = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
-            &graph, &options.third_party,
+            &graph,
+            &options.third_party,
         );
         file_entries.retain(|file| {
             if let Some((kind, _)) = policy.entry_of(&file.path) {
-                *excluded_sources.entry(kind.as_str().to_string()).or_insert(0) += 1;
-                false
-            } else {
-                true
+                use code_explorer_core::config::third_party::ThirdPartyKind;
+                if matches!(kind, ThirdPartyKind::Generated | ThirdPartyKind::Declared) {
+                    *excluded_sources
+                        .entry(kind.as_str().to_string())
+                        .or_insert(0) += 1;
+                    return false;
+                }
             }
+            true
         });
     }
     let total_files = file_entries.len();
@@ -871,6 +876,54 @@ public class HomeController : Controller
         });
         assert!(has_class, "Should detect HomeController class");
 
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_pipeline_javascript_template_constant_is_searchable() {
+        let dir = create_test_dir();
+        fs::write(dir.join("shader.js"), "const EARTH_FS = `ocean lighting color`;\nconst LIMIT = 42;\nconst SETTINGS = { enabled: true };\nconst VALUE = makeValue();\nconst run = () => 1;\nfunction local() { const HIDDEN = `private`; }\n").unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        let constant = result
+            .graph
+            .iter_nodes()
+            .find(|node| node.properties.name == "EARTH_FS")
+            .expect("top-level constant");
+        assert_eq!(constant.label, NodeLabel::Const);
+        assert!(constant
+            .properties
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ocean lighting"));
+        let fts = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph);
+        assert!(fts
+            .search(&result.graph, "ocean lighting", None, 5)
+            .iter()
+            .any(|hit| hit.name == "EARTH_FS"));
+        for name in ["LIMIT", "SETTINGS", "VALUE"] {
+            assert!(
+                result
+                    .graph
+                    .iter_nodes()
+                    .any(|node| node.label == NodeLabel::Const && node.properties.name == name),
+                "missing constant {name}"
+            );
+        }
+        assert!(result
+            .graph
+            .iter_nodes()
+            .any(|node| node.label == NodeLabel::Function && node.properties.name == "run"));
+        assert!(!result
+            .graph
+            .iter_nodes()
+            .any(|node| node.label == NodeLabel::Const && node.properties.name == "run"));
+        assert!(!result
+            .graph
+            .iter_nodes()
+            .any(|node| node.properties.name == "HIDDEN"));
         cleanup(&dir);
     }
 
@@ -5971,17 +6024,20 @@ public static class Endpoints
                 .any(|e| e.contains("src/App/IDialogService.cs")),
             "the typed call should reach the production interface, got {to_real:?}"
         );
-        assert!(graph.iter_relationships().any(|rel| {
-            rel.rel_type == code_explorer_core::graph::RelationshipType::Implements
-                && graph.get_node(&rel.source_id).is_some_and(|n| {
-                    n.properties.file_path == "src/App/DialogService.cs"
-                        && n.properties.name == "ShowInputDialogAsync"
-                })
-                && graph.get_node(&rel.target_id).is_some_and(|n| {
-                    n.properties.file_path == "src/App/IDialogService.cs"
-                        && n.properties.name == "ShowInputDialogAsync"
-                })
-        }), "the production implementation must dispatch through the interface");
+        assert!(
+            graph.iter_relationships().any(|rel| {
+                rel.rel_type == code_explorer_core::graph::RelationshipType::Implements
+                    && graph.get_node(&rel.source_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/DialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+                    && graph.get_node(&rel.target_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/IDialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+            }),
+            "the production implementation must dispatch through the interface"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

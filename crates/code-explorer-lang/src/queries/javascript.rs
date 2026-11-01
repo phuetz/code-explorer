@@ -8,6 +8,16 @@ pub const QUERIES: &str = r#"
 (method_definition
   name: (property_identifier) @name) @definition.method
 
+; Top-level constants; callable declarations are handled by function patterns.
+(program
+  (lexical_declaration "const"
+    (variable_declarator name: (identifier) @name value: (_)))) @definition.const
+
+(program
+  (export_statement declaration:
+    (lexical_declaration "const"
+      (variable_declarator name: (identifier) @name value: (_))))) @definition.const
+
 (lexical_declaration
   (variable_declarator
     name: (identifier) @name

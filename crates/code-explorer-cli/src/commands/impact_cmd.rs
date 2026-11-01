@@ -26,7 +26,7 @@ pub async fn run(
 
     if !snap.exists() {
         return Err(anyhow::anyhow!(
-            "No graph snapshot found. Run 'code-explorer analyze' first."
+            "No graph snapshot found. Run 'code-explorer analyze' here, or use --repo PATH / cd to an indexed repository."
         ));
     }
 

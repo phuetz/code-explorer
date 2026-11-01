@@ -930,7 +930,7 @@ fn analyze_counts_candidates_before_parsing() {
         "the candidate count must be the real one:\n{stdout}"
     );
     assert!(
-        stdout.contains("Exclusions:") && stdout.contains("node_modules"),
+        stdout.contains("Exclusions:") && stdout.contains("target"),
         "analyze must name the rules it applied:\n{stdout}"
     );
 }
@@ -1008,7 +1008,7 @@ fn max_files_zero_removes_the_guard() {
 }
 
 #[test]
-fn default_exclusions_keep_vendored_code_out_of_the_index() {
+fn default_exclusions_keep_vendored_code_and_skip_archives() {
     let repo = TestRepo::new("vendored");
     seed_budget_modules(&repo, "src", 5);
     seed_budget_modules(&repo, "node_modules/left-pad", 40);
@@ -1018,8 +1018,8 @@ fn default_exclusions_keep_vendored_code_out_of_the_index() {
     assert_success(&output, "analyze");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("5 parseable"),
-        "vendored and archived code must not be indexed:\n{stdout}"
+        stdout.contains("45 parseable"),
+        "vendored code must be indexed and archived code skipped:\n{stdout}"
     );
 
     let output = repo.explorer(&[
@@ -1699,14 +1699,7 @@ fn argon_generated_sources_are_excluded_counted_and_explicitly_restored() {
         &repo.explorer(&["analyze", path, "--skip-git"]),
         "default analyze",
     );
-    for name in [
-        "bundled_library",
-        "generated_client",
-        "vendored_library",
-        "compact_output",
-        "GeneratedProto",
-        "GeneratedCall",
-    ] {
+    for name in ["generated_client", "GeneratedProto", "GeneratedCall"] {
         assert!(
             !graph().iter_nodes().any(|n| n.properties.name == name),
             "excluded symbol {name} entered the graph"
@@ -1718,9 +1711,13 @@ fn argon_generated_sources_are_excluded_counted_and_explicitly_restored() {
     let meta: serde_json::Value =
         serde_json::from_slice(&fs::read(repo.path().join(".codeexplorer/meta.json")).unwrap())
             .unwrap();
-    assert_eq!(meta["stats"]["excluded_sources"]["minified"], 2);
+    for name in ["bundled_library", "vendored_library", "compact_output"] {
+        assert!(
+            graph().iter_nodes().any(|n| n.properties.name == name),
+            "missing {name}"
+        );
+    }
     assert_eq!(meta["stats"]["excluded_sources"]["generated"], 3);
-    assert_eq!(meta["stats"]["excluded_sources"]["vendored"], 1);
     fs::write(
         repo.path().join("src/client.js"),
         "// @generated\nfunction changed_generated_client() {}\n",
@@ -2616,4 +2613,300 @@ fn regression_impact_cli_depth_and_owner_opt_in() {
             .status
             .success());
     }
+}
+
+#[test]
+fn missing_snapshot_explains_how_to_target_an_indexed_child() {
+    let repo = TestRepo::new("parent-guidance");
+    let output = code_explorer()
+        .current_dir(repo.path())
+        .args(["query", "example"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--repo") && stderr.contains("cd"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn query_prioritizes_application_symbols_but_keeps_vendored_symbols() {
+    let repo = TestRepo::new("query-third-party");
+    fs::create_dir_all(repo.path().join("vendor")).unwrap();
+    fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
+    fs::write(repo.path().join("src/game.js"), "function toggleAutopilot() {}\nfunction bindTouchButton() {}\nfunction showFinishScreen() {}\n").unwrap();
+    fs::write(
+        repo.path().join("vendor/library.js"),
+        "function finish() {}\nfunction controls() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("node_modules/pkg/library.js"),
+        "function finishVendor() {}\n",
+    )
+    .unwrap();
+    let indexed = repo.explorer(&["analyze", repo.path().to_str().unwrap()]);
+    assert_success(&indexed, "analyze");
+    let query = "autopilot touch controls finish race";
+    let output = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        repo.path().to_str().unwrap(),
+        "--limit",
+        "3",
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for name in ["toggleAutopilot", "bindTouchButton", "showFinishScreen"] {
+        assert!(stdout.contains(name), "{stdout}");
+    }
+    assert!(
+        stdout.contains("3 résultats tiers masqués au-delà de cette page"),
+        "{stdout}"
+    );
+    let vendor = repo.explorer(&[
+        "query",
+        "finishVendor",
+        "--repo",
+        repo.path().to_str().unwrap(),
+        "--include-third-party",
+    ]);
+    assert_success(&vendor, "query vendor");
+    assert!(String::from_utf8_lossy(&vendor.stdout).contains("finishVendor"));
+}
+
+#[test]
+fn query_pasted_exact_name_precedes_project_partials() {
+    let repo = TestRepo::new("query-pasted-exact");
+    fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
+    fs::write(repo.path().join("src/app.js"), "function HTTPServer() {}\n").unwrap();
+    fs::write(
+        repo.path().join("node_modules/pkg/index.js"),
+        "function server() {}\n",
+    )
+    .unwrap();
+    let indexed = repo.explorer(&["analyze", repo.path().to_str().unwrap()]);
+    assert_success(&indexed, "analyze");
+    for query in ["server;", "\"server\"", "SERVER()"] {
+        let output = repo.explorer(&["query", query, "--repo", repo.path().to_str().unwrap()]);
+        assert_success(&output, "query");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let exact = stdout.find("node_modules/pkg/index.js").expect(&stdout);
+        let partial = stdout.find("src/app.js").expect(&stdout);
+        assert!(exact < partial, "{query}: {stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn context_with_closed_stdout_exits_silently() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    let repo = TestRepo::new("closed-context");
+    fs::write(repo.path().join("src/main.rs"), "fn Commands() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let (reader, writer) = UnixStream::pair().unwrap();
+    drop(reader);
+    let writer: OwnedFd = writer.into();
+    let output = code_explorer()
+        .args([
+            "context",
+            "Commands",
+            "--repo",
+            repo.path().to_str().unwrap(),
+        ])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .stdout(Stdio::from(writer))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn query_callers_falls_back_for_non_callable_symbols() {
+    let repo = TestRepo::new("callers-fallback");
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "mod pagination_tests { fn paging() {} }\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "pagination_tests callers",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // The header echoes the query, so only a result location proves the fallback.
+    assert!(stdout.contains("src/lib.rs"), "{stdout}");
+    assert!(!stdout.contains("Callers of pagination_tests:"), "{stdout}");
+}
+
+#[test]
+fn query_lists_indexed_callers_of_a_function() {
+    let repo = TestRepo::new("callers-listed");
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function helper() {}\nfunction alpha() { helper(); }\nfunction beta() { helper(); }\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    for query in [
+        "who calls helper",
+        "helper callers",
+        "callers of helper?",
+        "qui appelle helper",
+    ] {
+        let output = repo.explorer(&["query", query, "--repo", repo.path().to_str().unwrap()]);
+        assert_success(&output, "query");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("Callers of helper:"), "{query}: {stdout}");
+        assert!(stdout.contains("alpha src/app.js:2"), "{query}: {stdout}");
+        assert!(stdout.contains("beta src/app.js:3"), "{query}: {stdout}");
+        assert!(!stdout.contains("src/app.js:1"), "{query}: {stdout}");
+    }
+}
+
+#[test]
+fn query_callers_falls_back_when_no_caller_is_indexed() {
+    let repo = TestRepo::new("callers-none");
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function lonely() {}\nfunction other() {}\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "who calls lonely",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("Callers of lonely:"), "{stdout}");
+    assert!(stdout.contains("src/app.js:1"), "{stdout}");
+}
+
+#[test]
+fn query_finds_explicit_declarations_added_after_indexing() {
+    let repo = TestRepo::new("live-declarations");
+    let source = repo.path().join("src/app.js");
+    fs::write(&source, "function existing() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    fs::write(
+        &source,
+        "function existing() {}\nfunction freshThing() {}\nfunction newThing() {}\n",
+    )
+    .unwrap();
+    let output = repo.explorer(&[
+        "query",
+        "freshThing newThing",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // The header echoes the query, so check result locations and evidence.
+    assert!(
+        stdout.contains("src/app.js:2") && stdout.contains("src/app.js:3"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("preuve: function freshThing() {}")
+            && stdout.contains("preuve: function newThing() {}"),
+        "{stdout}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("index perime"));
+}
+
+#[test]
+fn query_finds_shell_functions_without_executing_script() {
+    let repo = TestRepo::new("shell-declarations");
+    fs::write(
+        repo.path().join("setup.sh"),
+        "build_release() { :; }\nfunction publish_release { :; }\ngo() { :; }\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join("src/main.rs"), "fn unrelated() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "build_release publish_release",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("build_release") && stdout.contains("publish_release"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("setup.sh:1") && stdout.contains("setup.sh:2"),
+        "{stdout}"
+    );
+    let exact = repo.explorer(&["query", "go", "--repo", repo.path().to_str().unwrap()]);
+    assert_success(&exact, "query shell by exact name");
+    assert!(String::from_utf8_lossy(&exact.stdout).contains("setup.sh:3"));
+}
+
+#[test]
+fn query_flags_mismatched_module_excerpt_after_source_changes() {
+    let repo = TestRepo::new("stale-module-excerpt");
+    let source = repo.path().join("src/lib.rs");
+    fs::write(&source, "mod tracked_module { fn example() {} }\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    fs::write(
+        &source,
+        "// inserted line\nmod tracked_module { fn example() {} }\n",
+    )
+    .unwrap();
+    let output = repo.explorer(&[
+        "query",
+        "tracked_module",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("extrait non concordant"), "{stdout}");
+    assert!(!stdout.contains("preuve: // inserted line"), "{stdout}");
 }

@@ -59,6 +59,9 @@ pub struct LocalBackend {
     /// Cached full-text search index, built lazily.
     fts_cache: HashMap<PathBuf, Arc<FtsIndex>>,
     browse_cache: HashMap<PathBuf, Arc<BrowseIndex>>,
+    /// Sources already compared with each repository's manifest, so repeated
+    /// queries on a clean index only stat files instead of re-hashing them.
+    verified_sources: HashMap<PathBuf, code_explorer_ingest::freshness::VerifiedSources>,
 }
 
 #[derive(Default)]
@@ -176,6 +179,7 @@ impl LocalBackend {
             indexes_cache: HashMap::new(),
             fts_cache: HashMap::new(),
             browse_cache: HashMap::new(),
+            verified_sources: HashMap::new(),
         }
     }
 
@@ -610,7 +614,9 @@ impl LocalBackend {
                     }
                     if let Some(cwd) = &self.current_dir {
                         for path in cwd.ancestors() {
-                            if let Some(entry) = entry_from_disk(&path.to_string_lossy()).filter(index_is_present) {
+                            if let Some(entry) =
+                                entry_from_disk(&path.to_string_lossy()).filter(index_is_present)
+                            {
                                 return Ok(entry);
                             }
                         }
@@ -880,9 +886,38 @@ impl LocalBackend {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let snap_path = {
+        let (snap_path, stale_warning) = {
             let entry = self.resolve_repo(repo_name)?;
-            std::path::Path::new(&entry.storage_path).join("graph.bin")
+            let path = std::path::Path::new(&entry.path);
+            let head = code_explorer_core::storage::git::current_commit(path);
+            let commit_changed = head.as_ref().is_some_and(|head| {
+                head != &entry.last_commit
+                    && !code_explorer_ingest::freshness::only_agent_integration_committed(
+                        path,
+                        &entry.last_commit,
+                        head,
+                    )
+            });
+            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
+                path,
+                self.verified_sources.entry(path.to_path_buf()).or_default(),
+            );
+            let warning = (commit_changed || dirty).then(|| {
+                format!(
+                    "index perime (commit {}, HEAD {}{})",
+                    entry.last_commit,
+                    head.as_deref().unwrap_or("unknown"),
+                    if dirty {
+                        "; sources modifiees depuis indexation"
+                    } else {
+                        ""
+                    }
+                )
+            });
+            (
+                std::path::Path::new(&entry.storage_path).join("graph.bin"),
+                warning,
+            )
         };
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
@@ -898,7 +933,8 @@ impl LocalBackend {
                 }],
                 "_meta": {
                     "hint": hints::hint_for("query"),
-                    "resultCount": results.len()
+                    "resultCount": results.len(),
+                    "staleWarning": stale_warning
                 }
             }));
         }
@@ -971,6 +1007,7 @@ impl LocalBackend {
                 "hint": hints::hint_for("query"),
                 "resultCount": results.len(),
                 "processCount": processes_vec.len(),
+                "staleWarning": stale_warning,
             }
         }))
     }
@@ -4074,6 +4111,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn query_warns_about_uncommitted_indexed_source_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let source = repo.join("sample.rs");
+        std::fs::write(&source, "fn hello() {}\n").unwrap();
+        let storage = repo.join(".codeexplorer");
+        std::fs::create_dir_all(&storage).unwrap();
+        let entries = code_explorer_ingest::phases::structure::walk_repository(repo).unwrap();
+        let manifest = code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
+        code_explorer_ingest::manifest::save_manifest(
+            &manifest,
+            &code_explorer_ingest::manifest::manifest_path(&storage),
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node(
+            "hello",
+            NodeLabel::Function,
+            "hello",
+            "sample.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "freshness".into(),
+            path: repo.display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for grouped in [true, false] {
+            let args = json!({"repo":"freshness", "query":"hello", "group_by_process":grouped});
+            assert!(
+                backend.call_tool("query", &args).await.unwrap()["_meta"]["staleWarning"].is_null()
+            );
+            std::fs::write(&source, "fn hello() { changed(); }\n").unwrap();
+            let result = backend.call_tool("query", &args).await.unwrap();
+            assert!(
+                result["_meta"]["staleWarning"]
+                    .as_str()
+                    .unwrap()
+                    .contains("sources modifiees"),
+                "{result}"
+            );
+            std::fs::write(&source, "fn hello() {}\n").unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn symbol_tools_share_exact_identity_and_report_every_ambiguity() {
         let temp = tempfile::tempdir().unwrap();
         let storage = temp.path().join(".codeexplorer");
@@ -4752,10 +4839,16 @@ mod tests {
         backend.registry = vec![entry_for(&project), other.clone(), third.clone()];
         // Simulate a captured launch cwd without changing the process cwd.
         backend.current_dir = Some(project.join("subdir"));
-        assert_eq!(backend.resolve_repo(None).unwrap().path, project.display().to_string());
+        assert_eq!(
+            backend.resolve_repo(None).unwrap().path,
+            project.display().to_string()
+        );
         backend = backend.with_default_repo("other".into());
         assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
-        assert_eq!(backend.resolve_repo(Some("third")).unwrap().path, third.path);
+        assert_eq!(
+            backend.resolve_repo(Some("third")).unwrap().path,
+            third.path
+        );
         backend.default_repo = None;
         backend.current_dir = Some(dir.clone());
         assert!(backend.resolve_repo(None).is_err());
