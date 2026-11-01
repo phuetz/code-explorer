@@ -1075,23 +1075,44 @@ fn create_definition_node(
 ) {
     let qualified_name = format!("{}:{}", file.path, name);
     let node_id = if lang == SupportedLanguage::CSharp
-        && matches!(label, NodeLabel::Method | NodeLabel::Constructor | NodeLabel::Function)
+        && matches!(
+            label,
+            NodeLabel::Method | NodeLabel::Constructor | NodeLabel::Function
+        ) {
+        crate::phases::csharp_calls::callable_id(
+            *node,
+            &file.path,
+            file.content.as_bytes(),
+            label.as_str(),
+        )
+        .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
+    } else if lang == SupportedLanguage::CSharp
+        && matches!(
+            label,
+            NodeLabel::Class | NodeLabel::Interface | NodeLabel::Struct | NodeLabel::Record
+        )
     {
-        crate::phases::csharp_calls::callable_id(*node, &file.path, file.content.as_bytes(), label.as_str())
-            .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
-    } else if lang == SupportedLanguage::CSharp && matches!(label, NodeLabel::Class | NodeLabel::Interface | NodeLabel::Struct | NodeLabel::Record) {
-        crate::phases::csharp_calls::type_id(*node, &file.path, file.content.as_bytes(), label.as_str())
-            .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
+        crate::phases::csharp_calls::type_id(
+            *node,
+            &file.path,
+            file.content.as_bytes(),
+            label.as_str(),
+        )
+        .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
     } else {
         generate_id(label.as_str(), &qualified_name)
     };
 
     // Count parameters if we have params text
     let parameter_count = params_text.map(count_parameters).or_else(|| {
-        (lang == SupportedLanguage::CSharp).then(|| {
-            node.parent()?.child_by_field_name("parameters")
-                .and_then(|p| p.utf8_text(file.content.as_bytes()).ok()).map(count_parameters)
-        }).flatten()
+        (lang == SupportedLanguage::CSharp)
+            .then(|| {
+                node.parent()?
+                    .child_by_field_name("parameters")
+                    .and_then(|p| p.utf8_text(file.content.as_bytes()).ok())
+                    .map(count_parameters)
+            })
+            .flatten()
     });
 
     // Check export status using the language provider
@@ -1139,7 +1160,8 @@ fn create_definition_node(
             language: Some(lang),
             is_exported: Some(is_exported),
             is_test: (code_explorer_core::test_paths::is_test_path(&file.path)
-                || definition_is_test(*node, file.content.as_bytes(), lang)).then_some(true),
+                || definition_is_test(*node, file.content.as_bytes(), lang))
+            .then_some(true),
             parameter_count,
             complexity,
             description: if label == NodeLabel::Const && lang == SupportedLanguage::JavaScript {
@@ -1372,7 +1394,9 @@ fn find_enclosing_class_id(
                     _ => "Class",
                 };
                 if file_path.ends_with(".cs") {
-                    return crate::phases::csharp_calls::type_id(ancestor, file_path, content, label_str);
+                    return crate::phases::csharp_calls::type_id(
+                        ancestor, file_path, content, label_str,
+                    );
                 }
                 let qualified = format!("{}:{}", file_path, class_name);
                 return Some(generate_id(label_str, &qualified));
@@ -1459,7 +1483,9 @@ pub(super) fn find_enclosing_method_id(
                     "Method"
                 };
                 if file_path.ends_with(".cs") {
-                    return crate::phases::csharp_calls::callable_id(name_node, file_path, content, label_str);
+                    return crate::phases::csharp_calls::callable_id(
+                        name_node, file_path, content, label_str,
+                    );
                 }
                 let qualified = format!("{}:{}", file_path, method_name);
                 return Some(generate_id(label_str, &qualified));
@@ -1947,10 +1973,16 @@ fn extract_call(
         .get("call.args")
         .map(|(text, _)| count_parameters(text))
         .or_else(|| {
-            (lang == SupportedLanguage::CSharp).then(|| {
-                captures.get("call")?.1.child_by_field_name("arguments")
-                    .and_then(|p| p.utf8_text(file.content.as_bytes()).ok()).map(count_parameters)
-            }).flatten()
+            (lang == SupportedLanguage::CSharp)
+                .then(|| {
+                    captures
+                        .get("call")?
+                        .1
+                        .child_by_field_name("arguments")
+                        .and_then(|p| p.utf8_text(file.content.as_bytes()).ok())
+                        .map(count_parameters)
+                })
+                .flatten()
         });
 
     // Resolve enclosing method as call source (fallback to file node)

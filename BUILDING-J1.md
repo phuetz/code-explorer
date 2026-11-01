@@ -12,7 +12,7 @@ export CARGO_INCREMENTAL=0
 Le mode `desktop` construit aussi le CLI. Le hook Tauri construit et copie le
 CLI dans `crates/code-explorer-desktop/binaries/code-explorer-<target>` avant
 le paquetage `externalBin`. Les paquets et le CLI sont sous
-`$CARGO_TARGET_DIR/release`. Les versions CLI, Tauri et interface sont 0.2.1.
+`$CARGO_TARGET_DIR/release`. Les versions CLI, Tauri et interface sont 0.3.0.
 Pour ne construire que DEB/RPM : `./build-release.sh desktop --bundles deb,rpm`.
 Ce sont aussi les formats choisis par défaut sous Linux pour J1. AppImage peut
 être demandé explicitement avec `--bundles appimage`, mais n'est pas validé ici

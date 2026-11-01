@@ -2000,6 +2000,62 @@ fn argon_docx_never_contacts_kroki_by_default() {
     );
 }
 
+#[test]
+fn docx_kroki_failure_warns_before_local_render_error() {
+    use std::net::TcpListener;
+
+    let repo = TestRepo::new("docx-kroki-warning");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn run() {}\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+
+    let docs = repo.path().join(".codeexplorer/docs");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(
+        docs.join("overview.md"),
+        "# Fixture\n\n```mermaid\nflowchart LR\n A --> B\n```\n",
+    )
+    .unwrap();
+
+    // Reserve an ephemeral loopback port, then close it to force a Kroki error.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/mermaid/png", listener.local_addr().unwrap());
+    drop(listener);
+    let output = code_explorer()
+        .args(["generate", "docx", "--path", path, "--kroki-url", &endpoint])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        // The fallback must still propagate a local renderer failure. No browser
+        // installation or sandbox opt-out is needed to exercise this path.
+        .env(
+            "CODE_EXPLORER_CHROMIUM_EXECUTABLE",
+            repo.path().join("missing-chromium"),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "local renderer failure must propagate"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warning = stderr
+        .find("Warning: Kroki rendering failed; trying local Mermaid rendering.")
+        .unwrap_or_else(|| panic!("missing fallback warning: {stderr}"));
+    let local = stderr
+        .find("Rendering ")
+        .expect("local rendering must be attempted");
+    assert!(
+        warning < local,
+        "warning must precede the local fallback: {stderr}"
+    );
+    assert!(
+        stderr.contains("missing-chromium"),
+        "local error must be retained: {stderr}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn argon_pdf_private_files_and_failure_cleanup() {

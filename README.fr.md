@@ -60,7 +60,7 @@ n'est pas un facteur universel de gain. [Commandes et limites du rejeu](docs/ben
 - **Feedback par Page** — Widget de feedback intégré sur chaque page pour suivre la qualité et l'utilité du contenu.
 - **Application Desktop** — Application Tauri v2 avec visualisation interactive du graphe, vue treemap, chat intelligent et palette de commandes (Ctrl+K)
 - **Chat Intelligent** — Q&A de code assisté par IA avec réponses en streaming, analyse de complexité des requêtes, plans de recherche multi-étapes et mode recherche approfondie. Supporte Ollama, OpenAI, Anthropic, OpenRouter et Gemini (avec mode raisonnement)
-- **Serveur MCP** — 7 outils essentiels par défaut, et un catalogue complet avec `--all-tools`, accessibles à tout agent IA compatible MCP (Claude, Cursor, VS Code, etc.)
+- **Serveur MCP** — 7 outils essentiels par défaut, 27 avec `--all-tools`, plus 3 outils SFD avec `--sfd-tools`, accessibles à tout agent IA compatible MCP (Claude, Cursor, VS Code, etc.)
 - **Skill Claude Code** — Skill `/code-explorer` intégré qui permet à Claude d'interroger le graphe de connaissances pendant votre conversation, avec invocation automatique sur les questions en langage naturel
 - **Rapport de Santé du Code** — Commande `code-explorer report` combinant hotspots, couplage temporel, ownership et métriques du graphe en un score de santé (A-E)
 - **Recherche Hybride** — Recherche lexicale BM25 + embeddings sémantiques ONNX optionnels, fusionnés par Reciprocal Rank Fusion. Reranker LLM optionnel pour réordonner les résultats en post-traitement, avec repli automatique si le modèle est indisponible.
@@ -116,7 +116,7 @@ Le site HTML inclut :
 
 | Dépendance | Version | Nécessaire pour | Installation |
 |-----------|---------|----------------|--------------|
-| **Rust** | 1.75+ | Tout | [rustup.rs](https://rustup.rs/) |
+| **Rust** | 1.88+ | Tout | [rustup.rs](https://rustup.rs/) |
 | **Compilateur C/C++** | - | Grammaires tree-sitter | Windows: Visual Studio Build Tools. Linux: `apt install build-essential`. macOS: `xcode-select --install` |
 | **Node.js** | 22 LTS+ | Frontend de l'app desktop | [nodejs.org](https://nodejs.org/) |
 | **git** | 2.0+ | Analytics git (hotspots, couplage, ownership) | Déjà installé sur la plupart des systèmes |
@@ -353,7 +353,7 @@ Les `.docx` générés embarquent désormais un en-tête configurable (nom clien
 
 Un `brand.json` absent ou mal formé bascule silencieusement vers les défauts `example.invalid` — le binaire reste utilisable sans configuration. Surcharger l'emplacement du fichier via `$CODE_EXPLORER_BRAND_FILE`.
 
-Les diagrammes Mermaid présents dans le markdown source sont rendus en PNG via [Kroki](https://kroki.io) et embarqués inline dans le `.docx`. Définir `CODE_EXPLORER_MERMAID_PLACEHOLDER=1` pour conserver le fallback texte historique (sans appel réseau), ou `CODE_EXPLORER_KROKI_URL=<url>` pour pointer sur une instance Kroki self-hostée.
+Les diagrammes Mermaid présents dans le markdown source sont rendus en PNG **localement par défaut**, avec Node.js, Playwright/Chromium et le bundle Mermaid embarqué, puis intégrés dans le `.docx` sans appel réseau. Pour utiliser explicitement [Kroki](https://kroki.io), définir `CODE_EXPLORER_KROKI_URL=<URL>/mermaid/png` avec l’endpoint complet (par exemple `https://kroki.io/mermaid/png` ou celui d’une instance auto-hébergée) ; en cas d’échec de Kroki, un avertissement est affiché et le rendu local est tenté. Définir `CODE_EXPLORER_MERMAID_PLACEHOLDER=1` pour forcer le texte de remplacement, sans rendu de diagramme ni appel réseau. Le rendu local nécessite Node.js, Playwright et Chromium installés : sans Chromium, l’export échoue. Définir `CODE_EXPLORER_MERMAID_PLACEHOLDER=1` évite cet échec en remplaçant les diagrammes par du texte. Une erreur du moteur de rendu local est propagée (voir [les prérequis et erreurs de rendu](docs/OFFLINE-EXPORTS.md)).
 
 ### Validation pré-livraison (`validate-docs`)
 
@@ -570,9 +570,12 @@ changement et citer des preuves `fichier:ligne` au lieu de grepper à l'aveugle 
 sans plugin :
 
 ```bash
-# Claude Code (par projet, ou ~/.claude/skills pour tous les projets)
+# Depuis ce dépôt source ; remplacer /chemin/vers/votre/depot par le chemin de votre projet.
+# Claude Code (par projet ; utiliser ~/.claude/skills pour tous les projets)
+mkdir -p /chemin/vers/votre/depot/.claude/skills
 cp -r .claude/skills/code-explorer /chemin/vers/votre/depot/.claude/skills/
-# Codex
+# Codex (tous les projets)
+mkdir -p ~/.codex/skills
 cp -r .codex/skills/code-explorer ~/.codex/skills/
 # skills.sh
 npx skills add phuetz/code-explorer
@@ -603,7 +606,7 @@ Le skill est défini dans `.claude/skills/code-explorer/SKILL.md` et fonctionne 
 
 ### 2. Serveur MCP (pour tout agent IA)
 
-Un serveur [Model Context Protocol](https://modelcontextprotocol.io/) standard exposant 7 outils essentiels par défaut ; `--all-tools` active le catalogue complet. Compatible avec Claude Desktop, Cursor, VS Code Copilot, et tout agent MCP.
+Un serveur [Model Context Protocol](https://modelcontextprotocol.io/) standard exposant 7 outils essentiels par défaut. `code-explorer mcp --all-tools` active les 27 outils d’analyse ; `--sfd-tools` ajoute 3 outils SFD au catalogue choisi. Compatible avec Claude Desktop, Cursor, VS Code Copilot, et tout agent MCP.
 
 ```bash
 code-explorer mcp          # transport stdio
@@ -677,4 +680,12 @@ Code Explorer est sa propre base de code Rust, centrée sur :
 
 ## Licence
 
-Code Explorer est distribué sous la **[Business Source License 1.1](LICENSE)**. Vous pouvez l'auto-héberger et l'utiliser pour un usage interne ou non commercial ; le fournir à des tiers comme service commercial d'intelligence de code n'est pas permis. La licence bascule vers Apache 2.0 le 31/08/2030.
+Code Explorer est distribué sous la **[Business Source License 1.1](LICENSE)**.
+L'Additional Use Grant autorise l'utilisation en production de l'œuvre sous licence
+pour vos propres besoins internes en entreprise et à des fins personnelles ou non
+commerciales, À CONDITION de ne pas utiliser l'œuvre sous licence pour fournir un
+« service d'intelligence de code » à des tiers. Un « service d'intelligence de code »
+est une offre commerciale (hébergée, gérée, intégrée ou en marque blanche) permettant
+à des tiers, autres que vos propres employés et prestataires, d'accéder aux
+fonctionnalités de l'œuvre sous licence, ou tout produit ou service commercial dont
+la valeur découle principalement de l'œuvre sous licence.

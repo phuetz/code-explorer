@@ -89,7 +89,10 @@ pub fn ask_question(
     question: &str,
     path: Option<&str>,
     stream_cb: Option<StreamCallback>,
-) -> Result<(String, Vec<(code_explorer_core::graph::types::GraphNode, f64)>)> {
+) -> Result<(
+    String,
+    Vec<(code_explorer_core::graph::types::GraphNode, f64)>,
+)> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
     } else {
@@ -232,7 +235,8 @@ pub fn ask_question(
     ];
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let max_tokens = compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
+    let max_tokens =
+        compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
@@ -389,10 +393,14 @@ pub async fn ask_question_with_tools(
     mcp_backend: Arc<TokioMutex<LocalBackend>>,
     tool_repo_label: Option<&str>,
     stream_cb: Option<ToolStreamCallback>,
-) -> Result<(String, Vec<(code_explorer_core::graph::types::GraphNode, f64)>)> {
+) -> Result<(
+    String,
+    Vec<(code_explorer_core::graph::types::GraphNode, f64)>,
+)> {
     // ── Phase 1: bootstrap context (same logic as legacy ask_question) ───
-    let config = super::generate::load_llm_config()
-        .ok_or_else(|| anyhow::anyhow!("No LLM configured. Create ~/.codeexplorer/chat-config.json"))?;
+    let config = super::generate::load_llm_config().ok_or_else(|| {
+        anyhow::anyhow!("No LLM configured. Create ~/.codeexplorer/chat-config.json")
+    })?;
     let local_openai_compat = !config.provider.eq_ignore_ascii_case("chatgpt")
         && should_compact_openai_compat_tool_results(&config.provider, &config.base_url);
 
@@ -704,7 +712,7 @@ pub async fn ask_question_with_tools(
                 }
 
                 code_explorer_core::llm::sanitize_llm_payload(&mut body);
-    let mut request = client.post(&url).json(&body);
+                let mut request = client.post(&url).json(&body);
                 if !key.is_empty() {
                     request = request.header("Authorization", format!("Bearer {}", key));
                 }
@@ -1064,9 +1072,9 @@ mod tests {
     use super::{
         build_local_tool_loop_system_prompt, build_tool_loop_system_prompt,
         build_user_context_message, compact_tool_result_for_local_model, empty_answer_diagnostic,
-        final_answer_prompt, force_tool_repo, is_local_tool_name,
-        searchable_question_terms, should_compact_openai_compat_tool_results,
-        CHATGPT_RESPONSES_TOOL_RESULT_MAX_CHARS, LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS,
+        final_answer_prompt, force_tool_repo, is_local_tool_name, searchable_question_terms,
+        should_compact_openai_compat_tool_results, CHATGPT_RESPONSES_TOOL_RESULT_MAX_CHARS,
+        LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS,
     };
 
     #[test]

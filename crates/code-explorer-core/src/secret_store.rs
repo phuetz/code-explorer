@@ -78,7 +78,10 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 
 /// A fresh 256-bit HTTP session secret, encoded for a Bearer header.
 pub fn generate_http_token() -> String {
-    rand::random::<[u8; 32]>().iter().map(|byte| format!("{byte:02x}")).collect()
+    rand::random::<[u8; 32]>()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Create `path` and any missing parents, restricting the directories this
@@ -105,37 +108,57 @@ pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
 /// remove their temporary file. Existing hard links keep the previous bytes.
 pub fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let name = path.file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "secret path needs a file name"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "secret path needs a file name"))?;
     create_private_dir_all(parent)?;
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let metadata = std::fs::metadata(parent)?;
         if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o1000 != 0 {
-            return Err(Error::new(ErrorKind::PermissionDenied, "a secret requires a private directory owned by this user"));
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "a secret requires a private directory owned by this user",
+            ));
         }
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
     }
     let check_target = || -> std::io::Result<()> {
         match std::fs::symlink_metadata(path) {
-            Ok(meta) if !meta.file_type().is_file() => Err(Error::new(ErrorKind::PermissionDenied, "refusing a symlink or non-regular secret target")),
+            Ok(meta) if !meta.file_type().is_file() => Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "refusing a symlink or non-regular secret target",
+            )),
             Ok(_) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
     };
     check_target()?;
-    let temporary = parent.join(format!(".{}.{}.tmp", name.to_string_lossy(), uuid::Uuid::new_v4()));
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4()
+    ));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(&temporary)?;
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
     let cleanup = Cleanup(temporary);
     file.write_all(contents)?;
     file.sync_all()?;
@@ -271,7 +294,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or_default();
-        let dir = std::env::temp_dir().join(format!("ce-core-symlink-{}-{nanos}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ce-core-symlink-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("real.json");
         std::fs::write(&target, "OLD").unwrap();

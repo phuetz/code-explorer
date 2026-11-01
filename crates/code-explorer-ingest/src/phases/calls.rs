@@ -895,7 +895,11 @@ pub fn resolve_calls(
                     graph,
                     &call.source_id,
                     &call.file_path,
-                    &format!("{reason}:{} ({} candidates) @ {evidence}", call.called_name, candidates.len()),
+                    &format!(
+                        "{reason}:{} ({} candidates) @ {evidence}",
+                        call.called_name,
+                        candidates.len()
+                    ),
                 );
             }
             continue;
@@ -1103,9 +1107,15 @@ pub fn resolve_calls(
                 for target in targets {
                     graph.add_relationship(GraphRelationship {
                         id: format!("calls_python_{}_{}", call.source_id, target),
-                        source_id: call.source_id.clone(), target_id: target,
-                        rel_type: RelationshipType::Calls, confidence: 0.9,
-                        reason: format!("python-receiver-type:{} @ {evidence}", call.receiver_name.as_deref().unwrap_or("")), step: None,
+                        source_id: call.source_id.clone(),
+                        target_id: target,
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.9,
+                        reason: format!(
+                            "python-receiver-type:{} @ {evidence}",
+                            call.receiver_name.as_deref().unwrap_or("")
+                        ),
+                        step: None,
                     });
                     edge_count += 1;
                 }
@@ -1116,18 +1126,39 @@ pub fn resolve_calls(
         if call.file_path.ends_with(".cs") {
             if let Some((targets, ambiguous)) = csharp_index.resolve(call) {
                 if ambiguous {
-                    note_ambiguous_call(graph, &call.source_id, &call.file_path,
-                        &format!("{}: {} viable overloads on the declared type", call.called_name, targets.len()));
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!(
+                            "{}: {} viable overloads on the declared type",
+                            call.called_name,
+                            targets.len()
+                        ),
+                    );
                 }
                 let (type_evidence, type_confidence) = csharp_index.call_evidence(call);
                 for target in targets {
-                    if graph.get_node(&target).is_none() { continue; }
+                    if graph.get_node(&target).is_none() {
+                        continue;
+                    }
                     let id = format!("calls_csharp_{}_{}", call.source_id, target);
                     if graph.get_relationship(&id).is_none() {
                         graph.add_relationship(GraphRelationship {
-                            id, source_id: call.source_id.clone(), target_id: target,
-                            rel_type: RelationshipType::Calls, confidence: if ambiguous { 0.65 } else { type_confidence },
-                            reason: format!("{} @ {evidence}", if ambiguous { "csharp-overload-candidate" } else { &type_evidence }), step: None,
+                            id,
+                            source_id: call.source_id.clone(),
+                            target_id: target,
+                            rel_type: RelationshipType::Calls,
+                            confidence: if ambiguous { 0.65 } else { type_confidence },
+                            reason: format!(
+                                "{} @ {evidence}",
+                                if ambiguous {
+                                    "csharp-overload-candidate"
+                                } else {
+                                    &type_evidence
+                                }
+                            ),
+                            step: None,
                         });
                         edge_count += 1;
                         receiver_resolved += 1;
@@ -1450,14 +1481,32 @@ pub fn resolve_calls(
                 if call.file_path.ends_with(".py") {
                     let member = target_def.owner_id.is_some();
                     if member {
-                        note_ambiguous_call(graph, &call.source_id, &call.file_path,
-                            &format!("unresolved-python-bound-member-without-type:{}", call.called_name));
+                        note_ambiguous_call(
+                            graph,
+                            &call.source_id,
+                            &call.file_path,
+                            &format!(
+                                "unresolved-python-bound-member-without-type:{}",
+                                call.called_name
+                            ),
+                        );
                         continue;
                     }
                     if let Some(receiver) = &call.receiver_name {
-                        if !python_index.module_receiver(&call.file_path, receiver, &target_def.file_path) {
-                            note_ambiguous_call(graph, &call.source_id, &call.file_path,
-                                &format!("unresolved-python-receiver:{receiver}.{}", call.called_name));
+                        if !python_index.module_receiver(
+                            &call.file_path,
+                            receiver,
+                            &target_def.file_path,
+                        ) {
+                            note_ambiguous_call(
+                                graph,
+                                &call.source_id,
+                                &call.file_path,
+                                &format!(
+                                    "unresolved-python-receiver:{receiver}.{}",
+                                    call.called_name
+                                ),
+                            );
                             continue;
                         }
                     }

@@ -22,9 +22,11 @@ async function renderAll(workDir) {
   const sources = JSON.parse(
     fs.readFileSync(path.join(workDir, "diagrams.json"), "utf8")
   );
+  const noSandbox = process.env.CODE_EXPLORER_CHROMIUM_NO_SANDBOX === "1" || process.env.CODE_EXPLORER_PDF_NO_SANDBOX === "1";
   const browser = await require('./browser-runtime.cjs').launchOfflineBrowser(chromium, {
     headless: true,
-    chromiumSandbox: true,
+    chromiumSandbox: !noSandbox,
+    args: noSandbox ? ["--no-sandbox", "--disable-setuid-sandbox"] : [],
     ...(process.env.CODE_EXPLORER_CHROMIUM_CHANNEL ? {channel: process.env.CODE_EXPLORER_CHROMIUM_CHANNEL} : {}),
     ...(process.env.CODE_EXPLORER_CHROMIUM_EXECUTABLE ? {executablePath: process.env.CODE_EXPLORER_CHROMIUM_EXECUTABLE} : {}),
   });

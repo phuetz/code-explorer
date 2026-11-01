@@ -75,7 +75,7 @@ cargo clippy --workspace
 
 ```
 code-explorer-cli (binary: "code-explorer")
-  ├── code-explorer-mcp        (MCP server: 30 tools, stdio/HTTP transport, JSON-RPC 2.0)
+  ├── code-explorer-mcp        (MCP server: 7 tools by default, 30 with --all-tools --sfd-tools; stdio/HTTP transport, JSON-RPC 2.0)
   ├── code-explorer-search      (Hybrid search: BM25 + optional ONNX semantic + RRF fusion)
   ├── code-explorer-db          (Database adapter: InMemory backend or optional KuzuDB)
   ├── code-explorer-ingest      (8-phase ingestion pipeline, parallel with rayon)
@@ -189,6 +189,6 @@ Stdio and HTTP transports. `LocalBackend` coordinates registry loading and tool 
 
 ## Rust Version and Toolchain
 
-- MSRV: 1.75
+- MSRV: 1.88
 - Edition: 2021
 - Release profile: thin LTO, single codegen unit, stripped binaries, opt-level 3

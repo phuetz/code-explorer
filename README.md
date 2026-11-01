@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/phuetz/code-explorer/actions/workflows/ci.yml"><img src="https://github.com/phuetz/code-explorer/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-BSL_1.1-3b82f6?style=flat-square" alt="License: Business Source License 1.1"/></a>
-  <img src="https://img.shields.io/badge/Rust-1.75+-ce422b?style=flat-square&logo=rust" alt="Rust"/>
+  <img src="https://img.shields.io/badge/Rust-1.88+-ce422b?style=flat-square&logo=rust" alt="Rust"/>
   <img src="https://img.shields.io/badge/languages-14-22c55e?style=flat-square" alt="14 languages"/>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-7_essential_tools-a855f7?style=flat-square" alt="MCP server"/></a>
   <img src="https://img.shields.io/badge/tests-1007-16a34a?style=flat-square" alt="1007 tests"/>
@@ -219,9 +219,12 @@ measure the blast radius of a change, and cite `file:line` evidence instead of
 grepping blindly — no plugin required:
 
 ```bash
-# Claude Code (project-scoped, or ~/.claude/skills for every project)
+# Run from this checkout; replace /path/to/your/repo with your project path.
+# Claude Code (project-scoped; use ~/.claude/skills for every project)
+mkdir -p /path/to/your/repo/.claude/skills
 cp -r .claude/skills/code-explorer /path/to/your/repo/.claude/skills/
-# Codex
+# Codex (all projects)
+mkdir -p ~/.codex/skills
 cp -r .codex/skills/code-explorer ~/.codex/skills/
 # skills.sh
 npx skills add phuetz/code-explorer
@@ -242,7 +245,7 @@ To replay the stdio catalog contract and measure its fixed schema budget without
 python3 scripts/check-mcp-catalogue.py --binary target/debug/code-explorer --output _qa/mcp-catalogue
 ```
 
-Use an isolated `HOME`. The script saves the actual `tools/list` results as compact UTF-8 JSON with sorted keys, calls every published tool, and estimates schema tokens with `utf8-4-v1` (one token per four bytes, rounded up). This deterministic approximation excludes provider framing and does not measure Claude's actual context usage.
+Use an isolated `HOME` (the login account’s home is refused). For `scripts/prelaunch-bench.py`, place it under the output directory’s parent or set `--sandbox-root` / `CODE_EXPLORER_BENCH_ROOT` explicitly. The Claude binary defaults to `CODE_EXPLORER_CLAUDE` or the `PATH`. The script saves the actual `tools/list` results as compact UTF-8 JSON with sorted keys, calls every published tool, and estimates schema tokens with `utf8-4-v1` (one token per four bytes, rounded up). This deterministic approximation excludes provider framing and does not measure Claude's actual context usage.
 
 **Claude Code**
 
@@ -292,7 +295,7 @@ The full catalog is opt-in: use `code-explorer mcp --all-tools` (MCP client `arg
 
 The three SFD authoring tools are opt-in: use `code-explorer mcp --sfd-tools` (or set MCP client `args` to `["mcp", "--sfd-tools"]`). For HTTP, use `code-explorer serve --sfd-tools`; for the desktop shared chat backend, launch with `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop`. They add three tools to either catalog and cannot be called until enabled.
 
-Upstream impact excludes owner expansion by default; use `--expand-owners` (MCP: `expand_owners: true`) to include it. Use `--depth` to limit traversal and `--exclude-tests` to exclude test symbols. Without owner expansion, constructor-mediated callers may be omitted; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md).
+Upstream impact uses call-only chains by default: owner expansion is disabled in both the CLI and MCP. To include callers reached through owning classes/structs, use `impact <symbol> --direction upstream --expand-owners` (MCP: `expand_owners: true`); this can add unrelated consumers. `--no-owner-expansion` is retained for compatibility and keeps the default behavior (MCP: omit `expand_owners` or set it to `false`). The default can omit constructor-mediated callers; see the [measured first-hour tradeoffs](docs/FIRST-HOUR.md). Use `--depth` to limit traversal and `--exclude-tests` to exclude test symbols.
 
 **Any MCP client** — point it at `code-explorer mcp` (stdio), or `CODE_EXPLORER_HTTP_TOKEN=<secret> code-explorer serve --port 3010` for the HTTP transport (a fresh session token is generated when none is configured; `--no-auth` opts out on loopback only).
 
@@ -314,9 +317,12 @@ When something does not answer, `code-explorer doctor <path>` says why in one pa
 There are also bundled skills for **Claude Code** (`.claude/skills/code-explorer`) and **Codex** (`.codex/skills/code-explorer`) so the agent knows when to reach for the graph on natural-language code questions.
 
 ```bash
-# Claude Code (project-scoped, or ~/.claude/skills for every project)
+# Run from this checkout; replace /path/to/your/repo with your project path.
+# Claude Code (project-scoped; use ~/.claude/skills for every project)
+mkdir -p /path/to/your/repo/.claude/skills
 cp -r .claude/skills/code-explorer /path/to/your/repo/.claude/skills/
-# Codex
+# Codex (all projects)
+mkdir -p ~/.codex/skills
 cp -r .codex/skills/code-explorer ~/.codex/skills/
 ```
 
@@ -330,7 +336,7 @@ The skill checks `code-explorer status`, indexes if needed, then answers with `c
 |---|---|
 | **Knowledge Graph** | 50+ node types, 27 typed relationship kinds (calls, imports, inheritance, ownership), O(1) lookup, persisted snapshots |
 | **14 Languages** | JS, TS, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Razor — tree-sitter parsers with per-language structural nesting & call resolution |
-| **MCP Server** | 7 essential tools by default; `--all-tools` enables the full catalog and `--sfd-tools` adds SFD tools, stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
+| **MCP Server** | 7 essential tools by default (27 with `--all-tools`, +3 SFD tools with `--sfd-tools`), stdio + HTTP transports, JSON-RPC 2.0 — works with any MCP agent |
 | **Hybrid Search** | BM25 lexical + optional ONNX semantic embeddings, fused via Reciprocal Rank Fusion; optional LLM reranker |
 | **Impact / Blast Radius** | Upstream callers, downstream callees, transitive reach of any symbol |
 | **Git Analytics** | Hotspots (churn), temporal coupling, ownership, single-score health report (A–E) |
@@ -414,12 +420,17 @@ Code Explorer is the map. [lm-resizer](https://github.com/phuetz/lm-resizer) fil
 
 ## License
 
-Code Explorer is released under the **[Business Source License 1.1](LICENSE)**. You may
-self-host and use it for internal and non-commercial purposes; providing it as a commercial
-Code Intelligence Service to third parties is not permitted. It converts to Apache 2.0 on 2030-08-31.
+Code Explorer is released under the **[Business Source License 1.1](LICENSE)**.
+Its Additional Use Grant states:
 
-- ✅ **Free** for any noncommercial use — personal projects, research, education, evaluation.
-- 💼 **Commercial use** (using it in a for-profit setting, or in a product/service) requires a separate license.
+> You may make production use of the Licensed Work for your own internal business
+> purposes and for personal or non-commercial purposes, PROVIDED THAT you do not
+> use the Licensed Work to provide a Code Intelligence Service to third parties.
+> A "Code Intelligence Service" is a commercial offering (hosted, managed,
+> embedded, or white-labeled) that allows third parties, other than your own
+> employees and contractors, to access the functionality of the Licensed Work,
+> or any commercial product or service whose value derives primarily from the
+> Licensed Work.
 
 Interested in a commercial license, a partnership, or integrating Code Explorer into your tooling? Reach out: **contact@example.invalid** · [example.invalid](https://example.invalid).
 

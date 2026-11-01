@@ -60,7 +60,10 @@ mod nofollow {
 
     fn cstr(name: &str) -> io::Result<CString> {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid path component"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid path component",
+            ));
         }
         CString::new(name).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in name"))
     }
@@ -100,7 +103,10 @@ mod nofollow {
     }
 
     pub fn is_link_refusal(err: &io::Error) -> bool {
-        matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR) | Some(libc::EEXIST))
+        matches!(
+            err.raw_os_error(),
+            Some(libc::ELOOP) | Some(libc::ENOTDIR) | Some(libc::EEXIST)
+        )
     }
 
     /// Write `contents` as `name` in `dir`: a fresh `name.tmp` (`O_EXCL`,
@@ -129,7 +135,12 @@ mod nofollow {
         file.write_all(contents)?;
         drop(file);
         let rc = unsafe {
-            libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), target.as_ptr())
+            libc::renameat(
+                dir.as_raw_fd(),
+                tmp.as_ptr(),
+                dir.as_raw_fd(),
+                target.as_ptr(),
+            )
         };
         if rc != 0 {
             return Err(io::Error::last_os_error());
@@ -141,15 +152,25 @@ mod nofollow {
     pub fn list_md(dir: &OwnedFd) -> Vec<String> {
         use code_explorer_core::confined_fs::{directory_names, open_beneath};
         use std::os::unix::fs::MetadataExt;
-        let Ok(clone) = dir.try_clone() else { return Vec::new(); };
+        let Ok(clone) = dir.try_clone() else {
+            return Vec::new();
+        };
         let dir = std::fs::File::from(clone);
-        directory_names(&dir).unwrap_or_default().into_iter().filter_map(|name| {
-            if !Path::new(&name).extension().is_some_and(|e| e == "md") { return None; }
-            let file = open_beneath(&dir, Path::new(&name)).ok()?;
-            let metadata = file.metadata().ok()?;
-            if !metadata.is_file() || metadata.nlink() > 1 { return None; }
-            name.into_string().ok()
-        }).collect()
+        directory_names(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|name| {
+                if !Path::new(&name).extension().is_some_and(|e| e == "md") {
+                    return None;
+                }
+                let file = open_beneath(&dir, Path::new(&name)).ok()?;
+                let metadata = file.metadata().ok()?;
+                if !metadata.is_file() || metadata.nlink() > 1 {
+                    return None;
+                }
+                name.into_string().ok()
+            })
+            .collect()
     }
 }
 
@@ -226,7 +247,8 @@ pub fn list_pages(repo_path: &Path) -> SfdPagesList {
         };
     }
 
-    if !docs_dir.exists() || !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root())
+    if !docs_dir.exists()
+        || !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root())
     {
         return SfdPagesList {
             docs_dir,
@@ -370,7 +392,12 @@ fn write_draft_with(
 /// `O_NOFOLLOW`; the file is written relative to the last handle. A link at
 /// any level — planted beforehand or swapped in mid-call — is an error.
 #[cfg(unix)]
-fn write_draft_nofollow(repo_path: &Path, page: &str, trimmed: &str, content: &str) -> Result<DraftWritten> {
+fn write_draft_nofollow(
+    repo_path: &Path,
+    page: &str,
+    trimmed: &str,
+    content: &str,
+) -> Result<DraftWritten> {
     let refuse = |component: &str, err: std::io::Error| {
         if nofollow::is_link_refusal(&err) {
             anyhow!(
@@ -381,15 +408,21 @@ fn write_draft_nofollow(repo_path: &Path, page: &str, trimmed: &str, content: &s
             anyhow::Error::new(err).context(format!("open '{component}'"))
         }
     };
-    let mut dir = nofollow::open_root(repo_path).with_context(|| "open repository root without links")?;
-    let mut shown = if repo_path.is_absolute() { repo_path.to_path_buf() } else {
+    let mut dir =
+        nofollow::open_root(repo_path).with_context(|| "open repository root without links")?;
+    let mut shown = if repo_path.is_absolute() {
+        repo_path.to_path_buf()
+    } else {
         std::env::current_dir()?.join(repo_path)
     };
     for name in [".codeexplorer", "docs", "_drafts"] {
         dir = nofollow::open_dir(&dir, name, true).map_err(|e| refuse(name, e))?;
         shown.push(name);
     }
-    let parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let parts: Vec<&str> = trimmed
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
     let (file_name, parents) = parts
         .split_last()
         .ok_or_else(|| anyhow!("invalid page name '{}'", page))?;
@@ -425,15 +458,22 @@ pub fn validate_draft(repo_path: &Path, sub_path: &str) -> Result<ValidationRepo
     };
     #[cfg(unix)]
     if !allow_external_docs_root() {
-        let mut dir = nofollow::open_root(repo_path).with_context(|| "refusing to validate repository root")?;
-        let components = [".codeexplorer", "docs"].into_iter()
+        let mut dir = nofollow::open_root(repo_path)
+            .with_context(|| "refusing to validate repository root")?;
+        let components = [".codeexplorer", "docs"]
+            .into_iter()
             .chain(sub_path.split('/').filter(|p| !p.is_empty() && *p != "."));
         for name in components {
-            dir = nofollow::open_dir(&dir, name, false)
-                .with_context(|| format!("refusing to validate '{name}' without following links"))?;
+            dir = nofollow::open_dir(&dir, name, false).with_context(|| {
+                format!("refusing to validate '{name}' without following links")
+            })?;
         }
         let dir = std::fs::File::from(dir);
-        return validator::validate_open_directory(&dir, &docs_dir, &repo_path.display().to_string());
+        return validator::validate_open_directory(
+            &dir,
+            &docs_dir,
+            &repo_path.display().to_string(),
+        );
     }
     #[cfg(not(unix))]
     if !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root()) {
@@ -502,15 +542,25 @@ mod tests {
         let repo = parent.path().join("repo");
         let outside = parent.path().join("outside");
         std::fs::create_dir_all(outside.join(".codeexplorer/docs")).unwrap();
-        std::fs::write(outside.join(".codeexplorer/docs/secret.md"), "TODO OUTSIDE-DIAGNOSTIC").unwrap();
+        std::fs::write(
+            outside.join(".codeexplorer/docs/secret.md"),
+            "TODO OUTSIDE-DIAGNOSTIC",
+        )
+        .unwrap();
         std::os::unix::fs::symlink(&outside, &repo).unwrap();
-        assert!(validate_draft(&repo, "").is_err(), "validator followed repository root link");
+        assert!(
+            validate_draft(&repo, "").is_err(),
+            "validator followed repository root link"
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn write_draft_repository_root_race_never_writes_outside() {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
         let parent = TempDir::new().unwrap();
         let repo = parent.path().join("repo");
         let stash = parent.path().join("repo.real");
@@ -521,7 +571,9 @@ mod tests {
         let (stop2, repo2, stash2, out2) = (stop.clone(), repo.clone(), stash, outside.clone());
         let attacker = std::thread::spawn(move || {
             while !stop2.load(Ordering::Relaxed) {
-                if std::fs::rename(&repo2, &stash2).is_err() { continue; }
+                if std::fs::rename(&repo2, &stash2).is_err() {
+                    continue;
+                }
                 let _ = std::os::unix::fs::symlink(&out2, &repo2);
                 std::thread::yield_now();
                 let _ = std::fs::remove_file(&repo2);
@@ -538,7 +590,10 @@ mod tests {
         attacker.join().unwrap();
         let leaked = outside.join(".codeexplorer/docs/_drafts/race.md").exists();
         eprintln!("ROOT-RACE attempts={attempts} outside={leaked}");
-        assert!(!leaked, "RACE-ROOT written outside after {attempts} attempts");
+        assert!(
+            !leaked,
+            "RACE-ROOT written outside after {attempts} attempts"
+        );
     }
 
     #[test]
@@ -560,7 +615,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let written = write_draft(tmp.path(), "dossiers.md", "# Dossiers\n").unwrap();
         assert_eq!(written.bytes, 11);
-        assert!(written.path.ends_with(".codeexplorer/docs/_drafts/dossiers.md"));
+        assert!(written
+            .path
+            .ends_with(".codeexplorer/docs/_drafts/dossiers.md"));
         let body = std::fs::read_to_string(&written.path).unwrap();
         assert_eq!(body, "# Dossiers\n");
         let leftover = written.path.with_extension("md.tmp");
@@ -588,7 +645,10 @@ mod tests {
 
         let result = write_draft(repo.path(), "link/nested.md", "WRITTEN_OUTSIDE");
 
-        assert!(result.is_err(), "écriture à travers un lien acceptée: {result:?}");
+        assert!(
+            result.is_err(),
+            "écriture à travers un lien acceptée: {result:?}"
+        );
         assert!(
             !outside.path().join("nested.md").exists(),
             "un fichier a été écrit hors de _drafts"
@@ -625,7 +685,6 @@ mod tests {
         std::fs::create_dir(drafts.join("sub")).unwrap();
         let ok = write_draft(repo.path(), "sub/p.md", "x").unwrap();
         assert!(ok.path.ends_with("_drafts/sub/p.md"));
-
     }
 
     /// Review 2026-10-08: the trust root must be the repository, not the
@@ -662,7 +721,10 @@ mod tests {
             for e in walk_files(outside.path()) {
                 written.push(e);
             }
-            assert!(written.is_empty(), "{link_at}: fichiers écrits dehors: {written:?}");
+            assert!(
+                written.is_empty(),
+                "{link_at}: fichiers écrits dehors: {written:?}"
+            );
         }
     }
 
@@ -692,7 +754,10 @@ mod tests {
         std::fs::create_dir_all(&docs).unwrap();
         std::os::unix::fs::symlink(other.path(), docs.join("_drafts")).unwrap();
         write_draft_with(repo.path(), "a.md", "y", true).unwrap();
-        assert_eq!(std::fs::read_to_string(other.path().join("a.md")).unwrap(), "y");
+        assert_eq!(
+            std::fs::read_to_string(other.path().join("a.md")).unwrap(),
+            "y"
+        );
         assert!(write_draft_with(repo.path(), "b.md", "y", false).is_err());
     }
 
@@ -743,7 +808,10 @@ mod tests {
         flipper.join().unwrap();
 
         let leaked = walk_files(outside.path());
-        assert!(leaked.is_empty(), "{attempts} essais, écrit hors dépôt: {leaked:?}");
+        assert!(
+            leaked.is_empty(),
+            "{attempts} essais, écrit hors dépôt: {leaked:?}"
+        );
     }
 
     /// `list_pages` reads names only, but a link must not reveal them either.

@@ -10,7 +10,7 @@ Code Explorer is licensed under the [Business Source License 1.1](LICENSE). By c
 
 ### Prerequisites
 
-- **Rust** 1.75+ (`rustup` recommended)
+- **Rust** 1.88+ (`rustup` recommended)
 - **Node.js** 20+ (for the desktop app frontend)
 - **git** (for git analytics features)
 
@@ -58,7 +58,7 @@ cd crates/code-explorer-desktop/ui && npx tsc --noEmit
 |-------|-------|------|
 | **Binary** | `code-explorer-cli` | CLI tool |
 | **Desktop** | `code-explorer-desktop` | Tauri v2 + React 19 app |
-| **Protocol** | `code-explorer-mcp` | MCP server (30 tools) |
+| **Protocol** | `code-explorer-mcp` | MCP server (7 tools by default; 30 with `--all-tools --sfd-tools`) |
 | **Analytics** | `code-explorer-git` | Git history analysis |
 | **Search** | `code-explorer-search` | BM25 + semantic search |
 | **Storage** | `code-explorer-db` | Database adapter |

@@ -1013,13 +1013,12 @@ impl LocalBackend {
     }
 
     async fn tool_context(&mut self, args: &Value) -> Result<Value> {
-        let name =
-            args.get("name")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| McpError::InvalidArguments {
-                    tool: "context".into(),
-                    reason: "Missing required 'name' parameter".into(),
-                })?;
+        let name = args.get("name").and_then(|v| v.as_str()).ok_or_else(|| {
+            McpError::InvalidArguments {
+                tool: "context".into(),
+                reason: "Missing required 'name' parameter".into(),
+            }
+        })?;
 
         let exclude_tests = args
             .get("exclude_tests")
@@ -1190,13 +1189,12 @@ impl LocalBackend {
     }
 
     async fn tool_impact(&mut self, args: &Value) -> Result<Value> {
-        let target =
-            args.get("target")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| McpError::InvalidArguments {
-                    tool: "impact".into(),
-                    reason: "Missing required 'target' parameter".into(),
-                })?;
+        let target = args.get("target").and_then(|v| v.as_str()).ok_or_else(|| {
+            McpError::InvalidArguments {
+                tool: "impact".into(),
+                reason: "Missing required 'target' parameter".into(),
+            }
+        })?;
 
         let exclude_tests = args
             .get("exclude_tests")
@@ -1301,7 +1299,6 @@ impl LocalBackend {
             }
         }))
     }
-
 
     async fn tool_detect_changes(&mut self, args: &Value) -> Result<Value> {
         let repo_name = args.get("repo").and_then(|v| v.as_str());
@@ -2516,8 +2513,10 @@ impl LocalBackend {
                         .or(node.properties.start_line.map(|s| s + 50)),
                 );
 
-                let (callers, callers_total) = Self::collect_neighbors_with_total(&graph, &indexes.incoming, &hit.node_id, 5);
-                let (callees, callees_total) = Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &hit.node_id, 5);
+                let (callers, callers_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.incoming, &hit.node_id, 5);
+                let (callees, callees_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &hit.node_id, 5);
 
                 results.push(json!({
                     "nodeId": hit.node_id,
@@ -2564,8 +2563,10 @@ impl LocalBackend {
                             .end_line
                             .or(node.properties.start_line.map(|s| s + 50)),
                     );
-                    let (callers, callers_total) = Self::collect_neighbors_with_total(&graph, &indexes.incoming, &node.id, 5);
-                    let (callees, callees_total) = Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &node.id, 5);
+                    let (callers, callers_total) =
+                        Self::collect_neighbors_with_total(&graph, &indexes.incoming, &node.id, 5);
+                    let (callees, callees_total) =
+                        Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &node.id, 5);
                     results.push(json!({
                         "nodeId": node.id,
                         "name": node.properties.name,
@@ -3482,12 +3483,22 @@ impl LocalBackend {
         limit: usize,
     ) -> (Vec<Value>, usize) {
         let total = adjacency.get(node_id).map_or(0, |edges| {
-            edges.iter().filter(|(id, rt)| {
-                matches!(rt, RelationshipType::Calls | RelationshipType::CallsAction | RelationshipType::CallsService)
-                    && graph.get_node(id).is_some()
-            }).count()
+            edges
+                .iter()
+                .filter(|(id, rt)| {
+                    matches!(
+                        rt,
+                        RelationshipType::Calls
+                            | RelationshipType::CallsAction
+                            | RelationshipType::CallsService
+                    ) && graph.get_node(id).is_some()
+                })
+                .count()
         });
-        (Self::collect_neighbors(graph, adjacency, node_id, limit), total)
+        (
+            Self::collect_neighbors(graph, adjacency, node_id, limit),
+            total,
+        )
     }
 
     /// Collect neighbor names from an adjacency list (incoming or outgoing).
@@ -4228,39 +4239,74 @@ mod tests {
         let storage = temp.path().join(".codeexplorer");
         let mut graph = KnowledgeGraph::new();
         // Function uses FTS; Const exercises the name-contains fallback.
-        for (id, label, name) in [("hub", NodeLabel::Function, "regressionhub"),
-                                  ("fallback", NodeLabel::Const, "regressionfallback"),
-                                  ("empty", NodeLabel::Function, "regressionempty")] {
+        for (id, label, name) in [
+            ("hub", NodeLabel::Function, "regressionhub"),
+            ("fallback", NodeLabel::Const, "regressionfallback"),
+            ("empty", NodeLabel::Function, "regressionempty"),
+        ] {
             graph.add_node(test_node(id, label, name, "src/app.rs"));
         }
         for i in 0..8 {
             let id = format!("caller{i}");
             graph.add_node(test_node(&id, NodeLabel::Function, &id, "src/app.rs"));
             for target in ["hub", "fallback"] {
-                let kind = [RelationshipType::Calls, RelationshipType::CallsAction, RelationshipType::CallsService][i % 3];
+                let kind = [
+                    RelationshipType::Calls,
+                    RelationshipType::CallsAction,
+                    RelationshipType::CallsService,
+                ][i % 3];
                 graph.add_relationship(test_rel(&format!("{target}{i}"), &id, target, kind));
             }
         }
         // Exactly five callees: not truncated. Non-call relationships don't count.
         for i in 0..5 {
             for source in ["hub", "fallback"] {
-                graph.add_relationship(test_rel(&format!("out{source}{i}"), source, &format!("caller{i}"), RelationshipType::Calls));
+                graph.add_relationship(test_rel(
+                    &format!("out{source}{i}"),
+                    source,
+                    &format!("caller{i}"),
+                    RelationshipType::Calls,
+                ));
             }
         }
-        graph.add_relationship(test_rel("not-a-call", "empty", "hub", RelationshipType::Imports));
+        graph.add_relationship(test_rel(
+            "not-a-call",
+            "empty",
+            "hub",
+            RelationshipType::Imports,
+        ));
         code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
         let mut backend = LocalBackend::new();
         backend.registry.push(RegistryEntry {
-            name: "regression".into(), path: temp.path().to_string_lossy().into(),
-            storage_path: storage.to_string_lossy().into(), indexed_at: String::new(),
-            last_commit: String::new(), stats: None,
+            name: "regression".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
         });
-        for (query, total) in [("regressionhub", 8), ("regressionfallback", 8), ("regressionempty", 0)] {
-            let result = backend.call_tool("search_code", &json!({"repo":"regression", "query":query})).await.unwrap();
-            let rows: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-            let hit = rows.as_array().unwrap().iter().find(|v| v["name"] == query).unwrap();
+        for (query, total) in [
+            ("regressionhub", 8),
+            ("regressionfallback", 8),
+            ("regressionempty", 0),
+        ] {
+            let result = backend
+                .call_tool("search_code", &json!({"repo":"regression", "query":query}))
+                .await
+                .unwrap();
+            let rows: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let hit = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["name"] == query)
+                .unwrap();
             assert_eq!(hit["callers_total"], total, "{query}: {hit}");
-            assert_eq!(hit["callers"].as_array().unwrap().len(), total.min(5) as usize);
+            assert_eq!(
+                hit["callers"].as_array().unwrap().len(),
+                total.min(5) as usize
+            );
             assert_eq!(hit["callers_truncated"], total > 5);
             assert_eq!(hit["callees_total"], if total == 0 { 0 } else { 5 });
             assert_eq!(hit["callees_truncated"], false);

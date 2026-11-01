@@ -72,7 +72,7 @@ rustc --version
 cargo --version
 ```
 
-Le workspace Code Explorer declare `rust-version = "1.75"`. Utiliser Rust stable est
+Le workspace Code Explorer declare `rust-version = "1.88"`. Utiliser Rust stable est
 le chemin le plus simple.
 
 ## 4. Installer Node.js
