@@ -15,23 +15,36 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import copy
-import gi
-import cairo
-gi.require_version("Rsvg", "2.0")
-from gi.repository import Rsvg
-from PIL import Image
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('check-publication.py'))
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 PATTERNS = {
-    'private-project-or-person': re.compile(r'(?i)\b(?:cc[a]s|ali[s][eé]|rag[c]hat|li[s]a|am[b]re|ja[d]e)\b'),
+    'private-project-or-person': re.compile(r'(?i)\b(?:cc[a]s|ali[s][eé]|rag\s*[c]hat|li[s]a|am[b]re|ja[d]e)\b'),
     'personal-domain': re.compile(r'(?i)patricehuetz[.]fr'),
     'personal-windows-path': re.compile(r'(?i)[a-z]:[\\/]+Users[\\/]+(?:patri[c]e|patri)(?:[\\/]|\b)'),
 }
 
 
 EMAIL = re.compile(r'(?<![a-zA-Z0-9_.+-])[a-zA-Z0-9][a-zA-Z0-9_.+-]*@([a-zA-Z0-9.-]+\.[a-z]{2,})')
+
+
+def identifier_words(text):
+    """Expose camelCase, acronym, digit and underscore boundaries to the guard."""
+    words = []
+    for index, char in enumerate(text):
+        previous = text[index - 1] if index else ''
+        following = text[index + 1] if index + 1 < len(text) else ''
+        if char == '_':
+            words.append(' ')
+            continue
+        if ((previous.islower() and char.isupper())
+                or (previous.isupper() and char.isupper() and following.islower())
+                or (previous.isalpha() and char.isdigit())
+                or (previous.isdigit() and char.isalpha())):
+            words.append(' ')
+        words.append(char)
+    return ''.join(words)
 
 
 def findings(data):
@@ -50,11 +63,21 @@ def findings(data):
                     'example.com', 'example.org', 'example.net', 'example.invalid', 'y.tld'}):
                 yield {'line': number, 'rule': 'contact-needs-review'}
         for name, pattern in PATTERNS.items():
-            if pattern.search(line):
+            if (pattern.search(line)
+                    or (name == 'private-project-or-person'
+                        and pattern.search(identifier_words(line)))):
                 yield {'line': number, 'rule': name}
 
 
 def main():
+    # Text regression tests and CI need only the standard library. Pixel audits
+    # still require all rendering dependencies and fail if they are absent.
+    import gi
+    import cairo
+    gi.require_version("Rsvg", "2.0")
+    from gi.repository import Rsvg
+    from PIL import Image
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tree', required=True, type=Path)
     parser.add_argument('--report', required=True, type=Path)

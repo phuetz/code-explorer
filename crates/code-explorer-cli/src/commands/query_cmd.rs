@@ -760,12 +760,12 @@ mod pagination_tests {
     #[test]
     fn recognizes_callers_questions() {
         for question in [
-            "hideLisaBubble callers",
-            "callers of hideLisaBubble",
-            "who calls hideLisaBubble",
-            "qui appelle hideLisaBubble ?",
+            "hideInfoBubble callers",
+            "callers of hideInfoBubble",
+            "who calls hideInfoBubble",
+            "qui appelle hideInfoBubble ?",
         ] {
-            assert_eq!(callers_intent(question).as_deref(), Some("hideLisaBubble"));
+            assert_eq!(callers_intent(question).as_deref(), Some("hideInfoBubble"));
         }
         assert_eq!(callers_intent("who calls X in file"), None);
         assert_eq!(callers_intent("who calls X.Y"), None);

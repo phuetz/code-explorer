@@ -1,0 +1,46 @@
+"""Regression checks for privacy markers embedded in source identifiers."""
+import gzip
+from pathlib import Path
+import runpy
+import unittest
+
+
+audit = runpy.run_path(str(Path(__file__).with_name('audit-publication.py')))
+
+
+class IdentifierPrivacyTests(unittest.TestCase):
+    # Assemble detector fixtures so the tests do not themselves publish markers.
+    markers = ('Li' + 'sa', 'Am' + 'bre', 'Ja' + 'de',
+               'CC' + 'AS', 'Ali' + 'sé', 'Rag' + 'Chat')
+
+    def test_embedded_identifiers_are_detected(self):
+        for marker_index, marker in enumerate(self.markers):
+            for shape_index, identifier in enumerate((
+                    'texte' + marker, 'hide' + marker + 'Bubble',
+                    'hide_' + marker.lower() + '_bubble',
+                    marker + 'Widget', 'hide' + marker.upper() + 'Bubble',
+                    'widget2' + marker + '3')):
+                with self.subTest(marker=marker_index, shape=shape_index):
+                    self.assertEqual(list(audit['findings'](identifier.encode())), [
+                        {'line': 1, 'rule': 'private-project-or-person'}])
+
+    def test_ordinary_words_and_neutral_identifiers_are_allowed(self):
+        text = ('normalisation initialisation utilisation chambre jadeite\n'
+                'normalisationHelper HTTPServer hideInfoBubble texteWidget\n'
+                '128x128@2x.png contact@example.com')
+        self.assertEqual(list(audit['findings'](text.encode())), [])
+
+    def test_gzip_keeps_line_numbers_and_redacts_values(self):
+        text = 'neutral\nhide' + self.markers[0] + 'Bubble\n'
+        self.assertEqual(list(audit['findings'](gzip.compress(text.encode()))), [
+            {'line': 2, 'rule': 'private-project-or-person'}])
+
+    def test_existing_plain_text_detection_is_preserved(self):
+        for index, marker in enumerate(self.markers):
+            with self.subTest(marker=index):
+                self.assertEqual(list(audit['findings'](marker.lower().encode())), [
+                    {'line': 1, 'rule': 'private-project-or-person'}])
+
+
+if __name__ == '__main__':
+    unittest.main()

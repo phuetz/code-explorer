@@ -1114,7 +1114,7 @@ mod identifier_search_regression {
             ("buildFernRosetteGeo", "src/forest.js"),
             ("createFernFrondTexture", "src/forest.js"),
             ("bulleBubble", "src/kart.js"),
-            ("texteLisa", "src/kart.js"),
+            ("texteWidget", "src/kart.js"),
             ("HTTPServer", "src/http.rs"),
             ("vec3Add", "src/vector.rs"),
             ("snake_case", "src/snake.rs"),
