@@ -31,7 +31,7 @@ PATTERNS = {
 }
 
 
-EMAIL = re.compile(r'[a-zA-Z][a-zA-Z0-9_.+-]*@([a-zA-Z0-9.-]+\.[a-z]{2,})')
+EMAIL = re.compile(r'(?<![a-zA-Z0-9_.+-])[a-zA-Z0-9][a-zA-Z0-9_.+-]*@([a-zA-Z0-9.-]+\.[a-z]{2,})')
 
 
 def findings(data):
@@ -41,6 +41,10 @@ def findings(data):
         yield {'line': line, 'rule': 'private-host-detail'}
     for number, line in enumerate(data.decode('utf-8', 'replace').splitlines(), 1):
         for match in EMAIL.finditer(line):
+            # Tauri icon filenames use dimensions plus a retina scale suffix;
+            # this is a filename convention, not a contact address.
+            if re.fullmatch(r'\d+x\d+@\d+x\.(?:png|webp|jpg)', match.group()):
+                continue
             domain = match.group(1).lower()
             if not (domain.endswith(('.invalid', '.example')) or domain in {
                     'example.com', 'example.org', 'example.net', 'example.invalid', 'y.tld'}):
