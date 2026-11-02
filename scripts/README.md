@@ -148,3 +148,8 @@ Equivalent :
 
 Cette commande relance les validations principales : `chat-ui` lint/tests/build,
 UI desktop lint/build, puis `cargo fmt --check` et les tests Rust CLI/MCP/Desktop.
+## Banc de pertinence des symboles
+
+`symbol-relevance-bench.py` mesure Hit@5, rappel macro/micro@5 et MRR@5 sur
+21 cas factices, avec six cas karts facultatifs. Le protocole, les limites et
+les commandes de reproduction figurent dans [le guide](../docs/symbol-relevance.md).
