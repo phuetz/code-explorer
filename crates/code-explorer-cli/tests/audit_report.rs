@@ -1068,6 +1068,7 @@ fn a_file_added_after_indexing_suspends_every_proof() {
     assert_eq!(evidence(&reindexed), "weak");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_analyze_does_not_leave_a_current_looking_status() {
     // Reviewer, reprise 2: `analyze --force` died on the (read-only) global

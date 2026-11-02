@@ -20,7 +20,11 @@ fn relative(path: &Path) -> bool {
         && path
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        && !path.to_string_lossy().contains(['\\', ':'])
+        && !path.to_string_lossy().contains(':')
+        // On Windows, backslashes are native separators and components()
+        // already rejects roots, prefixes and parent traversal. On Unix they
+        // are ordinary characters, so keep rejecting foreign-style paths.
+        && (cfg!(windows) || !path.to_string_lossy().contains('\\'))
 }
 
 fn absent_or_unsafe(err: &io::Error) -> bool {
@@ -382,7 +386,7 @@ impl DocumentationDir {
             std::fs::read_dir(&dir.root)
                 .and_then(|entries| entries.map(|entry| entry.map(|e| e.file_name())).collect())
         };
-        let mut names = match result {
+        let mut names: Vec<OsString> = match result {
             Ok(names) => names,
             Err(err) if absent_or_unsafe(&err) => return Ok(Vec::new()),
             Err(err) => return Err(err),
@@ -488,6 +492,57 @@ fn remove_entry(dir: &File, name: &std::ffi::OsStr, depth: usize) -> io::Result<
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn nested_document_paths_work_without_allowing_escape() {
+        let root = std::env::temp_dir().join(format!("ce-doc-nested-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let docs = DocumentationDir::open(&root).unwrap();
+        let nested = Path::new("modules").join("page.md");
+        docs.write_file(&nested, b"synthetic page").unwrap();
+        assert_eq!(
+            docs.read_text(&nested).unwrap().as_deref(),
+            Some("synthetic page")
+        );
+        for unsafe_path in [
+            "../outside.md",
+            "modules/../../outside.md",
+            "modules\\..\\..\\outside.md",
+            "C:\\outside.md",
+            "\\\\server\\share\\outside.md",
+            "file:stream",
+        ] {
+            assert!(docs.write_file(Path::new(unsafe_path), b"unsafe").is_err());
+        }
+        drop(docs);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn names_are_sorted_for_root_and_nested_directories() {
+        let root = std::env::temp_dir().join(format!("ce-doc-names-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("z.md"), b"z").unwrap();
+        std::fs::write(root.join("a.md"), b"a").unwrap();
+        std::fs::write(root.join("nested/z.md"), b"z").unwrap();
+        std::fs::write(root.join("nested/a.md"), b"a").unwrap();
+        let docs = DocumentationDir::open(&root).unwrap();
+        assert_eq!(
+            docs.names(Path::new(".")).unwrap(),
+            ["a.md", "nested", "z.md"].map(OsString::from)
+        );
+        assert_eq!(
+            docs.names(Path::new("nested")).unwrap(),
+            ["a.md", "z.md"].map(OsString::from)
+        );
+        drop(docs);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(all(test, unix))]
