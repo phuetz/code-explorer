@@ -382,7 +382,7 @@ impl DocumentationDir {
             std::fs::read_dir(&dir.root)
                 .and_then(|entries| entries.map(|entry| entry.map(|e| e.file_name())).collect())
         };
-        let mut names = match result {
+        let mut names: Vec<OsString> = match result {
             Ok(names) => names,
             Err(err) if absent_or_unsafe(&err) => return Ok(Vec::new()),
             Err(err) => return Err(err),
@@ -488,6 +488,32 @@ fn remove_entry(dir: &File, name: &std::ffi::OsStr, depth: usize) -> io::Result<
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn names_are_sorted_for_root_and_nested_directories() {
+        let root = std::env::temp_dir().join(format!("ce-doc-names-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("z.md"), b"z").unwrap();
+        std::fs::write(root.join("a.md"), b"a").unwrap();
+        std::fs::write(root.join("nested/z.md"), b"z").unwrap();
+        std::fs::write(root.join("nested/a.md"), b"a").unwrap();
+        let docs = DocumentationDir::open(&root).unwrap();
+        assert_eq!(
+            docs.names(Path::new(".")).unwrap(),
+            ["a.md", "nested", "z.md"].map(OsString::from)
+        );
+        assert_eq!(
+            docs.names(Path::new("nested")).unwrap(),
+            ["a.md", "z.md"].map(OsString::from)
+        );
+        drop(docs);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(all(test, unix))]
