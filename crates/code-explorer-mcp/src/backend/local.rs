@@ -4886,8 +4886,10 @@ mod tests {
         // Simulate a captured launch cwd without changing the process cwd.
         backend.current_dir = Some(project.join("subdir"));
         assert_eq!(
-            backend.resolve_repo(None).unwrap().path,
-            project.display().to_string()
+            std::path::Path::new(&backend.resolve_repo(None).unwrap().path)
+                .canonicalize()
+                .unwrap(),
+            project.canonicalize().unwrap()
         );
         backend = backend.with_default_repo("other".into());
         assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
