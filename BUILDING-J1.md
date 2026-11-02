@@ -20,6 +20,26 @@ Ce sont aussi les formats choisis par défaut sous Linux pour J1. AppImage peut
 Une construction directe `cargo tauri build --bundles deb,rpm` depuis le crate desktop utilise le
 même hook, après `npm ci` dans son dossier `ui`.
 
+### Construction Cargo directe en mode debug sur Linux
+
+Le hook Tauri ne s'exécute pas avec `cargo build --workspace` : le sidecar
+doit donc être préparé d'abord. Depuis une archive des sources et un répertoire
+`target` vide, avec Rust et les bibliothèques système ci-dessus déjà installés :
+
+```bash
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+cargo build --locked --offline -p code-explorer-cli
+triple=$(rustc -vV | sed -n 's/^host: //p')
+mkdir -p crates/code-explorer-desktop/binaries
+cp "$CARGO_TARGET_DIR/debug/code-explorer" "crates/code-explorer-desktop/binaries/code-explorer-$triple"
+cargo build --locked --offline --workspace
+```
+
+Le sidecar est un artefact local, à reconstruire depuis la même révision et à
+ne pas commiter. Le mode hors ligne exige que les dépendances Cargo et les
+binaires ONNX nécessaires soient déjà présents dans les caches utilisés. Cette
+construction debug ne fabrique ni installateur ni paquet de distribution.
+
 Le PDF J1 exige encore Node, Playwright et Chromium (B4, prévu pour J3) :
 
 ```bash
