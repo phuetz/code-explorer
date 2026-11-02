@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import subprocess
 import tempfile
@@ -75,7 +76,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary, output = args.binary.resolve(), args.output.resolve()
-    if Path(os.environ["HOME"]).resolve() == Path("/home/user"):
+    if Path(os.environ["HOME"]).resolve() == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
         parser.error("HOME isolé requis")
     output.mkdir(parents=True, exist_ok=True)
     summary = {"binary": str(binary), "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),

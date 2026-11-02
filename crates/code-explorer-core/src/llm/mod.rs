@@ -363,7 +363,10 @@ mod review_secrets {
             "{\"password\": \"my secret value\", \"name\": \"control\"}",
         ] {
             let filtered = sanitize_llm_evidence(evidence);
-            assert!(!filtered.contains("secret value"), "leaked suffix: {filtered}");
+            assert!(
+                !filtered.contains("secret value"),
+                "leaked suffix: {filtered}"
+            );
             assert!(filtered.contains("[redacted-secret]"));
             assert!(filtered.contains("legitimate") || filtered.contains("control"));
         }

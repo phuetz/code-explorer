@@ -1,0 +1,73 @@
+# Construction à froid de la CLI
+
+Cette procédure prépare un exécutable local depuis un arbre Git identifié.
+Elle ne signe, ne distribue et ne publie rien. Ne jamais compiler dans la cible
+`target/release` d’un dépôt dont le binaire sert déjà à des processus.
+
+## Prérequis
+
+Rust ≥ 1.88, Cargo, une chaîne C/C++, Git, Python 3 et les dépendances système
+exigées par les bibliothèques natives. La CI décrit les plateformes prises en charge.
+Node/npm et les dépendances du verrou frontend servent au Mermaid embarqué et
+au rendu de documents ; le rendu DOCX/PDF demande aussi Playwright et Chromium.
+Les fonctions utilisant un modèle ou une API ne sont pas requises pour le parcours local.
+
+## Sources et cible isolées
+
+Depuis le dépôt fourni, avec un arbre de travail propre :
+
+```bash
+git diff --exit-code
+git diff --cached --exit-code
+revision=$(git rev-parse HEAD)
+bac="$PWD/_qa/cold-$revision"
+test ! -e "$bac" || exit 1
+mkdir -p "$bac/source" "$bac/home" "$bac/tmp"
+git archive "$revision" | tar -x -C "$bac/source"
+printf '%s\n' "$revision" > "$bac/revision.txt"
+cd "$bac/source"
+# La cible n'existe pas encore. Conserver les chemins de caches/toolchains
+# explicitement choisis avant de passer au HOME de test.
+env HOME="$bac/home" TMPDIR="$bac/tmp" \
+  CARGO_HOME="${CARGO_HOME:?indiquer un cache Cargo}" \
+  RUSTUP_HOME="${RUSTUP_HOME:?indiquer les toolchains Rust}" \
+  RUSTUP_TOOLCHAIN=1.95.0 CARGO_TARGET_DIR="$bac/target" CARGO_INCREMENTAL=0 \
+  cargo build --locked --release -p code-explorer-cli
+sha256sum "$bac/target/release/code-explorer"
+"$bac/target/release/code-explorer" --version
+python3 scripts/publication-smoke.py \
+  --binary "$bac/target/release/code-explorer" --output "$bac/smoke.json"
+```
+
+Le `HOME` et la cible sont isolés. Le cache Cargo existant n’est pas une preuve de
+construction sans réseau depuis une machine vide. Ajouter `--offline` seulement si
+les dépendances et le cache ONNX sont présents ; `ORT_CACHE_DIR` peut les désigner.
+La toolchain 1.95.0 est celle des essais de cette candidate, pas le minimum annoncé.
+Pour la preuve MSRV, rejouer séparément avec 1.88.0 et une cible neuve.
+
+## Vérifier le moteur
+
+Depuis les sources de travail et une cible de test distincte :
+
+```bash
+cargo fmt --all -- --check
+cargo test --locked --workspace --exclude code-explorer-desktop --no-fail-fast
+python3 -m unittest discover -s scripts -p 'test_*.py'
+node --test crates/code-explorer-output/tests/render-mermaid.test.cjs
+```
+
+Les tests Git sur le dépôt lui-même nécessitent un checkout avec son historique ;
+une archive de sources seule ne les remplace pas. Pour le rendu, utiliser un écran
+Xvfb privé si nécessaire et conserver le sandbox Chromium. Les tests ignorés
+ne sont pas des succès. Consigner le profil, la toolchain et les dépendances externes.
+
+## Desktop et distribution
+
+[BUILDING-J1.md](../BUILDING-J1.md) décrit le sidecar Tauri. Construire la CLI puis
+préparer ce sidecar avant `cargo build --workspace` ; ne jamais commiter le sidecar.
+Le workflow de release crée les archives et leurs sommes. La signature, le tag et
+la publication appartiennent au responsable de la release.
+
+Avant de retirer le bac, conserver la révision, les empreintes, les commandes,
+les journaux et les résultats JSON. Ne conserver aucune copie de source dans
+les livrables. Arrêter uniquement les processus démarrés par cette recette.

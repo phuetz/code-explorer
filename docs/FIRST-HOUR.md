@@ -50,8 +50,10 @@ inscrits au registre. `mcp --repo <nom-ou-chemin>` fixe un défaut explicite ; l
 `repo` de chaque appel reste prioritaire. Hors dépôt, le repli sur un unique dépôt
 inscrit est conservé. Le chat web garde son périmètre de dépôt unique.
 
-Le catalogue par défaut contient 27 outils. `mcp --sfd-tools` rétablit les trois
-outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) et leur exécution.
+Le catalogue par défaut contient 7 outils essentiels. `mcp --all-tools` active
+le catalogue complet de 27 outils d’analyse. `mcp --sfd-tools` ajoute trois
+outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) au catalogue choisi
+et active leur exécution.
 L’API HTTP accepte la même activation explicite : `code-explorer serve --sfd-tools`.
 L’authentification et l’écoute locale gardent leurs réglages existants.
 Pour le desktop, lancer `CODE_EXPLORER_SFD_TOOLS=1 code-explorer-desktop` :
@@ -64,34 +66,48 @@ Dans `.mcp.json`, ajouter `--sfd-tools` dans `args` si cette rédaction est voul
 Les configurations projet existantes avec `args: ["mcp"]` bénéficient du défaut
 de répertoire sans réinstallation.
 
-## Impact amont : option sans expansion du propriétaire
+## Impact amont : sans expansion du propriétaire par défaut
+
+La CLI et le MCP désactivent l’expansion vers les classes/structures propriétaires
+par défaut. Les commandes suivantes utilisent donc déjà le mode sans expansion :
 
 ```bash
-code-explorer impact 'Function:src/flask/app.py:make_response' --direction upstream --no-owner-expansion
-code-explorer impact TrimShortHTML --direction upstream --no-owner-expansion
+code-explorer impact 'Function:src/flask/app.py:make_response' --direction upstream
+code-explorer impact TrimShortHTML --direction upstream
 ```
 
-En MCP : `impact` avec `"expand_owners": false`. Le défaut reste `true`.
-Seules les arêtes d’appartenance (`HasMethod`, `HasProperty`, `HasAction`) vers
-l’amont sont retirées du parcours. Le parcours aval et les méthodes utilisées
-comme points de départ d’une requête de classe restent identiques.
+En MCP, omettre `expand_owners` ou passer `"expand_owners": false` conserve ce
+défaut. Pour élargir le parcours amont aux consommateurs du type propriétaire,
+ajouter `--expand-owners` dans la CLI ou passer `"expand_owners": true` en MCP.
+L’option CLI `--no-owner-expansion` est conservée pour compatibilité et reproduit
+le défaut ; elle ne réduit pas davantage le résultat. `--depth` limite la profondeur et `--exclude-tests` exclut les tests.
 
-La suppression systématique a fait échouer le test existant
-`impact_walks_membership_edges_in_both_directions`. Le banc réel montre aussi une
-perte : Q3, `mergeHeaders`, passe de six symboles utiles à son seul constructeur.
-Le chemin constructeur → classe Ky → create est nécessaire à ce cas. La correction
-est donc livrée uniquement comme option.
+Sans expansion, seules les arêtes d’appartenance (`HasMethod`, `HasProperty`,
+`HasAction`) vers l’amont sont retirées du parcours. Le parcours aval et les
+méthodes utilisées comme points de départ d’une requête de classe restent
+identiques. Le défaut interne historique de `ImpactOptions` reste `true`, mais
+la CLI et le MCP transmettent explicitement leur propre valeur, `false`.
 
-Mesures sur les mêmes graphes, après correction Go, profondeur 5 :
+Lors du banc historique, la suppression systématique dans le moteur partagé
+avait fait échouer `impact_walks_membership_edges_in_both_directions`. Q3,
+`mergeHeaders`, passait de six symboles utiles à son seul constructeur : le
+chemin constructeur → classe Ky → create était nécessaire à ce cas. L’expansion
+reste donc disponible explicitement dans la CLI et le MCP pour retrouver ces
+appelants, au risque d’ajouter des consommateurs sans lien direct avec l’appel.
+
+Les mesures ci-dessous sont celles du banc historique après correction Go,
+à profondeur 5, **pas une nouvelle mesure du défaut actuel**. Le mode alors
+appelé « défaut » correspond à **avec expansion** ; les lignes sont renommées
+pour comparer les deux modes sans ambiguïté :
 
 | Cas | Mode | Résultats | Témoins retrouvés | Rappel sur témoins | Précision confirmée minimale |
 |---|---|---:|---:|---:|---:|
-| Q6 Flask | défaut | 81 | 5/5 | 100 % | ≥ 6,17 % |
-| Q6 Flask | sans propriétaire | 5 | 5/5 | 100 % | 100 % |
-| Q10 Hugo | défaut | 55 | 22/30 | 73,33 % | ≥ 40 % |
-| Q10 Hugo | sans propriétaire | 19 | 19/30 | 63,33 % | 100 % |
-| Q3 ky | défaut | 6 | 6/6 | 100 % | 100 % |
-| Q3 ky | sans propriétaire | 1 | 1/6 | 16,67 % | 100 % |
+| Q6 Flask | avec expansion | 81 | 5/5 | 100 % | ≥ 6,17 % |
+| Q6 Flask | sans expansion (défaut actuel) | 5 | 5/5 | 100 % | 100 % |
+| Q10 Hugo | avec expansion | 55 | 22/30 | 73,33 % | ≥ 40 % |
+| Q10 Hugo | sans expansion (défaut actuel) | 19 | 19/30 | 63,33 % | 100 % |
+| Q3 ky | avec expansion | 6 | 6/6 | 100 % | 100 % |
+| Q3 ky | sans expansion (défaut actuel) | 1 | 1/6 | 16,67 % | 100 % |
 
 Le rappel est mesuré sur un oracle figé de témoins lus dans le code, **pas sur
 l’ensemble des appels dynamiques possibles**. La précision minimale est le nombre
@@ -99,20 +115,25 @@ de témoins confirmés divisé par tous les résultats : les résultats hors ora
 sont pas déclarés faux. Q10 inclut explicitement onze wrappers de
 `page__per_output.go` pour rendre visible la perte de rappel liée aux interfaces.
 Les cinq appelants directs de `TrimShortHTML` restent présents dans les deux modes.
-Le mode sans propriétaire perd trois wrappers vrais trouvés par le défaut.
+Le mode sans expansion perd trois wrappers vrais trouvés avec expansion.
 
 Oracle et preuves de lecture : [public-oracle.json](../tests/first-hour/public-oracle.json).
-Rejeu sans clone, téléchargement ni LLM, sur les clones publics déjà présents :
+Le [script du banc](../scripts/first-hour-bench.py) passe explicitement
+`--expand-owners` pour son mode `legacy` (MCP : `"expand_owners": true`) et
+`--no-owner-expansion` pour `no-owner` (MCP : `"expand_owners": false`).
+Sa parité CLI/MCP a été rejouée sur une fixture synthétique ; le banc complet
+Flask/Hugo/ky n’a pas été rejoué ici : il nécessite les dépôts aux révisions
+figées dans l’oracle. Les chiffres ci-dessus restent historiques.
+Pour comparer les modes sur un index existant,
+choisir explicitement le mode avec expansion, puis le défaut sans expansion :
 
 ```bash
-python3 scripts/first-hour-bench.py \
-  --binary target/release/code-explorer \
-  --repos-root /chemin/vers/les/clones-existants \
-  --output /chemin/vers/les/preuves \
-  --reindex
+code-explorer impact TrimShortHTML --direction upstream --depth 5 --expand-owners
+code-explorer impact TrimShortHTML --direction upstream --depth 5
 ```
 
-Le script vérifie les révisions du banc, rejoue les dix questions CLI/MCP, compare
-les deux modes d’impact, contrôle la parité CLI/MCP, le dépôt par défaut et les
-catalogues avec/sans SFD. Il écrit les réponses brutes et `summary.json` ; Q9 reste
-une limite observée, pas un test annoncé vert.
+En MCP, les deux appels correspondants utilisent `"expand_owners": true` puis
+`"expand_owners": false`, avec `"direction": "upstream"` et `"max_depth": 5`.
+Les chiffres historiques ne garantissent pas les résultats d’un index reconstruit
+avec une autre révision du moteur ou des dépôts. Q9 reste une limite observée,
+pas un test annoncé vert.

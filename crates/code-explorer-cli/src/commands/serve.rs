@@ -351,7 +351,9 @@ fn resolve_auth_policy(
     if insecure_no_auth {
         return Ok(AuthPolicy::Disabled);
     }
-    Ok(AuthPolicy::Token(Arc::new(code_explorer_core::secret_store::generate_http_token())))
+    Ok(AuthPolicy::Token(Arc::new(
+        code_explorer_core::secret_store::generate_http_token(),
+    )))
 }
 
 /// Decode `%XX` escapes of a URL path. `None` when the result is not UTF-8 or
@@ -443,16 +445,26 @@ struct StaticRoot {
 }
 
 #[cfg(unix)]
-fn open_static_file(root: &StaticRoot, request_path: &str, allow_hard_links: bool) -> std::io::Result<std::fs::File> {
+fn open_static_file(
+    root: &StaticRoot,
+    request_path: &str,
+    allow_hard_links: bool,
+) -> std::io::Result<std::fs::File> {
     use code_explorer_core::confined_fs::open_beneath;
     use std::os::unix::fs::MetadataExt;
     let invalid = || std::io::Error::new(std::io::ErrorKind::NotFound, "static file unavailable");
     let dir = root.dir.as_ref().ok_or_else(invalid)?;
     let decoded = percent_decode_path(request_path).ok_or_else(invalid)?;
-    if decoded.contains('\\') { return Err(invalid()); }
+    if decoded.contains('\\') {
+        return Err(invalid());
+    }
     let mut relative = PathBuf::new();
     for part in decoded.split('/') {
-        match part { "" | "." => {}, ".." => return Err(invalid()), name => relative.push(name) }
+        match part {
+            "" | "." => {}
+            ".." => return Err(invalid()),
+            name => relative.push(name),
+        }
     }
     let mut file = open_beneath(dir, &relative).or_else(|_| {
         // Preserve aliases into this tree. The canonical name is translated
@@ -466,7 +478,9 @@ fn open_static_file(root: &StaticRoot, request_path: &str, allow_hard_links: boo
         file = open_beneath(&file, Path::new("index.html"))?;
     }
     let metadata = file.metadata()?;
-    if !metadata.is_file() || (!allow_hard_links && metadata.nlink() > 1) { return Err(invalid()); }
+    if !metadata.is_file() || (!allow_hard_links && metadata.nlink() > 1) {
+        return Err(invalid());
+    }
     Ok(file)
 }
 
@@ -479,7 +493,9 @@ async fn static_from_descriptor(State(root): State<Arc<StaticRoot>>, request: Re
     let Ok(file) = open_static_file(&root, request.uri().path(), allow_hardlinked_static()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(metadata) = file.metadata() else { return StatusCode::NOT_FOUND.into_response(); };
+    let Ok(metadata) = file.metadata() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let decoded = percent_decode_path(request.uri().path()).unwrap_or_default();
     let mime = match Path::new(&decoded).extension().and_then(|e| e.to_str()) {
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
@@ -502,7 +518,12 @@ async fn static_from_descriptor(State(root): State<Arc<StaticRoot>>, request: Re
     let size = metadata.len();
     let mut selection = None;
     if request.method() == Method::GET {
-        if let Some(range) = request.headers().get(header::RANGE).and_then(|h| h.to_str().ok()).and_then(|r| r.strip_prefix("bytes=")) {
+        if let Some(range) = request
+            .headers()
+            .get(header::RANGE)
+            .and_then(|h| h.to_str().ok())
+            .and_then(|r| r.strip_prefix("bytes="))
+        {
             // Multiple ranges may be ignored per HTTP semantics: return the full
             // representation. Single ranges cover browser PDF/media readers.
             if !range.contains(',') {
@@ -512,47 +533,74 @@ async fn static_from_descriptor(State(root): State<Arc<StaticRoot>>, request: Re
                         (count > 0).then(|| (size - count, size - 1))
                     } else {
                         let start = start.parse::<u64>().ok()?;
-                        let end = if end.is_empty() { size.checked_sub(1)? } else { end.parse::<u64>().ok()?.min(size.checked_sub(1)?) };
+                        let end = if end.is_empty() {
+                            size.checked_sub(1)?
+                        } else {
+                            end.parse::<u64>().ok()?.min(size.checked_sub(1)?)
+                        };
                         (start < size && start <= end).then_some((start, end))
                     }
                 });
                 let Some(bounds) = bounds else {
-                    return Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
                         .header(header::CONTENT_RANGE, format!("bytes */{size}"))
-                        .body(Body::empty()).unwrap();
+                        .body(Body::empty())
+                        .unwrap();
                 };
                 selection = Some(bounds);
             }
         }
     }
-    let (offset, length) = selection.map(|(start, end)| (start, end - start + 1)).unwrap_or((0, size));
-    let body = if request.method() == Method::HEAD { Body::empty() } else {
+    let (offset, length) = selection
+        .map(|(start, end)| (start, end - start + 1))
+        .unwrap_or((0, size));
+    let body = if request.method() == Method::HEAD {
+        Body::empty()
+    } else {
         let mut file = tokio::fs::File::from_std(file);
-        if file.seek(std::io::SeekFrom::Start(offset)).await.is_err() { return StatusCode::NOT_FOUND.into_response(); }
+        if file.seek(std::io::SeekFrom::Start(offset)).await.is_err() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let stream = futures_util::stream::try_unfold(file.take(length), |mut file| async move {
             let mut buffer = vec![0; 64 * 1024];
             let count = file.read(&mut buffer).await?;
-            if count == 0 { Ok::<_, std::io::Error>(None) } else {
+            if count == 0 {
+                Ok::<_, std::io::Error>(None)
+            } else {
                 buffer.truncate(count);
                 Ok(Some((Bytes::from(buffer), file)))
             }
         });
         Body::from_stream(stream)
     };
-    let mut response = Response::builder().status(if selection.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+    let mut response = Response::builder()
+        .status(if selection.is_some() {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, length)
         .header(header::ACCEPT_RANGES, "bytes")
         .header("x-content-type-options", "nosniff");
-    if let Some((start, end)) = selection { response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")); }
+    if let Some((start, end)) = selection {
+        response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+    }
     response.body(body).unwrap()
 }
 
 #[cfg(not(unix))]
-async fn contain_static_middleware(State(root): State<Arc<PathBuf>>, request: Request, next: Next) -> Response {
+async fn contain_static_middleware(
+    State(root): State<Arc<PathBuf>>,
+    request: Request,
+    next: Next,
+) -> Response {
     if static_request_stays_inside(&root, request.uri().path(), allow_hardlinked_static()) {
         next.run(request).await
-    } else { StatusCode::NOT_FOUND.into_response() }
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
 }
 
 /// Generated docs require the API token; the bundled web shell is public.
@@ -560,15 +608,22 @@ fn static_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
     #[cfg(unix)]
     let router = {
         let opened = code_explorer_core::confined_fs::open_directory(&dir).ok();
-        let root = Arc::new(StaticRoot { dir: opened, path: dir.canonicalize().unwrap_or(dir) });
-        Router::new().fallback(static_from_descriptor).with_state(root)
+        let root = Arc::new(StaticRoot {
+            dir: opened,
+            path: dir.canonicalize().unwrap_or(dir),
+        });
+        Router::new()
+            .fallback(static_from_descriptor)
+            .with_state(root)
     };
     #[cfg(not(unix))]
-    let router = {
-        let root = Arc::new(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
-        Router::new().fallback_service(ServeDir::new(dir))
-            .layer(middleware::from_fn_with_state(root, contain_static_middleware))
-    };
+    let router =
+        {
+            let root = Arc::new(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+            Router::new().fallback_service(ServeDir::new(dir)).layer(
+                middleware::from_fn_with_state(root, contain_static_middleware),
+            )
+        };
     match token {
         Some(token) => router.layer(middleware::from_fn_with_state(token, auth_middleware)),
         None => router,
@@ -656,7 +711,9 @@ pub async fn run(
 
     // Base router from MCP, plus the chat endpoint using the same optional
     // bearer token gate (`CODE_EXPLORER_HTTP_TOKEN`) as the MCP HTTP routes.
-    let app = mcp_http_router_with_auth(auth_token.clone()).merge(chat_routes).layer(cors);
+    let app = mcp_http_router_with_auth(auth_token.clone())
+        .merge(chat_routes)
+        .layer(cors);
 
     // Static file serving — two candidates, first match wins.
     //
@@ -831,12 +888,13 @@ async fn workdoc_extract_handler(
     let temp_path = write_workdoc_temp_file(&body)
         .await
         .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
-    let markdown = code_explorer_rag::docx::docx_to_markdown_with_images(&temp_path).map_err(|err| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("Impossible de lire le document DOCX: {err}"),
-        )
-    });
+    let markdown =
+        code_explorer_rag::docx::docx_to_markdown_with_images(&temp_path).map_err(|err| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Impossible de lire le document DOCX: {err}"),
+            )
+        });
     let colored_paragraphs =
         code_explorer_rag::docx::docx_colored_paragraphs(&temp_path).unwrap_or_default();
     let _ = tokio::fs::remove_file(&temp_path).await;
@@ -1307,10 +1365,7 @@ async fn workdoc_temp_output_path(extension: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn extract_workdoc_questions(markdown: &str) -> Vec<WorkdocQuestion> {
-    let lines: Vec<String> = markdown
-        .lines()
-        .map(normalize_workdoc_line)
-        .collect();
+    let lines: Vec<String> = markdown.lines().map(normalize_workdoc_line).collect();
 
     let candidates = collect_workdoc_question_candidates(&lines);
 
@@ -1707,15 +1762,12 @@ fn resolve_chat_repo_entry(
 ) -> Result<RegistryEntry, (StatusCode, String)> {
     let requested_repo = requested_repo.trim();
     if requested_repo.is_empty() {
-        return registry
-            .first()
-            .cloned()
-            .ok_or_else(|| {
-                (
-                    StatusCode::NOT_FOUND,
-                    "No repository found. Run 'code-explorer analyze' first.".to_string(),
-                )
-            });
+        return registry.first().cloned().ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "No repository found. Run 'code-explorer analyze' first.".to_string(),
+            )
+        });
     }
 
     backend.resolve_repo(Some(requested_repo)).map_err(|_| {
@@ -1738,12 +1790,12 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::{
-        static_fallback, resolve_auth_policy, AuthPolicy,
         collect_workdoc_question_groups, delete_workdoc_state_at, extract_workdoc_questions,
         is_loopback_host, is_loopback_origin, list_workdoc_states_at, load_workdoc_state_at,
-        parse_workdoc_question_line, sanitize_workdoc_export_filename, sanitize_workdoc_filename,
-        upsert_workdoc_state_at, validate_workdoc_export_payload, workdoc_export_docx_handler,
-        workdoc_extract_handler, WorkdocExportRequest, WorkdocExtractQuery, WorkdocQuestion,
+        parse_workdoc_question_line, resolve_auth_policy, sanitize_workdoc_export_filename,
+        sanitize_workdoc_filename, static_fallback, upsert_workdoc_state_at,
+        validate_workdoc_export_payload, workdoc_export_docx_handler, workdoc_extract_handler,
+        AuthPolicy, WorkdocExportRequest, WorkdocExtractQuery, WorkdocQuestion,
     };
     use axum::{
         body::{to_bytes, Bytes},
@@ -1923,9 +1975,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            parse_workdoc_question_line(
-                "https://example.test/records/Details?id=12345"
-            ),
+            parse_workdoc_question_line("https://example.test/records/Details?id=12345"),
             None
         );
     }
@@ -2226,7 +2276,9 @@ Contexte technique.
     #[test]
     fn serve_generates_authentication_by_default() {
         for host in ["127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0"] {
-            let AuthPolicy::Token(token) = resolve_auth_policy(host, None, false).unwrap() else { panic!("missing authentication") };
+            let AuthPolicy::Token(token) = resolve_auth_policy(host, None, false).unwrap() else {
+                panic!("missing authentication")
+            };
             assert_eq!(token.len(), 64);
         }
     }
@@ -2253,8 +2305,11 @@ Contexte technique.
                 Ok(AuthPolicy::Token(token("t").unwrap()))
             );
             let external = resolve_auth_policy("0.0.0.0", token("t"), insecure);
-            if insecure { assert!(external.is_err()); }
-            else { assert_eq!(external, Ok(AuthPolicy::Token(token("t").unwrap()))); }
+            if insecure {
+                assert!(external.is_err());
+            } else {
+                assert_eq!(external, Ok(AuthPolicy::Token(token("t").unwrap())));
+            }
         }
     }
 
@@ -2298,13 +2353,18 @@ Contexte technique.
     // --- Review 2026-10-08 (B2 second entry point): static directories ------
 
     #[cfg(unix)]
-    async fn raw_get(addr: std::net::SocketAddr, path: &str, bearer: Option<&str>) -> (u16, String) {
+    async fn raw_get(
+        addr: std::net::SocketAddr,
+        path: &str,
+        bearer: Option<&str>,
+    ) -> (u16, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         let auth = bearer
             .map(|t| format!("Authorization: Bearer {t}\r\n"))
             .unwrap_or_default();
-        let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n");
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n");
         conn.write_all(request.as_bytes()).await.unwrap();
         let mut raw = Vec::new();
         conn.read_to_end(&mut raw).await.unwrap();
@@ -2314,7 +2374,11 @@ Contexte technique.
             .nth(1)
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        let body = text.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or("").to_string();
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .unwrap_or("")
+            .to_string();
         (status, body)
     }
 
@@ -2359,7 +2423,11 @@ Contexte technique.
         for token in [None, Some("s3cret")] {
             let addr = serve_static(web.clone(), token).await;
             let bearer = token;
-            for path in ["/leak-outside", "/dirlink/secret.txt", "/dirlink/../outside/secret.txt"] {
+            for path in [
+                "/leak-outside",
+                "/dirlink/secret.txt",
+                "/dirlink/../outside/secret.txt",
+            ] {
                 let (status, body) = raw_get(addr, path, bearer).await;
                 assert_eq!(status, 404, "{path} (token={token:?}): {body}");
                 assert!(!body.contains("CANARY-OUTSIDE-FILE"), "{path}: fuite");
@@ -2382,7 +2450,10 @@ Contexte technique.
         assert!(!body.contains("CANARY-OUTSIDE-FILE"));
         // The explicit opt-in (function level: the environment is process-wide).
         let root = web.canonicalize().unwrap();
-        let opened = super::StaticRoot { dir: Some(code_explorer_core::confined_fs::open_directory(&root).unwrap()), path: root };
+        let opened = super::StaticRoot {
+            dir: Some(code_explorer_core::confined_fs::open_directory(&root).unwrap()),
+            path: root,
+        };
         assert!(super::open_static_file(&opened, "/hard.txt", false).is_err());
         assert!(super::open_static_file(&opened, "/hard.txt", true).is_ok());
         assert!(super::open_static_file(&opened, "/app.js", false).is_ok());
@@ -2460,12 +2531,18 @@ Contexte technique.
         let mut leaked = false;
         for _ in 0..1000 {
             let (_, body) = raw_get(addr, "/race.txt", None).await;
-            if body.contains("CANARY-OUTSIDE-FILE") { leaked = true; break; }
+            if body.contains("CANARY-OUTSIDE-FILE") {
+                leaked = true;
+                break;
+            }
         }
         stop.store(true, Ordering::Relaxed);
         attacker.join().unwrap();
         std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
-        assert!(!leaked, "CANARY-OUTSIDE-FILE served anonymously during swap");
+        assert!(
+            !leaked,
+            "CANARY-OUTSIDE-FILE served anonymously during swap"
+        );
     }
 
     #[cfg(unix)]
@@ -2479,18 +2556,32 @@ Contexte technique.
         assert_eq!(head.status(), 200);
         assert_eq!(head.headers()["content-length"], "17");
         assert!(head.bytes().await.unwrap().is_empty());
-        let response = client.get(&url).header("Range", "bytes=0-6").send().await.unwrap();
+        let response = client
+            .get(&url)
+            .header("Range", "bytes=0-6")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 206);
         assert_eq!(response.headers()["content-range"], "bytes 0-6/17");
         assert_eq!(response.text().await.unwrap(), "console");
-        let suffix = client.get(&url).header("Range", "bytes=-3").send().await.unwrap();
+        let suffix = client
+            .get(&url)
+            .header("Range", "bytes=-3")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(suffix.status(), 206);
         assert_eq!(suffix.text().await.unwrap(), "k')");
-        let invalid = client.get(&url).header("Range", "bytes=99-").send().await.unwrap();
+        let invalid = client
+            .get(&url)
+            .header("Range", "bytes=99-")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(invalid.status(), 416);
         std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
     }
-
 }
 
 #[cfg(test)]
@@ -2498,12 +2589,20 @@ mod argon_auth_tests {
     use super::*;
     #[test]
     fn argon_serve_generates_a_unique_32_byte_session_token() {
-        let AuthPolicy::Token(first) = resolve_auth_policy("127.0.0.1", None, false).unwrap() else { panic!("authentication must be enabled") };
-        let AuthPolicy::Token(second) = resolve_auth_policy("127.0.0.1", None, false).unwrap() else { panic!("authentication must be enabled") };
+        let AuthPolicy::Token(first) = resolve_auth_policy("127.0.0.1", None, false).unwrap()
+        else {
+            panic!("authentication must be enabled")
+        };
+        let AuthPolicy::Token(second) = resolve_auth_policy("127.0.0.1", None, false).unwrap()
+        else {
+            panic!("authentication must be enabled")
+        };
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_ne!(first, second);
         assert!(resolve_auth_policy("0.0.0.0", token(), true).is_err());
     }
-    fn token() -> Option<Arc<String>> { Some(Arc::new("configured-secret".into())) }
+    fn token() -> Option<Arc<String>> {
+        Some(Arc::new("configured-secret".into()))
+    }
 }

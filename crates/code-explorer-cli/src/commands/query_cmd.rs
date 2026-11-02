@@ -4,10 +4,11 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
-use code_explorer_core::graph::types::NodeLabel;
+use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager;
-use code_explorer_db::inmemory::fts::{FtsIndex, FtsResult};
+use code_explorer_core::symbol::selection::find_symbols;
+use code_explorer_db::inmemory::fts::{is_exact_name, FtsIndex, FtsResult};
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::fusion;
 use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
@@ -23,9 +24,15 @@ pub async fn run(
     file_type: Option<&str>,
     page: usize,
     compact: bool,
+    include_third_party: bool,
     rerank: bool,
     hybrid_mode: bool,
 ) -> anyhow::Result<()> {
+    if query.trim().is_empty() {
+        anyhow::bail!(
+            "Search query cannot be empty. Provide a symbol or search terms, for example: code-explorer query \"normalize_name\"."
+        );
+    }
     let (offset, page_size, pool) = page_window(page, limit)?;
     let repo_path = resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
@@ -34,11 +41,28 @@ pub async fn run(
 
     if !snap.exists() {
         return Err(anyhow::anyhow!(
-            "No graph snapshot found. Run 'code-explorer analyze' first."
+            "No graph snapshot found. Run 'code-explorer analyze' here, or use --repo PATH / cd to an indexed repository."
         ));
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
+    super::utils::warn_if_no_symbols(&graph);
+    if let Some(symbol) = callers_intent(query) {
+        let callers = indexed_callers(&graph, &symbol, file_type);
+        if !callers.is_empty() {
+            print_callers(
+                &repo_path,
+                &symbol,
+                &callers,
+                (offset, page_size),
+                page,
+                compact,
+            );
+            return Ok(());
+        }
+        // An empty caller list would hide what the plain search can still find.
+        eprintln!("Aucun appelant indexé pour {symbol} ; recherche normale.");
+    }
     let fts = FtsIndex::build(&graph);
 
     // Pull a larger pool when reranking or fusing so there's room to reorder.
@@ -50,9 +74,21 @@ pub async fn run(
     if asks_for_files(query) && !rerank && !hybrid_mode {
         pool = pool.max(200);
     }
-    let bm25 = fts.search_with_file_type(&graph, query, None, file_type, pool);
+    // Retrieve enough candidates before demoting third-party files, otherwise
+    // a vendor-heavy top-K can hide every application result.
+    if !rerank && !hybrid_mode {
+        pool = pool.max(5000);
+    }
+    let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
+    let live_matches = if !rerank && !hybrid_mode {
+        let mut matches = live_declaration_hits(&graph, &repo_path, query, file_type);
+        matches.extend(shell_declaration_hits(&repo_path, query, file_type));
+        matches
+    } else {
+        Vec::new()
+    };
 
-    if bm25.is_empty() && !hybrid_mode {
+    if bm25.is_empty() && live_matches.is_empty() && !hybrid_mode {
         println!("No results for '{query}'.");
         return Ok(());
     }
@@ -70,7 +106,7 @@ pub async fn run(
         bm25.clone()
     };
 
-    if fused.is_empty() {
+    if fused.is_empty() && live_matches.is_empty() {
         println!("No results for '{query}'.");
         return Ok(());
     }
@@ -97,6 +133,9 @@ pub async fn run(
             candidates.splice(0..0, source_matches);
         }
     }
+    if !live_matches.is_empty() {
+        candidates.splice(0..0, live_matches);
+    }
     if let Some(extension) = file_type {
         candidates.retain(|candidate| {
             candidate.file_path.to_ascii_lowercase().ends_with(&format!(
@@ -109,6 +148,22 @@ pub async fn run(
         distinct_files(&mut candidates);
     }
 
+    let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+        &graph,
+        &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
+    );
+    let mut classified = std::collections::HashMap::new();
+    let mut is_third_party = |path: &str| -> bool {
+        *classified.entry(path.to_string()).or_insert_with(|| {
+            third_party.is_third_party(path) || third_party_file(&repo_path, path)
+        })
+    };
+    candidates.sort_by_key(|candidate| {
+        (
+            !is_exact_name(&candidate.name, query),
+            !include_third_party && is_third_party(&candidate.file_path),
+        )
+    });
     let start = offset.min(candidates.len());
     let end = (start + page_size).min(candidates.len());
     let display = &candidates[start..end];
@@ -147,7 +202,13 @@ pub async fn run(
             (Some(s), None) => format!("{}:{}", r.file_path, s),
             _ => r.file_path.clone(),
         };
-        let evidence = source_excerpt(&repo_path, &r.file_path, r.start_line);
+        let evidence = source_excerpt(&repo_path, &r.file_path, r.start_line).map(|line| {
+            if r.label != "File" && !line.contains(&r.name) {
+                "(extrait non concordant ; index potentiellement perime)".to_string()
+            } else {
+                line
+            }
+        });
         if compact {
             println!(
                 "{} [{:<10}] {} | {}",
@@ -172,8 +233,194 @@ pub async fn run(
     if candidates.len() > end {
         println!("Next page: --page {}", page + 1);
     }
+    if !include_third_party {
+        let hidden = candidates[end..]
+            .iter()
+            .filter(|c| is_third_party(&c.file_path))
+            .count();
+        if hidden > 0 {
+            println!(
+                "{hidden} résultats tiers masqués au-delà de cette page (utiliser --include-third-party)."
+            );
+        }
+    }
 
     Ok(())
+}
+
+fn callers_intent(query: &str) -> Option<String> {
+    let words: Vec<_> = query
+        .trim()
+        .trim_end_matches('?')
+        .split_whitespace()
+        .collect();
+    let symbol = match words.as_slice() {
+        [a, b] if b.eq_ignore_ascii_case("callers") => *a,
+        [a, b, c]
+            if (a.eq_ignore_ascii_case("callers") && b.eq_ignore_ascii_case("of"))
+                || (a.eq_ignore_ascii_case("who") && b.eq_ignore_ascii_case("calls"))
+                || (a.eq_ignore_ascii_case("qui") && b.eq_ignore_ascii_case("appelle")) =>
+        {
+            *c
+        }
+        _ => return None,
+    };
+    let mut chars = symbol.chars();
+    if !matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_' || c == '$')
+        || !chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
+        return None;
+    }
+    Some(symbol.to_owned())
+}
+
+/// Functions and methods with an indexed CALLS edge into a callable named `symbol`.
+fn indexed_callers<'g>(
+    graph: &'g KnowledgeGraph,
+    symbol: &str,
+    file_type: Option<&str>,
+) -> Vec<&'g GraphNode> {
+    let targets: HashSet<_> = find_symbols(graph, symbol)
+        .into_iter()
+        .filter(|n| {
+            n.properties.name.eq_ignore_ascii_case(symbol)
+                && matches!(n.label, NodeLabel::Function | NodeLabel::Method)
+        })
+        .map(|n| n.id.as_str())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut callers: Vec<_> = graph
+        .iter_relationships()
+        .filter(|r| r.rel_type == RelationshipType::Calls && targets.contains(r.target_id.as_str()))
+        .filter_map(|r| graph.get_node(&r.source_id))
+        .filter(|n| matches!(n.label, NodeLabel::Function | NodeLabel::Method))
+        .filter(|n| seen.insert(n.id.as_str()))
+        .filter(|n| file_type.is_none() || is_source_file(&n.properties.file_path, file_type))
+        .collect();
+    callers.sort_by(|a, b| {
+        a.properties
+            .file_path
+            .cmp(&b.properties.file_path)
+            .then(a.properties.start_line.cmp(&b.properties.start_line))
+            .then(a.id.cmp(&b.id))
+    });
+    callers
+}
+
+fn print_callers(
+    repo: &Path,
+    symbol: &str,
+    callers: &[&GraphNode],
+    window: (usize, usize),
+    page: usize,
+    compact: bool,
+) {
+    println!("Callers of {symbol}:");
+    for (i, caller) in callers.iter().enumerate().skip(window.0).take(window.1) {
+        let p = &caller.properties;
+        let location = p
+            .start_line
+            .map(|line| format!("{}:{line}", p.file_path))
+            .unwrap_or_else(|| p.file_path.clone());
+        let evidence = source_excerpt(repo, &p.file_path, p.start_line).unwrap_or_default();
+        if compact {
+            println!(
+                "{} [{:<10}] {} | {}",
+                location,
+                caller.label.as_str(),
+                p.name,
+                evidence
+            );
+        } else {
+            println!(
+                "    {}. [{:<10}] {} {}",
+                i + 1,
+                caller.label.as_str(),
+                p.name,
+                location
+            );
+            println!("       preuve: {}", evidence);
+        }
+    }
+    if callers.len() > window.0 + window.1 {
+        println!("Next page: --page {}", page + 1);
+    }
+}
+
+fn third_party_file(repo: &Path, path: &str) -> bool {
+    let relative = Path::new(path.split('#').next().unwrap_or(path));
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return false;
+    }
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    if normalized
+        .split('/')
+        .any(|part| matches!(part, "vendor" | "third_party" | "node_modules"))
+        || normalized.contains(".min.")
+    {
+        return true;
+    }
+    let full = repo.join(relative);
+    if let Ok(file) = std::fs::File::open(&full) {
+        if BufReader::new(file)
+            .lines()
+            .any(|line| line.is_ok_and(|line| line.len() >= 1000))
+        {
+            return true;
+        }
+    }
+    // Attributes are applied in directory order; later matches override earlier ones.
+    let mut vendored = false;
+    let mut dir = repo.to_path_buf();
+    let parents: Vec<_> = relative
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .collect();
+    for depth in 0..=parents.len() {
+        if depth > 0 {
+            dir.push(parents[depth - 1].as_os_str());
+        }
+        let Ok(attributes) = std::fs::read_to_string(dir.join(".gitattributes")) else {
+            continue;
+        };
+        let Ok(local) = full.strip_prefix(&dir) else {
+            continue;
+        };
+        let local = local.to_string_lossy().replace('\\', "/");
+        for line in attributes
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let mut fields = line.split_whitespace();
+            let Some(pattern) = fields.next() else {
+                continue;
+            };
+            let target = if pattern.contains('/') {
+                local.as_str()
+            } else {
+                local.rsplit('/').next().unwrap_or("")
+            };
+            if glob::Pattern::new(pattern.trim_start_matches('/')).is_ok_and(|p| p.matches(target))
+            {
+                for attr in fields {
+                    match attr {
+                        "linguist-vendored" | "linguist-vendored=true" => vendored = true,
+                        "-linguist-vendored" | "!linguist-vendored" | "linguist-vendored=false" => {
+                            vendored = false
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    vendored
 }
 
 fn page_window(page: usize, limit: usize) -> anyhow::Result<(usize, usize, usize)> {
@@ -308,6 +555,177 @@ fn source_code_hits(
     hits
 }
 
+/// Supplement an incomplete snapshot with explicit identifier declarations in current sources.
+/// This is deliberately limited to questions naming multiple distinctive code identifiers.
+fn live_declaration_hits(
+    graph: &KnowledgeGraph,
+    repo: &Path,
+    query: &str,
+    file_type: Option<&str>,
+) -> Vec<Candidate> {
+    let names: Vec<&str> = query
+        .split_whitespace()
+        .filter(|word| {
+            word.len() >= 3
+                && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && (word.contains('_') || word.chars().skip(1).any(|c| c.is_ascii_uppercase()))
+        })
+        .take(4)
+        .collect();
+    if names.len() < 2
+        || names
+            .iter()
+            .all(|name| graph.iter_nodes().any(|n| n.properties.name == *name))
+    {
+        return Vec::new();
+    }
+    let pattern = format!(
+        r"(?m)^\s*(?:(?:export|pub|async|static|readonly|declare|default)\s+)*(?:function|interface|class|struct|enum|fn|const|let|var|type)\s+({})\b",
+        names
+            .iter()
+            .map(|name| regex::escape(name))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    let Ok(pattern) = regex::Regex::new(&pattern) else {
+        return Vec::new();
+    };
+    let Ok(files) = code_explorer_ingest::phases::structure::walk_repository(repo) else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    for file in files {
+        if !is_source_file(&file.path, file_type)
+            || !pattern.is_match(&file.content)
+            || third_party_file(repo, &file.path)
+        {
+            continue;
+        }
+        // Text selects a small candidate set; the parser confirms declarations so
+        // matching text inside comments and strings cannot become a result.
+        let mut parsed = KnowledgeGraph::new();
+        if code_explorer_ingest::phases::parsing::parse_files(
+            &mut parsed,
+            std::slice::from_ref(&file),
+            None,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        for node in parsed.iter_nodes().filter(|node| {
+            names.contains(&node.properties.name.as_str())
+                && matches!(
+                    node.label,
+                    NodeLabel::Function
+                        | NodeLabel::Method
+                        | NodeLabel::Class
+                        | NodeLabel::Interface
+                        | NodeLabel::Struct
+                        | NodeLabel::Enum
+                        | NodeLabel::Const
+                        | NodeLabel::Variable
+                        | NodeLabel::TypeAlias
+                )
+        }) {
+            hits.push(Candidate {
+                node_id: format!("source:{}:{}", file.path, node.properties.name),
+                name: node.properties.name.clone(),
+                label: "Source".into(),
+                file_path: file.path.clone(),
+                start_line: node.properties.start_line,
+                end_line: node.properties.start_line,
+                score: 0.0,
+                rank: 0,
+                snippet: None,
+            });
+        }
+    }
+    hits
+}
+
+/// Find shell function declarations without interpreting or executing scripts.
+fn shell_declaration_hits(repo: &Path, query: &str, file_type: Option<&str>) -> Vec<Candidate> {
+    if file_type.is_some_and(|ext| !ext.trim_start_matches('.').eq_ignore_ascii_case("sh")) {
+        return Vec::new();
+    }
+    let terms: HashSet<String> = query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| part.len() >= 3)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let exact = query.trim();
+    let is_identifier = !exact.is_empty()
+        && exact
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if terms.len() < 2 && !is_identifier {
+        return Vec::new();
+    }
+    let pattern = regex::Regex::new(r"(?m)^[ \t]*(?:function[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t]*\{)").unwrap();
+    let rules = code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo);
+    let mut hits = Vec::new();
+    for entry in code_explorer_ingest::phases::structure::build_walker(repo, &rules).flatten() {
+        if !entry.file_type().is_some_and(|kind| kind.is_file())
+            || entry.path().extension().map_or(true, |ext| ext != "sh")
+        {
+            continue;
+        }
+        if entry.metadata().map_or(true, |m| m.len() > 2_000_000) {
+            continue;
+        }
+        let Ok(path) = entry.path().strip_prefix(repo) else {
+            continue;
+        };
+        let path = path.to_string_lossy().replace('\\', "/");
+        let Ok(content) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let mut candidates = Vec::new();
+        for capture in pattern.captures_iter(&content) {
+            let Some(name) = capture.get(1).or_else(|| capture.get(2)) else {
+                continue;
+            };
+            let tokens: HashSet<String> = name
+                .as_str()
+                .split('_')
+                .map(str::to_ascii_lowercase)
+                .collect();
+            let score = tokens.intersection(&terms).count();
+            if score < 2 && !is_exact_name(name.as_str(), query) {
+                continue;
+            }
+            let line = (content[..name.start()]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count()
+                + 1) as u32;
+            candidates.push(Candidate {
+                node_id: format!("shell:{path}:{}", name.as_str()),
+                name: name.as_str().into(),
+                label: "Function".into(),
+                file_path: path.clone(),
+                start_line: Some(line),
+                end_line: Some(line),
+                score: score as f64,
+                rank: 0,
+                snippet: None,
+            });
+        }
+        if !candidates.is_empty() && !third_party_file(repo, &path) {
+            hits.extend(candidates);
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(a.file_path.cmp(&b.file_path))
+            .then(a.start_line.cmp(&b.start_line))
+    });
+    hits.truncate(20);
+    hits
+}
+
 fn is_test_source(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     path.split(['/', '\\'])
@@ -327,7 +745,8 @@ fn is_source_file(path: &str, file_type: Option<&str>) -> bool {
         ));
     }
     [
-        ".rs", ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".cpp", ".c", ".h",
+        ".rs", ".cs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".go", ".java", ".cpp",
+        ".c", ".h",
     ]
     .iter()
     .any(|extension| lower.ends_with(extension))
@@ -337,6 +756,26 @@ fn is_source_file(path: &str, file_type: Option<&str>) -> bool {
 mod pagination_tests {
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, NodeProperties};
+
+    #[test]
+    fn recognizes_callers_questions() {
+        for question in [
+            "hideLisaBubble callers",
+            "callers of hideLisaBubble",
+            "who calls hideLisaBubble",
+            "qui appelle hideLisaBubble ?",
+        ] {
+            assert_eq!(callers_intent(question).as_deref(), Some("hideLisaBubble"));
+        }
+        assert_eq!(callers_intent("who calls X in file"), None);
+        assert_eq!(callers_intent("who calls X.Y"), None);
+    }
+
+    #[test]
+    fn recognizes_module_sources() {
+        assert!(is_source_file("app.mjs", None));
+        assert!(is_source_file("app.cjs", None));
+    }
 
     #[test]
     fn pages_are_bounded_and_do_not_overlap() {
@@ -527,5 +966,29 @@ pub fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<PathBuf> {
             Ok(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
         }
         None => Ok(std::env::current_dir()?),
+    }
+}
+
+#[cfg(test)]
+mod third_party_query_tests {
+    use super::third_party_file;
+    use std::fs;
+
+    #[test]
+    fn detects_paths_long_lines_and_attributes() {
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(
+            repo.path().join(".gitattributes"),
+            "assets/*.js linguist-vendored\n",
+        )
+        .unwrap();
+        fs::write(repo.path().join("bundle.js"), "x".repeat(1000)).unwrap();
+        fs::write(repo.path().join("own.js"), "function own() {}\n").unwrap();
+        assert!(third_party_file(repo.path(), "vendor/lib.js"));
+        assert!(third_party_file(repo.path(), "third_party/lib.js"));
+        assert!(third_party_file(repo.path(), "node_modules/pkg/a.js"));
+        assert!(third_party_file(repo.path(), "bundle.js"));
+        assert!(third_party_file(repo.path(), "assets/library.js"));
+        assert!(!third_party_file(repo.path(), "own.js"));
     }
 }

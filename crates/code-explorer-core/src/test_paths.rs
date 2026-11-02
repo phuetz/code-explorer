@@ -3,8 +3,7 @@
 
 /// Test scope shared by architecture, process discovery and documentation.
 pub fn is_test_symbol(properties: &crate::graph::types::NodeProperties) -> bool {
-    properties.is_test == Some(true)
-        || is_test_path(&properties.file_path)
+    properties.is_test == Some(true) || is_test_path(&properties.file_path)
 }
 
 /// Directory names that hold tests, compared case-insensitively.

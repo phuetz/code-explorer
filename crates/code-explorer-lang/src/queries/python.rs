@@ -36,6 +36,13 @@ pub const QUERIES: &str = r#"
     left: (identifier) @name
     type: (type)) @definition.property)
 
+; Module-level constants / variables without type annotation: PAYS_AMBIGUS = {...}
+(module
+  (expression_statement
+    (assignment
+      left: (identifier) @name
+      !type) @definition.const))
+
 ; Heritage queries - Python class inheritance
 (class_definition
   name: (identifier) @heritage.class

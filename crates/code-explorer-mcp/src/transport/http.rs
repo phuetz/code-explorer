@@ -90,9 +90,8 @@ async fn auth_middleware(
 
 /// Create an axum Router with MCP and REST API endpoints.
 pub fn mcp_http_router() -> Router<SharedBackend> {
-    let token = http_auth_token().unwrap_or_else(|| {
-        Arc::new(code_explorer_core::secret_store::generate_http_token())
-    });
+    let token = http_auth_token()
+        .unwrap_or_else(|| Arc::new(code_explorer_core::secret_store::generate_http_token()));
     mcp_http_router_with_auth(Some(token))
 }
 
@@ -1459,17 +1458,32 @@ async fn files_handler(
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?
         .unwrap_or_default();
 
-    let paths = backend.lock().await.indexed_file_paths(&name).map_err(map_backend_error)?;
+    let paths = backend
+        .lock()
+        .await
+        .indexed_file_paths(&name)
+        .map_err(map_backend_error)?;
     // Sorting and tree construction happen after releasing the shared backend.
     let query = params.q.unwrap_or_default().to_lowercase();
-    let scoped_paths: Vec<String> = file_paths_for_prefix(&paths, &prefix).into_iter()
-        .filter(|p| query.is_empty() || p.to_lowercase().contains(&query)).collect();
+    let scoped_paths: Vec<String> = file_paths_for_prefix(&paths, &prefix)
+        .into_iter()
+        .filter(|p| query.is_empty() || p.to_lowercase().contains(&query))
+        .collect();
     let total = scoped_paths.len();
     let offset = params.offset.unwrap_or(0).min(total);
-    let end = offset.saturating_add(params.limit.unwrap_or(500).clamp(1, 500)).min(total);
+    let end = offset
+        .saturating_add(params.limit.unwrap_or(500).clamp(1, 500))
+        .min(total);
     let tree = if paths.binary_search(&prefix).is_ok() && offset == 0 && end > 0 {
-        vec![FileTreeNode { name: basename(&prefix), path: prefix.clone(), is_dir:false, children:Vec::new() }]
-    } else { build_tree_from_paths(&scoped_paths[offset..end], &prefix) };
+        vec![FileTreeNode {
+            name: basename(&prefix),
+            path: prefix.clone(),
+            is_dir: false,
+            children: Vec::new(),
+        }]
+    } else {
+        build_tree_from_paths(&scoped_paths[offset..end], &prefix)
+    };
     Ok(Json(json!({"path":prefix, "files":tree, "total":total,
         "nextOffset": if end < total { Some(end) } else { None }})))
 }
@@ -1927,14 +1941,23 @@ async fn stats_handler(
     State(backend): State<SharedBackend>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (entry, graph, indexes, _) = backend.lock().await.load_repo_indexes(&name).map_err(map_backend_error)?;
+    let (entry, graph, indexes, _) = backend
+        .lock()
+        .await
+        .load_repo_indexes(&name)
+        .map_err(map_backend_error)?;
     let nodes = graph.node_count();
     let edges = graph.relationship_count();
-    let files = indexes.label_index.get(&NodeLabel::File).map_or(0, Vec::len);
+    let files = indexes
+        .label_index
+        .get(&NodeLabel::File)
+        .map_or(0, Vec::len);
     let uri = format!("code-explorer://repos/{}/stats", registry_entry_id(&entry));
-    Ok(Json(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":
+    Ok(Json(
+        json!({"contents":[{"uri":uri,"mimeType":"application/json","text":
         serde_json::to_string_pretty(&json!({"nodes":nodes,"edges":edges,"files":files,
-            "density":if nodes > 0 { edges as f64 / nodes as f64 } else { 0.0 }})).unwrap_or_default()}]})))
+            "density":if nodes > 0 { edges as f64 / nodes as f64 } else { 0.0 }})).unwrap_or_default()}]}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1978,20 +2001,34 @@ mod tests {
             let previous = std::env::var_os("CODE_EXPLORER_HTTP_TOKEN");
             std::env::remove_var("CODE_EXPLORER_HTTP_TOKEN");
             let router = mcp_http_router();
-            match previous { Some(v) => std::env::set_var("CODE_EXPLORER_HTTP_TOKEN", v), None => std::env::remove_var("CODE_EXPLORER_HTTP_TOKEN") }
+            match previous {
+                Some(v) => std::env::set_var("CODE_EXPLORER_HTTP_TOKEN", v),
+                None => std::env::remove_var("CODE_EXPLORER_HTTP_TOKEN"),
+            }
             router
         };
-        let app = router.with_state(Arc::new(Mutex::new(crate::backend::local::LocalBackend::new())));
-        let request = |uri: &str| axum::http::Request::builder().method("POST").uri(uri)
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)).unwrap();
+        let app = router.with_state(Arc::new(Mutex::new(
+            crate::backend::local::LocalBackend::new(),
+        )));
+        let request = |uri: &str| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                ))
+                .unwrap()
+        };
         let response = app.clone().oneshot(request("/mcp")).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         for path in ["/api/llm-config/models", "/api/llm-config/test"] {
-            assert_eq!(app.clone().oneshot(request(path)).await.unwrap().status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                app.clone().oneshot(request(path)).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
         }
     }
-
 
     #[test]
     fn test_router_creation() {
@@ -2154,7 +2191,9 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let Some(node_path) = std::env::var_os("CODE_EXPLORER_TEST_NODE_PATH") else {
-            eprintln!("skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright");
+            eprintln!(
+                "skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright"
+            );
             return;
         };
         let nanos = SystemTime::now()
@@ -2238,7 +2277,10 @@ mod tests {
                 !text.contains("CANARY-SECRET"),
                 "le contenu d'un fichier local est dans le PDF: {text}"
             );
-            assert!(text.contains("Rapport"), "le PDF doit contenir le rapport: {text}");
+            assert!(
+                text.contains("Rapport"),
+                "le PDF doit contenir le rapport: {text}"
+            );
         }
     }
 
@@ -2420,15 +2462,17 @@ mod tests {
     /// Recorded GET /v1/models of the real API: the product reads `data[].id`.
     #[test]
     fn llm_models_parser_reads_recorded_anthropic_catalogue() {
-        let raw = include_str!(
-            "../../../code-explorer-core/tests/fixtures/anthropic-5-5/i-models.json"
-        );
+        let raw =
+            include_str!("../../../code-explorer-core/tests/fixtures/anthropic-5-5/i-models.json");
         let payload: Value = serde_json::from_str(raw).unwrap();
 
         let models = parse_openai_model_list(&payload);
 
         for id in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] {
-            assert!(models.iter().any(|m| m == id), "{id} missing from {models:?}");
+            assert!(
+                models.iter().any(|m| m == id),
+                "{id} missing from {models:?}"
+            );
         }
     }
 
@@ -2439,7 +2483,7 @@ mod tests {
                 "HostName": "WORKSTATION",
                 "DNSName": "workstation.tail.example.",
                 "OS": "windows",
-                "TailscaleIPs": ["100.64.0.4"],
+                "TailscaleIPs": ["100.64.0.1"],
                 "Online": true,
                 "Active": false
             },
@@ -2540,7 +2584,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn repo_relative_paths_reject_windows_absolute_paths() {
-        assert!(normalize_repo_relative_path("C:\\Users\\patri\\secret.txt").is_err());
+        assert!(normalize_repo_relative_path("C:\\Users\\Example\\secret.txt").is_err());
     }
 
     #[test]

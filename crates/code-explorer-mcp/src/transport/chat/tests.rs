@@ -138,9 +138,13 @@ async fn token_origin_and_config_boundary() {
 async fn proxy_host_must_preserve_nonstandard_public_port() {
     let (_dir, state) = fixture();
     let app = router(state);
-    for (host, expected) in [("chat.example.test:8443", StatusCode::OK), ("chat.example.test", StatusCode::FORBIDDEN)] {
+    for (host, expected) in [
+        ("chat.example.test:8443", StatusCode::OK),
+        ("chat.example.test", StatusCode::FORBIDDEN),
+    ] {
         let mut req = request("GET", "/api/repos", "");
-        req.headers_mut().insert("Origin", "https://chat.example.test:8443".parse().unwrap());
+        req.headers_mut()
+            .insert("Origin", "https://chat.example.test:8443".parse().unwrap());
         req.headers_mut().insert("Host", host.parse().unwrap());
         assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
     }
@@ -457,12 +461,21 @@ async fn evidence_reads_are_numbered_and_confined() {
 #[tokio::test]
 async fn evidence_keeps_the_target_of_an_isolated_impact() {
     let (_dir, state) = fixture();
-    let call = ToolCall { id:"impact".into(), name:"impact".into(), arguments:r#"{"target":"route"}"#.into() };
-    let repo = code_explorer_core::storage::repo_manager::registry_entry_id(&state.backend.lock().await.registry()[0]);
+    let call = ToolCall {
+        id: "impact".into(),
+        name: "impact".into(),
+        arguments: r#"{"target":"route"}"#.into(),
+    };
+    let repo = code_explorer_core::storage::repo_manager::registry_entry_id(
+        &state.backend.lock().await.registry()[0],
+    );
     let output = execute(&state.backend, &repo, &call).await.unwrap();
     let mut candidates = Vec::new();
     collect_source_ids(&output, &mut candidates);
-    assert!(candidates.contains(&"Function:src/app.py:route".into()), "{output}");
+    assert!(
+        candidates.contains(&"Function:src/app.py:route".into()),
+        "{output}"
+    );
 }
 
 #[tokio::test]
@@ -589,14 +602,28 @@ async fn scoped_mcp_hides_repo_paths() {
 #[tokio::test]
 async fn scoped_search_cannot_use_personal_reranker() {
     let (_dir, state) = fixture();
-    let result = state.backend.lock().await.call_tool("search_code", &json!({"query":"route","rerank":true})).await;
-    assert!(result.is_err(), "personal reranker must be rejected before configuration loading");
+    let result = state
+        .backend
+        .lock()
+        .await
+        .call_tool("search_code", &json!({"query":"route","rerank":true}))
+        .await;
+    assert!(
+        result.is_err(),
+        "personal reranker must be rejected before configuration loading"
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn internal_symlink_targets_obey_source_policy() {
-    for target in [".env", ".env.local", ".git/config", ".codeexplorer/private", "private.py"] {
+    for target in [
+        ".env",
+        ".env.local",
+        ".git/config",
+        ".codeexplorer/private",
+        "private.py",
+    ] {
         let (dir, state) = fixture();
         let destination = dir.path().join(target);
         std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
@@ -604,12 +631,32 @@ async fn internal_symlink_targets_obey_source_policy() {
         std::fs::remove_file(dir.path().join("src/app.py")).unwrap();
         std::os::unix::fs::symlink(&destination, dir.path().join("src/app.py")).unwrap();
         let mut backend = state.backend.lock().await;
-        assert!(backend.call_tool("read_file", &json!({"path":"src/app.py"})).await.is_err(), "{target}");
-        let result = backend.call_tool("search_code", &json!({"query":"route"})).await.unwrap();
-        assert!(!result.to_string().contains("SECRET_TARGET_DO_NOT_READ"), "{target}: {result}");
-        let id = code_explorer_core::storage::repo_manager::registry_entry_id(&backend.registry()[0]);
+        assert!(
+            backend
+                .call_tool("read_file", &json!({"path":"src/app.py"}))
+                .await
+                .is_err(),
+            "{target}"
+        );
+        let result = backend
+            .call_tool("search_code", &json!({"query":"route"}))
+            .await
+            .unwrap();
+        assert!(
+            !result.to_string().contains("SECRET_TARGET_DO_NOT_READ"),
+            "{target}: {result}"
+        );
+        let id =
+            code_explorer_core::storage::repo_manager::registry_entry_id(&backend.registry()[0]);
         drop(backend);
-        let response = router(state).oneshot(request("GET", &format!("/api/repos/{id}/source?path=src/app.py"), "")).await.unwrap();
+        let response = router(state)
+            .oneshot(request(
+                "GET",
+                &format!("/api/repos/{id}/source?path=src/app.py"),
+                "",
+            ))
+            .await
+            .unwrap();
         assert!(!response.status().is_success(), "{target}");
         assert!(!body(response).await.contains("SECRET_TARGET_DO_NOT_READ"));
     }
@@ -619,12 +666,26 @@ async fn internal_symlink_targets_obey_source_policy() {
 async fn search_checks_access_even_for_indexed_sensitive_files() {
     let (dir, _) = fixture();
     let mut graph = KnowledgeGraph::new();
-    graph.add_node(GraphNode { id: "Class:.env:route".into(), label: NodeLabel::Class,
-        properties: NodeProperties { name: "route".into(), file_path: ".env".into(), ..Default::default() } });
-    code_explorer_db::snapshot::save_snapshot(&graph, &dir.path().join(".codeexplorer/graph.bin")).unwrap();
+    graph.add_node(GraphNode {
+        id: "Class:.env:route".into(),
+        label: NodeLabel::Class,
+        properties: NodeProperties {
+            name: "route".into(),
+            file_path: ".env".into(),
+            ..Default::default()
+        },
+    });
+    code_explorer_db::snapshot::save_snapshot(&graph, &dir.path().join(".codeexplorer/graph.bin"))
+        .unwrap();
     let mut backend = LocalBackend::for_repo(dir.path()).unwrap();
-    let result = backend.call_tool("search_code", &json!({"query":"route"})).await.unwrap();
-    assert!(!result.to_string().contains("SECRET=never_expose"), "{result}");
+    let result = backend
+        .call_tool("search_code", &json!({"query":"route"}))
+        .await
+        .unwrap();
+    assert!(
+        !result.to_string().contains("SECRET=never_expose"),
+        "{result}"
+    );
 }
 
 #[tokio::test]
@@ -636,21 +697,64 @@ async fn model_selection_is_allowlisted_and_request_local() {
     state.providers = Arc::new(vec![Provider::ollama(), alternate]);
     let app = router(state);
     for path in ["/api/llm-config", "/api/chat"] {
-        let payload = if path.ends_with("chat") { r#"{"question":"route?","selection":{"provider":"ollama","model":"expensive-unapproved"}}"# }
-            else { r#"{"provider":"ollama","model":"expensive-unapproved"}"# };
-        assert_eq!(app.clone().oneshot(request("POST", path, payload)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let payload = if path.ends_with("chat") {
+            r#"{"question":"route?","selection":{"provider":"ollama","model":"expensive-unapproved"}}"#
+        } else {
+            r#"{"provider":"ollama","model":"expensive-unapproved"}"#
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(request("POST", path, payload))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
     }
-    assert!(app.clone().oneshot(request("POST", "/api/llm-config", r#"{"provider":"alternate","model":"approved"}"#)).await.unwrap().status().is_success());
-    let current: Value = serde_json::from_str(&body(app.oneshot(request("GET", "/api/llm-config", "")).await.unwrap()).await).unwrap();
-    assert_eq!(current["provider"], "ollama", "one user's selection must not change the server default");
+    assert!(app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/llm-config",
+            r#"{"provider":"alternate","model":"approved"}"#
+        ))
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    let current: Value = serde_json::from_str(
+        &body(
+            app.oneshot(request("GET", "/api/llm-config", ""))
+                .await
+                .unwrap(),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(
+        current["provider"], "ollama",
+        "one user's selection must not change the server default"
+    );
 }
 
 #[tokio::test]
 async fn source_snippets_refuse_oversized_files() {
     let (dir, state) = fixture();
     std::fs::write(dir.path().join("src/app.py"), "x".repeat(1_048_577)).unwrap();
-    assert!(state.backend.lock().await.call_tool("read_file", &json!({"path":"src/app.py"})).await.is_err());
-    let result = state.backend.lock().await.call_tool("search_code", &json!({"query":"route"})).await.unwrap();
+    assert!(state
+        .backend
+        .lock()
+        .await
+        .call_tool("read_file", &json!({"path":"src/app.py"}))
+        .await
+        .is_err());
+    let result = state
+        .backend
+        .lock()
+        .await
+        .call_tool("search_code", &json!({"query":"route"}))
+        .await
+        .unwrap();
     assert!(result.to_string().len() < 10_000);
 }
 
@@ -659,18 +763,48 @@ async fn files_are_paged_and_bounded() {
     let (dir, _) = fixture();
     let mut graph = KnowledgeGraph::new();
     for i in 0..1200 {
-        graph.add_node(GraphNode { id: format!("File:src/{i:04}.py"), label: NodeLabel::File,
-            properties: NodeProperties { name: format!("{i:04}.py"), file_path: format!("src/{i:04}.py"), ..Default::default() } });
+        graph.add_node(GraphNode {
+            id: format!("File:src/{i:04}.py"),
+            label: NodeLabel::File,
+            properties: NodeProperties {
+                name: format!("{i:04}.py"),
+                file_path: format!("src/{i:04}.py"),
+                ..Default::default()
+            },
+        });
     }
-    code_explorer_db::snapshot::save_snapshot(&graph, &dir.path().join(".codeexplorer/graph.bin")).unwrap();
+    code_explorer_db::snapshot::save_snapshot(&graph, &dir.path().join(".codeexplorer/graph.bin"))
+        .unwrap();
     let (_, mut state) = fixture();
     state.backend = Arc::new(Mutex::new(LocalBackend::for_repo(dir.path()).unwrap()));
     let app = router(state);
-    let id = code_explorer_core::storage::repo_manager::registry_entry_id(&LocalBackend::for_repo(dir.path()).unwrap().registry()[0]);
+    let id = code_explorer_core::storage::repo_manager::registry_entry_id(
+        &LocalBackend::for_repo(dir.path()).unwrap().registry()[0],
+    );
     for offset in [0, 500, 1000] {
-        let value: Value = serde_json::from_str(&body(app.clone().oneshot(request("GET", &format!("/api/repos/{id}/files?offset={offset}&limit=500"), "")).await.unwrap()).await).unwrap();
+        let value: Value = serde_json::from_str(
+            &body(
+                app.clone()
+                    .oneshot(request(
+                        "GET",
+                        &format!("/api/repos/{id}/files?offset={offset}&limit=500"),
+                        "",
+                    ))
+                    .await
+                    .unwrap(),
+            )
+            .await,
+        )
+        .unwrap();
         assert_eq!(value["total"], 1200);
-        assert_eq!(value["nextOffset"], if offset < 1000 { json!(offset + 500) } else { Value::Null });
+        assert_eq!(
+            value["nextOffset"],
+            if offset < 1000 {
+                json!(offset + 500)
+            } else {
+                Value::Null
+            }
+        );
         let children = value["files"][0]["children"].as_array().unwrap();
         assert_eq!(children.len(), if offset < 1000 { 500 } else { 200 });
     }

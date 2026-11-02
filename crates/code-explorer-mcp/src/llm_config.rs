@@ -299,7 +299,7 @@ mod tests {
     fn secret_config() -> LlmConfig {
         LlmConfig {
             provider: "openai".to_string(),
-            api_key: "sk-test-FACTICE-0123456789".to_string(),
+            api_key: "example-test-credential".to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
             model: "gpt-test".to_string(),
             temperature: None,
@@ -334,11 +334,25 @@ mod tests {
         std::fs::write(&path, "OLD-CONFIG").unwrap();
         std::fs::hard_link(&path, &old).unwrap();
         save_llm_config_at(&path, &secret_config()).unwrap();
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), "OLD-CONFIG", "a secret save must replace, not truncate, the existing inode");
-        assert_ne!(std::fs::metadata(&old).unwrap().ino(), std::fs::metadata(&path).unwrap().ino());
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
-        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "OLD-CONFIG",
+            "a secret save must replace, not truncate, the existing inode"
+        );
+        assert_ne!(
+            std::fs::metadata(&old).unwrap().ino(),
+            std::fs::metadata(&path).unwrap().ino()
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["provider"], "openai");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -386,7 +400,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(file_mode, 0o600);
-        assert!(body.contains("sk-test-FACTICE"), "la clé doit être écrite");
+        assert!(
+            body.contains("example-test-credential"),
+            "la clé doit être écrite"
+        );
     }
 
     /// Review 2026-10-08 (reprise 2): a directory that others can write to lets
@@ -407,7 +424,11 @@ mod tests {
         let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(dir_mode & 0o022, 0, "répertoire encore inscriptible: {dir_mode:o}");
+        assert_eq!(
+            dir_mode & 0o022,
+            0,
+            "répertoire encore inscriptible: {dir_mode:o}"
+        );
         assert_eq!(file_mode, 0o600);
     }
 

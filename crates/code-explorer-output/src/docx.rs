@@ -1172,7 +1172,10 @@ fn prepare_diagrams(md_files: &[(String, String, String)]) -> Result<DiagramSess
             .iter()
             .map(|s| render_mermaid_via_kroki(s))
             .collect::<Result<Vec<_>>>()
-            .or_else(|_| crate::local_render::render_many_mermaid(&codes))?
+            .or_else(|_| {
+                eprintln!("Warning: Kroki rendering failed; trying local Mermaid rendering.");
+                crate::local_render::render_many_mermaid(&codes)
+            })?
     } else {
         crate::local_render::render_many_mermaid(&codes)?
     };

@@ -808,7 +808,7 @@ pub fn resolve_calls(
     );
 
     let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
-    let python_index = super::python_calls::PythonIndex::build(file_entries);
+    let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
     let ts_external_imported_type_names = build_ts_external_imported_type_names(extracted);
     let (ts_type_envs, ts_callable_parameter_names, ts_opaque_local_callable_names, ts_scopes) =
@@ -895,7 +895,11 @@ pub fn resolve_calls(
                     graph,
                     &call.source_id,
                     &call.file_path,
-                    &format!("{reason}:{} ({} candidates) @ {evidence}", call.called_name, candidates.len()),
+                    &format!(
+                        "{reason}:{} ({} candidates) @ {evidence}",
+                        call.called_name,
+                        candidates.len()
+                    ),
                 );
             }
             continue;
@@ -1103,9 +1107,15 @@ pub fn resolve_calls(
                 for target in targets {
                     graph.add_relationship(GraphRelationship {
                         id: format!("calls_python_{}_{}", call.source_id, target),
-                        source_id: call.source_id.clone(), target_id: target,
-                        rel_type: RelationshipType::Calls, confidence: 0.9,
-                        reason: format!("python-receiver-type:{} @ {evidence}", call.receiver_name.as_deref().unwrap_or("")), step: None,
+                        source_id: call.source_id.clone(),
+                        target_id: target,
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.9,
+                        reason: format!(
+                            "python-receiver-type:{} @ {evidence}",
+                            call.receiver_name.as_deref().unwrap_or("")
+                        ),
+                        step: None,
                     });
                     edge_count += 1;
                 }
@@ -1116,18 +1126,39 @@ pub fn resolve_calls(
         if call.file_path.ends_with(".cs") {
             if let Some((targets, ambiguous)) = csharp_index.resolve(call) {
                 if ambiguous {
-                    note_ambiguous_call(graph, &call.source_id, &call.file_path,
-                        &format!("{}: {} viable overloads on the declared type", call.called_name, targets.len()));
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!(
+                            "{}: {} viable overloads on the declared type",
+                            call.called_name,
+                            targets.len()
+                        ),
+                    );
                 }
                 let (type_evidence, type_confidence) = csharp_index.call_evidence(call);
                 for target in targets {
-                    if graph.get_node(&target).is_none() { continue; }
+                    if graph.get_node(&target).is_none() {
+                        continue;
+                    }
                     let id = format!("calls_csharp_{}_{}", call.source_id, target);
                     if graph.get_relationship(&id).is_none() {
                         graph.add_relationship(GraphRelationship {
-                            id, source_id: call.source_id.clone(), target_id: target,
-                            rel_type: RelationshipType::Calls, confidence: if ambiguous { 0.65 } else { type_confidence },
-                            reason: format!("{} @ {evidence}", if ambiguous { "csharp-overload-candidate" } else { &type_evidence }), step: None,
+                            id,
+                            source_id: call.source_id.clone(),
+                            target_id: target,
+                            rel_type: RelationshipType::Calls,
+                            confidence: if ambiguous { 0.65 } else { type_confidence },
+                            reason: format!(
+                                "{} @ {evidence}",
+                                if ambiguous {
+                                    "csharp-overload-candidate"
+                                } else {
+                                    &type_evidence
+                                }
+                            ),
+                            step: None,
                         });
                         edge_count += 1;
                         receiver_resolved += 1;
@@ -1421,8 +1452,14 @@ pub fn resolve_calls(
             continue;
         }
 
-        // Tiers 1-3: Standard resolution
-        if let Some(resolved) = ctx.resolve(&call.called_name, &call.file_path) {
+        // Tiers 1-3: Standard resolution. A member name (`this.x()`) may be a
+        // same-file property; a free call or `new X()` reads a lexical binding.
+        let resolved = if matches!(call.call_form, CallForm::Member) {
+            ctx.resolve(&call.called_name, &call.file_path)
+        } else {
+            ctx.resolve_lexical(&call.called_name, &call.file_path)
+        };
+        if let Some(resolved) = resolved {
             if should_skip_ts_global_fallback(call, &resolved, &ts_global_fallback_blocked_names) {
                 continue;
             }
@@ -1442,16 +1479,34 @@ pub fn resolve_calls(
 
             if let Some(target_def) = target {
                 if call.file_path.ends_with(".py") {
-                    let member = graph.iter_relationships().any(|r| r.target_id == target_def.node_id && r.rel_type == RelationshipType::HasMethod);
+                    let member = target_def.owner_id.is_some();
                     if member {
-                        note_ambiguous_call(graph, &call.source_id, &call.file_path,
-                            &format!("unresolved-python-bound-member-without-type:{}", call.called_name));
+                        note_ambiguous_call(
+                            graph,
+                            &call.source_id,
+                            &call.file_path,
+                            &format!(
+                                "unresolved-python-bound-member-without-type:{}",
+                                call.called_name
+                            ),
+                        );
                         continue;
                     }
                     if let Some(receiver) = &call.receiver_name {
-                        if !python_index.module_receiver(&call.file_path, receiver, &target_def.file_path) {
-                            note_ambiguous_call(graph, &call.source_id, &call.file_path,
-                                &format!("unresolved-python-receiver:{receiver}.{}", call.called_name));
+                        if !python_index.module_receiver(
+                            &call.file_path,
+                            receiver,
+                            &target_def.file_path,
+                        ) {
+                            note_ambiguous_call(
+                                graph,
+                                &call.source_id,
+                                &call.file_path,
+                                &format!(
+                                    "unresolved-python-receiver:{receiver}.{}",
+                                    call.called_name
+                                ),
+                            );
                             continue;
                         }
                     }
@@ -1722,7 +1777,8 @@ fn resolve_ts_exported_object_member_call_target(
         &call.called_name,
         &mut HashSet::new(),
     )?;
-    let resolved = ctx.resolve(&local_name, &source_file)?;
+    // `{ run: execute }` reads the identifier `execute` in its module.
+    let resolved = ctx.resolve_lexical(&local_name, &source_file)?;
     let target_def = select_call_target(
         call,
         &resolved,

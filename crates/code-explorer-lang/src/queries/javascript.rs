@@ -8,6 +8,16 @@ pub const QUERIES: &str = r#"
 (method_definition
   name: (property_identifier) @name) @definition.method
 
+; Top-level constants; callable declarations are handled by function patterns.
+(program
+  (lexical_declaration "const"
+    (variable_declarator name: (identifier) @name value: (_)))) @definition.const
+
+(program
+  (export_statement declaration:
+    (lexical_declaration "const"
+      (variable_declarator name: (identifier) @name value: (_))))) @definition.const
+
 (lexical_declaration
   (variable_declarator
     name: (identifier) @name
@@ -26,6 +36,140 @@ pub const QUERIES: &str = r#"
 (pair
   key: (string (string_fragment) @name)
   value: [(arrow_function) (function_expression)]) @definition.function
+
+; Module-level object non-function properties: const EFFECTS = { blink: { ... } } / export const CFG = { a: 1 }
+(program
+  (lexical_declaration
+    (variable_declarator
+      value: [
+        (object
+          (pair
+            key: (property_identifier) @name
+            value: [
+              (object)
+              (array)
+              (string)
+              (template_string)
+              (number)
+              (true)
+              (false)
+              (null)
+              (identifier)
+              (member_expression)
+              (call_expression)
+              (binary_expression)
+              (unary_expression)
+              (new_expression)
+            ]) @definition.property)
+        (call_expression
+          arguments: (arguments
+            (object
+              (pair
+                key: (property_identifier) @name
+                value: [
+                  (object)
+                  (array)
+                  (string)
+                  (template_string)
+                  (number)
+                  (true)
+                  (false)
+                  (null)
+                  (identifier)
+                  (member_expression)
+                  (call_expression)
+                  (binary_expression)
+                  (unary_expression)
+                  (new_expression)
+                ]) @definition.property)))
+      ])))
+
+(export_statement
+  declaration: (lexical_declaration
+    (variable_declarator
+      value: [
+        (object
+          (pair
+            key: (property_identifier) @name
+            value: [
+              (object)
+              (array)
+              (string)
+              (template_string)
+              (number)
+              (true)
+              (false)
+              (null)
+              (identifier)
+              (member_expression)
+              (call_expression)
+              (binary_expression)
+              (unary_expression)
+              (new_expression)
+            ]) @definition.property)
+        (call_expression
+          arguments: (arguments
+            (object
+              (pair
+                key: (property_identifier) @name
+                value: [
+                  (object)
+                  (array)
+                  (string)
+                  (template_string)
+                  (number)
+                  (true)
+                  (false)
+                  (null)
+                  (identifier)
+                  (member_expression)
+                  (call_expression)
+                  (binary_expression)
+                  (unary_expression)
+                  (new_expression)
+                ]) @definition.property)))
+      ])))
+
+; Top-level and exported constants/variables with non-function values: const MARK_FS = `...`
+(program
+  (lexical_declaration
+    (variable_declarator
+      name: (identifier) @name
+      value: [
+        (template_string)
+        (string)
+        (number)
+        (object)
+        (array)
+        (true)
+        (false)
+        (null)
+        (regex)
+        (new_expression)
+        (binary_expression)
+        (unary_expression)
+        (member_expression)
+      ]))) @definition.const
+
+(export_statement
+  declaration: (lexical_declaration
+    (variable_declarator
+      name: (identifier) @name
+      value: [
+        (template_string)
+        (string)
+        (number)
+        (object)
+        (array)
+        (true)
+        (false)
+        (null)
+        (regex)
+        (new_expression)
+        (binary_expression)
+        (unary_expression)
+        (member_expression)
+      ]))) @definition.const
 
 ; React.memo(function Component() { ... }) / forwardRef((props, ref) => ...)
 (lexical_declaration

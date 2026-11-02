@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Code Explorer — intelligence de code par graphe, pour les agents IA</title>
-  <meta name="description" content="Un moteur Rust qui pré-indexe tout ton dépôt en un graphe de connaissance et expose 30 outils via MCP — appelants, appelés, rayon d'impact — pour que les agents IA comprennent une base de code au lieu de lire les fichiers un par un. 14 langages, 100 % local." />
+  <meta name="description" content="Un moteur Rust qui pré-indexe tout ton dépôt en un graphe de connaissance et expose 7 outils essentiels via MCP par défaut (27 avec --all-tools, plus 3 avec --sfd-tools) — appelants, appelés, rayon d'impact — pour que les agents IA comprennent une base de code au lieu de lire les fichiers un par un. 14 langages, 100 % local." />
   <meta property="og:title" content="Code Explorer — intelligence de code pour agents IA" />
-  <meta property="og:description" content="Graphe de connaissance pré-indexé via MCP. Rayon d'impact en 0,65 s au lieu de lire 35 000 tokens de source. 30 outils, 14 langages, 100 % local. Rust." />
+  <meta property="og:description" content="Graphe de connaissance pré-indexé via MCP. Rayon d'impact en 0,65 s au lieu de lire 35 000 tokens de source. 7 outils MCP essentiels par défaut, 14 langages, 100 % local. Rust." />
   <meta property="og:type" content="website" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -47,7 +47,7 @@
           </div>
           <div class="trust">
             <span>🦀 Écrit en Rust</span>
-            <span>🔌 30 outils via MCP</span>
+            <span>🔌 7 outils MCP essentiels</span>
             <span>💻 100 % local · hors-ligne</span>
             <span>🧩 Claude Code · Cursor · VS Code</span>
           </div>
@@ -76,7 +76,7 @@
       <div class="wrap">
         <h2>Vue d'ensemble</h2>
         <p class="sub">Votre dépôt est analysé une fois en graphe de connaissances, puis interrogé par les développeurs et les agents IA via MCP.</p>
-        <p><a href="infographic-code-explorer.webp"><img src="infographic-code-explorer.webp" alt="Code Explorer: your repository is parsed with tree-sitter into a knowledge graph of files, symbols, calls, dependencies and changes, queried by developers and AI agents over MCP; impact analysis and 14 languages" style="width:100%;height:auto;border-radius:14px;display:block" loading="lazy"></a></p>
+        <p><a href="architecture.svg"><img src="architecture.svg" alt="Code Explorer: your repository is parsed with tree-sitter into a knowledge graph of files, symbols, calls, dependencies and changes, queried by developers and AI agents over MCP; impact analysis and 14 languages" style="width:100%;height:auto;border-radius:14px;display:block" loading="lazy"></a></p>
       </div>
     </section>
 
@@ -150,8 +150,8 @@
           </div>
           <div class="card">
             <div class="ic">🔌</div>
-            <h3>30 outils via MCP</h3>
-            <p><code>context</code>, <code>impact</code>, <code>find_cycles</code>, <code>detect_changes</code>, <code>cypher</code> et plus — vers n'importe quel agent MCP : Claude Code, Cursor, VS Code.</p>
+            <h3>7 outils MCP essentiels</h3>
+            <p><code>context</code>, <code>impact</code>, <code>query</code>, <code>search_code</code>, <code>cypher</code>, <code>read_file</code> et <code>list_repos</code> par défaut. <code>--all-tools</code> active 27 outils d’analyse ; <code>--sfd-tools</code> ajoute 3 outils de rédaction.</p>
           </div>
           <div class="card">
             <div class="ic">🌐</div>
@@ -185,7 +185,7 @@ code-explorer analyze .
 # 3. Brancher ton agent dessus via MCP
 code-explorer mcp-install         # écrit .mcp.json pour Claude Code
 # …ou à la main :  { "command": "code-explorer", "args": ["mcp"] }</code></pre>
-        <p class="sub">Vérif : ton agent doit afficher <b>« code-explorer · 30 tools »</b>.</p>
+        <p class="sub">Vérif : le catalogue MCP par défaut contient <b>7 outils essentiels</b>. <code>--all-tools</code> active 27 outils d’analyse ; <code>--sfd-tools</code> ajoute 3 outils de rédaction.</p>
         <div class="cta center">
           <a class="btn btn-primary lg" href="https://github.com/phuetz/code-explorer">⭐ Star sur GitHub</a>
           <a class="btn btn-ghost lg" href="https://github.com/phuetz/code-explorer#readme">Documentation</a>
@@ -200,7 +200,7 @@ code-explorer mcp-install         # écrit .mcp.json pour Claude Code
         <p class="lead" style="font-size:1.05rem;">
           <strong>BSL 1.1.</strong> Libre d'utilisation, d'étude, de test et de dérivation
           pour tout usage <strong>non commercial</strong> — projets perso, recherche, éducation, évaluation.
-          <strong>L'usage commercial nécessite une licence séparée</strong> — ouvre une issue ou contacte-moi.
+          Consulter l’<a href="../LICENSE">Additional Use Grant complet</a> pour les usages autorisés et les restrictions.
         </p>
       </div>
     </section>

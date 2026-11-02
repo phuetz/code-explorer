@@ -91,8 +91,7 @@ def main():
         for expand in (True, False):
             mode = 'legacy' if expand else 'no-owner'
             cli = [binary, 'impact', data['target'], '--direction', 'upstream']
-            if not expand:
-                cli += ['--no-owner-expansion']
+            cli += ['--expand-owners'] if expand else ['--no-owner-expansion']
             stdout, stderr = run(cli, path)
             (out / f'{case}-{mode}-cli.txt').write_text('$ ' + json.dumps(cli) + '\n' + stdout + stderr)
             params = {'target': data['target'], 'direction': 'upstream', 'expand_owners': expand}
@@ -134,7 +133,7 @@ def main():
             assert 'Function init' in callers
             assert all(f'Method {name} [' not in callers for name in ['Highlight', 'ToMath', 'HTMLToMarkdown'])
         else:
-            assert not re.search(r'-> Method Highlight \[confiance 1\.00', stdout)
+            assert not re.search(r'-> Method Highlight \[confidence 1\.00', stdout)
 
     summary['mcp_requests'] = request_count
     (out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')

@@ -72,7 +72,7 @@ rustc --version
 cargo --version
 ```
 
-Le workspace Code Explorer declare `rust-version = "1.75"`. Utiliser Rust stable est
+Le workspace Code Explorer declare `rust-version = "1.88"`. Utiliser Rust stable est
 le chemin le plus simple.
 
 ## 4. Installer Node.js
@@ -217,7 +217,7 @@ code-explorer serve --port 3010
 
 Depuis la version suivant l'audit du 2026-10-08, `serve` exige un token meme sur
 `127.0.0.1` (la boucle locale est partagee par tous les comptes de la machine).
-Sur une machine mono-utilisateur, `code-explorer serve --insecure-no-auth`
+Sur une machine mono-utilisateur, `code-explorer serve --no-auth` (alias historique : `--insecure-no-auth`)
 demarre sans authentification (boucle locale uniquement).
 
 Tester:
@@ -432,7 +432,7 @@ CLI_BIN="${CARGO_TARGET_DIR:-$PWD/target}/release/code-explorer"
 ln -sf "$CLI_BIN" "$HOME/.local/bin/code-explorer"
 
 code-explorer analyze /chemin/vers/mon-projet
-code-explorer serve --port 3010
+code-explorer serve --port 3010 --no-auth  # local mono-utilisateur uniquement
 ```
 
 Dans un second terminal:

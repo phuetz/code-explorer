@@ -162,10 +162,21 @@ pub fn select_symbol<'a>(
     input: &str,
     file: Option<&str>,
 ) -> Result<Option<&'a GraphNode>, SymbolAmbiguity> {
+    select_symbol_with_test_filter(graph, input, file, false)
+}
+
+/// Filter recognised test symbols before ambiguity checking, including exact IDs.
+pub fn select_symbol_with_test_filter<'a>(
+    graph: &'a KnowledgeGraph,
+    input: &str,
+    file: Option<&str>,
+    exclude_tests: bool,
+) -> Result<Option<&'a GraphNode>, SymbolAmbiguity> {
     unique_symbol(
         input,
         find_symbols(graph, input)
             .into_iter()
+            .filter(|node| !exclude_tests || !crate::test_paths::is_test_symbol(&node.properties))
             .filter(|node| {
                 file.map_or(true, |path| {
                     node.properties.file_path.replace('\\', "/") == path.replace('\\', "/")

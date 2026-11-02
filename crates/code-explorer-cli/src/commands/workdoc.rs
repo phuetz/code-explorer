@@ -1217,7 +1217,10 @@ fn work_document_export_title(document: &WorkDocumentState) -> String {
     if readiness == "Prêt pour relecture finale" {
         format!("Livrable Code Explorer - {}", document.filename)
     } else {
-        format!("Livrable Code Explorer ({readiness}) - {}", document.filename)
+        format!(
+            "Livrable Code Explorer ({readiness}) - {}",
+            document.filename
+        )
     }
 }
 

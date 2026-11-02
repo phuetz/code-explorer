@@ -335,13 +335,14 @@ fn cli_ownership_on_self() {
 
 #[test]
 fn cli_cypher_no_index() {
-    // Cypher without an index should exit gracefully (not panic)
+    let empty_repo = tempfile::tempdir().expect("failed to create empty repository");
     let output = code_explorer()
+        .current_dir(empty_repo.path())
         .args(["cypher", "MATCH (n) RETURN n LIMIT 1"])
         .output()
         .expect("failed to run code-explorer cypher");
-    // Should succeed (prints error message but exits 0)
-    assert!(output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No index found"));
 }
 
 #[test]
@@ -930,7 +931,7 @@ fn analyze_counts_candidates_before_parsing() {
         "the candidate count must be the real one:\n{stdout}"
     );
     assert!(
-        stdout.contains("Exclusions:") && stdout.contains("node_modules"),
+        stdout.contains("Exclusions:") && stdout.contains("target"),
         "analyze must name the rules it applied:\n{stdout}"
     );
 }
@@ -1008,7 +1009,7 @@ fn max_files_zero_removes_the_guard() {
 }
 
 #[test]
-fn default_exclusions_keep_vendored_code_out_of_the_index() {
+fn default_exclusions_keep_vendored_code_and_skip_archives() {
     let repo = TestRepo::new("vendored");
     seed_budget_modules(&repo, "src", 5);
     seed_budget_modules(&repo, "node_modules/left-pad", 40);
@@ -1018,8 +1019,8 @@ fn default_exclusions_keep_vendored_code_out_of_the_index() {
     assert_success(&output, "analyze");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("5 parseable"),
-        "vendored and archived code must not be indexed:\n{stdout}"
+        stdout.contains("45 parseable"),
+        "vendored code must be indexed and archived code skipped:\n{stdout}"
     );
 
     let output = repo.explorer(&[
@@ -1301,6 +1302,9 @@ fn test_stale_index_warning() {
             .unwrap()
     };
     git(&["init", "-q"]);
+    // This fixture compares source bytes. A user-level autocrlf setting would
+    // change LF to CRLF on checkout, correctly making the snapshot stale.
+    git(&["config", "core.autocrlf", "false"]);
     git(&[
         "config",
         "user.email",
@@ -1699,14 +1703,7 @@ fn argon_generated_sources_are_excluded_counted_and_explicitly_restored() {
         &repo.explorer(&["analyze", path, "--skip-git"]),
         "default analyze",
     );
-    for name in [
-        "bundled_library",
-        "generated_client",
-        "vendored_library",
-        "compact_output",
-        "GeneratedProto",
-        "GeneratedCall",
-    ] {
+    for name in ["generated_client", "GeneratedProto", "GeneratedCall"] {
         assert!(
             !graph().iter_nodes().any(|n| n.properties.name == name),
             "excluded symbol {name} entered the graph"
@@ -1718,9 +1715,13 @@ fn argon_generated_sources_are_excluded_counted_and_explicitly_restored() {
     let meta: serde_json::Value =
         serde_json::from_slice(&fs::read(repo.path().join(".codeexplorer/meta.json")).unwrap())
             .unwrap();
-    assert_eq!(meta["stats"]["excluded_sources"]["minified"], 2);
+    for name in ["bundled_library", "vendored_library", "compact_output"] {
+        assert!(
+            graph().iter_nodes().any(|n| n.properties.name == name),
+            "missing {name}"
+        );
+    }
     assert_eq!(meta["stats"]["excluded_sources"]["generated"], 3);
-    assert_eq!(meta["stats"]["excluded_sources"]["vendored"], 1);
     fs::write(
         repo.path().join("src/client.js"),
         "// @generated\nfunction changed_generated_client() {}\n",
@@ -1999,6 +2000,62 @@ fn argon_docx_never_contacts_kroki_by_default() {
     assert!(
         attempts.load(Ordering::Relaxed) > 0,
         "explicit endpoint must be contacted"
+    );
+}
+
+#[test]
+fn docx_kroki_failure_warns_before_local_render_error() {
+    use std::net::TcpListener;
+
+    let repo = TestRepo::new("docx-kroki-warning");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn run() {}\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+
+    let docs = repo.path().join(".codeexplorer/docs");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(
+        docs.join("overview.md"),
+        "# Fixture\n\n```mermaid\nflowchart LR\n A --> B\n```\n",
+    )
+    .unwrap();
+
+    // Reserve an ephemeral loopback port, then close it to force a Kroki error.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/mermaid/png", listener.local_addr().unwrap());
+    drop(listener);
+    let output = code_explorer()
+        .args(["generate", "docx", "--path", path, "--kroki-url", &endpoint])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        // The fallback must still propagate a local renderer failure. No browser
+        // installation or sandbox opt-out is needed to exercise this path.
+        .env(
+            "CODE_EXPLORER_CHROMIUM_EXECUTABLE",
+            repo.path().join("missing-chromium"),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "local renderer failure must propagate"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warning = stderr
+        .find("Warning: Kroki rendering failed; trying local Mermaid rendering.")
+        .unwrap_or_else(|| panic!("missing fallback warning: {stderr}"));
+    let local = stderr
+        .find("Rendering ")
+        .expect("local rendering must be attempted");
+    assert!(
+        warning < local,
+        "warning must precede the local fallback: {stderr}"
+    );
+    assert!(
+        stderr.contains("missing-chromium"),
+        "local error must be retained: {stderr}"
     );
 }
 
@@ -2362,6 +2419,53 @@ fn reprise_status_text_matches_json_for_dirty_and_committed_changes() {
 }
 
 #[test]
+fn reprise_status_non_git_uses_source_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.py");
+    fs::write(&source, "def first():\n    pass\n").unwrap();
+    let run = |args: &[&str]| {
+        code_explorer()
+            .args(args)
+            .env("CODE_EXPLORER_HOME", dir.path().join("explorer-home"))
+            .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+            .output()
+            .unwrap()
+    };
+    let path = dir.path().to_str().unwrap();
+    let analyze = || assert_success(&run(&["analyze", path, "--skip-git"]), "analyze non-git");
+    let check = |expected: &str| {
+        let plain = run(&["status", path]);
+        assert_success(&plain, "status non-git text");
+        let json = run(&["status", path, "--json"]);
+        assert_success(&json, "status non-git json");
+        let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert!(json["current_commit"].is_null(), "{json}");
+        assert_eq!(json["status"], expected, "{json}");
+        assert_eq!(json["up_to_date"], expected == "INDEXED");
+        assert!(String::from_utf8_lossy(&plain.stdout)
+            .lines()
+            .any(|line| line.trim() == format!("Status: {expected}")));
+    };
+    analyze();
+    check("INDEXED");
+    fs::write(&source, "def edited():\n    pass\n").unwrap();
+    check("STALE");
+    analyze();
+    check("INDEXED");
+    let extra = dir.path().join("extra.py");
+    fs::write(&extra, "EXTRA = 1\n").unwrap();
+    check("STALE");
+    analyze();
+    fs::remove_file(&extra).unwrap();
+    check("STALE");
+    analyze();
+    check("INDEXED");
+    let storage = code_explorer_core::storage::repo_manager::get_storage_path(dir.path());
+    fs::remove_file(code_explorer_ingest::manifest::manifest_path(&storage)).unwrap();
+    check("STALE");
+}
+
+#[test]
 fn prelaunch_class_context_does_not_misdiagnose_fresh_index_as_legacy() {
     let repo = TestRepo::new("prelaunch-class-provenance");
     fs::write(
@@ -2436,4 +2540,434 @@ fn mcp_install_manages_both_instruction_files_without_losing_user_guidance() {
         agents,
         fs::read_to_string(repo.path().join("AGENTS.md")).unwrap()
     );
+}
+
+#[test]
+fn regression_exclude_tests_cli_filters_paths_and_inline_symbols() {
+    use code_explorer_core::graph::{
+        GraphNode, GraphRelationship, KnowledgeGraph, NodeLabel, NodeProperties, RelationshipType,
+    };
+    let repo = TestRepo::new("exclude-tests");
+    let mut graph = KnowledgeGraph::new();
+    for (id, path, inline) in [
+        ("process_order", "src/lib.rs", false),
+        ("prod_entry", "src/lib.rs", false),
+        ("inline_test", "src/lib.rs", true),
+        ("nested_helper", "src/lib.rs", true),
+        ("external_test", "tests/service_test.rs", false),
+        ("two_hop_test", "src/lib.rs", true),
+    ] {
+        graph.add_node(GraphNode {
+            id: id.into(),
+            label: NodeLabel::Function,
+            properties: NodeProperties {
+                name: id.into(),
+                file_path: path.into(),
+                is_test: inline.then_some(true),
+                ..Default::default()
+            },
+        });
+    }
+    for (i, source, target) in [
+        ("a", "prod_entry", "process_order"),
+        ("b", "inline_test", "process_order"),
+        ("c", "nested_helper", "process_order"),
+        ("d", "external_test", "process_order"),
+        ("e", "two_hop_test", "prod_entry"),
+    ] {
+        graph.add_relationship(GraphRelationship {
+            id: i.into(),
+            source_id: source.into(),
+            target_id: target.into(),
+            rel_type: RelationshipType::Calls,
+            confidence: 1.0,
+            reason: "fixture".into(),
+            step: None,
+        });
+    }
+    code_explorer_db::snapshot::save_snapshot(&graph, &repo.path().join(".codeexplorer/graph.bin"))
+        .unwrap();
+    let path = repo.path().to_str().unwrap();
+    for tool in ["context", "impact"] {
+        let mut args = vec![tool, "process_order", "--repo", path];
+        let plain = repo.explorer(&args);
+        assert_success(&plain, tool);
+        let text = String::from_utf8_lossy(&plain.stdout);
+        for name in [
+            "prod_entry",
+            "inline_test",
+            "external_test",
+            "nested_helper",
+        ] {
+            assert!(text.contains(name), "{text}");
+        }
+        if let Ok(binary) = std::env::var("CE_BASELINE_BINARY") {
+            let base = Command::new(binary)
+                .args(&args)
+                .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+                .output()
+                .unwrap();
+            assert_success(&base, "baseline default output");
+            assert_eq!(plain.stdout, base.stdout, "{tool}: default bytes changed");
+        }
+        args.push("--exclude-tests");
+        let filtered = repo.explorer(&args);
+        assert_success(&filtered, "exclude-tests");
+        let text = String::from_utf8_lossy(&filtered.stdout);
+        assert!(text.contains("prod_entry"), "{text}");
+        for name in [
+            "inline_test",
+            "external_test",
+            "nested_helper",
+            "two_hop_test",
+            "service_test.rs",
+        ] {
+            assert!(!text.contains(name), "{tool} leaked {name}: {text}");
+        }
+        let excluded = repo.explorer(&[tool, "inline_test", "--repo", path, "--exclude-tests"]);
+        assert_success(&excluded, "excluded target");
+        assert!(String::from_utf8_lossy(&excluded.stdout).contains("not found"));
+    }
+}
+
+#[test]
+fn regression_impact_cli_depth_and_owner_opt_in() {
+    let repo = TestRepo::new("impact-depth");
+    fs::write(repo.path().join("src/app.ts"), "class Owner { run() {} }\nfunction direct(o: Owner) { o.run(); }\nfunction consumer() { return new Owner(); }\nfunction caller() { direct(null); }\nfunction outer() { caller(); }\n").unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git"]),
+        "analyze owners",
+    );
+    let output = repo.explorer(&[
+        "impact",
+        "Owner.run",
+        "--repo",
+        path,
+        "--direction",
+        "upstream",
+        "--depth",
+        "2",
+    ]);
+    assert_success(&output, "impact depth");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("direct"), "{text}");
+    assert!(text.contains("caller"), "{text}");
+    assert!(!text.contains("outer"), "{text}");
+    assert!(!text.contains("consumer"), "{text}");
+    let expanded = repo.explorer(&[
+        "impact",
+        "Owner.run",
+        "--repo",
+        path,
+        "--direction",
+        "upstream",
+        "--depth",
+        "2",
+        "--expand-owners",
+    ]);
+    assert_success(&expanded, "explicit owner expansion");
+    assert!(String::from_utf8_lossy(&expanded.stdout).contains("consumer"));
+    for depth in ["0", "11"] {
+        assert!(!repo
+            .explorer(&["impact", "Owner.run", "--repo", path, "--depth", depth])
+            .status
+            .success());
+    }
+}
+
+#[test]
+fn missing_snapshot_explains_how_to_target_an_indexed_child() {
+    let repo = TestRepo::new("parent-guidance");
+    let output = code_explorer()
+        .current_dir(repo.path())
+        .args(["query", "example"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--repo") && stderr.contains("cd"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn query_prioritizes_application_symbols_but_keeps_vendored_symbols() {
+    let repo = TestRepo::new("query-third-party");
+    fs::create_dir_all(repo.path().join("vendor")).unwrap();
+    fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
+    fs::write(repo.path().join("src/game.js"), "function toggleAutopilot() {}\nfunction bindTouchButton() {}\nfunction showFinishScreen() {}\n").unwrap();
+    fs::write(
+        repo.path().join("vendor/library.js"),
+        "function finish() {}\nfunction controls() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("node_modules/pkg/library.js"),
+        "function finishVendor() {}\n",
+    )
+    .unwrap();
+    let indexed = repo.explorer(&["analyze", repo.path().to_str().unwrap()]);
+    assert_success(&indexed, "analyze");
+    let query = "autopilot touch controls finish race";
+    let output = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        repo.path().to_str().unwrap(),
+        "--limit",
+        "3",
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for name in ["toggleAutopilot", "bindTouchButton", "showFinishScreen"] {
+        assert!(stdout.contains(name), "{stdout}");
+    }
+    assert!(
+        stdout.contains("3 résultats tiers masqués au-delà de cette page"),
+        "{stdout}"
+    );
+    let vendor = repo.explorer(&[
+        "query",
+        "finishVendor",
+        "--repo",
+        repo.path().to_str().unwrap(),
+        "--include-third-party",
+    ]);
+    assert_success(&vendor, "query vendor");
+    assert!(String::from_utf8_lossy(&vendor.stdout).contains("finishVendor"));
+}
+
+#[test]
+fn query_pasted_exact_name_precedes_project_partials() {
+    let repo = TestRepo::new("query-pasted-exact");
+    fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
+    fs::write(repo.path().join("src/app.js"), "function HTTPServer() {}\n").unwrap();
+    fs::write(
+        repo.path().join("node_modules/pkg/index.js"),
+        "function server() {}\n",
+    )
+    .unwrap();
+    let indexed = repo.explorer(&["analyze", repo.path().to_str().unwrap()]);
+    assert_success(&indexed, "analyze");
+    for query in ["server;", "\"server\"", "SERVER()"] {
+        let output = repo.explorer(&["query", query, "--repo", repo.path().to_str().unwrap()]);
+        assert_success(&output, "query");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let exact = stdout.find("node_modules/pkg/index.js").expect(&stdout);
+        let partial = stdout.find("src/app.js").expect(&stdout);
+        assert!(exact < partial, "{query}: {stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn context_with_closed_stdout_exits_silently() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    let repo = TestRepo::new("closed-context");
+    fs::write(repo.path().join("src/main.rs"), "fn Commands() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let (reader, writer) = UnixStream::pair().unwrap();
+    drop(reader);
+    let writer: OwnedFd = writer.into();
+    let output = code_explorer()
+        .args([
+            "context",
+            "Commands",
+            "--repo",
+            repo.path().to_str().unwrap(),
+        ])
+        .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .stdout(Stdio::from(writer))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn query_callers_falls_back_for_non_callable_symbols() {
+    let repo = TestRepo::new("callers-fallback");
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "mod pagination_tests { fn paging() {} }\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "pagination_tests callers",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // The header echoes the query, so only a result location proves the fallback.
+    assert!(stdout.contains("src/lib.rs"), "{stdout}");
+    assert!(!stdout.contains("Callers of pagination_tests:"), "{stdout}");
+}
+
+#[test]
+fn query_lists_indexed_callers_of_a_function() {
+    let repo = TestRepo::new("callers-listed");
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function helper() {}\nfunction alpha() { helper(); }\nfunction beta() { helper(); }\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    for query in [
+        "who calls helper",
+        "helper callers",
+        "callers of helper?",
+        "qui appelle helper",
+    ] {
+        let output = repo.explorer(&["query", query, "--repo", repo.path().to_str().unwrap()]);
+        assert_success(&output, "query");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("Callers of helper:"), "{query}: {stdout}");
+        assert!(stdout.contains("alpha src/app.js:2"), "{query}: {stdout}");
+        assert!(stdout.contains("beta src/app.js:3"), "{query}: {stdout}");
+        assert!(!stdout.contains("src/app.js:1"), "{query}: {stdout}");
+    }
+}
+
+#[test]
+fn query_callers_falls_back_when_no_caller_is_indexed() {
+    let repo = TestRepo::new("callers-none");
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function lonely() {}\nfunction other() {}\n",
+    )
+    .unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "who calls lonely",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("Callers of lonely:"), "{stdout}");
+    assert!(stdout.contains("src/app.js:1"), "{stdout}");
+}
+
+#[test]
+fn query_finds_explicit_declarations_added_after_indexing() {
+    let repo = TestRepo::new("live-declarations");
+    let source = repo.path().join("src/app.js");
+    fs::write(&source, "function existing() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    fs::write(
+        &source,
+        "function existing() {}\nfunction freshThing() {}\nfunction newThing() {}\n",
+    )
+    .unwrap();
+    let output = repo.explorer(&[
+        "query",
+        "freshThing newThing",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // The header echoes the query, so check result locations and evidence.
+    assert!(
+        stdout.contains("src/app.js:2") && stdout.contains("src/app.js:3"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("preuve: function freshThing() {}")
+            && stdout.contains("preuve: function newThing() {}"),
+        "{stdout}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("index perime"));
+}
+
+#[test]
+fn query_finds_shell_functions_without_executing_script() {
+    let repo = TestRepo::new("shell-declarations");
+    fs::write(
+        repo.path().join("setup.sh"),
+        "build_release() { :; }\nfunction publish_release { :; }\ngo() { :; }\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join("src/main.rs"), "fn unrelated() {}\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    let output = repo.explorer(&[
+        "query",
+        "build_release publish_release",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("build_release") && stdout.contains("publish_release"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("setup.sh:1") && stdout.contains("setup.sh:2"),
+        "{stdout}"
+    );
+    let exact = repo.explorer(&["query", "go", "--repo", repo.path().to_str().unwrap()]);
+    assert_success(&exact, "query shell by exact name");
+    assert!(String::from_utf8_lossy(&exact.stdout).contains("setup.sh:3"));
+}
+
+#[test]
+fn query_flags_mismatched_module_excerpt_after_source_changes() {
+    let repo = TestRepo::new("stale-module-excerpt");
+    let source = repo.path().join("src/lib.rs");
+    fs::write(&source, "mod tracked_module { fn example() {} }\n").unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo.path().to_str().unwrap()]),
+        "analyze",
+    );
+    fs::write(
+        &source,
+        "// inserted line\nmod tracked_module { fn example() {} }\n",
+    )
+    .unwrap();
+    let output = repo.explorer(&[
+        "query",
+        "tracked_module",
+        "--repo",
+        repo.path().to_str().unwrap(),
+    ]);
+    assert_success(&output, "query");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("extrait non concordant"), "{stdout}");
+    assert!(!stdout.contains("preuve: // inserted line"), "{stdout}");
 }

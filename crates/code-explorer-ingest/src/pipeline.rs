@@ -102,20 +102,25 @@ pub async fn run_pipeline(
     // Phase 1b: Create File/Folder nodes
     let manifests = phases::structure::scan_manifests(repo_path, &exclusions);
     phases::structure::create_structure_nodes_with(&mut graph, &file_entries, &manifests);
-    // Retain File metadata as audit provenance, but keep excluded source code
-    // out of AST extraction, calls, communities and business processes.
+    // Preserve vendor and minified symbols for search. Generated or explicitly
+    // excluded files keep metadata but do not participate in AST extraction.
     let mut excluded_sources = std::collections::BTreeMap::new();
     if !options.include_generated && !options.third_party.include_all {
         let policy = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
-            &graph, &options.third_party,
+            &graph,
+            &options.third_party,
         );
         file_entries.retain(|file| {
             if let Some((kind, _)) = policy.entry_of(&file.path) {
-                *excluded_sources.entry(kind.as_str().to_string()).or_insert(0) += 1;
-                false
-            } else {
-                true
+                use code_explorer_core::config::third_party::ThirdPartyKind;
+                if matches!(kind, ThirdPartyKind::Generated | ThirdPartyKind::Declared) {
+                    *excluded_sources
+                        .entry(kind.as_str().to_string())
+                        .or_insert(0) += 1;
+                    return false;
+                }
             }
+            true
         });
     }
     let total_files = file_entries.len();
@@ -871,6 +876,54 @@ public class HomeController : Controller
         });
         assert!(has_class, "Should detect HomeController class");
 
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_pipeline_javascript_template_constant_is_searchable() {
+        let dir = create_test_dir();
+        fs::write(dir.join("shader.js"), "const EARTH_FS = `ocean lighting color`;\nconst LIMIT = 42;\nconst SETTINGS = { enabled: true };\nconst VALUE = makeValue();\nconst run = () => 1;\nfunction local() { const HIDDEN = `private`; }\n").unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        let constant = result
+            .graph
+            .iter_nodes()
+            .find(|node| node.properties.name == "EARTH_FS")
+            .expect("top-level constant");
+        assert_eq!(constant.label, NodeLabel::Const);
+        assert!(constant
+            .properties
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ocean lighting"));
+        let fts = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph);
+        assert!(fts
+            .search(&result.graph, "ocean lighting", None, 5)
+            .iter()
+            .any(|hit| hit.name == "EARTH_FS"));
+        for name in ["LIMIT", "SETTINGS", "VALUE"] {
+            assert!(
+                result
+                    .graph
+                    .iter_nodes()
+                    .any(|node| node.label == NodeLabel::Const && node.properties.name == name),
+                "missing constant {name}"
+            );
+        }
+        assert!(result
+            .graph
+            .iter_nodes()
+            .any(|node| node.label == NodeLabel::Function && node.properties.name == "run"));
+        assert!(!result
+            .graph
+            .iter_nodes()
+            .any(|node| node.label == NodeLabel::Const && node.properties.name == "run"));
+        assert!(!result
+            .graph
+            .iter_nodes()
+            .any(|node| node.properties.name == "HIDDEN"));
         cleanup(&dir);
     }
 
@@ -5971,17 +6024,20 @@ public static class Endpoints
                 .any(|e| e.contains("src/App/IDialogService.cs")),
             "the typed call should reach the production interface, got {to_real:?}"
         );
-        assert!(graph.iter_relationships().any(|rel| {
-            rel.rel_type == code_explorer_core::graph::RelationshipType::Implements
-                && graph.get_node(&rel.source_id).is_some_and(|n| {
-                    n.properties.file_path == "src/App/DialogService.cs"
-                        && n.properties.name == "ShowInputDialogAsync"
-                })
-                && graph.get_node(&rel.target_id).is_some_and(|n| {
-                    n.properties.file_path == "src/App/IDialogService.cs"
-                        && n.properties.name == "ShowInputDialogAsync"
-                })
-        }), "the production implementation must dispatch through the interface");
+        assert!(
+            graph.iter_relationships().any(|rel| {
+                rel.rel_type == code_explorer_core::graph::RelationshipType::Implements
+                    && graph.get_node(&rel.source_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/DialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+                    && graph.get_node(&rel.target_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/IDialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+            }),
+            "the production implementation must dispatch through the interface"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -6311,5 +6367,572 @@ app.MapGet("/admin", (AnswerCache answers, Other other) => {
             "Widget.Run ambiguity should be declared on the caller"
         );
         cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_pipeline_python_module_constants_and_js_object_keys_and_template_consts() {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("constantes.py"),
+            r#"
+PAYS_AMBIGUS = {
+    "FR": "France",
+    "BE": "Belgique",
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("config.js"),
+            r#"
+const MARK_FS = `
+void main() {
+    gl_FragColor = vec4(1.0);
+}
+`;
+
+const EFFECTS = {
+    blink: { duration: 0.15, interval: 4.0 },
+    point: 1,
+};
+
+function point(x, y) {
+    return { localNoise: x + y };
+}
+
+export { MARK_FS, EFFECTS, point };
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("constants.ts"),
+            r#"
+export const SERVER_CONSTANTS = {
+    DEFAULT_PORT: 3000,
+} as const;
+"#,
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("Pipeline should succeed");
+        let graph = &result.graph;
+
+        let names: Vec<(&str, NodeLabel)> = graph
+            .iter_nodes()
+            .map(|n| (n.properties.name.as_str(), n.label))
+            .collect();
+
+        assert!(
+            names.iter().any(|(name, _)| *name == "PAYS_AMBIGUS"),
+            "Should index Python module constant PAYS_AMBIGUS, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "MARK_FS"),
+            "Should index JS template literal constant MARK_FS, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "blink"),
+            "Should index JS module-level object key blink, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "DEFAULT_PORT"),
+            "Should index TS as const module-level object key DEFAULT_PORT, found: {:?}",
+            names
+        );
+        assert!(
+            !names.iter().any(|(name, _)| *name == "localNoise"),
+            "Must NOT index inline local object key inside function, found: {:?}",
+            names
+        );
+
+        let fts = code_explorer_db::inmemory::fts::FtsIndex::build(graph);
+        for sym in ["PAYS_AMBIGUS", "MARK_FS", "blink", "DEFAULT_PORT"] {
+            let hits = fts.search(graph, sym, None, 10);
+            assert!(
+                hits.iter().any(|h| h.name == sym),
+                "FtsIndex::search('{sym}') must return '{sym}', got: {:?}",
+                hits
+            );
+        }
+
+        let point_hits = fts.search(graph, "point", None, 10);
+        assert!(
+            point_hits.len() >= 2,
+            "Expected both Function and Property for 'point', got: {:?}",
+            point_hits
+        );
+        assert_eq!(
+            point_hits[0].label, "Function",
+            "Function must rank ahead of Property of same name (label_weight 1.5 vs 0.8): {:?}",
+            point_hits
+        );
+
+        cleanup(&dir);
+    }
+
+    async fn symbol_regression_fixture() -> (std::path::PathBuf, PipelineResult) {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("constantes.py"),
+            "PAYS_AMBIGUS = {\"FR\": \"France\"}\n",
+        )
+        .unwrap();
+        fs::write(dir.join("config.js"), "const CONFIG = { driftGrip: 1, point: 2 };\nfunction point() { send({ queued: true }); }\n").unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        (dir, result)
+    }
+
+    #[tokio::test]
+    async fn regression_module_python_constant_search() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(
+            &result.graph,
+            "PAYS_AMBIGUS",
+            None,
+            10,
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.name == "PAYS_AMBIGUS" && h.label == "Const"),
+            "{hits:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_module_config_key_search() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(
+            &result.graph,
+            "driftGrip",
+            None,
+            10,
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.name == "driftGrip" && h.label == "Property"),
+            "{hits:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_local_call_argument_not_indexed() {
+        let (dir, result) = symbol_regression_fixture().await;
+        assert!(
+            result
+                .graph
+                .iter_nodes()
+                .any(|n| n.properties.name == "driftGrip" && n.label == NodeLabel::Property),
+            "module property must be indexed"
+        );
+        assert!(
+            !result
+                .graph
+                .iter_nodes()
+                .any(|n| n.properties.name == "queued" && n.label == NodeLabel::Property),
+            "local call argument must not be indexed"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_function_point_precedes_property() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(
+            &result.graph,
+            "point",
+            None,
+            10,
+        );
+        let function = hits
+            .iter()
+            .position(|h| h.name == "point" && h.label == "Function");
+        let property = hits
+            .iter()
+            .position(|h| h.name == "point" && h.label == "Property");
+        assert!(
+            matches!((function, property), (Some(f), Some(p)) if f < p),
+            "{hits:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_global_constant_is_not_a_call_target() {
+        let dir = create_test_dir();
+        fs::write(dir.join("a.py"), "PAYS = 1\n").unwrap();
+        fs::write(
+            dir.join("b.py"),
+            "def main():\n    PAYS = lambda x: x\n    return PAYS(1)\n",
+        )
+        .unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        let graph = &result.graph;
+        assert!(graph
+            .iter_nodes()
+            .any(|n| n.label == NodeLabel::Const && n.properties.name == "PAYS"));
+        let false_calls: Vec<_> = graph
+            .iter_relationships()
+            .filter(|r| {
+                r.rel_type == RelationshipType::Calls
+                    && graph
+                        .get_node(&r.source_id)
+                        .is_some_and(|n| n.properties.name == "main")
+                    && graph
+                        .get_node(&r.target_id)
+                        .is_some_and(|n| n.label == NodeLabel::Const && n.properties.name == "PAYS")
+            })
+            .collect();
+        assert!(
+            false_calls.is_empty(),
+            "false global calls: {false_calls:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_and_no_local_call_argument() {
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("config.{extension}")),
+                "export const CONFIG = { driftGrip: 1 };\nfunction submit() { send({ queued: true }); }\n",
+            ).unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let properties: Vec<_> = result
+                .graph
+                .iter_nodes()
+                .filter(|n| n.label == NodeLabel::Property)
+                .map(|n| n.properties.name.as_str())
+                .collect();
+            let module_present = properties.contains(&"driftGrip");
+            let local_present = properties.contains(&"queued");
+            assert!(module_present && !local_present,
+                "{extension}: module_present={module_present}, local_present={local_present}, properties={properties:?}");
+            cleanup(&dir);
+        }
+    }
+
+    /// CALLS edges leaving every node named `source`, as
+    /// `(target label, target file, target name, resolution tier)`.
+    fn calls_from(
+        graph: &KnowledgeGraph,
+        source: &str,
+    ) -> Vec<(NodeLabel, String, String, String)> {
+        graph
+            .iter_relationships()
+            .filter(|rel| rel.rel_type == RelationshipType::Calls)
+            .filter(|rel| {
+                graph
+                    .get_node(&rel.source_id)
+                    .is_some_and(|node| node.properties.name == source)
+            })
+            .filter_map(|rel| {
+                let target = graph.get_node(&rel.target_id)?;
+                Some((
+                    target.label,
+                    target.properties.file_path.clone(),
+                    target.properties.name.clone(),
+                    reason_tier(&rel.reason).to_string(),
+                ))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_mask_named_import_call() {
+        // A free call names the imported binding, never a key of a module
+        // object, whether the object is a literal or a call argument
+        // (`createContext({ ... })`, as in a real React context file).
+        let declarations = [
+            "const TUNING = { compute: 1, speed: 2 };",
+            "const ThemeContext = createContext({ compute: false });",
+        ];
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            for declaration in declarations {
+                let dir = create_test_dir();
+                fs::write(
+                    dir.join(format!("util.{extension}")),
+                    "export function compute(value) { return value * 2; }\n",
+                )
+                .unwrap();
+                fs::write(
+                    dir.join(format!("config.{extension}")),
+                    format!(
+                        "import {{ compute }} from './util';\n{declaration}\nexport function run() {{ return compute(3); }}\n"
+                    ),
+                )
+                .unwrap();
+                let result = run_pipeline(&dir, None, PipelineOptions::default())
+                    .await
+                    .unwrap();
+                let graph = &result.graph;
+                let property_present = graph
+                    .iter_nodes()
+                    .any(|n| n.label == NodeLabel::Property && n.properties.name == "compute");
+                let calls = calls_from(graph, "run");
+                let util = format!("util.{extension}");
+                let imported = calls.len() == 1
+                    && calls.iter().all(|(label, file, name, tier)| {
+                        *label == NodeLabel::Function
+                            && *file == util
+                            && name == "compute"
+                            && tier == "named-import"
+                    });
+                if !(property_present && imported) {
+                    failures.push(format!(
+                        "{extension} `{declaration}`: property_present={property_present}, calls from run={calls:?}"
+                    ));
+                }
+                cleanup(&dir);
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_capture_imported_constructor() {
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("engine.{extension}")),
+                "export class Engine { start() { return 1; } }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("boot.{extension}")),
+                "import { Engine } from './engine';\nconst REGISTRY = { Engine: 'v8' };\nexport function boot() { return new Engine(); }\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "Engine");
+            let calls = calls_from(graph, "boot");
+            let engine = format!("engine.{extension}");
+            let imported = calls.len() == 1
+                && calls.iter().all(|(_, file, name, tier)| {
+                    *file == engine && name == "Engine" && tier == "named-import"
+                });
+            if !(property_present && imported) {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from boot={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_member_call_keeps_class_field_while_free_call_follows_import() {
+        // Same name, two call forms: `this.handler()` reads the class field,
+        // `handler()` reads the import. Neither may borrow the other's target.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("util.{extension}")),
+                "export function handler() { return 1; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("widget.{extension}")),
+                "import { handler } from './util';\nfunction makeHandler() { return () => 2; }\nexport class Widget {\n  handler = makeHandler();\n  viaField() { return this.handler(); }\n  viaImport() { return handler(); }\n}\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let util = format!("util.{extension}");
+            let widget = format!("widget.{extension}");
+            let via_field = calls_from(graph, "viaField");
+            let via_import = calls_from(graph, "viaImport");
+            let field_ok = via_field.len() == 1
+                && via_field.iter().all(|(label, file, name, _)| {
+                    *label == NodeLabel::Property && *file == widget && name == "handler"
+                });
+            let import_ok = via_import.len() == 1
+                && via_import.iter().all(|(label, file, name, tier)| {
+                    *label == NodeLabel::Function
+                        && *file == util
+                        && name == "handler"
+                        && tier == "named-import"
+                });
+            if !(field_ok && import_ok) {
+                failures.push(format!(
+                    "{extension}: viaField={via_field:?}, viaImport={via_import:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_mask_default_object_member() {
+        // `api.run()` follows `export default { run: execute }` back to the
+        // identifier `execute` in api, which names the import, not the key
+        // of `LIMITS`.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("impl.{extension}")),
+                "export function execute() { return 1; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("api.{extension}")),
+                "import { execute } from './impl';\nconst LIMITS = { execute: 3 };\nexport default { run: execute };\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("main.{extension}")),
+                "import api from './api';\nexport function load() { return api.run(); }\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "execute");
+            let calls = calls_from(graph, "load");
+            let implementation = format!("impl.{extension}");
+            let imported = calls.len() == 1
+                && calls.iter().all(|(label, file, name, _)| {
+                    *label == NodeLabel::Function && *file == implementation && name == "execute"
+                });
+            if !(property_present && imported) {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from load={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_capture_heritage() {
+        // `class Child extends Base` names two identifiers; the keys of
+        // `KINDS` spelled the same are neither the class nor its parent.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("base.{extension}")),
+                "export class Base { run() { return 1; } }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("child.{extension}")),
+                "import { Base } from './base';\nconst KINDS = { Base: 'b', Child: 'c' };\nexport class Child extends Base {}\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let keys = graph
+                .iter_nodes()
+                .filter(|n| {
+                    n.label == NodeLabel::Property
+                        && matches!(n.properties.name.as_str(), "Base" | "Child")
+                })
+                .count();
+            let heritage: Vec<_> = graph
+                .iter_relationships()
+                .filter(|rel| {
+                    matches!(
+                        rel.rel_type,
+                        RelationshipType::Extends | RelationshipType::Implements
+                    )
+                })
+                .map(|rel| (rel.source_id.clone(), rel.target_id.clone()))
+                .collect();
+            let expected = vec![(
+                format!("Class:child.{extension}:Child"),
+                format!("Class:base.{extension}:Base"),
+            )];
+            if keys != 2 || heritage != expected {
+                failures.push(format!("{extension}: keys={keys}, heritage={heritage:?}"));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_skipped_property_does_not_guess_imported_module_member() {
+        // `onUpdate` is a destructured parameter, which the index does not
+        // hold. Skipping the homonymous property must not turn the call into
+        // a name-only match on `sync`, imported for `connect` only.
+        let mut failures = Vec::new();
+        for (extension, declaration, parameter) in [
+            ("js", "const DEFAULTS = { onUpdate: null };", "{ onUpdate }"),
+            (
+                "ts",
+                "interface DialogProps { onUpdate: () => void; }",
+                "{ onUpdate }: DialogProps",
+            ),
+        ] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("sync.{extension}")),
+                "export function connect() { return 1; }\nexport function onUpdate() { return 2; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("dialog.{extension}")),
+                format!(
+                    "import {{ connect }} from './sync';\n{declaration}\nexport function useDialog({parameter}) {{ connect(); onUpdate(); }}\n"
+                ),
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "onUpdate");
+            let calls = calls_from(graph, "useDialog");
+            let expected = vec![(
+                NodeLabel::Function,
+                format!("sync.{extension}"),
+                "connect".to_string(),
+                "named-import".to_string(),
+            )];
+            if !property_present || calls != expected {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from useDialog={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

@@ -4,10 +4,10 @@ exclude = ["crates/code-explorer-lsp", "crates/code-explorer-storage", "crates/c
 resolver = "2"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "BUSL-1.1"
-rust-version = "1.75"
+rust-version = "1.88"
 repository = "https://github.com/phuetz/code-explorer"
 homepage = "https://github.com/phuetz/code-explorer"
 authors = ["Patrice HUETZ"]

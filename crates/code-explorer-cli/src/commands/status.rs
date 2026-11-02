@@ -1,6 +1,27 @@
 //! The `status` command: check Code Explorer index status for the current directory.
 
 use code_explorer_core::storage::{git, repo_manager};
+use std::path::Path;
+
+/// Without Git, the source comparison still proves freshness when a valid
+/// manifest was saved with the index. Missing manifests stay conservative.
+fn revision_matches_index(
+    storage: &Path,
+    indexed_commit: &str,
+    current_commit: Option<&str>,
+    integration_only: bool,
+) -> bool {
+    match current_commit {
+        Some(head) => head == indexed_commit || integration_only,
+        None => {
+            indexed_commit == "unknown"
+                && code_explorer_ingest::manifest::load_manifest(
+                    &code_explorer_ingest::manifest::manifest_path(storage),
+                )
+                .is_ok_and(|manifest| manifest.is_some())
+        }
+    }
+}
 
 pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
     let cwd = crate::commands::query_cmd::resolve_repo_path(repo)?;
@@ -21,10 +42,14 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                     super::utils::only_agent_integration_committed(&cwd, &meta.last_commit, head)
                 });
         let up_to_date = !dirty
-            && meta
-                .as_ref()
-                .zip(current_commit.as_ref())
-                .is_some_and(|(meta, head)| meta.last_commit == *head || integration_only);
+            && meta.as_ref().is_some_and(|meta| {
+                revision_matches_index(
+                    &storage_paths.storage_path,
+                    &meta.last_commit,
+                    current_commit.as_deref(),
+                    integration_only,
+                )
+            });
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -71,9 +96,12 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                 super::utils::only_agent_integration_committed(&cwd, &meta.last_commit, head)
             });
             let up_to_date = !dirty
-                && current_commit
-                    .as_ref()
-                    .is_some_and(|head| head == &meta.last_commit || integration_only);
+                && revision_matches_index(
+                    &storage_paths.storage_path,
+                    &meta.last_commit,
+                    current_commit.as_deref(),
+                    integration_only,
+                );
             println!("  Status: {}", if up_to_date { "INDEXED" } else { "STALE" });
             println!("  Indexed at: {}", meta.indexed_at);
             println!("  Commit: {}", meta.last_commit);

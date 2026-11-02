@@ -74,6 +74,11 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "type": "string",
                         "description": "Case-sensitive symbol name, Type.member, file:member or exact node ID. Ambiguity returns explicit candidates."
                     },
+                    "exclude_tests": {
+                        "type": "boolean",
+                        "description": "Exclude recognised test files and inline test symbols before selection and traversal (default: false)",
+                        "default": false
+                    },
                     "repo": {
                         "type": "string",
                         "description": "Repository name or path"
@@ -101,6 +106,11 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "type": "string",
                         "description": "Symbol name or node ID to analyze"
                     },
+                    "exclude_tests": {
+                        "type": "boolean",
+                        "description": "Exclude recognised test files and inline test symbols before selection and traversal (default: false)",
+                        "default": false
+                    },
                     "repo": {
                         "type": "string",
                         "description": "Repository name or path"
@@ -113,8 +123,8 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                     },
                     "expand_owners": {
                         "type": "boolean",
-                        "description": "Expand upstream through owning classes/structs (default: true). False reduces ownership noise but can omit constructor-mediated callers.",
-                        "default": true
+                        "description": "Expand upstream through owning classes/structs (default: false). True includes broader type consumers and constructor-mediated callers.",
+                        "default": false
                     },
                     "max_depth": {
                         "type": "number",
@@ -361,7 +371,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
         // ── New tools (search_code, read_file, get_insights, save_memory) ──
         ToolDefinition {
             name: "search_code",
-            description: "Full-text search across the codebase. Returns matching code symbols with actual source code snippets, callers, and callees. More detailed than `query` which returns graph metadata only. Pass `rerank: true` for post-retrieval LLM reranking (requires ~/.codeexplorer/chat-config.json) and/or `hybrid: true` to fuse BM25 with semantic embeddings via RRF (requires running `code-explorer embed` first). Both fall back gracefully to plain BM25 on any failure.",
+            description: "Full-text search across the codebase. Returns matching code symbols with actual source code snippets, callers, and callees (up to 5 per direction, with callers_total/callees_total and callers_truncated/callees_truncated). More detailed than `query` which returns graph metadata only. Pass `rerank: true` for post-retrieval LLM reranking (requires ~/.codeexplorer/chat-config.json) and/or `hybrid: true` to fuse BM25 with semantic embeddings via RRF (requires running `code-explorer embed` first). Both fall back gracefully to plain BM25 on any failure.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

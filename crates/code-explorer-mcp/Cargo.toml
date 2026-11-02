@@ -8,6 +8,7 @@ description = "MCP server (stdio + HTTP), tools, resources for Code Explorer"
 
 [dependencies]
 code-explorer-core.workspace = true
+code-explorer-ingest.workspace = true
 code-explorer-db.workspace = true
 code-explorer-git = { workspace = true }
 code-explorer-rag = { workspace = true }

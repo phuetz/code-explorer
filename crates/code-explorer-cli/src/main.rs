@@ -9,11 +9,8 @@ use clap::{Parser, Subcommand};
     name = "code-explorer",
     about = "Graph-powered code intelligence for AI agents",
     version,
-    author = "Patrice Huetz <contact@example.invalid> — example.invalid",
-    long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it \
-                  via MCP (Model Context Protocol) for AI-powered code analysis.\n\n\
-                  Built by Patrice Huetz (example.invalid) — the code-intelligence companion to \
-                  Code Buddy. Books: patricehuetz.fr."
+    author = "Code Explorer contributors",
+    long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it via MCP (Model Context Protocol) for code analysis."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -73,7 +70,7 @@ enum Commands {
         /// Repeatable, and wins over every exclusion.
         #[arg(long = "include", value_name = "PATTERN")]
         include: Vec<String>,
-        /// Do not apply the built-in exclusions (node_modules, dist, build,
+        /// Do not apply the built-in exclusions (dist, build,
         /// target, .next, .venv, venv, __pycache__, coverage, _archive,
         /// backup*, *.bak, ...). --exclude still applies.
         #[arg(long)]
@@ -195,6 +192,9 @@ enum Commands {
         /// One result per line, with a short source excerpt.
         #[arg(long)]
         compact: bool,
+        /// Give third-party code equal ranking.
+        #[arg(long)]
+        include_third_party: bool,
         /// Post-process BM25 top-20 with an LLM reranker. Requires
         /// ~/.codeexplorer/chat-config.json. Returns only `limit` results.
         #[arg(long, default_value = "false")]
@@ -244,6 +244,9 @@ enum Commands {
         /// Repository name or path
         #[arg(short, long)]
         repo: Option<String>,
+        /// Exclude recognised test files and inline test symbols
+        #[arg(long)]
+        exclude_tests: bool,
     },
     /// Estimate graph output vs whole-file context (not a measured agent session)
     #[command(
@@ -269,9 +272,18 @@ enum Commands {
         /// upstream: called by / potentially impacted; downstream: calls / dependencies
         #[arg(short, long, default_value = "both", value_parser = ["upstream", "downstream", "both"])]
         direction: String,
-        /// Do not expand upstream through the owning class or struct
-        #[arg(long)]
+        /// Maximum traversal depth (1-10)
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=10))]
+        depth: u32,
+        /// Expand upstream through owning classes/structs; can add unrelated consumers
+        #[arg(long, conflicts_with = "no_owner_expansion")]
+        expand_owners: bool,
+        /// Retained for compatibility: owner expansion is disabled by default
+        #[arg(long, conflicts_with = "expand_owners")]
         no_owner_expansion: bool,
+        /// Exclude recognised test files and inline test symbols
+        #[arg(long)]
+        exclude_tests: bool,
     },
     /// Execute a raw Cypher query
     Cypher {
@@ -744,6 +756,7 @@ async fn async_main() -> anyhow::Result<()> {
             file_type,
             page,
             compact,
+            include_third_party,
             rerank,
             hybrid,
         } => {
@@ -754,6 +767,7 @@ async fn async_main() -> anyhow::Result<()> {
                 file_type.as_deref(),
                 page,
                 compact,
+                include_third_party,
                 rerank,
                 hybrid,
             )
@@ -779,9 +793,11 @@ async fn async_main() -> anyhow::Result<()> {
             )
             .await
         }
-        Commands::Context { name, repo } => {
-            commands::context_cmd::run(&name, repo.as_deref()).await
-        }
+        Commands::Context {
+            name,
+            repo,
+            exclude_tests,
+        } => commands::context_cmd::run(&name, repo.as_deref(), exclude_tests).await,
         Commands::Demo { path, symbol } => {
             commands::demo::run(path.as_deref(), symbol.as_deref()).await
         }
@@ -790,7 +806,23 @@ async fn async_main() -> anyhow::Result<()> {
             repo,
             direction,
             no_owner_expansion,
-        } => commands::impact_cmd::run(&target, repo.as_deref(), &direction, no_owner_expansion).await,
+            exclude_tests,
+            depth,
+            expand_owners,
+        } => {
+            commands::impact_cmd::run(
+                &target,
+                repo.as_deref(),
+                &direction,
+                depth as usize,
+                code_explorer_core::impact::ImpactOptions {
+                    expand_owners,
+                    exclude_tests,
+                },
+                no_owner_expansion,
+            )
+            .await
+        }
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }
