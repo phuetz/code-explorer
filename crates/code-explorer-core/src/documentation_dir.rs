@@ -20,7 +20,11 @@ fn relative(path: &Path) -> bool {
         && path
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        && !path.to_string_lossy().contains(['\\', ':'])
+        && !path.to_string_lossy().contains(':')
+        // On Windows, backslashes are native separators and components()
+        // already rejects roots, prefixes and parent traversal. On Unix they
+        // are ordinary characters, so keep rejecting foreign-style paths.
+        && (cfg!(windows) || !path.to_string_lossy().contains('\\'))
 }
 
 fn absent_or_unsafe(err: &io::Error) -> bool {
@@ -493,6 +497,31 @@ fn remove_entry(dir: &File, name: &std::ffi::OsStr, depth: usize) -> io::Result<
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+
+    #[test]
+    fn nested_document_paths_work_without_allowing_escape() {
+        let root = std::env::temp_dir().join(format!("ce-doc-nested-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let docs = DocumentationDir::open(&root).unwrap();
+        let nested = Path::new("modules").join("page.md");
+        docs.write_file(&nested, b"synthetic page").unwrap();
+        assert_eq!(
+            docs.read_text(&nested).unwrap().as_deref(),
+            Some("synthetic page")
+        );
+        for unsafe_path in [
+            "../outside.md",
+            "modules/../../outside.md",
+            "modules\\..\\..\\outside.md",
+            "C:\\outside.md",
+            "\\\\server\\share\\outside.md",
+            "file:stream",
+        ] {
+            assert!(docs.write_file(Path::new(unsafe_path), b"unsafe").is_err());
+        }
+        drop(docs);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn names_are_sorted_for_root_and_nested_directories() {
