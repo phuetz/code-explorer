@@ -1174,10 +1174,14 @@ fn mermaid_diagram_label(code: &str) -> &'static str {
 thread_local! {
     static DIAGRAMS: std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>> = Default::default();
 }
+thread_local! {
+    static DIAGRAMS_UNAVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 struct DiagramSession;
 impl Drop for DiagramSession {
     fn drop(&mut self) {
         DIAGRAMS.with(|d| d.borrow_mut().clear());
+        DIAGRAMS_UNAVAILABLE.with(|flag| flag.set(false));
     }
 }
 fn cached_diagram(code: &str) -> Option<Vec<u8>> {
@@ -1206,12 +1210,34 @@ fn prepare_diagrams(md_files: &[(String, String, String)]) -> Result<DiagramSess
             .or_else(|_| {
                 eprintln!("Warning: Kroki rendering failed; trying local Mermaid rendering.");
                 crate::local_render::render_many_mermaid(&codes)
-            })?
+            })
     } else {
-        crate::local_render::render_many_mermaid(&codes)?
+        crate::local_render::render_many_mermaid(&codes)
+    };
+    let images = match images {
+        Ok(images) => images,
+        Err(error) if missing_default_renderer(&error) => {
+            eprintln!("Warning: local diagram renderer unavailable; Mermaid source preserved as text. {error}");
+            DIAGRAMS_UNAVAILABLE.with(|flag| flag.set(true));
+            return Ok(session);
+        }
+        Err(error) => return Err(error),
     };
     DIAGRAMS.with(|d| *d.borrow_mut() = codes.into_iter().zip(images).collect());
     Ok(session)
+}
+
+fn missing_default_renderer(error: &anyhow::Error) -> bool {
+    // An explicit executable/channel is a user choice: report its failure.
+    if std::env::var_os("CODE_EXPLORER_CHROMIUM_EXECUTABLE").is_some()
+        || std::env::var_os("CODE_EXPLORER_CHROMIUM_CHANNEL").is_some()
+    {
+        return false;
+    }
+    let message = error.to_string();
+    message.contains("Cannot find module 'playwright'")
+        || message.contains("Executable doesn't exist")
+        || message.starts_with("Node.js not found.")
 }
 
 fn mermaid_to_xml(code: &str, images: &mut Vec<MermaidImage>) -> String {
@@ -1223,7 +1249,7 @@ fn mermaid_to_xml(code: &str, images: &mut Vec<MermaidImage>) -> String {
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
-    if !force_placeholder {
+    if !force_placeholder && !DIAGRAMS_UNAVAILABLE.with(|flag| flag.get()) {
         match cached_diagram(code)
             .map(Ok)
             .unwrap_or_else(|| crate::local_render::render_mermaid_png(code))

@@ -279,58 +279,15 @@ fn cli_list_runs() {
 }
 
 #[test]
-fn cli_hotspots_on_self() {
-    // Run hotspots on the code-explorer repo itself
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-
-    let output = code_explorer()
-        .args(["hotspots", "--path", repo.to_str().unwrap()])
-        .output()
-        .expect("failed to run code-explorer hotspots");
-    assert!(
-        output.status.success(),
-        "hotspots should succeed on a git repo"
-    );
-}
-
-#[test]
-fn cli_coupling_on_self() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-
-    let output = code_explorer()
-        .args(["coupling", "--path", repo.to_str().unwrap()])
-        .output()
-        .expect("failed to run code-explorer coupling");
-    assert!(
-        output.status.success(),
-        "coupling should succeed on a git repo"
-    );
-}
-
-#[test]
-fn cli_ownership_on_self() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-
-    let output = code_explorer()
-        .args(["ownership", "--path", repo.to_str().unwrap()])
-        .output()
-        .expect("failed to run code-explorer ownership");
-    assert!(
-        output.status.success(),
-        "ownership should succeed on a git repo"
-    );
+fn cli_git_analytics_on_fixture() {
+    let repo = TestRepo::new("git-analytics");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["commit", "--quiet", "-m", "fixture"]);
+    for command in ["hotspots", "coupling", "ownership"] {
+        let output = repo.explorer(&[command, "--path", repo.path().to_str().unwrap()]);
+        assert_success(&output, command);
+    }
 }
 
 #[test]
@@ -1961,6 +1918,12 @@ fn argon_docx_never_contacts_kroki_by_default() {
         .args(["generate", "docx", "--path", path])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
         .env_remove("CODE_EXPLORER_KROKI_URL")
+        .env(
+            "PLAYWRIGHT_BROWSERS_PATH",
+            repo.path().join("absent-browsers"),
+        )
+        .env_remove("CODE_EXPLORER_CHROMIUM_EXECUTABLE")
+        .env_remove("CODE_EXPLORER_CHROMIUM_CHANNEL")
         .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
         .env_remove("https_proxy")
         .env_remove("http_proxy")
@@ -1988,7 +1951,9 @@ fn argon_docx_never_contacts_kroki_by_default() {
         .output();
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap();
-    assert_success(&result.unwrap(), "DOCX without network opt-in");
+    let result = result.unwrap();
+    assert_success(&result, "DOCX without network opt-in");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Mermaid source preserved"));
     assert_eq!(
         default_attempts, 0,
         "a default export attempted outbound HTTP through the local recording proxy"

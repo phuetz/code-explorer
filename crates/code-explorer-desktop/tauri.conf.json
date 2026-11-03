@@ -4,6 +4,7 @@
   "version": "0.3.0",
   "identifier": "com.codeexplorer.desktop",
   "build": {
+    "features": ["desktop-app"],
     "frontendDist": "ui/dist",
     "devUrl": "http://localhost:1421",
     "beforeDevCommand": "npm run dev -- --port 1421 --strictPort",

@@ -6,7 +6,18 @@ license.workspace = true
 rust-version.workspace = true
 description = "Code Explorer desktop application (Tauri v2 + React)"
 
+# Library tests do not need a packaged CLI sidecar. Tauri enables desktop-app.
+[features]
+default = []
+desktop-app = []
+
+[[bin]]
+name = "code-explorer-desktop"
+path = "src/main.rs"
+required-features = ["desktop-app"]
+
 [build-dependencies]
+serde_json.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

@@ -137,9 +137,11 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
   peuvent transmettre des données au fournisseur configuré. Ils sont facultatifs.
 - L’impact est celui des relations indexées. L’expansion des propriétaires est
   explicite (`--expand-owners`) ; les tests ne sont exclus que sur demande.
-- Le DOCX/PDF avec diagrammes requiert Node, Playwright et Chromium. Sans moteur de
-  rendu fonctionnel, la commande échoue ; les options de dégradation doivent être
-  choisies explicitement. Le sandbox Chromium reste activé par défaut.
+- Les diagrammes DOCX et le PDF requièrent Node, Playwright et Chromium. En DOCX,
+  l’absence du moteur local par défaut conserve le source Mermaid sous forme de
+  texte, avec un avertissement. Une panne du moteur ou un exécutable configuré
+  invalide reste une erreur ; le PDF exige toujours son moteur de rendu.
+  Le sandbox Chromium reste activé par défaut.
 - Le desktop, les installateurs natifs et les fonctions nécessitant un modèle ou
   une API réelle ont une qualification distincte de la CLI Linux.
 - Une recherche constituée de caractères invisibles non classés comme espaces

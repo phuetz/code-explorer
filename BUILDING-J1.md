@@ -32,7 +32,7 @@ cargo build --locked --offline -p code-explorer-cli
 triple=$(rustc -vV | sed -n 's/^host: //p')
 mkdir -p crates/code-explorer-desktop/binaries
 cp "$CARGO_TARGET_DIR/debug/code-explorer" "crates/code-explorer-desktop/binaries/code-explorer-$triple"
-cargo build --locked --offline --workspace
+cargo build --locked --offline --workspace --features code-explorer-desktop/desktop-app
 ```
 
 Le sidecar est un artefact local, à reconstruire depuis la même révision et à
