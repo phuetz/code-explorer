@@ -30,6 +30,29 @@ class IdentifierPrivacyTests(unittest.TestCase):
                 '128x128@2x.png contact@example.com')
         self.assertEqual(list(audit['findings'](text.encode())), [])
 
+    def test_same_case_concatenation_is_detected(self):
+        for marker_index, marker in enumerate(self.markers):
+            for shape_index, identifier in enumerate((
+                    'texte' + marker.lower(), 'hide' + marker.lower() + 'bubble',
+                    marker.lower() + 'widget', 'TEXTE' + marker.upper(),
+                    'HIDE' + marker.upper() + 'BUBBLE', marker.upper() + 'WIDGET')):
+                with self.subTest(marker=marker_index, shape=shape_index):
+                    self.assertEqual(list(audit['findings'](identifier.encode())), [
+                        {'line': 1, 'rule': 'private-project-or-person'}])
+
+    def test_same_case_gzip_and_ordinary_word_prefix(self):
+        text = 'neutral\nnormalisation' + self.markers[0].lower() + '\n'
+        self.assertEqual(list(audit['findings'](gzip.compress(text.encode()))), [
+            {'line': 2, 'rule': 'private-project-or-person'}])
+
+    def test_ordinary_words_are_exact_exceptions(self):
+        for word in audit['ORDINARY_WORDS']:
+            with self.subTest(word=word):
+                self.assertEqual(list(audit['findings'](word.encode())), [])
+                self.assertEqual(list(audit['findings'](
+                    (word + self.markers[0].lower()).encode())), [
+                        {'line': 1, 'rule': 'private-project-or-person'}])
+
     def test_gzip_keeps_line_numbers_and_redacts_values(self):
         text = 'neutral\nhide' + self.markers[0] + 'Bubble\n'
         self.assertEqual(list(audit['findings'](gzip.compress(text.encode()))), [

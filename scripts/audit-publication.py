@@ -27,6 +27,19 @@ PATTERNS = {
 
 
 EMAIL = re.compile(r'(?<![a-zA-Z0-9_.+-])[a-zA-Z0-9][a-zA-Z0-9_.+-]*@([a-zA-Z0-9.-]+\.[a-z]{2,})')
+# Match inside a token as well: same-case concatenation has no word boundary.
+EMBEDDED_PRIVATE = re.compile(PATTERNS['private-project-or-person'].pattern.replace(r'\b', ''))
+# Exact ordinary words, never prefixes: appending a marker must still be flagged.
+ORDINARY_WORDS = frozenset('''
+    normalisation initialisation utilisation chambre jadeite
+    utilisateur utilisateurs actualiser localisation journalisation initialiser
+    réutilisation visualisation moccasin normalised balises personnalisés
+    utilisable normalise virtualisation reutilisation inutilisation personnalisées
+    utilisant sérialisation occasionally sérialisés utilisait canonicaliser
+    journaliser reutilisant contextualisee centralisé finalisé spécialisées
+    matérialisation normalisé sérialiser personnalisation visualisations visualiser
+    utilisations localiser initialise journalisée réalise
+'''.split())
 
 
 def identifier_words(text):
@@ -65,7 +78,11 @@ def findings(data):
         for name, pattern in PATTERNS.items():
             if (pattern.search(line)
                     or (name == 'private-project-or-person'
-                        and pattern.search(identifier_words(line)))):
+                        and (pattern.search(identifier_words(line))
+                             or any(EMBEDDED_PRIVATE.search(word)
+                                    and word.casefold() not in ORDINARY_WORDS
+                                    for word in re.findall(r'[^\W\d_]+', identifier_words(
+                                        re.sub(r'\\[nrt]', ' ', line))))))):
                 yield {'line': number, 'rule': name}
 
 
