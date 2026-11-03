@@ -94,7 +94,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     id: 'anthropic',
     label: 'Anthropic API',
     badge: 'API',
-    privacy: 'Endpoint distant OpenAI-compatible d\'Anthropic; aucune temperature envoyee sauf si tu la fixes (400 sur Claude 5.x). Liste des modeles : bouton Modeles (GET /v1/models).',
+    privacy: 'Endpoint distant OpenAI-compatible d\'Anthropic; aucune temperature envoyee sauf si tu la fixes (400 sur Claude 5.x).',
     provider: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
     model: 'claude-sonnet-5-5',
@@ -152,19 +152,13 @@ const FIELD_CLASS =
   'w-full rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg-muted)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none transition focus:border-[var(--border-emphasis)] focus:bg-[var(--panel-bg-strong)]';
 
 export function LlmStatus({ llm }: Props) {
-  const { status, config, message, refresh, save, test: testProvider, listModels } = llm;
+  const { status, config, message, refresh, save } = llm;
   const [expanded, setExpanded] = useState(false);
   const [copiedPreset, setCopiedPreset] = useState<string | null>(null);
   const [form, setForm] = useState<LlmSettingsForm>(() => formFromConfig(config));
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [testMessage, setTestMessage] = useState<string | null>(null);
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [modelsLoaded, setModelsLoaded] = useState(false);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsError, setModelsError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const closePopover = useCallback(() => setExpanded(false), []);
   const { anchorRef, popoverRef, position, updatePosition } = useAnchoredPopover<
     HTMLButtonElement,
@@ -213,48 +207,12 @@ export function LlmStatus({ llm }: Props) {
     () => (isChatGptForm ? buildChatGptCommand(form, 'xhigh') : ''),
     [form, isChatGptForm]
   );
-  const providerAdvice = providerCapabilityHint(form, availableModels, modelsLoaded);
-
-  const loadAvailableModels = useCallback(
-    async (target: LlmSettingsForm) => {
-      if (!canListModelsFor(target)) {
-        setAvailableModels([]);
-        setModelsLoaded(false);
-        setModelsError(null);
-        return;
-      }
-      setModelsLoading(true);
-      setModelsLoaded(false);
-      setModelsError(null);
-      try {
-        const models = await listModels(formToUpdate(target));
-        setAvailableModels(models);
-        setModelsLoaded(true);
-        if (models.length > 0) {
-          const preferred = preferredModel(models, target.model);
-          setForm((current) =>
-            current.provider === target.provider && normalizeBaseUrl(current.baseUrl) === normalizeBaseUrl(target.baseUrl)
-              ? { ...current, model: models.includes(current.model) ? current.model : preferred }
-              : current
-          );
-        }
-      } catch (e) {
-        setAvailableModels([]);
-        setModelsLoaded(false);
-        setModelsError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setModelsLoading(false);
-      }
-    },
-    [listModels]
-  );
-
   const applyPreset = (preset: ProviderPreset) => {
     setSaveError(null);
-    setTestMessage(null);
-    setModelsError(null);
-    setAvailableModels([]);
-    setModelsLoaded(false);
+
+
+
+
     setSaved(false);
     const nextForm = {
       provider: preset.provider,
@@ -265,7 +223,7 @@ export function LlmStatus({ llm }: Props) {
       maxTokens: String(preset.maxTokens),
     };
     setForm(nextForm);
-    void loadAvailableModels(nextForm);
+
   };
 
   const handleReasoningClick = async (reasoning: string) => {
@@ -296,37 +254,19 @@ export function LlmStatus({ llm }: Props) {
     }
   };
 
-  const handleTest = async () => {
-    setTesting(true);
-    setSaveError(null);
-    setTestMessage(null);
-    try {
-      const result = await testProvider(formToUpdate(form));
-      setTestMessage(
-        `Test OK en ${result.elapsedMs} ms - ${result.provider} / ${result.model}${
-          result.responsePreview ? `: ${result.responsePreview}` : ''
-        }`
-      );
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setTesting(false);
-    }
-  };
-
   const toggle = () => {
     const next = !expanded;
     if (next) {
       const nextForm = formFromConfig(config);
       setForm(nextForm);
       setSaveError(null);
-      setTestMessage(null);
-      setModelsError(null);
-      setAvailableModels([]);
-      setModelsLoaded(false);
+
+
+
+
       setSaved(false);
       updatePosition();
-      void loadAvailableModels(nextForm);
+
     }
     setExpanded(next);
   };
@@ -415,52 +355,20 @@ export function LlmStatus({ llm }: Props) {
                   className={FIELD_CLASS}
                   value={form.provider}
                   onChange={(event) => {
-                    setAvailableModels([]);
-                    setModelsLoaded(false);
+
+
                     setForm((current) => ({ ...current, provider: event.target.value }));
                   }}
                 />
               </label>
               <label className="block">
-                <span className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                  Modèle
-                  {canListModelsFor(form) && (
-                    <button
-                      type="button"
-                      onClick={() => void loadAvailableModels(form)}
-                      disabled={modelsLoading}
-                      className="control-button inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] disabled:opacity-60"
-                      title="Actualiser les modèles disponibles"
-                    >
-                      <RefreshCw
-                        className={clsx('h-3 w-3', modelsLoading && 'animate-spin')}
-                        aria-hidden
-                      />
-                      Modèles
-                    </button>
-                  )}
-                </span>
-                {availableModels.length > 0 ? (
-                  <select
-                    className={FIELD_CLASS}
-                    value={form.model}
-                    onChange={(event) => setForm((current) => ({ ...current, model: event.target.value }))}
-                    aria-label="Modèle"
-                  >
-                    {availableModels.map((model) => (
-                      <option key={model} value={model}>
-                        {model}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    className={FIELD_CLASS}
-                    value={form.model}
-                    onChange={(event) => setForm((current) => ({ ...current, model: event.target.value }))}
-                    aria-label="Modèle"
-                  />
-                )}
+                <span className="mb-1 block text-[11px] text-[var(--text-muted)]">Modèle</span>
+                <input
+                  className={FIELD_CLASS}
+                  value={form.model}
+                  onChange={(event) => setForm((current) => ({ ...current, model: event.target.value }))}
+                  aria-label="Modèle"
+                />
               </label>
               <label className="col-span-2 block">
                 <span className="mb-1 block text-[11px] text-[var(--text-muted)]">URL OpenAI-compatible</span>
@@ -468,8 +376,8 @@ export function LlmStatus({ llm }: Props) {
                   className={FIELD_CLASS}
                   value={form.baseUrl}
                   onChange={(event) => {
-                    setAvailableModels([]);
-                    setModelsLoaded(false);
+
+
                     setForm((current) => ({ ...current, baseUrl: event.target.value }));
                   }}
                 />
@@ -498,11 +406,10 @@ export function LlmStatus({ llm }: Props) {
               </label>
             </div>
 
-            {providerAdvice && (
-              <div className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-700">
-                {providerAdvice}
-              </div>
-            )}
+            <p className="mb-3 text-[var(--text-muted)]">
+              Renseigne le nom exact du modèle disponible chez ton fournisseur.
+              Le prochain message utilisera la configuration enregistrée.
+            </p>
 
             <div className="mb-3 rounded-md border border-[var(--border)] bg-[var(--panel-bg-muted)] p-2">
               <div className="mb-2 flex items-center justify-between gap-2">
@@ -569,26 +476,6 @@ export function LlmStatus({ llm }: Props) {
                 {saveError}
               </div>
             )}
-            {modelsError && (
-              <div className="mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-amber-700">
-                Modèles indisponibles: {modelsError}
-              </div>
-            )}
-            {modelsLoading && (
-              <div className="mb-2 rounded-md border border-[var(--border)] bg-[var(--panel-bg-muted)] px-2 py-1.5 text-[var(--text-muted)]">
-                Lecture des modèles disponibles...
-              </div>
-            )}
-            {modelsLoaded && availableModels.length === 0 && (
-              <div className="mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-amber-700">
-                Aucun modèle chat détecté sur ce provider. Si tu utilises LM Studio, charge un modèle de chat et relance Modèles.
-              </div>
-            )}
-            {testMessage && (
-              <div className="mb-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-[var(--success)]">
-                {testMessage}
-              </div>
-            )}
             {saved && (
               <div className="mb-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 text-[var(--success)]">
                 Configuration enregistrée. Le prochain message utilisera ce fournisseur.
@@ -603,30 +490,11 @@ export function LlmStatus({ llm }: Props) {
               >
                 Fermer
               </button>
-              <button
-                type="button"
-                onClick={() => void handleTest()}
-                disabled={testing || isChatGptForm || modelsLoading || !hasModel}
-                className="control-button inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs disabled:opacity-60"
-                title={
-                  isChatGptForm
-                    ? 'ChatGPT OAuth se vérifie via le diagnostic/login'
-                    : !hasModel
-                      ? 'Choisis un modèle disponible avant de tester'
-                    : 'Tester sans enregistrer'
-                }
-              >
-                {testing ? (
-                  <RefreshCw className="h-3 w-3 animate-spin" aria-hidden />
-                ) : (
-                  <Check className="h-3 w-3" aria-hidden />
-                )}
-                Tester
-              </button>
+
               <button
                 type="button"
                 onClick={() => void handleSave()}
-                disabled={saving || modelsLoading || !hasModel}
+                disabled={saving || !hasModel}
                 className="primary-action inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs disabled:opacity-60"
                 title={!hasModel ? 'Choisis un modèle disponible avant d’enregistrer' : undefined}
               >
@@ -713,53 +581,6 @@ function buildChatGptCommand(form: LlmSettingsForm, reasoning: string): string {
   const model = form.model.trim() || 'gpt-5.5';
   const maxTokens = Number.parseInt(form.maxTokens, 10) || 8192;
   return `.\\config-chatgpt.cmd -Model ${model} -Reasoning ${reasoning} -MaxTokens ${maxTokens}`;
-}
-
-function canListModelsFor(form: LlmSettingsForm): boolean {
-  return form.provider.trim().toLowerCase() !== 'chatgpt' && form.baseUrl.trim().length > 0;
-}
-
-function preferredModel(models: string[], current: string): string {
-  if (models.includes(current)) return current;
-  const sizedModels = models
-    .map((model) => ({ model, size: modelSizeInBillions(model) }))
-    .filter((entry): entry is { model: string; size: number } => entry.size !== null)
-    .sort((left, right) => left.size - right.size);
-  if (sizedModels.length > 0) return sizedModels[0].model;
-  return models[0] ?? current;
-}
-
-function modelSizeInBillions(model: string): number | null {
-  const match = model.toLowerCase().match(/(?:^|[:\\/-])(?:[a-z]+)?(\d+(?:\.\d+)?)b(?:\b|[-_:])/);
-  return match ? Number.parseFloat(match[1]) : null;
-}
-
-function providerCapabilityHint(
-  form: LlmSettingsForm,
-  models: string[],
-  modelsLoaded: boolean
-): string | null {
-  const provider = form.provider.trim().toLowerCase();
-  if (provider === 'chatgpt') {
-    return 'Mode agent complet: recommandé pour les analyses Sample avec recherche de code et fichiers concernés.';
-  }
-  const baseUrl = normalizeBaseUrl(form.baseUrl);
-  if (
-    provider.includes('ollama') ||
-    provider.includes('lm-studio') ||
-    provider.includes('lmstudio') ||
-    baseUrl.includes('11434') ||
-    baseUrl.includes('1234')
-  ) {
-    if (models.length > 0) {
-      return `${models.length} modèle${models.length > 1 ? 's' : ''} détecté${models.length > 1 ? 's' : ''} depuis le provider local; choisis dans la liste réelle exposée par /v1/models. Les appels outils restent à valider modèle par modèle.`;
-    }
-    if (modelsLoaded) {
-      return 'Provider local joignable, mais aucun modèle chat n’est exposé par /v1/models.';
-    }
-    return 'Mode local: clique sur Modèles pour interroger /v1/models, puis privilégie None en réflexion.';
-  }
-  return null;
 }
 
 function normalizeBaseUrl(value: string): string {
