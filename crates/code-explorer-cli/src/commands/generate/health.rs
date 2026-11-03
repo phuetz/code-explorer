@@ -353,7 +353,16 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
             writeln!(
                 f,
                 "| `{}` | {} | {} | `{}` |",
-                node.properties.name,
+                if node.label == NodeLabel::Community {
+                    super::docs::display_module_label(
+                        node.properties
+                            .heuristic_label
+                            .as_deref()
+                            .unwrap_or(&node.properties.name),
+                    )
+                } else {
+                    node.properties.name.clone()
+                },
                 node_label_display(&node.label),
                 degree,
                 node.properties.file_path
@@ -764,10 +773,22 @@ mod tests {
         graph.add_node(node("F1", NodeLabel::File, "lib.rs", "src/lib.rs"));
         graph.add_node(node("FN1", NodeLabel::Function, "run", "src/lib.rs"));
         graph.add_node(node("P1", NodeLabel::Property, "name", "src/lib.rs"));
+        graph.add_node(node("C1", NodeLabel::Community, "unnamed", ""));
+        graph.add_relationship(GraphRelationship {
+            id: "member".into(),
+            source_id: "FN1".into(),
+            target_id: "C1".into(),
+            rel_type: RelationshipType::MemberOf,
+            confidence: 1.0,
+            reason: "test membership".into(),
+            step: None,
+        });
 
         generate_project_health(&root, &graph).expect("project health");
 
         let page = std::fs::read_to_string(root.join("project-health.md")).expect("health md");
+        assert!(!page.contains("`unnamed`"));
+        assert!(page.contains("Groupe de code"));
         assert!(!page.contains("GNX:"));
         assert!(!page.contains("| Functions |"));
         assert!(!page.contains("| Property |"));

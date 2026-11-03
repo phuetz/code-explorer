@@ -121,13 +121,11 @@ fn write_docx_package(
     zip.start_file("word/styles.xml", options)?;
     zip.write_all(generate_styles_xml().as_bytes())?;
 
-    // 5. word/numbering.xml
-    zip.start_file("word/numbering.xml", options)?;
-    zip.write_all(NUMBERING_XML.as_bytes())?;
-
     // 6. word/document.xml (main content) and collect hyperlinks + images
-    let (document_xml, links, images) =
+    let (document_xml, links, images, numbering) =
         generate_document_xml(project_name, md_files, stats, brand, &profile);
+    zip.start_file("word/numbering.xml", options)?;
+    zip.write_all(numbering.as_bytes())?;
     zip.start_file("word/document.xml", options)?;
     zip.write_all(document_xml.as_bytes())?;
 
@@ -368,8 +366,9 @@ fn generate_document_xml(
     stats: &DocStats,
     brand: &BrandConfig,
     profile: &DocxProfile,
-) -> (String, Vec<(String, String)>, Vec<MermaidImage>) {
+) -> (String, Vec<(String, String)>, Vec<MermaidImage>, String) {
     let mut body = String::new();
+    let mut numbering = Numbering::default();
     let mut links = Vec::new();
     let mut images: Vec<MermaidImage> = Vec::new();
 
@@ -387,7 +386,7 @@ fn generate_document_xml(
             DocxProfile::Documentation => without_page_navigation(content),
             DocxProfile::WorkDocument(_) => content,
         };
-        let (mut ooxml, doc_links) = markdown_to_ooxml(content, &mut images);
+        let (mut ooxml, doc_links) = markdown_to_ooxml(content, &mut images, &mut numbering);
         // A trailing break paragraph can spill onto a fresh page and leave it
         // blank. Attach the break to the next section and keep its bookmark
         // with the heading instead.
@@ -455,14 +454,15 @@ fn generate_document_xml(
   </w:body>
 </w:document>"#
     );
-    (doc_xml, links, images)
+    (doc_xml, links, images, numbering.xml())
 }
 
 const PAGE_BREAK: &str = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
 
 // The combined document has its own contents and internal bookmarks. The
 // generated website's Previous/Next footer is redundant and can orphan a page.
-fn without_page_navigation(content: &str) -> &str {
+pub fn without_page_navigation(content: &str) -> &str {
+    let mut result = content;
     if let Some((body, footer)) = content.trim_end().rsplit_once("\n---\n") {
         let footer = footer.trim();
         if footer.lines().count() == 1
@@ -478,10 +478,23 @@ fn without_page_navigation(content: &str) -> &str {
             .any(|prefix| footer.starts_with(prefix))
             && footer.ends_with(')')
         {
-            return body;
+            result = body;
         }
     }
-    content
+    // The generated related-page footer is another web navigation control.
+    // Only remove the last standalone link row, never prose or standalone docs.
+    if let Some((body, footer)) = result.trim_end().rsplit_once('\n') {
+        let footer = footer.trim();
+        if ["**Voir aussi :** [", "**See also:** ["]
+            .iter()
+            .any(|prefix| footer.starts_with(prefix))
+            && footer.ends_with(')')
+        {
+            let body = body.trim_end();
+            return body.strip_suffix("\n---").unwrap_or(body);
+        }
+    }
+    result
 }
 
 fn title_page(
@@ -677,16 +690,25 @@ fn toc_field(md_files: &[(String, String, String)]) -> String {
 fn markdown_to_ooxml(
     markdown: &str,
     images: &mut Vec<MermaidImage>,
+    numbering: &mut Numbering,
 ) -> (String, Vec<(String, String)>) {
     let mut result = String::new();
     let mut links = Vec::new();
     let mut link_counter = 10;
     let lines: Vec<&str> = markdown.lines().collect();
     let mut i = 0;
+    let mut list_id = None;
 
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim();
+
+        let ordered = trimmed
+            .split_once(". ")
+            .and_then(|(n, text)| n.parse::<u32>().ok().map(|n| (n, text)));
+        if !trimmed.is_empty() && ordered.is_none() {
+            list_id = None;
+        }
 
         // Empty line
         if trimmed.is_empty() {
@@ -825,14 +847,11 @@ fn markdown_to_ooxml(
             continue;
         }
 
-        // Numbered list
-        if trimmed.len() > 2
-            && trimmed.chars().next().is_some_and(|c| c.is_ascii_digit())
-            && trimmed.contains(". ")
-        {
-            let dot_pos = trimmed.find(". ").unwrap_or(0);
-            let content = &trimmed[dot_pos + 2..];
-            let (ooxml, item_links) = numbered_item(content);
+        // Each independent list gets its own numbering instance. Blank lines
+        // keep a loose list together; headings and other blocks end it.
+        if let Some((start, content)) = ordered {
+            let id = *list_id.get_or_insert_with(|| numbering.start(start));
+            let (ooxml, item_links) = numbered_item(content, id);
             append_ooxml_fragment(
                 &mut result,
                 &mut links,
@@ -971,11 +990,11 @@ fn bullet_item(text: &str, level: u32) -> (String, Vec<(String, String)>) {
     )
 }
 
-fn numbered_item(text: &str) -> (String, Vec<(String, String)>) {
+fn numbered_item(text: &str, id: usize) -> (String, Vec<(String, String)>) {
     let (runs, links) = inline_runs(text);
     (
         format!(
-            r#"<w:p><w:pPr><w:pStyle w:val="ListNumber"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>{}</w:p>"#,
+            r#"<w:p><w:pPr><w:pStyle w:val="ListNumber"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr></w:pPr>{}</w:p>"#,
             runs
         ),
         links,
@@ -2163,6 +2182,21 @@ fn generate_styles_xml() -> String {
         .to_string()
 }
 
+#[derive(Default)]
+struct Numbering {
+    starts: Vec<u32>,
+}
+impl Numbering {
+    fn start(&mut self, start: u32) -> usize {
+        self.starts.push(start);
+        self.starts.len() + 1
+    }
+    fn xml(&self) -> String {
+        let instances = self.starts.iter().enumerate().map(|(i, start)| format!(r#"<w:num w:numId="{}"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="{start}"/></w:lvlOverride></w:num>"#, i + 2)).collect::<String>();
+        NUMBERING_XML.replace("</w:numbering>", &format!("{instances}</w:numbering>"))
+    }
+}
+
 const NUMBERING_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:abstractNum w:abstractNumId="0">
@@ -2193,11 +2227,41 @@ const NUMBERING_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="
     </w:lvl>
   </w:abstractNum>
   <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
-  <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
 </w:numbering>"#;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn print_document_removes_related_page_footer_but_keeps_prose_links() {
+        let body = "# Title\n\nRead [the guide](guide.md).";
+        for footer in [
+            "**Voir aussi :** [Guide](guide.md)",
+            "**See also:** [Guide](guide.md)",
+        ] {
+            let md = format!("{body}\n\n---\n\n{footer}\n\n---\n[Next: Other](other.md)\n");
+            assert_eq!(super::without_page_navigation(&md).trim_end(), body);
+        }
+        assert_eq!(super::without_page_navigation(body), body);
+    }
+    #[test]
+    fn ordered_lists_restart_across_sections_and_preserve_start_values() {
+        let mut numbering = super::Numbering::default();
+        let mut images = Vec::new();
+        let (first, _) = super::markdown_to_ooxml(
+            "1. One\n2. Two\n\n# Next\n4. Four\n5. Five",
+            &mut images,
+            &mut numbering,
+        );
+        let (second, _) =
+            super::markdown_to_ooxml("1. Fresh\n2. Again", &mut images, &mut numbering);
+        assert_eq!(first.matches("numId w:val=\"2\"").count(), 2);
+        assert_eq!(first.matches("numId w:val=\"3\"").count(), 2);
+        assert_eq!(second.matches("numId w:val=\"4\"").count(), 2);
+        assert_eq!(numbering.starts, vec![1, 4, 1]);
+        let xml = numbering.xml();
+        assert_eq!(xml.matches("<w:num w:numId=").count(), 4);
+        assert!(xml.contains("<w:startOverride w:val=\"4\"/>"));
+    }
     use std::io::Read;
 
     use zip::ZipArchive;

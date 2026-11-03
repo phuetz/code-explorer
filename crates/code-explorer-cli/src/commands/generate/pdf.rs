@@ -5,7 +5,6 @@
 //! - **Knowledge graph**: reads docs from `.codeexplorer/docs/`, same pipeline as `generate docx`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use code_explorer_core::documentation_dir::DocumentationDir;
@@ -26,7 +25,10 @@ pub(super) fn generate_pdf_from_docs(
     output_path: &Path,
     project_name: &str,
 ) -> Result<()> {
-    let md_files = collect_md_from_docs_dir(docs_dir)?;
+    let mut md_files = collect_md_from_docs_dir(docs_dir)?;
+    for (_, _, content) in &mut md_files {
+        *content = code_explorer_output::docx::without_page_navigation(content).to_string();
+    }
     if md_files.is_empty() {
         bail!("No Markdown files found in {}", docs_dir.display());
     }
@@ -1006,6 +1008,9 @@ const CSS_CORPORATE: &str = r#"
       h1 { break-before: page; }
       table { break-inside: auto; }
       tr { break-inside: avoid; }
+      summary { list-style: none; cursor: default; }
+      summary::-webkit-details-marker { display: none; }
+      .mermaid-figure:not(.mermaid-error) .mermaid-source { display: none; }
     }
 "#;
 
@@ -1192,120 +1197,25 @@ fn private_work_dir() -> Result<PrivateWorkDir> {
 }
 
 fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
-    // Write the bundled print-pdf.js to a temp file
-    let js_dir = private_work_dir()?;
-    let js_path = js_dir.join("code-explorer-print-pdf.js");
-    write_private_temp(&js_path, PRINT_PDF_JS.as_bytes())?;
-    write_private_temp(
-        &js_dir.join("browser-runtime.cjs"),
-        crate::commands::local_render::BROWSER_RUNTIME_JS.as_bytes(),
-    )?;
-
-    // Find node and global node_modules
-    let node = find_node()?;
-    let node_path = find_global_node_modules();
-
+    use code_explorer_output::local_render::{
+        describe_playwright_failure, run_node_script, WorkDir,
+    };
+    let work = WorkDir::new("code-explorer-pdf-script")?;
     println!("{} Running Playwright (Chromium headless)...", ">>".blue());
-
-    let mut cmd = Command::new(&node);
-    cmd.arg(js_path.to_str().unwrap_or(""))
-        .arg(html_path.to_str().unwrap_or(""))
-        .arg(output_path.to_str().unwrap_or(""));
-
-    // Set NODE_PATH so globally installed playwright can be found, keeping
-    // whatever the caller already exported (a project-local install).
-    if let Some(ref np) = node_path {
-        let mut paths = vec![PathBuf::from(np)];
-        if let Some(existing) = std::env::var_os("NODE_PATH") {
-            paths.extend(std::env::split_paths(&existing));
-        }
-        match std::env::join_paths(paths) {
-            Ok(joined) => cmd.env("NODE_PATH", joined),
-            Err(_) => cmd.env("NODE_PATH", np),
-        };
-    }
-
-    let output = cmd
-        .output()
-        .with_context(|| format!("Failed to run: {} print-pdf.js", node))?;
-
+    let output = run_node_script(
+        &work,
+        "print-pdf.js",
+        PRINT_PDF_JS,
+        &[html_path.as_os_str(), output_path.as_os_str()],
+    )?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    if !stdout.is_empty() {
-        info!("Playwright stdout: {}", stdout.trim());
+    if !stdout.trim().is_empty() {
         println!("   {}", stdout.trim());
     }
-
     if !output.status.success() {
-        let err_msg = if stderr.contains("Cannot find module 'playwright'") {
-            format!(
-                "Playwright is not installed. Run:\n  npm install -g playwright\n  npx playwright install chromium\n\nOriginal error: {}",
-                stderr.trim()
-            )
-        } else if stderr.contains("Executable doesn't exist")
-            || stderr.contains("browserType.launch")
-        {
-            format!(
-                "Chromium browser not installed for Playwright. Run:\n  npx playwright install chromium\n\nOriginal error: {}",
-                stderr.trim()
-            )
-        } else {
-            format!(
-                "Playwright failed (exit {}): {}",
-                output.status,
-                stderr.trim()
-            )
-        };
-        bail!("{}", err_msg);
+        bail!("{}", describe_playwright_failure(&output));
     }
-
     Ok(())
-}
-
-fn find_node() -> Result<String> {
-    // Try 'node' in PATH
-    let check = if cfg!(windows) {
-        Command::new("where").arg("node").output()
-    } else {
-        Command::new("which").arg("node").output()
-    };
-
-    match check {
-        Ok(output) if output.status.success() => Ok("node".to_string()),
-        _ => {
-            // On Windows, try common paths
-            if cfg!(windows) {
-                let common_paths = [
-                    r"C:\Program Files\nodejs\node.exe",
-                    r"C:\Program Files (x86)\nodejs\node.exe",
-                ];
-                for path in &common_paths {
-                    if Path::new(path).exists() {
-                        return Ok(path.to_string());
-                    }
-                }
-            }
-            bail!(
-                "Node.js not found. PDF generation requires Node.js.\n\
-                 Install from: https://nodejs.org/\n\
-                 Then install Playwright: npm install -g playwright && npx playwright install chromium"
-            )
-        }
-    }
-}
-
-/// Discover the global node_modules directory for NODE_PATH.
-fn find_global_node_modules() -> Option<String> {
-    let npm_cmd = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    let output = Command::new(npm_cmd).args(["root", "-g"]).output().ok()?;
-    if output.status.success() {
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !path.is_empty() && Path::new(&path).exists() {
-            return Some(path);
-        }
-    }
-    None
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────
@@ -1313,6 +1223,7 @@ fn find_global_node_modules() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[cfg(unix)]
     fn assert_collection_is_confined(case: &str) {

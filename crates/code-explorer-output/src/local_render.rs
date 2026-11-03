@@ -6,7 +6,7 @@
 //! request that is not a local file: no diagram, page or asset leaves the
 //! machine, and nothing is downloaded.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -99,9 +99,7 @@ pub fn run_node_script(
     let node = find_node()?;
     let mut cmd = Command::new(&node);
     cmd.arg(&script).args(args);
-    if let Some(node_path) = node_path_with_global_modules() {
-        cmd.env("NODE_PATH", node_path);
-    }
+    configure_node_runtime(&mut cmd)?;
     cmd.output()
         .with_context(|| format!("Failed to run: {} {}", node, name))
 }
@@ -111,14 +109,16 @@ pub fn describe_playwright_failure(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     if stderr.contains("Cannot find module 'playwright'") {
         format!(
-            "Playwright is not installed. Run:\n  npm install -g playwright\n  npx playwright install chromium\n\nOriginal error: {}",
+            "Playwright absent. Dans le paquet Windows, exécutez install-export.cmd. Depuis les sources, définissez CODE_EXPLORER_EXPORT_RUNTIME sur le chemin absolu de export-runtime et PLAYWRIGHT_BROWSERS_PATH=<runtime>/browsers, puis exécutez :\n  npm ci --prefix export-runtime\n  npm exec --prefix export-runtime -- playwright install chromium\n\nOriginal error: {}",
             stderr.trim()
         )
-    } else if stderr.contains("Executable doesn't exist") || stderr.contains("browserType.launch") {
+    } else if stderr.contains("Executable doesn't exist") {
         format!(
-            "Chromium browser not installed for Playwright. Run:\n  npx playwright install chromium\n\nOriginal error: {}",
+            "Chromium absent pour cette version de Playwright. Relancez install-export.cmd dans le paquet. Depuis les sources, définissez PLAYWRIGHT_BROWSERS_PATH=<runtime>/browsers puis exécutez :\n  npm exec --prefix export-runtime -- playwright install chromium\n\nOriginal error: {}",
             stderr.trim()
         )
+    } else if stderr.contains("browserType.launch") || stderr.contains("No usable sandbox") {
+        format!("Chromium présent mais lancement refusé. Vérifiez les droits de la session, le bac à sable et la politique de sécurité avec l'administrateur ; aucune protection n'a été désactivée. Erreur originale : {}", stderr.trim())
     } else {
         format!(
             "Playwright failed (exit {}): {}",
@@ -217,26 +217,62 @@ pub fn find_node() -> Result<String> {
             bail!(
                 "Node.js not found. PDF generation and DOCX diagrams require Node.js.\n\
                  Install from: https://nodejs.org/\n\
-                 Then install Playwright: npm install -g playwright && npx playwright install chromium"
+                 Open a new terminal after installing Node.js, then run install-export.cmd from the Windows package."
             )
         }
     }
 }
 
-/// `NODE_PATH` for the Node scripts: the caller's own `NODE_PATH` (kept, so a
-/// local Playwright installation is still found) followed by the global
-/// `node_modules` directory.
-fn node_path_with_global_modules() -> Option<OsString> {
-    let mut paths: Vec<PathBuf> = std::env::var_os("NODE_PATH")
-        .map(|value| std::env::split_paths(&value).collect())
-        .unwrap_or_default();
-    if let Some(global) = find_global_node_modules() {
-        paths.push(PathBuf::from(global));
+/// A packaged runtime is next to the executable. An explicit override must
+/// be valid: silently falling back would hide an incomplete installation.
+fn export_runtime() -> Result<Option<PathBuf>> {
+    if let Some(path) = std::env::var_os("CODE_EXPLORER_EXPORT_RUNTIME") {
+        let path = PathBuf::from(path);
+        if !path.join("node_modules/playwright/package.json").is_file() {
+            bail!("Runtime d'export incomplet : {}. Exécutez install-export.cmd dans le paquet, ou corrigez CODE_EXPLORER_EXPORT_RUNTIME (dossier contenant node_modules/playwright).", path.display());
+        }
+        return Ok(Some(path));
     }
-    if paths.is_empty() {
-        return None;
+    let path = std::env::current_exe()?
+        .parent()
+        .context("Executable has no parent")?
+        .join("export-runtime");
+    Ok(path.is_dir().then_some(path))
+}
+
+/// Configure PDF and DOCX identically. The package wins over global packages;
+/// NODE_PATH remains supported for source builds. No download during export.
+pub fn configure_node_runtime(cmd: &mut Command) -> Result<()> {
+    let mut paths = Vec::new();
+    let runtime = export_runtime()?;
+    let packaged = runtime.is_some();
+    if let Some(runtime) = runtime {
+        if !runtime
+            .join("node_modules/playwright/package.json")
+            .is_file()
+        {
+            bail!(
+                "Playwright absent du paquet : exécutez install-export.cmd dans {} avant l'export.",
+                runtime.parent().unwrap_or(&runtime).display()
+            );
+        }
+        paths.push(runtime.join("node_modules"));
+        if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
+            cmd.env("PLAYWRIGHT_BROWSERS_PATH", runtime.join("browsers"));
+        }
     }
-    std::env::join_paths(paths).ok()
+    if let Some(existing) = std::env::var_os("NODE_PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    if !packaged {
+        if let Some(global) = find_global_node_modules() {
+            paths.push(PathBuf::from(global));
+        }
+    }
+    if !paths.is_empty() {
+        cmd.env("NODE_PATH", std::env::join_paths(paths)?);
+    }
+    Ok(())
 }
 
 /// Discover the global node_modules directory for NODE_PATH.
@@ -255,6 +291,27 @@ fn find_global_node_modules() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prerequisite_errors_distinguish_missing_browser_from_launch_denial() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let failure = |message: &str| {
+            describe_playwright_failure(&Output {
+                status: std::process::ExitStatus::from_raw(1),
+                stdout: Vec::new(),
+                stderr: message.as_bytes().to_vec(),
+            })
+        };
+        assert!(failure("Cannot find module 'playwright'").contains("install-export.cmd"));
+        assert!(failure("browserType.launch: Executable doesn't exist").contains("Chromium absent"));
+        let denied = failure("browserType.launch: Access denied");
+        assert!(denied.contains("lancement refusé"));
+        assert!(!denied.contains("Chromium absent"));
+        assert!(!denied.contains("--no-sandbox"));
+    }
 
     #[test]
     fn embedded_mermaid_is_the_pinned_bundle() {
