@@ -3491,6 +3491,7 @@ fn generate_docs_getting_started(
     // or `_qa` are not projects of a solution.
     let mut project_files: BTreeMap<String, usize> = BTreeMap::new();
     let mut outside_projects: BTreeMap<String, usize> = BTreeMap::new();
+    let mut top_level_directories = BTreeSet::new();
     let mut project_by_dir: HashMap<PathBuf, Option<String>> = HashMap::new();
     for node in graph.iter_nodes() {
         if node.label == NodeLabel::File {
@@ -3500,6 +3501,9 @@ fn generate_docs_getting_started(
                     Some(project) => *project_files.entry(project).or_insert(0) += 1,
                     None => {
                         let top = path.split(['/', '\\']).next().unwrap_or(path);
+                        if top != path {
+                            top_level_directories.insert(top.to_string());
+                        }
                         *outside_projects.entry(top.to_string()).or_insert(0) += 1;
                     }
                 }
@@ -3555,19 +3559,24 @@ fn generate_docs_getting_started(
     } else if !outside_projects.is_empty() {
         writeln!(
             f,
-            "{}", trf!("Aucun fichier projet n'a été trouvé ; le dépôt s'organise en **{} répertoire{} de premier niveau** :", "No project file was found; the repository has **{} top-level folder{}**:", outside_projects.len(), if outside_projects.len() > 1 { "s" } else { "" })
+            "{}", trf!("Aucun fichier projet n'a été trouvé ; le dépôt contient **{} entrée{} de premier niveau** :", "No project file was found; the repository has **{} top-level {}**:", outside_projects.len(), tr(if outside_projects.len() > 1 { "s" } else { "" }, if outside_projects.len() > 1 { "entries" } else { "entry" }))
         )?;
         writeln!(f)?;
         writeln!(
             f,
             "{}",
-            tr("| Répertoire | Fichiers |", "| Directory | Files |")
+            tr("| Entrée | Type | Fichiers |", "| Entry | Type | Files |")
         )?;
-        writeln!(f, "|------------|----------|")?;
+        writeln!(f, "|--------|------|----------|")?;
         let mut folders: Vec<_> = outside_projects.iter().collect();
         folders.sort_by(|a, b| b.1.cmp(a.1));
         for (folder, count) in &folders {
-            writeln!(f, "| `{}` | {} |", folder, count)?;
+            let kind = if top_level_directories.contains(*folder) {
+                tr("Répertoire", "Directory")
+            } else {
+                tr("Fichier", "File")
+            };
+            writeln!(f, "| `{}` | {} | {} |", folder, kind, count)?;
         }
         writeln!(f)?;
     }
@@ -6591,6 +6600,33 @@ mod tests {
         );
 
         std::fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    #[test]
+    fn getting_started_distinguishes_root_files_from_directories() {
+        let root = std::env::temp_dir().join(format!("ce-root-entries-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        let mut graph = KnowledgeGraph::new();
+        for path in ["names.py", "shop.py", "lib/helpers.py"] {
+            graph.add_node(node(
+                &format!("File:{path}"),
+                NodeLabel::File,
+                path,
+                path,
+                None,
+            ));
+        }
+        generate_docs_getting_started(&docs, &repo, "demo", &BTreeMap::new(), &graph).unwrap();
+        let page = std::fs::read_to_string(docs.join("getting-started.md")).unwrap();
+        assert!(page.contains("**3 entrées de premier niveau**"), "{page}");
+        assert!(page.contains("| `names.py` | Fichier | 1 |"), "{page}");
+        assert!(page.contains("| `shop.py` | Fichier | 1 |"), "{page}");
+        assert!(page.contains("| `lib` | Répertoire | 1 |"), "{page}");
+        assert!(!page.contains("**3 répertoires"), "{page}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Once real project names were listed, PdfCommander's table said

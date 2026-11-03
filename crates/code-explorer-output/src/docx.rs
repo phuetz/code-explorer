@@ -379,13 +379,19 @@ fn generate_document_xml(
 
     // ── Table of contents ──
     body.push_str(&toc_field(md_files));
-    body.push_str(PAGE_BREAK);
 
     // ── Document body: each markdown file as a section ──
     let mut link_counter = 10;
     for (i, (source_path, _title, content)) in md_files.iter().enumerate() {
+        let content = match profile {
+            DocxProfile::Documentation => without_page_navigation(content),
+            DocxProfile::WorkDocument(_) => content,
+        };
         let (mut ooxml, doc_links) = markdown_to_ooxml(content, &mut images);
-        body.push_str(&format!("<w:p><w:bookmarkStart w:id=\"{}\" w:name=\"ce_section_{}\"/><w:bookmarkEnd w:id=\"{}\"/></w:p>", i+1, i+1, i+1));
+        // A trailing break paragraph can spill onto a fresh page and leave it
+        // blank. Attach the break to the next section and keep its bookmark
+        // with the heading instead.
+        body.push_str(&format!("<w:p><w:pPr><w:pageBreakBefore/><w:keepNext/><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr><w:bookmarkStart w:id=\"{}\" w:name=\"ce_section_{}\"/><w:bookmarkEnd w:id=\"{}\"/></w:p>", i+1, i+1, i+1));
         let mut external_links = Vec::new();
         for (id, target) in doc_links {
             let resolved = resolve_document_link(source_path, &target);
@@ -423,10 +429,6 @@ fn generate_document_xml(
         }
         let doc_links = external_links;
         append_ooxml_fragment(&mut body, &mut links, &mut link_counter, ooxml, doc_links);
-        // Page break between sections (but not after last)
-        if i < md_files.len() - 1 {
-            body.push_str(PAGE_BREAK);
-        }
     }
 
     let doc_xml = format!(
@@ -458,6 +460,30 @@ fn generate_document_xml(
 
 const PAGE_BREAK: &str = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
 
+// The combined document has its own contents and internal bookmarks. The
+// generated website's Previous/Next footer is redundant and can orphan a page.
+fn without_page_navigation(content: &str) -> &str {
+    if let Some((body, footer)) = content.trim_end().rsplit_once("\n---\n") {
+        let footer = footer.trim();
+        if footer.lines().count() == 1
+            && [
+                "[<- Précédent :",
+                "[Suivant :",
+                "[<- Previous:",
+                "[Next:",
+                "[← Précédent :",
+                "[← Previous:",
+            ]
+            .iter()
+            .any(|prefix| footer.starts_with(prefix))
+            && footer.ends_with(')')
+        {
+            return body;
+        }
+    }
+    content
+}
+
 fn title_page(
     project_name: &str,
     stats: &DocStats,
@@ -472,6 +498,15 @@ fn title_page(
 
 fn documentation_title_page(project_name: &str, stats: &DocStats, brand: &BrandConfig) -> String {
     let date = crate::local_render::document_date();
+    let audit_line = if date.is_empty() {
+        tr("Audit de code automatisé", "Automated code audit").to_string()
+    } else {
+        trf!(
+            "Audit de code automatisé — {}",
+            "Automated code audit — {}",
+            date
+        )
+    };
     let display_project = brand.client_name.as_deref().unwrap_or(project_name);
     let mut s = format!(
         r#"
@@ -492,11 +527,7 @@ fn documentation_title_page(project_name: &str, stats: &DocStats, brand: &BrandC
     </w:p>"#,
         project = xml_escape(display_project),
         subtitle = xml_escape(brand.document_title()),
-        audit_line = xml_escape(&trf!(
-            "Audit de code automatisé — {}",
-            "Automated code audit — {}",
-            date
-        )),
+        audit_line = xml_escape(&audit_line),
     );
 
     // Stats summary table on title page
@@ -1500,7 +1531,7 @@ fn table_cards_to_ooxml(
         let title = table_card_title(header, row);
 
         result.push_str(&format!(
-            r#"<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/><w:left w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/><w:right w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="{fill}"/><w:tcMar><w:top w:w="120" w:type="dxa"/><w:bottom w:w="120" w:type="dxa"/><w:left w:w="160" w:type="dxa"/><w:right w:w="160" w:type="dxa"/></w:tcMar></w:tcPr>"#
+            r#"<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/><w:left w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/><w:right w:val="single" w:sz="6" w:space="0" w:color="D7E3F1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="{fill}"/><w:tcMar><w:top w:w="120" w:type="dxa"/><w:bottom w:w="120" w:type="dxa"/><w:left w:w="160" w:type="dxa"/><w:right w:w="160" w:type="dxa"/></w:tcMar></w:tcPr>"#
         ));
         result.push_str(&format!(
             r#"<w:p><w:pPr><w:spacing w:after="70"/></w:pPr>{}</w:p>"#,
@@ -2377,6 +2408,38 @@ mod tests {
     }
 
     #[test]
+    fn section_breaks_belong_to_the_next_section() {
+        let (document, _) = review_multisection_docx_parts();
+        assert_eq!(document.matches("<w:pageBreakBefore/>").count(), 3);
+        assert_eq!(document.matches(super::PAGE_BREAK).count(), 1,
+            "only the cover may use a standalone break; section breaks can spill onto an empty page");
+        assert_eq!(
+            document
+                .matches("<w:pageBreakBefore/><w:keepNext/>")
+                .count(),
+            3,
+            "the section bookmark must stay with its heading"
+        );
+    }
+
+    #[test]
+    fn combined_document_omits_only_generated_page_navigation() {
+        for footer in [
+            "[<- Précédent : Prise en main](../getting-started.md)",
+            "[Suivant : Architecture ->](architecture.md)",
+            "[<- Previous: Overview](overview.md) | [Next: Module ->](module.md)",
+        ] {
+            let content = format!("# Section\n\nUseful content\n\n---\n{footer}\n");
+            assert_eq!(
+                super::without_page_navigation(&content),
+                "# Section\n\nUseful content\n"
+            );
+        }
+        let content = "# Section\n\n---\n[Reference](https://example.org)\n";
+        assert_eq!(super::without_page_navigation(content), content);
+    }
+
+    #[test]
     fn review_tables_render_breaks_links_and_unique_relationships() {
         let (xml, links) = table_to_ooxml(&[
             "| Module | Sources | Rôle |",
@@ -2408,6 +2471,10 @@ mod tests {
         assert!(xml.contains("Question 1"));
         assert!(xml.contains("Question :"));
         assert!(xml.contains("Sources :"));
+        assert!(
+            xml.contains("<w:trPr><w:cantSplit/></w:trPr>"),
+            "a card must stay on one page when it fits"
+        );
         assert!(!xml.contains(r#"<w:gridCol w:w="1800"/>"#));
     }
 
