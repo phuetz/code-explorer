@@ -108,27 +108,7 @@ pub async fn export_interactive_html(
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(&storage).join("export-graph.html"));
 
-    // Containment check: out_path must be under the storage directory
-    let canonical_storage = std::path::Path::new(&storage)
-        .canonicalize()
-        .map_err(|e| format!("Cannot resolve storage path: {e}"))?;
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let canonical_out = out_path
-        .canonicalize()
-        .or_else(|_| {
-            // File may not exist yet — canonicalize parent and append filename
-            out_path
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .map(|p| p.join(out_path.file_name().unwrap_or_default()))
-                .ok_or_else(|| std::io::Error::other("invalid path"))
-        })
-        .map_err(|e| format!("Invalid out_path: {e}"))?;
-    if !canonical_out.starts_with(&canonical_storage) {
-        return Err("out_path must be inside the storage directory".to_string());
-    }
+    let canonical_out = super::safe_paths::prepare_file(std::path::Path::new(&storage), &out_path)?;
 
     let mut f = std::fs::File::create(&canonical_out).map_err(|e| e.to_string())?;
     f.write_all(html.as_bytes()).map_err(|e| e.to_string())?;
@@ -145,11 +125,21 @@ pub async fn export_interactive_html(
 }
 
 fn build_html(repo_label: &str, nodes_json: &str, edges_json: &str) -> String {
-    let repo_label = repo_label.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("Project");
-    let licenses = concat!(include_str!("../../assets/graph/licenses/graphology.txt"), "\n",
-        include_str!("../../assets/graph/licenses/sigma.txt"), "\n",
-        include_str!("../../assets/graph/licenses/graphology-layout-forceatlas2.txt"), "\n",
-        include_str!("../../assets/graph/licenses/graphology-utils.txt")).replace("*/", "* /");
+    let repo_label = repo_label
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("Project");
+    let licenses = concat!(
+        include_str!("../../assets/graph/licenses/graphology.txt"),
+        "\n",
+        include_str!("../../assets/graph/licenses/sigma.txt"),
+        "\n",
+        include_str!("../../assets/graph/licenses/graphology-layout-forceatlas2.txt"),
+        "\n",
+        include_str!("../../assets/graph/licenses/graphology-utils.txt")
+    )
+    .replace("*/", "* /");
     let graphology_js = include_str!("../../assets/graph/graphology.min.js");
     let sigma_js = include_str!("../../assets/graph/sigma.min.js");
     let forceatlas_js = include_str!("../../assets/graph/forceatlas2.min.js");
@@ -289,7 +279,11 @@ mod tests {
 
     #[test]
     fn shared_html_is_offline_and_omits_absolute_repo_path() {
-        let html = build_html("/private/client/project", r#"[{"id":"a","label":"Alpha","kind":"Function","file":"a.rs"},{"id":"b","label":"Beta","kind":"Function","file":"b.rs"}]"#, r#"[{"source":"a","target":"b","kind":"Calls"}]"#);
+        let html = build_html(
+            "/private/client/project",
+            r#"[{"id":"a","label":"Alpha","kind":"Function","file":"a.rs"},{"id":"b","label":"Beta","kind":"Function","file":"b.rs"}]"#,
+            r#"[{"source":"a","target":"b","kind":"Calls"}]"#,
+        );
         if let Some(path) = std::env::var_os("CODE_EXPLORER_TEST_GRAPH_HTML") {
             std::fs::write(path, &html).unwrap();
         }

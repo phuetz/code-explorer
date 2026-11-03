@@ -343,3 +343,33 @@ impl AppState {
         *self.chat_config.write().await = Some(config);
     }
 }
+
+#[cfg(test)]
+impl AppState {
+    pub(crate) async fn synthetic(root: &Path) -> Self {
+        let state = Self::new();
+        let graph = KnowledgeGraph::new();
+        let storage = root.join(".codeexplorer");
+        std::fs::create_dir_all(&storage).unwrap();
+        state.repos.write().await.insert(
+            "fixture".into(),
+            LoadedRepo {
+                entry: RegistryEntry {
+                    name: "fixture".into(),
+                    path: root.display().to_string(),
+                    storage_path: storage.display().to_string(),
+                    indexed_at: String::new(),
+                    last_commit: String::new(),
+                    stats: None,
+                },
+                indexes: Arc::new(GraphIndexes::build(&graph)),
+                fts_index: Arc::new(FtsIndex::build(&graph)),
+                graph: Arc::new(graph),
+                embeddings: None,
+                embeddings_config: None,
+            },
+        );
+        *state.active_repo.write().await = Some("fixture".into());
+        state
+    }
+}

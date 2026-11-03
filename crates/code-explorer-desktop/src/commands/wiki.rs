@@ -2,8 +2,7 @@
 //! with cross-references between modules. Pure-graph (no LLM) so it runs
 //! offline and instantly.
 //!
-//! Output goes to `<repo_path>/wiki/` so it sits next to the source the user
-//! is browsing. Each page lists the community's key files, key symbols,
+//! Output goes to `<storage_path>/wiki/` inside the repository storage directory. Each page lists the community's key files, key symbols,
 //! cross-community edges, and entry points.
 //!
 //! This is the desktop-native equivalent of the CLI's `generate wiki`,
@@ -23,7 +22,7 @@ use crate::state::AppState;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WikiGenerateRequest {
-    /// Output directory. Default: `<repo>/wiki/`.
+    /// Output directory. Default: `<storage>/wiki/`. Must remain inside storage.
     #[serde(default)]
     pub out_dir: Option<String>,
     /// When true, also produces an `index.md` summarising all modules.
@@ -63,8 +62,8 @@ pub struct WikiProgressEvent {
 }
 
 #[tauri::command]
-pub async fn wiki_generate(
-    app: AppHandle,
+pub async fn wiki_generate<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     request: WikiGenerateRequest,
 ) -> Result<WikiGenerateResult, String> {
@@ -76,12 +75,14 @@ pub async fn wiki_generate(
         None
     };
     let (graph, _idx, _fts, repo_path_str) = state.get_repo(None).await?;
-    let repo_path = PathBuf::from(&repo_path_str);
+    let _ = repo_path_str;
+    let storage_path = PathBuf::from(state.active_storage_path().await?);
 
     let out_dir = request
         .out_dir
         .map(PathBuf::from)
-        .unwrap_or_else(|| repo_path.join("wiki"));
+        .unwrap_or_else(|| storage_path.join("wiki"));
+    let out_dir = super::safe_paths::confined_path(&storage_path, &out_dir)?;
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
     // ── Collect community → member ids ─────────────────────────
@@ -158,7 +159,10 @@ pub async fn wiki_generate(
         }
         used.insert(filename.clone());
 
-        let page_path = out_dir.join(format!("{filename}.md"));
+        let page_path = super::safe_paths::prepare_file(
+            &storage_path,
+            &out_dir.join(format!("{filename}.md")),
+        )?;
 
         // Optional LLM-generated overview paragraph. Skipped silently if
         // the LLM is misconfigured / unreachable so the wiki still ships.
@@ -205,7 +209,7 @@ pub async fn wiki_generate(
     // ── index.md ───────────────────────────────────────────────
     if with_index && !pages.is_empty() {
         let index_md = render_index(&pages);
-        let index_path = out_dir.join("index.md");
+        let index_path = super::safe_paths::prepare_file(&storage_path, &out_dir.join("index.md"))?;
         std::fs::write(&index_path, index_md).map_err(|e| e.to_string())?;
     }
 

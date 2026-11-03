@@ -40,21 +40,7 @@ pub async fn read_file_content(
 ) -> Result<FileContent, String> {
     let (_graph, _indexes, _fts, repo_path) = state.get_repo(None).await?;
 
-    let full_path = Path::new(&repo_path).join(&file_path);
-
-    // Security: prevent path traversal outside the repo
-    let full_canonical = full_path
-        .canonicalize()
-        .map_err(|e| format!("Failed to resolve path '{}': {}", file_path, e))?;
-    let repo_canonical = Path::new(&repo_path)
-        .canonicalize()
-        .map_err(|e| format!("Failed to resolve repo path: {}", e))?;
-    if !full_canonical.starts_with(&repo_canonical) {
-        return Err("Access denied: path is outside the repository".to_string());
-    }
-
-    let content = std::fs::read_to_string(&full_canonical)
-        .map_err(|e| format!("Failed to read file '{}': {}", file_path, e))?;
+    let content = super::safe_paths::read_source(Path::new(&repo_path), Path::new(&file_path))?;
 
     let total_lines = content.lines().count();
 
