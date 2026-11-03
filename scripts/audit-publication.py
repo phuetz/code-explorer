@@ -42,7 +42,7 @@ ORDINARY_WORDS = frozenset('''
 '''.split())
 
 
-def identifier_words(text):
+def identifier_words(text, split_acronyms=True):
     """Expose camelCase, acronym, digit and underscore boundaries to the guard."""
     words = []
     for index, char in enumerate(text):
@@ -52,7 +52,8 @@ def identifier_words(text):
             words.append(' ')
             continue
         if ((previous.islower() and char.isupper())
-                or (previous.isupper() and char.isupper() and following.islower())
+                or (split_acronyms and previous.isupper() and char.isupper()
+                    and following.islower())
                 or (previous.isalpha() and char.isdigit())
                 or (previous.isdigit() and char.isalpha())):
             words.append(' ')
@@ -81,8 +82,13 @@ def findings(data):
                         and (pattern.search(identifier_words(line))
                              or any(EMBEDDED_PRIVATE.search(word)
                                     and word.casefold() not in ORDINARY_WORDS
-                                    for word in re.findall(r'[^\W\d_]+', identifier_words(
-                                        re.sub(r'\\[nrt]', ' ', line))))))):
+                                    # Preserve acronyms in a second view: splitting
+                                    # before a lowercase suffix can sever a marker.
+                                    # Keep camelCase boundaries for ordinary words.
+                                    for text in (identifier_words(line),
+                                                 identifier_words(line, split_acronyms=False))
+                                    for word in re.findall(r'[^\W\d_]+',
+                                        re.sub(r'\\[nrt]', ' ', text)))))):
                 yield {'line': number, 'rule': name}
 
 

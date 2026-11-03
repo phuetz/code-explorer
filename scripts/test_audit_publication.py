@@ -45,6 +45,18 @@ class IdentifierPrivacyTests(unittest.TestCase):
         self.assertEqual(list(audit['findings'](gzip.compress(text.encode()))), [
             {'line': 2, 'rule': 'private-project-or-person'}])
 
+    def test_acronym_followed_by_lowercase_is_detected(self):
+        for marker_index, marker in enumerate(self.markers):
+            for prefix in ('', 'prefix', 'PREFIX'):
+                for compressed in (False, True):
+                    with self.subTest(marker=marker_index, prefix=prefix,
+                                      compressed=compressed):
+                        data = ('neutral\n' + prefix + marker.upper() + 'widget\n').encode()
+                        if compressed:
+                            data = gzip.compress(data)
+                        self.assertEqual(list(audit['findings'](data)), [
+                            {'line': 2, 'rule': 'private-project-or-person'}])
+
     def test_ordinary_words_are_exact_exceptions(self):
         for word in audit['ORDINARY_WORDS']:
             with self.subTest(word=word):
