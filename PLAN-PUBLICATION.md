@@ -10,10 +10,24 @@ Le [changelog](CHANGELOG.md) décrit les changements. Le rapport du chantier don
 la tête exacte testée, les commandes, les empreintes et les réserves. Ne pas déduire
 la qualification Windows/macOS ou desktop d’un succès Linux du moteur.
 
-À lever avant publication : recette native Windows (persistance, DPAPI, fraîcheur,
-Git, rendu DOCX), macOS, artefacts distribués et signatures. Rejouer le parcours
-sur chacun des binaires qui seront distribués. Conserver les tests ignorés comme
-non qualifiés. La disponibilité distante de 0.3.0 n’a pas été vérifiée par ce lot.
+La deuxième passe du 3 novembre valide les trois builds frontend Linux, les
+189 tests du chat, 18 parcours navigateur desktop et deux parcours Nexus. Les
+exports réels contiennent leurs deux diagrammes ; le DOCX a perdu sa page blanche,
+ses cartes coupées et sa page finale de navigation seule. Des pages peu remplies
+et la numérotation continue des listes restent à traiter.
+
+Les audits npm complets donnent encore 12 dépendances modérées dans le desktop
+et 12 dans le chat, toutes reliées au même avis minimatch des outils ESLint.
+Les audits sans dépendances de développement et celui de Nexus donnent zéro.
+Le bundle Mermaid embarqué est également mis à jour et vérifié par empreinte.
+Ne pas utiliser `npm audit fix --force` pour accepter la rétrogradation proposée.
+
+À lever avant publication : DPAPI dans une session Windows interactive, rendu
+Windows avec les dépendances présentes, recette macOS, artefacts distribués et
+signatures. Le build et le smoke CLI/MCP Windows ne qualifient pas ces parcours.
+Rejouer le parcours sur chacun des binaires qui seront distribués. Conserver les
+tests ignorés comme non qualifiés. La disponibilité distante de 0.3.0 n’a pas été
+vérifiée par ce lot.
 
 **Ne jamais pousser la branche de travail ni ses ancêtres privés.** Les anciens
 lots signalent des messages de fusion privés dans l’historique local. L’intégration
@@ -26,14 +40,24 @@ Toutes ces commandes sont une recette à exécuter après validation, dans le d�
 fourni, avec l’arbre propre. Elles ne créent ni clone ni worktree supplémentaire.
 Les variables sont explicites pour éviter de taguer une tête différente par erreur.
 
+0. Lire le rapport de la deuxième passe et fermer les réserves ci-dessus, ou
+   réduire explicitement le périmètre de la release aux plateformes et fonctions
+   réellement qualifiées. Rejouer les audits npm. Faire revoir le risque minimatch
+   avant d'exécuter les outils de lint sur des entrées non fiables. Prévoir une
+   revue des deux alertes lexicales du bundle amont (mot anglais et alias de Pug) :
+   les comparer au fichier et à l'empreinte du rapport. Aucun filtre global ni
+   retrait d'attribution ne doit servir à obtenir artificiellement zéro. Toute
+   autre alerte impose un arrêt et une nouvelle qualification de la tête corrigée.
+
 1. Identifier la candidate et actualiser **en lecture** les références distantes :
 
    ```bash
    set -euo pipefail
-   candidate=$(git rev-parse astra/ce-publication-reserves-3nov-2026-11-03)
+   candidate=$(git rev-parse astra/ce-publication-reprise-2-2026-11-03)
    git show --no-patch --format='%H %s' "$candidate"
    # Comparer ce SHA au rapport livré avant de continuer.
    git status --short
+   test -z "$(git status --porcelain)" || exit 1
    git fetch origin main --tags
    test -z "$(git tag --list v0.3.0)" || exit 1
    git merge-base --is-ancestor origin/main "$candidate" || exit 1
@@ -94,7 +118,8 @@ Les variables sont explicites pour éviter de taguer une tête différente par e
 
    Suivre [BUILDING-COLD](docs/BUILDING-COLD.md), puis vérifier les exécutables
    et leurs sommes sur les plateformes cibles. Toute alerte ou test manquant
-   interrompt la publication. Les noms de titulaire dans LICENSE et les
+   interrompt la publication ; les alertes amont recensées à l'étape 0 doivent
+   avoir reçu un traitement précis et relu avant ce passage automatique. Les noms de titulaire dans LICENSE et les
    attributions de droits ne doivent pas être retirés par un filtre aveugle.
 
 5. Créer le tag signé **localement**, après choix d’une clé existante par Patrice :
