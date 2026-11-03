@@ -140,6 +140,10 @@ pub fn mcp_http_router_with_auth(auth_token: Option<Arc<String>>) -> Router<Shar
                     "http://127.0.0.1:3000".parse::<HeaderValue>().unwrap(),
                     "http://127.0.0.1:3010".parse::<HeaderValue>().unwrap(),
                     "http://localhost:1420".parse::<HeaderValue>().unwrap(),
+                    "http://localhost:1421".parse::<HeaderValue>().unwrap(),
+                    "http://127.0.0.1:1421".parse::<HeaderValue>().unwrap(),
+                    "http://localhost:5177".parse::<HeaderValue>().unwrap(),
+                    "http://127.0.0.1:5177".parse::<HeaderValue>().unwrap(),
                     "http://localhost:5174".parse::<HeaderValue>().unwrap(),
                     "http://localhost:5176".parse::<HeaderValue>().unwrap(),
                     "http://127.0.0.1:5174".parse::<HeaderValue>().unwrap(),
@@ -1917,6 +1921,42 @@ mod tests {
             app.oneshot(request).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn cors_accepts_documented_loopback_ports_only() {
+        use tower::ServiceExt;
+        let app =
+            mcp_http_router_with_auth(None).with_state(Arc::new(Mutex::new(LocalBackend::new())));
+        for origin in [
+            "http://localhost:1421",
+            "http://127.0.0.1:1421",
+            "http://localhost:5177",
+            "http://127.0.0.1:5177",
+            "https://untrusted.example:5177",
+        ] {
+            let request = axum::http::Request::builder()
+                .method("OPTIONS")
+                .uri("/api/repos")
+                .header("origin", origin)
+                .header("access-control-request-method", "GET")
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let allowed = response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok());
+            assert_eq!(
+                allowed,
+                if origin.contains("untrusted") {
+                    None
+                } else {
+                    Some(origin)
+                },
+                "{origin}"
+            );
+        }
     }
 
     #[test]
