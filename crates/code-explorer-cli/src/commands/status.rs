@@ -27,6 +27,12 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
     let cwd = crate::commands::query_cmd::resolve_repo_path(repo)?;
     let storage_paths = repo_manager::get_storage_paths(&cwd);
     let indexed = repo_manager::has_index(&cwd);
+    if indexed {
+        let snapshot = code_explorer_db::snapshot::snapshot_path(&storage_paths.storage_path);
+        code_explorer_db::snapshot::load_snapshot(&snapshot).map_err(|error| {
+            anyhow::anyhow!("Cannot read graph snapshot {}: {error}. Run 'code-explorer analyze --force' to rebuild the index.", snapshot.display())
+        })?;
+    }
     let dirty = super::utils::indexed_sources_changed(&cwd);
     if json {
         let meta = if indexed {

@@ -51,7 +51,7 @@ impl ProjectConfig {
         match std::fs::read_to_string(&config_path) {
             Ok(content) => match toml::from_str(&content) {
                 Ok(config) => {
-                    tracing::info!("Loaded project config from {}", config_path.display());
+                    tracing::debug!("Loaded project config from {}", config_path.display());
                     config
                 }
                 Err(e) => {

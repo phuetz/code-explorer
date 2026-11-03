@@ -14,6 +14,9 @@ pub enum DbError {
     #[error("CSV generation failed for table {table}: {cause}")]
     CsvError { table: String, cause: String },
 
+    #[error("Graph snapshot error: {0}")]
+    SnapshotError(String),
+
     #[error("Connection pool exhausted")]
     PoolExhausted,
 

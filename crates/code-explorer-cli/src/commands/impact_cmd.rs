@@ -41,8 +41,7 @@ pub async fn run(
         options.exclude_tests,
     )?;
     let Some(impact) = analyze_impact_with_options(&graph, target, max_depth, options) else {
-        println!("Symbol '{}' not found.", target);
-        return Ok(());
+        anyhow::bail!("Symbol '{}' not found.", target);
     };
 
     let use_downstream = direction == "downstream" || direction == "both";

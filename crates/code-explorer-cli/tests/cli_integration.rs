@@ -2590,8 +2590,11 @@ fn regression_exclude_tests_cli_filters_paths_and_inline_symbols() {
             assert!(!text.contains(name), "{tool} leaked {name}: {text}");
         }
         let excluded = repo.explorer(&[tool, "inline_test", "--repo", path, "--exclude-tests"]);
-        assert_success(&excluded, "excluded target");
-        assert!(String::from_utf8_lossy(&excluded.stdout).contains("not found"));
+        assert!(
+            !excluded.status.success(),
+            "excluded target must report no result"
+        );
+        assert!(String::from_utf8_lossy(&excluded.stderr).contains("not found"));
     }
 }
 
