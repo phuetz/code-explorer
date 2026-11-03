@@ -44,8 +44,10 @@ Les variables sont explicites pour éviter de taguer une tête différente par e
    réduire explicitement le périmètre de la release aux plateformes et fonctions
    réellement qualifiées. Rejouer les audits npm. Faire revoir le risque minimatch
    avant d'exécuter les outils de lint sur des entrées non fiables. Prévoir une
-   revue des deux alertes lexicales du bundle amont (mot anglais et alias de Pug) :
-   les comparer au fichier et à l'empreinte du rapport. Aucun filtre global ni
+   revue des cinq alertes brutes du bundle amont : deux lexicales (mot anglais et
+   alias de Pug), deux alphabets de chiffres pris pour des téléphones, et une
+   expression JavaScript prise pour une clé par Gitleaks. Les comparer au fichier
+   et à l'empreinte du rapport. Aucun filtre global ni
    retrait d'attribution ne doit servir à obtenir artificiellement zéro. Toute
    autre alerte impose un arrêt et une nouvelle qualification de la tête corrigée.
 
