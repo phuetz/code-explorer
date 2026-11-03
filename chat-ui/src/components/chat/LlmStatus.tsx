@@ -30,11 +30,7 @@ interface ProviderPreset {
   reasoningEffort: string;
   maxTokens: number;
   requiresKey: boolean;
-  probeAvailability?: boolean;
-  tailnetHostName?: string;
 }
-
-type ProviderAvailability = 'checking' | 'available' | 'unavailable';
 
 interface LlmSettingsForm {
   provider: string;
@@ -69,34 +65,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     reasoningEffort: 'none',
     maxTokens: 4096,
     requiresKey: false,
-  },
-  {
-    id: 'tailnet-host',
-    label: 'TAILNET-HOST Ollama',
-    badge: '2x3090',
-    privacy: 'Inference locale sur TAILNET-HOST via Tailscale, ideale pour les gros modeles.',
-    provider: 'tailnet-ollama',
-    baseUrl: 'http://100.64.0.10:11434/v1',
-    model: '',
-    reasoningEffort: 'none',
-    maxTokens: 8192,
-    requiresKey: false,
-    probeAvailability: true,
-    tailnetHostName: 'TAILNET-HOST',
-  },
-  {
-    id: 'workstation-linux',
-    label: 'Workstation Linux Ollama',
-    badge: 'Hub',
-    privacy: 'Provider local reseau pour le serveur always-on, quand Ollama y est expose.',
-    provider: 'workstation-linux-ollama',
-    baseUrl: 'http://100.64.0.11:11434/v1',
-    model: '',
-    reasoningEffort: 'none',
-    maxTokens: 8192,
-    requiresKey: false,
-    probeAvailability: true,
-    tailnetHostName: 'workstation-linux',
   },
   {
     id: 'lm-studio',
@@ -184,7 +152,7 @@ const FIELD_CLASS =
   'w-full rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg-muted)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none transition focus:border-[var(--border-emphasis)] focus:bg-[var(--panel-bg-strong)]';
 
 export function LlmStatus({ llm }: Props) {
-  const { status, config, message, refresh, save, test: testProvider, listModels, tailnetHosts } = llm;
+  const { status, config, message, refresh, save, test: testProvider, listModels } = llm;
   const [expanded, setExpanded] = useState(false);
   const [copiedPreset, setCopiedPreset] = useState<string | null>(null);
   const [form, setForm] = useState<LlmSettingsForm>(() => formFromConfig(config));
@@ -194,9 +162,6 @@ export function LlmStatus({ llm }: Props) {
   const [modelsLoaded, setModelsLoaded] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const [providerAvailability, setProviderAvailability] = useState<
-    Record<string, ProviderAvailability>
-  >({});
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -240,16 +205,6 @@ export function LlmStatus({ llm }: Props) {
       PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1]
     );
   }, [form.baseUrl, form.provider]);
-  const visibleProviderPresets = useMemo(
-    () =>
-      PROVIDER_PRESETS.filter(
-        (preset) => !preset.probeAvailability || providerAvailability[preset.id] === 'available'
-      ),
-    [providerAvailability]
-  );
-  const probingTailnetProviders = PROVIDER_PRESETS.some(
-    (preset) => preset.probeAvailability && providerAvailability[preset.id] === 'checking'
-  );
   const normalizedProvider = form.provider.trim().toLowerCase();
   const isChatGptForm = normalizedProvider === 'chatgpt';
   const activeReasoning = form.reasoningEffort.toLowerCase();
@@ -293,38 +248,6 @@ export function LlmStatus({ llm }: Props) {
     },
     [listModels]
   );
-
-  const probeTailnetProviders = useCallback(async () => {
-    const presets = PROVIDER_PRESETS.filter((preset) => preset.probeAvailability);
-    setProviderAvailability((current) => ({
-      ...current,
-      ...Object.fromEntries(presets.map((preset) => [preset.id, 'checking'])),
-    }));
-    try {
-      const result = await tailnetHosts();
-      const onlineHosts = new Set(
-        result.hosts
-          .filter((host) => host.online)
-          .map((host) => normalizeTailnetHostName(host.hostName))
-      );
-      setProviderAvailability((current) => ({
-        ...current,
-        ...Object.fromEntries(
-          presets.map((preset) => [
-            preset.id,
-            onlineHosts.has(normalizeTailnetHostName(preset.tailnetHostName ?? preset.label))
-              ? 'available'
-              : 'unavailable',
-          ])
-        ),
-      }));
-    } catch {
-      setProviderAvailability((current) => ({
-        ...current,
-        ...Object.fromEntries(presets.map((preset) => [preset.id, 'unavailable'])),
-      }));
-    }
-  }, [tailnetHosts]);
 
   const applyPreset = (preset: ProviderPreset) => {
     setSaveError(null);
@@ -403,7 +326,6 @@ export function LlmStatus({ llm }: Props) {
       setModelsLoaded(false);
       setSaved(false);
       updatePosition();
-      probeTailnetProviders();
       void loadAvailableModels(nextForm);
     }
     setExpanded(next);
@@ -428,8 +350,7 @@ export function LlmStatus({ llm }: Props) {
                 type="button"
                 onClick={() => {
                   void refresh();
-                  probeTailnetProviders();
-                }}
+                            }}
                 className="control-button inline-flex items-center gap-1 rounded-md border px-2 py-1"
               >
                 <RefreshCw className="h-3 w-3" aria-hidden />
@@ -456,7 +377,7 @@ export function LlmStatus({ llm }: Props) {
                 Choix du fournisseur
               </div>
               <div className="grid grid-cols-2 gap-2">
-                {visibleProviderPresets.map((preset) => {
+                {PROVIDER_PRESETS.map((preset) => {
                   const active = activePreset.id === preset.id && form.provider === preset.provider;
                   return (
                     <button
@@ -484,11 +405,7 @@ export function LlmStatus({ llm }: Props) {
                   );
                 })}
               </div>
-              {probingTailnetProviders && (
-                <div className="mt-2 text-[10px] text-[var(--text-muted)]">
-                  Détection des machines Tailscale disponibles...
-                </div>
-              )}
+
             </div>
 
             <div className="mb-3 grid grid-cols-2 gap-2">
@@ -849,6 +766,4 @@ function normalizeBaseUrl(value: string): string {
   return value.trim().replace(/\/+$/, '').toLowerCase();
 }
 
-function normalizeTailnetHostName(value: string): string {
-  return value.trim().replace(/\.$/, '').split('.')[0]?.toLowerCase() ?? '';
-}
+

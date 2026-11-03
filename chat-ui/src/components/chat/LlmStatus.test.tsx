@@ -22,7 +22,7 @@ const readyState: LlmConfigState = {
   save: vi.fn(async () => undefined),
   test: vi.fn(async () => ({
     ok: true,
-    provider: 'tailnet-ollama',
+    provider: 'ollama',
     model: 'local-code-model:latest',
     elapsedMs: 35,
     responsePreview: 'OK',
@@ -60,6 +60,14 @@ describe('LlmStatus', () => {
     vi.clearAllMocks();
   });
 
+  it('does not discover private machines when opening or refreshing settings', async () => {
+    render(<LlmStatus llm={readyState} />);
+    fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
+    fireEvent.click(screen.getByRole('button', { name: /rafraîchir/i }));
+    expect(readyState.tailnetHosts).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /tailnet-host|workstation linux/i })).toBeNull();
+  });
+
   it('opens detailed LLM settings from the header badge', async () => {
     render(<LlmStatus llm={readyState} />);
 
@@ -78,47 +86,8 @@ describe('LlmStatus', () => {
     expect(screen.getByRole('button', { name: /configuration llm en high/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /configuration llm en xhigh/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /choisir ollama local/i })).toBeTruthy();
-    expect(await screen.findByRole('button', { name: /choisir tailnet-host ollama/i })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /choisir lm studio local/i })).toBeTruthy();
-  });
-
-  it('shows only online tailnet machine cards even when Ollama models are unavailable', async () => {
-    const workstationOnlineState = {
-      ...readyState,
-      tailnetHosts: vi.fn(async () => ({
-        available: true,
-        hosts: [
-          {
-            hostName: 'TAILNET-HOST',
-            tailscaleIp: '100.64.0.10',
-            online: false,
-            active: true,
-          },
-          {
-            hostName: 'workstation-linux',
-            tailscaleIp: '100.64.0.11',
-            online: true,
-            active: true,
-          },
-        ],
-      })),
-      listModels: vi.fn(async (update: { baseUrl: string }) => {
-        if (update.baseUrl.includes('100.')) {
-          throw new Error('timeout');
-        }
-        return ['local-code-model:latest'];
-      }),
-    };
-    render(<LlmStatus llm={workstationOnlineState} />);
-
-    fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
-
-    await waitFor(() => {
-      expect(workstationOnlineState.tailnetHosts).toHaveBeenCalled();
-    });
     expect(screen.queryByRole('button', { name: /choisir tailnet-host ollama/i })).toBeNull();
-    expect(await screen.findByRole('button', { name: /choisir workstation linux ollama/i })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /choisir ollama local/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /choisir lm studio local/i })).toBeTruthy();
   });
 
   it('copies the selected reasoning preset command', async () => {
@@ -205,28 +174,28 @@ describe('LlmStatus', () => {
     render(<LlmStatus llm={localModelsState} />);
 
     fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
-    fireEvent.click(await screen.findByRole('button', { name: /choisir workstation linux ollama/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /choisir ollama local/i }));
 
     const modelSelect = await screen.findByRole('combobox', { name: /modèle/i });
     expect((modelSelect as HTMLSelectElement).value).toBe('qwen3:4b');
   });
 
-  it('saves the TAILNET-HOST provider as a tailnet Ollama endpoint', async () => {
+  it('saves the local Ollama endpoint', async () => {
     render(<LlmStatus llm={readyState} />);
 
     fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
-    fireEvent.click(await screen.findByRole('button', { name: /choisir tailnet-host ollama/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /choisir ollama local/i }));
     await screen.findByRole('combobox', { name: /modèle/i });
     fireEvent.click(screen.getByRole('button', { name: /enregistrer/i }));
 
     await waitFor(() => {
       expect(readyState.save).toHaveBeenCalledWith({
-        provider: 'tailnet-ollama',
-        baseUrl: 'http://100.64.0.10:11434/v1',
+        provider: 'ollama',
+        baseUrl: 'http://localhost:11434/v1',
         model: 'local-code-model:latest',
         apiKey: undefined,
         reasoningEffort: 'none',
-        maxTokens: 8192,
+        maxTokens: 4096,
       });
     });
   });
@@ -235,18 +204,18 @@ describe('LlmStatus', () => {
     render(<LlmStatus llm={readyState} />);
 
     fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
-    fireEvent.click(await screen.findByRole('button', { name: /choisir tailnet-host ollama/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /choisir ollama local/i }));
     await screen.findByRole('combobox', { name: /modèle/i });
     fireEvent.click(screen.getByRole('button', { name: /tester/i }));
 
     await waitFor(() => {
       expect(readyState.test).toHaveBeenCalledWith({
-        provider: 'tailnet-ollama',
-        baseUrl: 'http://100.64.0.10:11434/v1',
+        provider: 'ollama',
+        baseUrl: 'http://localhost:11434/v1',
         model: 'local-code-model:latest',
         apiKey: undefined,
         reasoningEffort: 'none',
-        maxTokens: 8192,
+        maxTokens: 4096,
       });
     });
     expect(await screen.findByText(/test ok en 35 ms/i)).toBeTruthy();
