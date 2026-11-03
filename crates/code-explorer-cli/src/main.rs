@@ -175,7 +175,7 @@ enum Commands {
         after_help = "Examples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
     )]
     Query {
-        /// Natural language search query
+        /// Natural language query; start with TODO/FIXME/HACK/XXX for indexed comments
         query: String,
         /// Repository name or path
         #[arg(short, long)]
