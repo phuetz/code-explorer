@@ -113,6 +113,9 @@ pub fn scan_candidates(
     let mut per_dir: HashMap<String, DirTally> = HashMap::new();
     let mut scan = CandidateScan::default();
 
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     for result in build_walker(repo_path, rules) {
         let entry = result.map_err(|e| crate::IngestError::PhaseError {
             phase: "structure".to_string(),
@@ -133,7 +136,7 @@ pub fn scan_candidates(
             .map(|m| m.len())
             .unwrap_or_else(|_| std::fs::metadata(abs_path).map(|m| m.len()).unwrap_or(0));
         let is_candidate =
-            size <= 2 * 1024 * 1024 && detect_language_for_path(abs_path, &rel_path).is_some();
+            size <= max_bytes && detect_language_for_path(abs_path, &rel_path).is_some();
 
         let top = match rel_path.split_once('/') {
             Some((head, _)) => head.to_string(),
@@ -164,7 +167,7 @@ pub fn scan_candidates(
     Ok(scan)
 }
 
-/// The repository's indexable files (a supported language, at most 2 MB) as
+/// The repository's indexable files (a supported language, within the configured size limit) as
 /// the indexer would see them now, relative with forward slashes. Compared
 /// with the manifest of the indexing run, it tells which files were added.
 pub fn list_indexable_files(
@@ -172,6 +175,9 @@ pub fn list_indexable_files(
     rules: &ExclusionRules,
 ) -> Result<Vec<String>, crate::IngestError> {
     let mut out = Vec::new();
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     for result in build_walker(repo_path, rules) {
         let entry = result.map_err(|e| crate::IngestError::PhaseError {
             phase: "structure".to_string(),
@@ -187,7 +193,7 @@ pub fn list_indexable_files(
             .to_string_lossy()
             .replace('\\', "/");
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        if size <= 2 * 1024 * 1024 && detect_language_for_path(abs_path, &rel_path).is_some() {
+        if size <= max_bytes && detect_language_for_path(abs_path, &rel_path).is_some() {
             out.push(rel_path);
         }
     }
@@ -202,6 +208,9 @@ pub fn walk_repository_with(
 ) -> Result<Vec<FileEntry>, crate::IngestError> {
     let mut entries = Vec::new();
 
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     for result in build_walker(repo_path, rules) {
         let entry = result.map_err(|e| crate::IngestError::PhaseError {
             phase: "structure".to_string(),
@@ -219,10 +228,10 @@ pub fn walk_repository_with(
             .to_string_lossy()
             .replace('\\', "/");
 
-        // Skip very large files (>2MB likely generated/minified)
+        // Apply the same configured size limit as candidate and manifest walks.
         let metadata = std::fs::metadata(abs_path).ok();
         let size = metadata.as_ref().map_or(0, |m| m.len() as usize);
-        if size > 2 * 1024 * 1024 {
+        if size as u64 > max_bytes {
             tracing::debug!("Skipping large file ({} KB): {}", size / 1024, rel_path);
             continue;
         }

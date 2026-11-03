@@ -4,24 +4,14 @@ use serde::Deserialize;
 use std::path::Path;
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     #[serde(default)]
-    pub project: ProjectInfo,
-    #[serde(default)]
     pub ingestion: IngestionConfig,
-    #[serde(default)]
-    pub generate: GenerateConfig,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-pub struct ProjectInfo {
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IngestionConfig {
     #[serde(default = "default_max_file_size")]
     pub max_file_size_mb: u64,
@@ -38,31 +28,15 @@ impl Default for IngestionConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct GenerateConfig {
-    #[serde(default = "default_lang")]
-    pub default_lang: String,
-    #[serde(default = "default_profile")]
-    pub enrich_profile: String,
-}
-
-impl Default for GenerateConfig {
-    fn default() -> Self {
-        Self {
-            default_lang: default_lang(),
-            enrich_profile: default_profile(),
-        }
+impl IngestionConfig {
+    /// Saturate instead of wrapping an untrusted TOML integer.
+    pub fn max_file_size_bytes(&self) -> u64 {
+        self.max_file_size_mb.saturating_mul(1024 * 1024)
     }
 }
 
 fn default_max_file_size() -> u64 {
-    20
-}
-fn default_lang() -> String {
-    "fr".to_string()
-}
-fn default_profile() -> String {
-    "quality".to_string()
+    2
 }
 
 impl ProjectConfig {
@@ -98,114 +72,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_config() {
-        let config = ProjectConfig::default();
-        assert_eq!(config.ingestion.max_file_size_mb, 20);
-        assert_eq!(config.generate.default_lang, "fr");
-        assert_eq!(config.generate.enrich_profile, "quality");
-    }
-
-    #[test]
-    fn test_parse_toml() {
-        let toml_str = r#"
-[project]
-name = "Test Project"
-description = "A test"
-
-[ingestion]
-max_file_size_mb = 50
-ignored_dirs = ["bin", "obj"]
-
-[generate]
-default_lang = "en"
-enrich_profile = "strict"
-"#;
-        let config: ProjectConfig = toml::from_str(toml_str).unwrap();
-        assert_eq!(config.project.name.as_deref(), Some("Test Project"));
-        assert_eq!(config.ingestion.max_file_size_mb, 50);
-        assert_eq!(config.ingestion.ignored_dirs, vec!["bin", "obj"]);
-        assert_eq!(config.generate.default_lang, "en");
-    }
-
-    #[test]
-    fn test_load_nonexistent() {
-        let config = ProjectConfig::load(Path::new("/nonexistent/path"));
-        assert_eq!(config.ingestion.max_file_size_mb, 20); // Default
-    }
-
-    #[test]
-    fn test_partial_toml() {
-        let toml_str = r#"
-[project]
-name = "Partial"
-"#;
-        let config: ProjectConfig = toml::from_str(toml_str).unwrap();
-        assert_eq!(config.project.name.as_deref(), Some("Partial"));
-        assert_eq!(config.ingestion.max_file_size_mb, 20); // Default preserved
-    }
-
-    #[test]
-    fn test_load_from_temp_dir() {
-        let dir = std::env::temp_dir().join(format!(
-            "code_explorer_config_test_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let config_path = dir.join("code-explorer.toml");
-        std::fs::write(
-            &config_path,
-            r#"
-[project]
-name = "TempProject"
-description = "loaded from disk"
-
-[ingestion]
-max_file_size_mb = 100
-ignored_dirs = ["target", "node_modules"]
-"#,
-        )
-        .unwrap();
-
-        let config = ProjectConfig::load(&dir);
-        assert_eq!(config.project.name.as_deref(), Some("TempProject"));
+    fn supported_ingestion_config() {
         assert_eq!(
-            config.project.description.as_deref(),
-            Some("loaded from disk")
+            ProjectConfig::default().ingestion.max_file_size_bytes(),
+            2 * 1024 * 1024
         );
-        assert_eq!(config.ingestion.max_file_size_mb, 100);
-        assert_eq!(
-            config.ingestion.ignored_dirs,
-            vec!["target", "node_modules"]
-        );
-        // generate section not specified, should use defaults
-        assert_eq!(config.generate.default_lang, "fr");
-        assert_eq!(config.generate.enrich_profile, "quality");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let config: ProjectConfig =
+            toml::from_str("[ingestion]\nmax_file_size_mb=4\nignored_dirs=['generated']").unwrap();
+        assert_eq!(config.ingestion.max_file_size_bytes(), 4 * 1024 * 1024);
+        assert_eq!(config.ingestion.ignored_dirs, ["generated"]);
     }
 
     #[test]
-    fn test_load_malformed_toml_returns_default() {
-        let dir = std::env::temp_dir().join(format!(
-            "code_explorer_config_bad_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn unsupported_options_are_not_silently_accepted() {
+        for text in [
+            "[project]\nname='ignored'",
+            "[generate]\ndefault_lang='fr'",
+            "[ingestion]\nmax_file_siz_mb=4",
+        ] {
+            assert!(toml::from_str::<ProjectConfig>(text).is_err());
+        }
+    }
 
-        let config_path = dir.join("code-explorer.toml");
-        std::fs::write(&config_path, "this is not [[ valid toml !!!").unwrap();
-
-        let config = ProjectConfig::load(&dir);
-        // Should fall back to defaults, not panic
-        assert_eq!(config.ingestion.max_file_size_mb, 20);
-
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn size_limit_does_not_overflow() {
+        let config = IngestionConfig {
+            max_file_size_mb: u64::MAX,
+            ..Default::default()
+        };
+        assert_eq!(config.max_file_size_bytes(), u64::MAX);
     }
 }

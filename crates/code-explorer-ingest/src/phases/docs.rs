@@ -108,6 +108,9 @@ pub fn walk_documents_with(
 ) -> Result<Vec<DocEntry>, crate::IngestError> {
     let mut entries = Vec::new();
 
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     for result in super::structure::build_walker(repo_path, rules) {
         let entry = result.map_err(|e| crate::IngestError::PhaseError {
             phase: "docs".to_string(),
@@ -128,7 +131,7 @@ pub fn walk_documents_with(
         let size = std::fs::metadata(abs_path)
             .map(|m| m.len() as usize)
             .unwrap_or(0);
-        if size > 2 * 1024 * 1024 {
+        if size as u64 > max_bytes {
             tracing::debug!("Skipping large document ({} KB): {}", size / 1024, rel_path);
             continue;
         }

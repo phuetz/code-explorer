@@ -141,6 +141,9 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
     // Compare while walking: once any indexed source differs there is no
     // need to read or hash the rest of the tree. Keep the same filters and
     // text decoding as the indexing walk, and check removals at the end.
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     let mut seen = 0usize;
     for entry in structure::build_walker(repo_path, &rules) {
         let Ok(entry) = entry else {
@@ -157,7 +160,7 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
         let Ok(metadata) = entry.metadata() else {
             return true;
         };
-        if metadata.len() > 2 * 1024 * 1024
+        if metadata.len() > max_bytes
             || crate::phases::file_type::detect_language_for_path(path, &relative).is_none()
         {
             continue;
