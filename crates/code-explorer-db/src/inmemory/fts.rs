@@ -1113,8 +1113,8 @@ mod identifier_search_regression {
         for (name, path) in [
             ("buildFernRosetteGeo", "src/forest.js"),
             ("createFernFrondTexture", "src/forest.js"),
-            ("bulleLisa", "src/kart.js"),
-            ("texteLisa", "src/kart.js"),
+            ("bulleBubble", "src/kart.js"),
+            ("texteWidget", "src/kart.js"),
             ("HTTPServer", "src/http.rs"),
             ("vec3Add", "src/vector.rs"),
             ("snake_case", "src/snake.rs"),
@@ -1133,7 +1133,7 @@ mod identifier_search_regression {
         for (query, expected) in [
             ("Fern", "buildFernRosetteGeo"),
             ("fern rosette", "buildFernRosetteGeo"),
-            ("Lisa", "bulleLisa"),
+            ("Bubble", "bulleBubble"),
             ("HTTP", "HTTPServer"),
             ("server", "HTTPServer"),
             ("3", "vec3Add"),

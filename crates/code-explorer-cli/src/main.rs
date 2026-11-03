@@ -9,11 +9,8 @@ use clap::{Parser, Subcommand};
     name = "code-explorer",
     about = "Graph-powered code intelligence for AI agents",
     version,
-    author = "Patrice Huetz <contact@example.invalid> — example.invalid",
-    long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it \
-                  via MCP (Model Context Protocol) for AI-powered code analysis.\n\n\
-                  Built by Patrice Huetz (example.invalid) — the code-intelligence companion to \
-                  Code Buddy. Books: patricehuetz.fr."
+    author = "Code Explorer contributors",
+    long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it via MCP (Model Context Protocol) for code analysis."
 )]
 struct Cli {
     #[command(subcommand)]

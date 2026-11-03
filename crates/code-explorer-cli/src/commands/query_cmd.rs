@@ -28,6 +28,11 @@ pub async fn run(
     rerank: bool,
     hybrid_mode: bool,
 ) -> anyhow::Result<()> {
+    if query.trim().is_empty() {
+        anyhow::bail!(
+            "Search query cannot be empty. Provide a symbol or search terms, for example: code-explorer query \"normalize_name\"."
+        );
+    }
     let (offset, page_size, pool) = page_window(page, limit)?;
     let repo_path = resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
@@ -755,12 +760,12 @@ mod pagination_tests {
     #[test]
     fn recognizes_callers_questions() {
         for question in [
-            "hideLisaBubble callers",
-            "callers of hideLisaBubble",
-            "who calls hideLisaBubble",
-            "qui appelle hideLisaBubble ?",
+            "hideInfoBubble callers",
+            "callers of hideInfoBubble",
+            "who calls hideInfoBubble",
+            "qui appelle hideInfoBubble ?",
         ] {
-            assert_eq!(callers_intent(question).as_deref(), Some("hideLisaBubble"));
+            assert_eq!(callers_intent(question).as_deref(), Some("hideInfoBubble"));
         }
         assert_eq!(callers_intent("who calls X in file"), None);
         assert_eq!(callers_intent("who calls X.Y"), None);

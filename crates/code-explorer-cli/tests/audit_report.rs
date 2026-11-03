@@ -1144,7 +1144,7 @@ fn redact_notes_leaves_no_address_in_the_final_document() {
         &ann,
         serde_json::json!({"annotations": [{
             "id": id, "status": "confirmed",
-            "note": "validé avec jean.dupont@client.example, spécification sur https://wiki.client.example/remises"
+            "note": "validé avec reviewer@example.invalid, spécification sur https://wiki.client.example/remises"
         }]})
         .to_string(),
     )

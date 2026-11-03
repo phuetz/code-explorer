@@ -89,3 +89,7 @@ docs/kit/
 !/crates/code-explorer-cli/skills/
 !/crates/code-explorer-cli/skills/grok/
 !/crates/code-explorer-cli/skills/grok/**
+
+# Python test caches
+__pycache__/
+*.pyc

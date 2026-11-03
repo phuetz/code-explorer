@@ -58,7 +58,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release -p code-explorer-cli --target ${{ matrix.target }}
+        run: cargo build --locked --release -p code-explorer-cli --target ${{ matrix.target }}
 
       - name: Package (unix)
         if: runner.os != 'Windows'
@@ -102,4 +102,5 @@ jobs:
             ${{ matrix.asset }}
             ${{ matrix.asset }}.sha256
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          draft: true
+          generate_release_notes: false

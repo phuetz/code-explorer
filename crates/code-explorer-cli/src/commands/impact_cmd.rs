@@ -19,6 +19,9 @@ pub async fn run(
     options: ImpactOptions,
     no_owner_expansion: bool,
 ) -> anyhow::Result<()> {
+    if target.trim().is_empty() {
+        anyhow::bail!("Impact target cannot be empty. Provide a symbol, for example: code-explorer impact normalize_name.");
+    }
     let repo_path = resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
     let storage = repo_manager::get_storage_paths(&repo_path);

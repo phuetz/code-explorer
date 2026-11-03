@@ -873,6 +873,12 @@ impl LocalBackend {
                 reason: "Missing required 'query' parameter".into(),
             }
         })?;
+        if query_text.trim().is_empty() {
+            return Err(McpError::InvalidArguments {
+                tool: "query".into(),
+                reason: "Search query cannot be empty. Provide a symbol or search terms.".into(),
+            });
+        }
 
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let limit = clamp_limit(
@@ -1195,6 +1201,13 @@ impl LocalBackend {
                 reason: "Missing required 'target' parameter".into(),
             }
         })?;
+
+        if target.trim().is_empty() {
+            return Err(McpError::InvalidArguments {
+                tool: "impact".into(),
+                reason: "Impact target cannot be empty. Provide a symbol name or ID.".into(),
+            });
+        }
 
         let exclude_tests = args
             .get("exclude_tests")
@@ -2444,6 +2457,12 @@ impl LocalBackend {
                 tool: "search_code".into(),
                 reason: "Missing required 'query' parameter".into(),
             })?;
+        if query_str.trim().is_empty() {
+            return Err(McpError::InvalidArguments {
+                tool: "search_code".into(),
+                reason: "Search query cannot be empty. Provide a symbol or search terms.".into(),
+            });
+        }
         let repo_name = args["repo"].as_str();
         let limit = clamp_limit(args["limit"].as_u64(), 8, 20);
         // Post-retrieval LLM reranking (opt-in). Requires ~/.codeexplorer/chat-config.json.
@@ -4067,6 +4086,47 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 mod tests {
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
+
+    #[tokio::test]
+    async fn query_rejects_blank_text_before_resolving_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = LocalBackend::with_registry_path(dir.path().join("registry.json"));
+        for query in ["", "   ", "\t\n", "\u{2003}"] {
+            let error = backend
+                .tool_query(&json!({ "query": query }))
+                .await
+                .unwrap_err();
+            assert_eq!(error.error_code(), -32602, "{error}");
+            assert_eq!(error.slug(), "INVALID_ARGUMENTS");
+            assert!(matches!(
+                error,
+                McpError::InvalidArguments { tool, reason }
+                    if tool == "query"
+                        && reason.contains("Search query cannot be empty")
+                        && reason.contains("symbol or search terms")
+            ));
+        }
+        assert!(!dir.path().join("registry.json").exists());
+    }
+
+    #[tokio::test]
+    async fn essential_tools_reject_blank_arguments_before_repository_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = LocalBackend::with_registry_path(dir.path().join("registry.json"));
+        for value in ["", "   ", "\t\n", "\u{2003}"] {
+            for (tool, arg) in [("search_code", "query"), ("impact", "target")] {
+                let args = json!({arg: value});
+                let result = match tool {
+                    "search_code" => backend.tool_search_code(&args).await,
+                    _ => backend.tool_impact(&args).await,
+                };
+                let error = result.unwrap_err();
+                assert_eq!(error.error_code(), -32602, "{tool}: {error}");
+                assert_eq!(error.slug(), "INVALID_ARGUMENTS");
+            }
+        }
+        assert!(!dir.path().join("registry.json").exists());
+    }
 
     #[test]
     fn call_neighbors_exclude_class_ownership_and_imports() {

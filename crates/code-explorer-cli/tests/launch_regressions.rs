@@ -144,12 +144,12 @@ fn launch_closed_stdout_query_and_impact_exit_zero_without_panic() {
 fn launch_readme_uses_the_measured_comparison_and_replay() {
     let readme = include_str!("../../../README.md");
     for expected in [
-        "2,071",
-        "153,705",
-        "1,100",
+        "2 071",
+        "153 705",
+        "1 100",
         "docs/bench/ollama-callers.md",
-        "grep alone",
-        "No agent session",
+        "grep seul",
+        "Aucune session d’agent",
     ] {
         assert!(readme.contains(expected), "missing {expected}");
     }

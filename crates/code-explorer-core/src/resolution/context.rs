@@ -160,8 +160,13 @@ impl<'a> ResolutionContext<'a> {
         from_file: &str,
     ) -> bool {
         is_js_ts_file(from_file)
-            && defs.iter().all(|def| def.symbol_type == crate::graph::NodeLabel::Const)
-            && self.named_import_map.get(from_file).is_some_and(|bindings| bindings.contains_key(name))
+            && defs
+                .iter()
+                .all(|def| def.symbol_type == crate::graph::NodeLabel::Const)
+            && self
+                .named_import_map
+                .get(from_file)
+                .is_some_and(|bindings| bindings.contains_key(name))
     }
 
     fn resolve_uncached(&self, name: &str, from_file: &str) -> Option<TieredCandidates> {
@@ -239,12 +244,16 @@ impl<'a> ResolutionContext<'a> {
 
         // Tier 3: Global fuzzy
         if let Some(defs) = self.symbols.lookup_global(name) {
-// Both conditions are required for a safe global callable match.
+            // Both conditions are required for a safe global callable match.
             let exported: Vec<_> = defs
                 .iter()
                 .filter(|d| d.is_exported && compatible_languages(from_file, &d.file_path))
-                .filter(|d| !matches!(d.symbol_type,
-                    crate::graph::NodeLabel::Const | crate::graph::NodeLabel::Property))
+                .filter(|d| {
+                    !matches!(
+                        d.symbol_type,
+                        crate::graph::NodeLabel::Const | crate::graph::NodeLabel::Property
+                    )
+                })
                 .cloned()
                 .collect();
             if !exported.is_empty() {
@@ -417,7 +426,6 @@ mod tests {
         symbols.add(
             "shared".into(),
             make_def("function", "library.py", NodeLabel::Function, true),
-
         );
         let imports = ImportMap::new();
         let packages = PackageMap::new();
@@ -474,7 +482,11 @@ mod tests {
 
     #[test]
     fn test_lexical_resolution_skips_same_file_properties() {
-        for (file, js_ts) in [("config.js", true), ("config.ts", true), ("config.py", false)] {
+        for (file, js_ts) in [
+            ("config.js", true),
+            ("config.ts", true),
+            ("config.py", false),
+        ] {
             let mut symbols = SymbolTable::new();
             // `compute` (imported) and `scale`: only an object key here.
             // `handler`: a method here. `Widget`: an object key and a class.
@@ -490,7 +502,12 @@ mod tests {
             for name in ["compute", "scale", "handler"] {
                 symbols.add(
                     name.into(),
-                    make_def(&format!("util_{name}"), "util.ts", NodeLabel::Function, true),
+                    make_def(
+                        &format!("util_{name}"),
+                        "util.ts",
+                        NodeLabel::Function,
+                        true,
+                    ),
                 );
             }
             let imports = ImportMap::new();
@@ -522,7 +539,11 @@ mod tests {
                 file: &str,
             ) -> (ResolutionTier, Vec<String>) {
                 let resolved = ctx.resolve_lexical(name, file).unwrap();
-                let ids = resolved.candidates.iter().map(|c| c.node_id.clone()).collect();
+                let ids = resolved
+                    .candidates
+                    .iter()
+                    .map(|c| c.node_id.clone())
+                    .collect();
                 (resolved.tier, ids)
             }
 
@@ -535,7 +556,10 @@ mod tests {
                 // Imported name: follow the import.
                 assert_eq!(
                     lexical(&mut ctx, "compute", file),
-                    (ResolutionTier::NamedImport, vec!["util_compute".to_string()]),
+                    (
+                        ResolutionTier::NamedImport,
+                        vec!["util_compute".to_string()]
+                    ),
                     "{file}"
                 );
                 // No import: no name-only guess, though the global tier
@@ -554,7 +578,11 @@ mod tests {
                 );
             } else {
                 // Other languages keep the plain resolution.
-                assert_eq!(lexical(&mut ctx, "compute", file).0, ResolutionTier::SameFile, "{file}");
+                assert_eq!(
+                    lexical(&mut ctx, "compute", file).0,
+                    ResolutionTier::SameFile,
+                    "{file}"
+                );
                 assert_eq!(lexical(&mut ctx, "Widget", file).1.len(), 2, "{file}");
             }
 
@@ -565,7 +593,6 @@ mod tests {
                 "{file}"
             );
         }
-
     }
 
     #[test]

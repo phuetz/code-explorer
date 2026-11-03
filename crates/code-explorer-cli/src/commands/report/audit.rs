@@ -2176,7 +2176,7 @@ mod tests {
 
     #[test]
     fn redaction_removes_every_address_and_keeps_the_rest() {
-        let note = "voir [le schéma](https://example.org/a.png) puis écrire à jean.dupont@exemple.fr ou www.exemple.fr/x : ok";
+        let note = "voir [le schéma](https://example.org/a.png) puis écrire à reviewer@example.invalid ou www.example.org/x : ok";
         let out = redact_addresses(note);
         assert!(!has_url(&out) && !has_email(&out), "{out}");
         assert!(out.starts_with(
@@ -2191,7 +2191,7 @@ mod tests {
         assert!(has_url("voir https://example.org/x"));
         assert!(has_url("www.example.org"));
         assert!(!has_url("pas d'adresse ici"));
-        assert!(has_email("écrire à jean.dupont@exemple.fr."));
+        assert!(has_email("écrire à reviewer@example.invalid."));
         assert!(!has_email("@Override et a@b"));
         assert!(!has_email("rien"));
     }

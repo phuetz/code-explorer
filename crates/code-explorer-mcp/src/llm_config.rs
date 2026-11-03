@@ -299,7 +299,7 @@ mod tests {
     fn secret_config() -> LlmConfig {
         LlmConfig {
             provider: "openai".to_string(),
-            api_key: "sk-test-FACTICE-0123456789".to_string(),
+            api_key: "example-test-credential".to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
             model: "gpt-test".to_string(),
             temperature: None,
@@ -400,7 +400,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(file_mode, 0o600);
-        assert!(body.contains("sk-test-FACTICE"), "la clé doit être écrite");
+        assert!(
+            body.contains("example-test-credential"),
+            "la clé doit être écrite"
+        );
     }
 
     /// Review 2026-10-08 (reprise 2): a directory that others can write to lets

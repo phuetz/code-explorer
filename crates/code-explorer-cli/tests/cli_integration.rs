@@ -1302,6 +1302,9 @@ fn test_stale_index_warning() {
             .unwrap()
     };
     git(&["init", "-q"]);
+    // This fixture compares source bytes. A user-level autocrlf setting would
+    // change LF to CRLF on checkout, correctly making the snapshot stale.
+    git(&["config", "core.autocrlf", "false"]);
     git(&[
         "config",
         "user.email",
@@ -2440,7 +2443,8 @@ fn reprise_status_non_git_uses_source_manifest() {
         assert_eq!(json["status"], expected, "{json}");
         assert_eq!(json["up_to_date"], expected == "INDEXED");
         assert!(String::from_utf8_lossy(&plain.stdout)
-            .lines().any(|line| line.trim() == format!("Status: {expected}")));
+            .lines()
+            .any(|line| line.trim() == format!("Status: {expected}")));
     };
     analyze();
     check("INDEXED");

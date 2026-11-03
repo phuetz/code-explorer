@@ -29,7 +29,7 @@ def violations(data):
                 yield number, marker
         for match in IPV4.finditer(line):
             try:
-                address = ipaddress.ip_address(match.group())
+                address = ipaddress.ip_address(".".join(str(int(part)) for part in match.group().split(".")))
             except ValueError:
                 continue
             if address in SHARED and str(address) not in EXAMPLES:
@@ -47,6 +47,9 @@ class GuardTests(unittest.TestCase):
             self.assertTrue(list(violations(address.encode())))
         for address in [*EXAMPLES, '100.63.255.255', '100.128.0.0', '192.0.2.1']:
             self.assertFalse(list(violations(address.encode())))
+
+    def test_padded_shared_address_is_not_an_escape(self):
+        self.assertTrue(list(violations(f"100.{64:03d}.0.2".encode())))
 
     def test_binary_and_gzip(self):
         private = PRIVATE[0].encode()

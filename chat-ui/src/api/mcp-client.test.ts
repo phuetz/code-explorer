@@ -25,7 +25,7 @@ describe('MCPClient errors', () => {
           new Response(
             [
               'provider failed',
-              'Authorization: Bearer sk-proj-1234567890abcdef',
+              'Authorization: Bearer sk-proj-example-credential',
               'api_key=AIzaSyD9exampleKeySecret1234567890',
               'refresh_token=ya29.refreshTokenSecret1234567890',
             ].join('\n'),
@@ -44,7 +44,7 @@ describe('MCPClient errors', () => {
     expect(message).toContain('Bearer [redacted]');
     expect(message).toContain('[redacted-google-key]');
     expect(message).toContain('refresh_token=[redacted-google-token]');
-    expect(message).not.toContain('sk-proj-1234567890abcdef');
+    expect(message).not.toContain('sk-proj-example-credential');
     expect(message).not.toContain('AIzaSyD9exampleKeySecret1234567890');
     expect(message).not.toContain('ya29.refreshTokenSecret1234567890');
   });

@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.3.0] - 2026-10-31
 
+### Préparation de publication du 2 novembre 2026
+
+- Report des corrections de première heure, du moteur de recherche et du banc de pertinence livré.
+- Rejet des arguments vides pour `search_code` et `impact`, avant résolution du dépôt.
+- Persistance du graphe : remplacement par renommage sans déplacement préalable de la destination Windows ; un répertoire reste intact en cas d’erreur.
+- Test de fraîcheur indépendant du réglage Git `core.autocrlf` de l’utilisateur.
+- Documentation d’entrée réécrite, démonstration CLI/MCP automatique et construction à froid isolée.
+- Nettoyage des données privées dans les textes, fixtures et illustration ; contrôle OCR des médias exportés.
+- Release CI créée en brouillon, avec dépendances verrouillées ; publication finale manuelle.
+
+Qualification native Windows/macOS et distribution à terminer avant de déclarer cette version stable.
+
 ### Fixed
 
 - Local Mermaid rendering honors `CODE_EXPLORER_PDF_NO_SANDBOX=1` and

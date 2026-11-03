@@ -23,7 +23,7 @@ jobs:
       - name: Publication privacy guard
         run: |
           python3 scripts/check-publication.py --self-test
-          python3 -m unittest discover -s scripts -p test_publication.py
+          python3 -m unittest discover -s scripts -p 'test_*publication.py'
 
       # The Rust output crate embeds the existing locked Mermaid dependency.
       - uses: actions/setup-node@v4

@@ -53,7 +53,17 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let repo_path = Path::new(path)
         .canonicalize()
-        .unwrap_or_else(|_| Path::new(path).to_path_buf());
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "Cannot open repository directory '{path}': {error}. Check that the path exists and is accessible, then run `code-explorer analyze <directory>`."
+            )
+        })?;
+    if !repo_path.is_dir() {
+        anyhow::bail!(
+            "Repository path '{}' is not a directory. Choose the folder containing your source files, for example: code-explorer analyze .",
+            repo_path.display()
+        );
+    }
 
     println!("Indexing repository: {}", repo_path.display());
     // Refuse a `.codeexplorer` that is a link before the pipeline reads the
