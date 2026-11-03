@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use code_explorer_core::config::exclusions::ExclusionRules;
-use code_explorer_core::config::languages::SupportedLanguage;
 use code_explorer_core::storage::{git, repo_manager};
 use code_explorer_ingest::phases::docs::DocKind;
 use serde::Serialize;
@@ -404,10 +403,14 @@ fn coverage_check(repo_path: &Path, meta: Option<&repo_manager::RepoMeta>) -> Ch
     let indexed_code = stats.and_then(|s| s.files);
     let indexed_docs = stats.and_then(|s| s.documents);
 
-    let code_on_disk: usize = counts.code.values().sum();
+    let candidate_code: usize = counts.code.values().sum();
+    let excluded_code: usize = stats
+        .map(|s| s.excluded_sources.values().sum())
+        .unwrap_or(0);
+    let code_on_disk = candidate_code.saturating_sub(excluded_code);
     let prose_on_disk: usize = counts.prose.values().sum();
     let other_on_disk: usize = counts.other.values().sum();
-    let total = code_on_disk + prose_on_disk + other_on_disk;
+    let total = candidate_code + prose_on_disk + other_on_disk + counts.oversized;
     if total == 0 {
         return Check::new("coverage", Level::Warn, "no files found under this path");
     }
@@ -445,8 +448,20 @@ fn coverage_check(repo_path: &Path, meta: Option<&repo_manager::RepoMeta>) -> Ch
     };
 
     check = check.detail(format!(
-        "{total} files walked: {code_on_disk} code, {prose_on_disk} prose, {other_on_disk} other"
+        "{total} files walked: {code_on_disk} eligible code, {prose_on_disk} prose, {other_on_disk} other"
     ));
+    if counts.oversized > 0 || excluded_code > 0 {
+        check = check.detail(format!("{} oversized files and {excluded_code} generated/declared sources excluded intentionally", counts.oversized));
+    }
+    for (kind, extensions) in [
+        ("code", &counts.code),
+        ("prose", &counts.prose),
+        ("other", &counts.other),
+    ] {
+        if extensions.len() > 4 {
+            check = check.detail(format!("{kind}: +{} more extensions", extensions.len() - 4));
+        }
+    }
     for (ext, n) in top_extensions(&counts.code, 4) {
         check = check.detail(format!("  code   {ext:<10} {n}"));
     }
@@ -461,6 +476,7 @@ fn coverage_check(repo_path: &Path, meta: Option<&repo_manager::RepoMeta>) -> Ch
 
 #[derive(Default)]
 struct FileCounts {
+    oversized: usize,
     /// Files a language provider can parse.
     code: BTreeMap<String, usize>,
     /// Markdown / text / reStructuredText.
@@ -470,7 +486,30 @@ struct FileCounts {
 }
 
 fn count_repo_files(repo_path: &Path) -> FileCounts {
-    let rules = ExclusionRules::for_repo(repo_path);
+    let saved: Option<serde_json::Value> =
+        std::fs::read(repo_path.join(".codeexplorer/analyze.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let rules = saved
+        .as_ref()
+        .and_then(|saved| {
+            let options = &saved["source_options"];
+            let excludes: Vec<_> = options["exclude_patterns"]
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            let includes: Vec<_> = options["include_patterns"]
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            Some(ExclusionRules::from_parts(false, &excludes, &includes))
+        })
+        .unwrap_or_else(|| ExclusionRules::for_repo(repo_path));
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     let mut counts = FileCounts::default();
 
     for entry in code_explorer_ingest::phases::structure::build_walker(repo_path, &rules).flatten()
@@ -492,7 +531,13 @@ fn count_repo_files(repo_path: &Path) -> FileCounts {
             .and_then(|e| e.to_str())
             .map(|e| format!(".{}", e.to_lowercase()))
             .unwrap_or_else(|| "(none)".to_string());
-        let bucket = if SupportedLanguage::from_filename(&rel).is_some() {
+        if entry.metadata().is_ok_and(|meta| meta.len() > max_bytes) {
+            counts.oversized += 1;
+            continue;
+        }
+        let bucket = if code_explorer_ingest::phases::file_type::detect_language_for_path(abs, &rel)
+            .is_some()
+        {
             &mut counts.code
         } else if DocKind::from_path(&rel).is_some() {
             &mut counts.prose
@@ -1202,7 +1247,7 @@ mod tests {
         let joined = coverage.details.join("\n");
         assert!(joined.contains("code   .rs"), "{joined}");
         assert!(joined.contains("prose  .md"), "{joined}");
-        assert!(joined.contains("3 code, 7 prose"), "{joined}");
+        assert!(joined.contains("3 eligible code, 7 prose"), "{joined}");
         // Prose sitting unindexed is the D2 symptom, and doctor says so.
         assert_eq!(coverage.level, Level::Warn);
         assert!(
