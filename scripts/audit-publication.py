@@ -73,7 +73,7 @@ def findings(data):
                 continue
             domain = match.group(1).lower()
             if not (domain.endswith(('.invalid', '.example')) or domain in {
-                    'example.com', 'example.org', 'example.net', 'example.invalid', 'y.tld'}):
+                    'example.com', 'example.org', 'example.net', 'y.tld'}):
                 yield {'line': number, 'rule': 'contact-needs-review'}
         for name, pattern in PATTERNS.items():
             if (pattern.search(line)

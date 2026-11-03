@@ -64,6 +64,11 @@ class IdentifierPrivacyTests(unittest.TestCase):
                 self.assertEqual(list(audit['findings'](marker.lower().encode())), [
                     {'line': 1, 'rule': 'private-project-or-person'}])
 
+    def test_real_contact_domains_require_review(self):
+        address = 'contact@' + 'example.invalid'
+        self.assertEqual(list(audit['findings'](address.encode())), [
+            {'line': 1, 'rule': 'contact-needs-review'}])
+
 
 if __name__ == '__main__':
     unittest.main()
