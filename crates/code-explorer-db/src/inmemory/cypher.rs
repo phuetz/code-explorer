@@ -1333,7 +1333,21 @@ fn eval_where(expr: &WhereExpr, binding: &HashMap<String, String>, graph: &Knowl
     }
 }
 
+/// Short TodoMarker property names used by agents and the CLI.
+fn todo_field_alias<'a>(node: &GraphNode, field: &'a str) -> &'a str {
+    if node.label != NodeLabel::TodoMarker {
+        return field;
+    }
+    match field {
+        "file" => "filePath",
+        "line" => "startLine",
+        "text" => "todoText",
+        _ => field,
+    }
+}
+
 fn get_node_field_str(node: &GraphNode, field: &str) -> Option<String> {
+    let field = todo_field_alias(node, field);
     // Hot fields are short-circuited so neither WHERE evaluation nor ORDER BY
     // pays the cost of serializing the entire NodeProperties struct (~40
     // optional fields) per row. We also accept both `snake_case` (the Rust
@@ -1392,6 +1406,7 @@ fn get_field_value(graph: &KnowledgeGraph, node_id: &str, field: &str) -> Value 
     if let Some(node) = graph.get_node(node_id) {
         // Mirror the same hot-field + aliasing logic as get_node_field_str so
         // RETURN expressions and ORDER BY agree on which keys exist.
+        let field = todo_field_alias(node, field);
         match field {
             "_label" | "label" => Value::String(node.label.as_str().to_string()),
             "_id" | "id" => Value::String(node.id.clone()),
