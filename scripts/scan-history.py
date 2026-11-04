@@ -11,7 +11,7 @@ objects={}; media={}; issues=[]; counters=collections.Counter()
 # (separators or compact), bracketed area code, international prefix with optional (0).
 sep=r'[ .\-\u00a0\u202f]?'
 phones=re.compile(r'(?<![0-9A-Za-z_])(?:'
-  r'0[1-9]'+sep+r'(?:'+sep+r'[0-9]{2}){4}'                       # national, pairs or compact
+  r'0[1-9](?:'+sep+r'[0-9]{2}){4}'                       # national, pairs or compact
   r'|\(0[1-9]\)'+sep+r'[0-9]{2}(?:'+sep+r'[0-9]{2}){3}'                      # area code in brackets
   r'|(?:[+]|00)33'+sep+r'(?:\(0\)'+sep+r')?[1-9](?:'+sep+r'[0-9]{2}){4}'      # international prefix, optional (0)
   r')(?![0-9A-Za-z_])')
