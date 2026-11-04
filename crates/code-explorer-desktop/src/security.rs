@@ -84,3 +84,9 @@ pub fn read_source(
     }
     Ok((path, content))
 }
+
+/// Validate a documentary destination without following existing or dangling links.
+pub fn output_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let root = repo_root(root)?;
+    checked_path(&root, path, true)
+}
