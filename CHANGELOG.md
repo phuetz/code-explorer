@@ -27,6 +27,19 @@ cette version ; cette préparation ne qualifie pas une distribution stable.
 
 ### Corrections
 
+- Les appels non résolus ne sont plus reliés à des homonymes d’une autre
+  famille de langages. `impact --depth` borne la traversée ; l’expansion par
+  propriétaire est optionnelle. `context` et `impact` acceptent `--exclude-tests`.
+- `search_code` indique les nombres totaux d’appelants et de fonctions appelées,
+  ainsi que la troncature des listes. Les constantes sont recherchables.
+- Cypher expose les métadonnées des arêtes et les parcours de longueur bornée ;
+  les propriétés TodoMarker acceptent aussi `file`, `line` et `text`.
+- `status` accepte un chemin de dépôt. La fermeture anticipée du lecteur de
+  sortie standard termine le CLI silencieusement avec le code 0.
+- Les exemples de marque emploient un domaine fictif. Le test HTTP du chat
+  prépare son HOME temporaire hors du dépôt et résout le binaire depuis son
+  fichier source, avec prise en compte de `CARGO_TARGET_DIR`.
+
 - Résolution C# des appels par récepteur explicitement typé, liens de méthodes
   d’interface et conservation de l’arité des génériques. Les surcharges encore
   ambiguës conservent des candidats à faible confiance.
@@ -84,6 +97,12 @@ cette version ; cette préparation ne qualifie pas une distribution stable.
   Aucune correction forcée ni rétrogradation d’ESLint n’a été appliquée.
 - La correction des listes a été vérifiée par les tests du convertisseur HTML ;
   le rendu PDF Windows de cette correction reste à rejouer sur le binaire final.
+- Les contrats de graphe ont été rejoués sur le binaire Linux 0.3.0 de la
+  tête de départ : huit contrats synthétiques et 21 cas de recherche passent.
+  Ces témoins ne prouvent pas le classement sur tous les dépôts.
+- La suite HTTP du chat, le nettoyage complet des avertissements Clippy et
+  la chaîne de construction finale restent à qualifier. Le test autonome de
+  préparation du serveur passe ; cela ne vaut pas exécution du serveur HTTP.
 - Les tests conditionnels ignorés ou les parcours non exécutés ne sont pas des
   preuves de qualification. Le rapport d’audit reste une analyse lexicale ; ses
   [limites explicites](docs/AUDIT-REPORT.md) s’appliquent.
