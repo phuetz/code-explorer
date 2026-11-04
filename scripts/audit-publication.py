@@ -21,7 +21,7 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 PATTERNS = {
     'private-project-or-person': re.compile(r'(?i)\b(?:cc[a]s|ali[s][eé]|rag\s*[c]hat|li[s]a|am[b]re|ja[d]e)\b'),
-    'personal-domain': re.compile(r'(?i)patricehuetz[.]fr'),
+    'personal-domain': re.compile(r'(?i)(?:patricehuetz[.]fr|agile[-]up[.]com)'),
     'personal-windows-path': re.compile(r'(?i)[a-z]:[\\/]+Users[\\/]+(?:patri[c]e|patri)(?:[\\/]|\b)'),
 }
 

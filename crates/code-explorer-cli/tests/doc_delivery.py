@@ -154,7 +154,7 @@ class Delivery(unittest.TestCase):
         with zipfile.ZipFile(out/'documentation.docx') as archive:
             document=archive.read('word/document.xml').decode()
             all_xml=''.join(archive.read(n).decode() for n in archive.namelist() if n.endswith('.xml'))
-        self.assertTrue('example.invalid' not in all_xml, 'Default vendor brand leaked into the client document')
+        self.assertTrue('example.com' not in all_xml, 'Default vendor brand leaked into the client document')
         self.assertTrue('F9' not in ''.join(__import__('xml.etree.ElementTree',fromlist=['ElementTree']).fromstring(document).itertext()), 'Word table of contents still asks the recipient to press F9')
         self.assertIn('w:anchor="ce_section_1"',document)
         self.assertNotIn('&lt;details',document)

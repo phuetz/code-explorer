@@ -1873,8 +1873,8 @@ fn generate_document_rels(links: &[(String, String)], images: &[MermaidImage]) -
 /// ```json
 /// {
 ///   "client_name": "Acme Sample",
-///   "company_name": "example.invalid",
-///   "footer_text": "example.invalid — Confidentiel — Ne pas diffuser",
+///   "company_name": "example.com",
+///   "footer_text": "example.com — Confidentiel — Ne pas diffuser",
 ///   "document_title": "Documentation Technique et Fonctionnelle"
 /// }
 /// ```

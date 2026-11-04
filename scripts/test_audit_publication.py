@@ -79,8 +79,13 @@ class IdentifierPrivacyTests(unittest.TestCase):
     def test_ordinary_inflections_in_notes_and_upstream_are_not_private(self):
         self.assertEqual(list(audit['findings']('sérialisées initialised'.encode())), [])
 
+    def test_personal_domain_without_email_is_detected(self):
+        domain = 'agile' + '-up.com'
+        self.assertEqual(list(audit['findings'](domain.encode())), [
+            {'line': 1, 'rule': 'personal-domain'}])
+
     def test_real_contact_domains_require_review(self):
-        address = 'contact@' + 'example.invalid'
+        address = 'contact@' + 'github.com'
         self.assertEqual(list(audit['findings'](address.encode())), [
             {'line': 1, 'rule': 'contact-needs-review'}])
 
