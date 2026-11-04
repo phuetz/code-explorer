@@ -3,104 +3,90 @@
 All notable changes to Code Explorer are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.3.0] - 2026-10-31
+## [0.3.0] - Non publiée
 
-### Préparation de publication du 2 novembre 2026
+Candidate préparée le 4 novembre 2026. Les limites ci-dessous font partie de
+cette version ; cette préparation ne qualifie pas une distribution stable.
 
-- Report des corrections de première heure, du moteur de recherche et du banc de pertinence livré.
-- Rejet des arguments vides pour `search_code` et `impact`, avant résolution du dépôt.
-- Persistance du graphe : remplacement par renommage sans déplacement préalable de la destination Windows ; un répertoire reste intact en cas d’erreur.
-- Test de fraîcheur indépendant du réglage Git `core.autocrlf` de l’utilisateur.
-- Documentation d’entrée réécrite, démonstration CLI/MCP automatique et construction à froid isolée.
-- Nettoyage des données privées dans les textes, fixtures et illustration ; contrôle OCR des médias exportés.
-- Release CI créée en brouillon, avec dépendances verrouillées ; publication finale manuelle.
+### Nouveautés
 
-Qualification native Windows/macOS et distribution à terminer avant de déclarer cette version stable.
+- Rapport d’audit autonome (`report --audit`, HTML, Markdown, PDF ou JSON) :
+  périmètre explicite, cycles, points chauds, couplage, complexité et candidats
+  au code mort. Les annotations permettent de marquer les faux positifs.
+  La propriété est agrégée sans nom d’auteur. Les indices restent à confirmer :
+  voir le [contrat testé et ses cas non couverts](docs/AUDIT-REPORT.md).
+- Le périmètre des analyses distingue le code du dépôt, les bibliothèques
+  embarquées et le code généré. Les exclusions restent visibles avec leur motif
+  et leurs symboles ; `--include-third-party` permet de les réintégrer.
+- Exports DOCX et PDF avec diagrammes Mermaid locaux. Le paquet Windows peut
+  embarquer Playwright 1.59.1 et Chromium pour une installation hors ligne ;
+  Node.js reste un prérequis. Voir les [instructions Windows](docs/windows-export.md).
+- `doctor --secrets` vérifie un aller-retour de chiffrement synthétique en
+  mémoire. Sous Windows, un refus DPAPI code 5 donne un diagnostic et un échec
+  explicite ; aucun repli vers un stockage en clair n’est autorisé.
 
-### Fixed
+### Corrections
 
-- Local Mermaid rendering honors `CODE_EXPLORER_PDF_NO_SANDBOX=1` and
-  `CODE_EXPLORER_CHROMIUM_NO_SANDBOX=1`, matching PDF rendering. The sandbox
-  remains enabled by default.
-- Publication checks reject private filesystem paths, workstation names and
-  non-example tailnet addresses in tracked files; benchmark paths are portable.
+- Résolution C# des appels par récepteur explicitement typé, liens de méthodes
+  d’interface et conservation de l’arité des génériques. Les surcharges encore
+  ambiguës conservent des candidats à faible confiance.
+- Comparaisons Cypher `<`, `>`, `<=`, `>=` et nombres signés ; un entier hors
+  plage est signalé au lieu de disparaître de la requête.
+- Les arguments vides de `search_code` et `impact` sont rejetés avant la
+  résolution du dépôt. La persistance du graphe préserve une destination
+  invalide en cas d’échec ; la fraîcheur de l’index ne dépend plus du réglage
+  Git `core.autocrlf` de l’utilisateur.
+- Les listes ordonnées HTML/PDF conservent leurs numéros explicites, y compris
+  après les questions en sous-puces du parcours de lecture. Les sous-puces sont
+  imbriquées dans leur entrée. Les listes indépendantes peuvent repartir à 1.
+- Les exports retirent la navigation entre pages du document imprimé. Le DOCX
+  dispose de numérotations indépendantes et de cartes pour les tableaux larges.
+  La pagination dépend toujours du contenu et du logiciel de lecture.
 
-- C# calls through explicitly typed fields, properties, parameters and locals now
-  target the declared interface method. Method-level `IMPLEMENTS` links expose
-  runtime dispatch to upstream/downstream impact analysis and dead-code checks.
-  Internal calls, including `this.Method()`, resolve against their owning type;
-  member identities distinguish owners and overload signatures within one file.
-- Generic C# types retain their arity: `IFoo` and `IFoo<T>` no longer cancel each
-  other during receiver/heritage resolution. Inherited members and namespace imports
-  are followed. Same-arity overloads use available argument-type evidence, retaining
-  explicit low-confidence contract candidates when the choice remains ambiguous.
-- The in-memory Cypher executor accepts `<`, `>`, `<=` and `>=` for numbers and
-  strings, including signed numeric literals. Existing `<>`, `!=` and incoming
-  relationship arrows retain their behavior. The full signed i64 range is accepted;
-  an overflowing integer reports its literal instead of disappearing from the token stream.
+### Sécurité et compatibilité
 
-### Security
-- **`code-explorer serve` exige désormais une authentification, même sur `127.0.0.1`** (audit sécurité du 2026-10-08, B2). Sans `CODE_EXPLORER_HTTP_TOKEN`, le serveur refuse de démarrer ; `--insecure-no-auth` rétablit l'ancien comportement, sur boucle locale uniquement. La documentation générée servie en statique passe derrière le même contrôle. **Changement de comportement** : les lanceurs et scripts qui démarrent `serve` sans jeton doivent poser un jeton ou passer `--insecure-no-auth` ; l'interface web lit le jeton dans `localStorage['code-explorer.httpToken']`.
-- La clé LLM enregistrée n'est plus rattachée à une `base_url` fournie par l'appelant (`POST /api/llm-config` et `/api/llm-config/test`, B1) : changer l'URL du fournisseur demande de ressaisir la clé.
-- `config test` n'affiche plus aucun caractère de la clé API, seulement « present » / « absent » (I1).
-- `write_sfd_draft` / `write_draft` ne suit plus les liens symboliques hors de `_drafts` ; le validateur de docs ne parcourt plus les liens (I2).
-- Les courriels d'auteurs git ne sont plus sérialisés (outil MCP `ownership`, application bureau) (I3).
-- Export PDF (`POST /api/export/pdf`) : le HTML est rendu hors `file://`, sans accès réseau, et le bac à sable Chromium reste actif. Si Chromium ne peut pas le démarrer sur votre hôte (conteneur, root, espaces de noms utilisateur restreints), posez `CODE_EXPLORER_PDF_NO_SANDBOX=1` (I4).
-- Le workflow de release publie une somme SHA-256 par archive et une attestation de provenance Sigstore (`gh attestation verify <archive> --repo phuetz/code-explorer`) ; `INSTALLATION_UBUNTU.md` ne recommande plus `curl | sh` pour rustup et nvm (I5).
-- Reprise après contre-revue (2026-10-08) : `write_sfd_draft` refuse une chaîne `.codeexplorer/docs/_drafts` qui sort du dépôt (opt-in du propriétaire : `CODE_EXPLORER_ALLOW_EXTERNAL_DOCS=1`) ; `<binaire>/web` et la documentation statique ne suivent plus les liens symboliques hors de leur arbre ; le jeton HTTP est comparé en temps constant ; les lanceurs (kit portable, `scripts/code-explorer.ps1`) génèrent un jeton par session au lieu de passer `--insecure-no-auth` (l'interface le reçoit par `#token=`) ; le HTML brut du Markdown est limité à une liste blanche de balises et d'attributs ; le script PDF du CLI n'ouvre plus `file://` et ne laisse sortir que Mermaid (cdn.jsdelivr.net), le script natif coupe aussi WebSocket et balises ; la garde Cypher voit les mots-clés après tout espace Unicode, ignore le contenu des chaînes et s'applique à `DbAdapter::execute_query` pour tous les backends.
-- Reprise 2 après contre-revue (2026-10-08), refus par défaut : les brouillons (`write_sfd_draft`, `list_sfd_pages`) ouvrent `.codeexplorer/docs/_drafts` composant par composant avec `O_NOFOLLOW` (plus de course possible, et un lien dans la chaîne est refusé même s'il reste dans le dépôt ; opt-in `CODE_EXPLORER_ALLOW_EXTERNAL_DOCS=1`) ; `web/` et la doc ne servent pas un fichier à plusieurs noms (`CODE_EXPLORER_ALLOW_HARDLINKED_STATIC=1` pour l'autoriser) ; le HTML brut du Markdown n'accepte que des commentaires simples, des styles simples (liste de propriétés, pas de `url()`/`image-set()`) et des URL absolues http(s), fragments, `mailto:`, `data:image/…` ou relatives sans `/` initial ni `..` ; `chat-config.json` : le répertoire parent perd l'écriture groupe/autres et un lien symbolique n'est plus suivi (`CODE_EXPLORER_ALLOW_SYMLINKED_CONFIG=1` pour un lien voulu) ; l'adaptateur de base de données n'accepte que des requêtes dont la lecture seule est prouvée (liste blanche : MATCH, OPTIONAL, WITH, RETURN, UNWIND, CALL, EXPLAIN, PROFILE ; caractères invisibles et commentaires/chaînes non fermés refusés).
-- Dépendances npm : `npm audit fix` sans `--force` sur `chat-ui` (19 → 7 avis, plus aucun « high ») et l'UI bureau (13 → 2 avis « low ») ; dompurify, mermaid, react-router-dom et vite montent dans leur plage semver (I6). `nexus-brain/` n'est pas couvert.
-- `is_write_query` refuse aussi `COPY`, `LOAD`, `EXPORT`, `IMPORT`, `ATTACH`, `INSTALL` (I7).
-- `~/.codeexplorer/chat-config.json` est écrit en `0600` (répertoire créé en `0700`), y compris par l'application bureau (B3) ; un fichier existant plus ouvert est resserré à la prochaine sauvegarde.
-### Added
-- **`code-explorer report --audit` / `--format html|md|pdf|json`** — rapport d'audit autonome pour consultant : périmètre,
-  synthèse, points chauds, cycles, couplage, propriété agrégée (aucun nom d'auteur), code mort « à confirmer »,
-  complexité, plan d'action, section confirmés / à confirmer pilotée par un fichier d'annotations JSON. Un seul fichier
-  HTML imprimable, sans script ni ressource externe, produit par le gabarit de `generate pdf`. Voir
-  [docs/AUDIT-REPORT.md](docs/AUDIT-REPORT.md).
-- `--include-third-party` sur `analyze`, `report`, `coverage`, `hotspots`, `coupling`, `ownership` ; `coupling --since`.
+- **Changement de comportement :** `serve` demande
+  `CODE_EXPLORER_HTTP_TOKEN`, y compris sur la boucle locale. L’option
+  `--insecure-no-auth` est réservée à la boucle locale. Les lanceurs fournis
+  génèrent un jeton par session.
+- Une clé LLM sauvegardée n’est pas réutilisée après un changement d’URL du
+  fournisseur ; `config test` n’en affiche aucun caractère. Les adresses des
+  auteurs Git ne sont plus sérialisées dans les résultats de propriété.
+- Les accès aux brouillons et à la documentation sont bornés à leurs racines ;
+  le Markdown brut et les URL sont filtrés. Les requêtes de base de données
+  passent par une garde de lecture seule.
+- Les exports restreignent les accès réseau et fichiers de Chromium. Son bac
+  à sable est actif par défaut. Les variables de désactivation documentées
+  restent des choix explicites de l’opérateur.
+- La configuration est enregistrée avec des droits restreints sous Unix et
+  protégée par DPAPI sous Windows. La disponibilité réelle de DPAPI reste
+  soumise à la réserve suivante.
 
-### Changed
-- Un fichier écarté automatiquement du périmètre n'« évapore » plus ses symboles : il porte le statut « exclu, à valider »
-  (JSON `scope.excluded_to_validate_total` / `_symbols`, statut et nombre de symboles par fichier), avec son nombre et sa
-  liste dans la synthèse, le périmètre et l'annexe B, et une action de plan pour les valider.
-- Cycles : la mention « appels retrouvés dans le code » est **restreinte aux appels directs** `Nom(…)` entre deux
-  méthodes d'une même classe C#, dans un même fichier, dont la classe et toutes les classes de base sont lues dans le
-  dépôt. Un appel par récepteur (`this`, variable, champ, propriété, nom de classe comme `Base.Calculator`, expression),
-  une classe qui hérite d'un type hors du dépôt (`System.Random`) ou d'un type du dépôt déclaré dans un autre espace de
-  noms, une classe partielle, une surcharge de la cible, un `#if`, `[Conditional]`, un identifiant écrit avec un
-  échappement Unicode, ou un autre langage que le C# laissent le cycle « suspect », hors de l'action de décision du
-  plan. Les chaînes C# interpolées dont les trous contiennent des chaînes, et les chaînes brutes, ne masquent plus le
-  code qui les suit. La lecture reste lexicale : elle ne résout aucun type, elle refuse ce qui en dépend.
-- Le contrat du rapport d'audit est **restreint à ce qu'un test nommé exécute** : `docs/AUDIT-REPORT.md`, § Contrat (garanties `G`, cas non couverts `N`), vérifié par `tests/audit_contract.rs`. « Existence prouvée » devient « appels retrouvés dans le code », et la colonne « Preuve » de l'annexe B « Indice constaté ».
-- Les bibliothèques embarquées, le code minifié et le code généré sont écartés par défaut des analyses de code mort,
-  de points chauds, de couplage, de propriété et de complexité lorsqu'un **indice lexical** est constaté (bannière de
-  bibliothèque, manifeste `packages.config` / `libman.json` / `package.json`, déclaration en tête de fichier, forme
-  minifiée d'une bibliothèque reconnue, dossier d'un gestionnaire de paquets). La liste des fichiers écartés et
-  l'indice de chacun sont dans le rapport ; `--include-file` / `--exclude-file` / `.codeexplorer/third-party.json`
-  corrigent le périmètre. Sur ContosoUniversity (MVC 5), 548 des 573 candidats au code mort étaient du jQuery embarqué.
-- Un nom, une longue ligne, un en-tête de licence maison ou un commentaire du corps n'écartent pas un fichier (exemples
-  exécutés listés dans `docs/AUDIT-REPORT.md`, § Contrat, G6) ; **cas connus non couverts** : un commentaire
-  d'adaptation versionné et licencié qui commence par le nom d'une bibliothèque est écarté par défaut, mais listé « exclu, à valider » (N1).
-- LibMan : seuls les fichiers que `libman.json` déclare (`files`) sont reconnus, pas leurs voisins d'une destination
-  partagée. Un fichier ajouté depuis l'indexation suspend les indices forts et les cycles « retrouvés » ; `report --redact-notes` retire les adresses des notes.
-- Bannière de bibliothèque : annonce du nom + version + licence, jamais une phrase de remarque, et la version doit suivre
-  **immédiatement** le nom (`Lodash 4.17.21`, `jQuery v3.7.1`) : « Lodash compatibility layer for Acme release 1.2.3 »
-  porte la version d'Acme.
-- Le plan d'action respecte les annotations (`false_positive` retire le constat), ne présente plus un cycle « retrouvé »
-  comme un défaut, et ne s'appuie que sur des fichiers à jour : l'index est comparé aux empreintes de l'indexation et
-  les appels sont cherchés hors commentaires et chaînes.
-- Le rapport d'audit classe les candidats au code mort par indice (privé et nom cité nulle part ailleurs : fort) et ne
-  recommande que les cycles dont chaque arête est retrouvée dans le code.
+### Qualification et réserves connues
 
-### Fixed
-- `analyze` écrit `meta.json` (commit, date) en dernier : une analyse morte sur l'état global en lecture seule
-  laissait `status` dire « up-to-date » sur l'ancien graphe.
-- `status` annonçait « INDEXED » pour un index sans instantané du graphe (analyse interrompue) ; il dit maintenant
-  « INCOMPLETE ».
-- `report` sans historique git donnait la note A (100/100) ; il indique maintenant « N/A ».
-- Le script mermaid du PDF/HTML autonome utilisait `window.__code-explorerMermaidReady`, un identifiant JavaScript
-  invalide (reste d'un renommage) qui faisait échouer tout le bloc ; renommé `__codeExplorerMermaidReady`.
+- **Windows :** les exports DOCX/PDF ont été exécutés sur un paquet candidat
+  debug, avec Playwright et Chromium embarqués et le bac à sable actif.
+  Cela ne qualifie ni un installeur Tauri ni les futurs binaires de release.
+- **DPAPI interactif non validé :** les essais Windows en session SSH ont
+  échoué avec le code OS 5. Il reste à exécuter `doctor --secrets` dans la
+  session interactive du même utilisateur avec son profil chargé. Les fonctions
+  de sauvegarde de secrets ne sont pas qualifiées dans cette situation.
+- **macOS non exécuté :** aucune recette native ni aucun artefact macOS n’est
+  qualifié par cette préparation.
+- **Artefacts non signés :** le paquet candidat Windows n’est pas signé. La CI
+  prévoit des sommes SHA-256, des attestations et une release en brouillon ;
+  cette chaîne et les artefacts qui en sortiront restent à vérifier.
+- **Dépendances npm :** le dernier audit réussi du 3 novembre compte
+  12 dépendances modérées dans le chat et 12 dans l’interface bureau, liées à
+  minimatch dans les outils ESLint. Les audits sans dépendances de développement
+  et celui de Nexus donnaient zéro. Le rejeu du 4 novembre n’a pas pu joindre
+  le registre npm (résolution DNS) : ces chiffres ne sont pas un audit actuel.
+  Aucune correction forcée ni rétrogradation d’ESLint n’a été appliquée.
+- La correction des listes a été vérifiée par les tests du convertisseur HTML ;
+  le rendu PDF Windows de cette correction reste à rejouer sur le binaire final.
+- Les tests conditionnels ignorés ou les parcours non exécutés ne sont pas des
+  preuves de qualification. Le rapport d’audit reste une analyse lexicale ; ses
+  [limites explicites](docs/AUDIT-REPORT.md) s’appliquent.
 
 ## [0.2.1] - 2026-09-16
 

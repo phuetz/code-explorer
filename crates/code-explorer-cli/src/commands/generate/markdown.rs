@@ -1,5 +1,13 @@
 //! Markdown to HTML conversion and related helpers.
 
+fn ordered_list_item(line: &str) -> Option<(u64, &str)> {
+    let (number, content) = line.trim().split_once(". ")?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((number.parse().ok()?, content))
+}
+
 /// Convert Markdown content to HTML (basic, no external dependencies).
 pub(super) fn markdown_to_html(md: &str) -> String {
     markdown_to_html_with_page_id(md, None)
@@ -19,10 +27,10 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
     let mut in_table = false;
     let mut table_has_body = false;
     let mut in_list = false;
-    let mut in_ordered_list = false;
     let mut in_callout = false;
 
-    for line in md.lines() {
+    let mut lines = md.lines().peekable();
+    while let Some(line) = lines.next() {
         // Strip GNX anchor comments (used by LLM enrichment, not for display)
         if line.trim().starts_with("<!-- GNX:") {
             continue;
@@ -152,10 +160,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                     html.push_str("</ul>\n");
                     in_list = false;
                 }
-                if in_ordered_list {
-                    html.push_str("</ol>\n");
-                    in_ordered_list = false;
-                }
                 code_lang = line.trim_start_matches('`').trim().to_string();
                 in_code_block = true;
             }
@@ -184,10 +188,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 if in_list {
                     html.push_str("</ul>\n");
                     in_list = false;
-                }
-                if in_ordered_list {
-                    html.push_str("</ol>\n");
-                    in_ordered_list = false;
                 }
                 html.push_str("<table>\n<thead>\n");
                 in_table = true;
@@ -227,10 +227,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str(&format!(
                 "<h3>{}</h3>\n",
                 inline_md_with_page_id(rest, current_page_id)
@@ -242,10 +238,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str(&format!(
                 "<h2>{}</h2>\n",
                 inline_md_with_page_id(rest, current_page_id)
@@ -256,10 +248,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             if in_list {
                 html.push_str("</ul>\n");
                 in_list = false;
-            }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
             }
             html.push_str(&format!(
                 "<h1>{}</h1>\n",
@@ -275,20 +263,12 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str("<hr>\n");
             continue;
         }
 
         // Unordered lists
         if line.starts_with("- ") || line.starts_with("* ") {
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             if !in_list {
                 html.push_str("<ul>\n");
                 in_list = true;
@@ -309,26 +289,52 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             continue;
         }
 
-        // Ordered lists
-        if !line.is_empty() {
-            let maybe_ol = trimmed.split_once(". ");
-            if let Some((num_part, rest)) = maybe_ol {
-                if num_part.chars().all(|c| c.is_ascii_digit()) {
-                    if in_list {
-                        html.push_str("</ul>\n");
-                        in_list = false;
-                    }
-                    if !in_ordered_list {
-                        html.push_str("<ol>\n");
-                        in_ordered_list = true;
+        // Consume the ordered block together with its indented questions.
+        // Each item's explicit value survives loose lists and non-one starts.
+        if let Some((number, content)) = ordered_list_item(line) {
+            if in_list {
+                html.push_str("</ul>\n");
+                in_list = false;
+            }
+            html.push_str("<ol>\n");
+            let mut item = Some((number, content));
+            while let Some((number, content)) = item {
+                html.push_str(&format!(
+                    "<li value=\"{number}\">{}",
+                    inline_md_with_page_id(content, current_page_id)
+                ));
+                let mut has_bullets = false;
+                while let Some(question) = lines.peek().and_then(|line| {
+                    let trimmed = line.trim_start();
+                    (line.len() - trimmed.len() >= 2)
+                        .then(|| {
+                            trimmed
+                                .strip_prefix("- ")
+                                .or_else(|| trimmed.strip_prefix("* "))
+                        })
+                        .flatten()
+                }) {
+                    if !has_bullets {
+                        html.push_str("\n<ul>\n");
+                        has_bullets = true;
                     }
                     html.push_str(&format!(
                         "<li>{}</li>\n",
-                        inline_md_with_page_id(rest, current_page_id)
+                        inline_md_with_page_id(question, current_page_id)
                     ));
-                    continue;
+                    lines.next();
+                }
+                if has_bullets {
+                    html.push_str("</ul>");
+                }
+                html.push_str("</li>\n");
+                item = lines.peek().and_then(|line| ordered_list_item(line));
+                if item.is_some() {
+                    lines.next();
                 }
             }
+            html.push_str("</ol>\n");
+            continue;
         }
 
         // Callouts: > [!NOTE], > [!TIP], > [!WARNING], > [!DANGER]
@@ -336,10 +342,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             if in_list {
                 html.push_str("</ul>\n");
                 in_list = false;
-            }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
             }
             let callout_type = if line.contains("[!NOTE]") {
                 "note"
@@ -385,10 +387,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str(&format!(
                 "<blockquote>{}</blockquote>\n",
                 inline_md_with_page_id(rest, current_page_id)
@@ -402,10 +400,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             continue;
         }
 
@@ -413,10 +407,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
         if in_list {
             html.push_str("</ul>\n");
             in_list = false;
-        }
-        if in_ordered_list {
-            html.push_str("</ol>\n");
-            in_ordered_list = false;
         }
         html.push_str(&format!(
             "<p>{}</p>\n",
@@ -434,9 +424,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
     }
     if in_list {
         html.push_str("</ul>\n");
-    }
-    if in_ordered_list {
-        html.push_str("</ol>\n");
     }
 
     html
@@ -1315,6 +1302,23 @@ mod tests {
                 "{link} from {page:?}"
             );
         }
+    }
+
+    #[test]
+    fn ordered_reading_guide_keeps_numbers_after_indented_questions() {
+        let md = "1. billing — 4 symbols\n   - Question: where is billing?\n2. auth — 3 symbols\n   - Question: where is auth?\n";
+        let html = markdown_to_html(md);
+        assert!(html.contains("<li value=\"2\">auth"), "{html}");
+        assert!(html.contains("<ul>"), "sub-items must be bullets: {html}");
+        assert!(!html.contains("<p>   -"), "{html}");
+    }
+
+    #[test]
+    fn ordered_lists_preserve_explicit_starts_and_escape_items() {
+        let html = markdown_to_html("4. <script>bad</script>\n5. next\n\n1. restart\n");
+        assert!(html.contains("<li value=\"4\">&lt;script&gt;"), "{html}");
+        assert!(html.contains("<li value=\"5\">next"), "{html}");
+        assert!(html.contains("<li value=\"1\">restart"), "{html}");
     }
 
     #[test]

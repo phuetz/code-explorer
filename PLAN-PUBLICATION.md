@@ -10,24 +10,26 @@ Le [changelog](CHANGELOG.md) décrit les changements. Le rapport du chantier don
 la tête exacte testée, les commandes, les empreintes et les réserves. Ne pas déduire
 la qualification Windows/macOS ou desktop d’un succès Linux du moteur.
 
-La deuxième passe du 3 novembre valide les trois builds frontend Linux, les
-189 tests du chat, 18 parcours navigateur desktop et deux parcours Nexus. Les
-exports réels contiennent leurs deux diagrammes ; le DOCX a perdu sa page blanche,
-ses cartes coupées et sa page finale de navigation seule. Des pages peu remplies
-et la numérotation continue des listes restent à traiter.
+Les exports DOCX/PDF Windows ont été qualifiés sur un paquet debug avec
+Playwright et Chromium embarqués, bac à sable actif. Le diagnostic DPAPI échoue
+en session SSH avec le code OS 5 ; la session interactive reste à tester. La
+correction des numéros de listes HTML est couverte par les tests du convertisseur,
+mais son PDF Windows final reste à rejouer. macOS, les binaires de release, les
+installeurs et les signatures ne sont pas qualifiés.
 
-Les audits npm complets donnent encore 12 dépendances modérées dans le desktop
-et 12 dans le chat, toutes reliées au même avis minimatch des outils ESLint.
-Les audits sans dépendances de développement et celui de Nexus donnent zéro.
-Le bundle Mermaid embarqué est également mis à jour et vérifié par empreinte.
-Ne pas utiliser `npm audit fix --force` pour accepter la rétrogradation proposée.
+Les derniers audits npm réussis (3 novembre) donnent 12 dépendances modérées
+dans le desktop et 12 dans le chat, liées à minimatch des outils ESLint. Le rejeu
+du 4 novembre échoue sur la résolution DNS du registre ; ne pas le présenter
+comme un audit propre. Ne pas utiliser `npm audit fix --force` pour accepter une
+rétrogradation.
 
-À lever avant publication : DPAPI dans une session Windows interactive, rendu
-Windows avec les dépendances présentes, recette macOS, artefacts distribués et
-signatures. Le build et le smoke CLI/MCP Windows ne qualifient pas ces parcours.
-Rejouer le parcours sur chacun des binaires qui seront distribués. Conserver les
-tests ignorés comme non qualifiés. La disponibilité distante de 0.3.0 n’a pas été
-vérifiée par ce lot.
+Le contrôle local du 4 novembre révèle que la référence publique disponible
+contient elle-même une ancienne fixture signalée par Gitleaks et des détails
+privés dans ses objets et métadonnées. **Un commit condensé au-dessus de cette
+référence ne nettoie pas cet historique.** Ne pas suivre les gestes d’envoi tant
+que cette réserve n’a pas reçu un traitement distinct et une nouvelle revue.
+Le bundle Mermaid inchangé provoque aussi des alertes brutes décrites ci-dessous ;
+aucun zéro brut n’est revendiqué en les soustrayant.
 
 **Ne jamais pousser la branche de travail ni ses ancêtres privés.** Les anciens
 lots signalent des messages de fusion privés dans l’historique local. L’intégration
@@ -55,7 +57,7 @@ Les variables sont explicites pour éviter de taguer une tête différente par e
 
    ```bash
    set -euo pipefail
-   candidate=$(git rev-parse astra/ce-publication-reprise-2-2026-11-03)
+   candidate=$(git rev-parse sol/ce-publication-balayage-4nov-2026-11-04)
    git show --no-patch --format='%H %s' "$candidate"
    # Comparer ce SHA au rapport livré avant de continuer.
    git status --short
@@ -85,7 +87,7 @@ Les variables sont explicites pour éviter de taguer une tête différente par e
    traitement séparé avant publication ; le squash ne nettoie que les ancêtres
    privés de la candidate. Ne pas modifier les attributions de licence.
 
-3. Préparer la fusion condensée sur une branche publique locale nouvelle :
+3. Recette de préparation ultérieure (à ne pas exécuter dans ce lot) :
 
    ```bash
    git switch --detach origin/main
