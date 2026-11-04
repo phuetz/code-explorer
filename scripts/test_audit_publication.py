@@ -76,6 +76,9 @@ class IdentifierPrivacyTests(unittest.TestCase):
                 self.assertEqual(list(audit['findings'](marker.lower().encode())), [
                     {'line': 1, 'rule': 'private-project-or-person'}])
 
+    def test_ordinary_inflections_in_notes_and_upstream_are_not_private(self):
+        self.assertEqual(list(audit['findings']('sérialisées initialised'.encode())), [])
+
     def test_real_contact_domains_require_review(self):
         address = 'contact@' + 'example.invalid'
         self.assertEqual(list(audit['findings'](address.encode())), [

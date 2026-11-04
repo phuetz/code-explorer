@@ -38,7 +38,7 @@ ORDINARY_WORDS = frozenset('''
     utilisant sérialisation occasionally sérialisés utilisait canonicaliser
     journaliser reutilisant contextualisee centralisé finalisé spécialisées
     matérialisation normalisé sérialiser personnalisation visualisations visualiser
-    utilisations localiser initialise journalisée réalise
+    utilisations localiser initialise journalisée réalise sérialisées initialised
 '''.split())
 
 
