@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument('suite', choices=['workflow'])
+p.add_argument('suite', choices=['workflow', 'vault'])
 a = p.parse_args()
 deps = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug/deps'
 
@@ -26,11 +26,23 @@ def function(path, name):
     return text[start:end]
 
 source = ''
-security = ROOT / 'crates/code-explorer-desktop/src/security.rs'
-if security.exists():
-    source += '#[path = "' + str(security) + '"] mod security;\n'
-source += function('crates/code-explorer-desktop/src/commands/workflows.rs', 'run_read_file')
-source += '\n#[path = "' + str(ROOT / 'crates/code-explorer-desktop/src/commands/tests/workflow_read.rs') + '"] mod read_security_tests;\n'
+if a.suite == 'workflow':
+    security = ROOT / 'crates/code-explorer-desktop/src/security.rs'
+    if security.exists():
+        source += '#[path = "' + str(security) + '"] mod security;\n'
+    source += function('crates/code-explorer-desktop/src/commands/workflows.rs', 'run_read_file')
+    test_path = 'crates/code-explorer-desktop/src/commands/tests/workflow_read.rs'
+else:
+    main = 'nexus-brain/src-tauri/src/main.rs'
+    text = (ROOT / main).read_text()
+    source += 'use regex::Regex; use serde::{Serialize, Deserialize}; use std::collections::HashSet; use std::path::{Path, PathBuf}; use walkdir::WalkDir;\n'
+    source += text[text.index('#[derive(Debug, Serialize, Deserialize, Clone)]'):text.index('fn canonical_vault_root')]
+    for name in ['canonical_vault_root', 'resolve_note_path', 'note_id_from_path', 'link_target_id', 'get_vault_graph', 'read_note', 'save_note']:
+        source += function(main, name) + '\n'
+    for name in ['read_note_content']:
+        if 'fn ' + name + '(' in text: source += function(main, name) + '\n'
+    test_path = 'nexus-brain/src-tauri/src/security_tests.rs'
+source += '\n#[path = "' + str(ROOT / test_path) + '"] mod read_security_tests;\n'
 qa = ROOT / '_qa'
 qa.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='desktop-security-', dir=qa) as temp:
