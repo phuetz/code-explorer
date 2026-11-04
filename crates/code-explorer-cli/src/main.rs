@@ -289,6 +289,9 @@ enum Commands {
         exclude_tests: bool,
     },
     /// Execute a raw Cypher query
+    #[command(
+        after_help = "Examples:\n  code-explorer cypher \"MATCH (a)-[r:CALLS]->(b) RETURN r.confidence, r.reason LIMIT 5\"\n  code-explorer cypher \"MATCH (c)-[:EXTENDS*1..3]->(b) RETURN c.name, b.name\"\n\nVariable paths require explicit bounds (0..32 hops); traversal fails above 100000 expansions."
+    )]
     Cypher {
         /// Cypher query string
         query: String,

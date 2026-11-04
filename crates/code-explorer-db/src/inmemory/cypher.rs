@@ -50,6 +50,7 @@ pub enum Pattern {
         dst_var: String,
         dst_label: Option<String>,
         direction: Direction,
+        hops: Option<(usize, usize)>,
     },
 }
 
@@ -272,7 +273,10 @@ fn read_number(chars: &[char], i: &mut usize) -> Result<Token, String> {
         *i += 1;
     }
     let mut dot_seen = false;
-    while *i < chars.len() && (chars[*i].is_ascii_digit() || (chars[*i] == '.' && !dot_seen)) {
+    while *i < chars.len()
+        && (chars[*i].is_ascii_digit()
+            || (chars[*i] == '.' && !dot_seen && chars.get(*i + 1) != Some(&'.')))
+    {
         if chars[*i] == '.' {
             dot_seen = true;
         }
@@ -306,6 +310,13 @@ struct CypherParser {
     tokens: Vec<Token>,
     pos: usize,
 }
+
+type ParsedRelationship = (
+    Direction,
+    Option<String>,
+    Option<String>,
+    Option<(usize, usize)>,
+);
 
 impl CypherParser {
     fn peek(&self) -> &Token {
@@ -484,7 +495,7 @@ impl CypherParser {
 
         // Check for relationship: -, <-, or ->
         if matches!(self.peek(), Token::Dash | Token::LAngle | Token::Arrow) {
-            let (direction, rel_var, rel_type) = self.parse_rel_and_direction()?;
+            let (direction, rel_var, rel_type, hops) = self.parse_rel_and_direction()?;
 
             self.expect_token(&Token::LParen)?;
             let (var2, label2) = self.parse_node_inner()?;
@@ -498,12 +509,22 @@ impl CypherParser {
                 dst_var: var2,
                 dst_label: label2,
                 direction,
+                hops,
             }])
         } else {
             Ok(vec![Pattern::Node {
                 var: var1,
                 label: label1,
             }])
+        }
+    }
+
+    fn path_depth(&mut self) -> Result<usize, DbError> {
+        match self.advance() {
+            Token::Int(n) if (0..=32).contains(&n) => Ok(n as usize),
+            _ => Err(parse_err(
+                "Path lengths must be bounded integers between 0 and 32".into(),
+            )),
         }
     }
 
@@ -514,9 +535,7 @@ impl CypherParser {
     /// - `<-[:TYPE]-`  => Incoming (LAngle Dash [bracket] Dash)
     /// - `-[:TYPE]-`   => Both (Dash [bracket] Dash)
     /// - `-->`         => Outgoing (no bracket)
-    fn parse_rel_and_direction(
-        &mut self,
-    ) -> Result<(Direction, Option<String>, Option<String>), DbError> {
+    fn parse_rel_and_direction(&mut self) -> Result<ParsedRelationship, DbError> {
         let starts_incoming = if matches!(self.peek(), Token::LAngle) {
             self.advance(); // <
             true
@@ -530,7 +549,7 @@ impl CypherParser {
             Token::Dash => {}
             Token::Arrow if !starts_incoming => {
                 // Just "->" with no bracket, meaning outgoing with no type
-                return Ok((Direction::Outgoing, None, None));
+                return Ok((Direction::Outgoing, None, None, None));
             }
             _ => {
                 return Err(parse_err(format!(
@@ -541,6 +560,7 @@ impl CypherParser {
         }
 
         // Optional bracket with rel type
+        let mut hops = None;
         let (rel_var, rel_type) = if matches!(self.peek(), Token::LBracket) {
             self.advance(); // [
             let mut rv = None;
@@ -561,6 +581,21 @@ impl CypherParser {
                 _ => {}
             }
 
+            if matches!(self.peek(), Token::Star) {
+                self.advance();
+                let min = self.path_depth()?;
+                let max = if matches!(self.peek(), Token::Dot) {
+                    self.expect_token(&Token::Dot)?;
+                    self.expect_token(&Token::Dot)?;
+                    self.path_depth()?
+                } else {
+                    min
+                };
+                if min > max {
+                    return Err(parse_err("Path minimum exceeds maximum".into()));
+                }
+                hops = Some((min, max));
+            }
             self.expect_token(&Token::RBracket)?;
             (rv, rt)
         } else {
@@ -593,7 +628,7 @@ impl CypherParser {
             }
         };
 
-        Ok((direction, rel_var, rel_type))
+        Ok((direction, rel_var, rel_type, hops))
     }
 
     fn parse_node_inner(&mut self) -> Result<(String, Option<String>), DbError> {
@@ -887,6 +922,64 @@ fn execute_call(
 struct Binding<'a> {
     nodes: HashMap<String, String>,
     relationships: HashMap<String, &'a GraphRelationship>,
+    paths: HashMap<String, Vec<&'a GraphRelationship>>,
+}
+
+type RelationshipAdjacency<'a> = HashMap<&'a str, Vec<&'a GraphRelationship>>;
+type RelationshipPath<'a> = (String, Vec<&'a GraphRelationship>);
+
+/// Enumerate bounded trails: an edge may appear only once in each path.
+/// A shared work budget fails explicitly rather than silently truncating paths.
+fn bounded_paths<'a>(
+    start: &str,
+    hops: (usize, usize),
+    direction: Direction,
+    rel_type: Option<RelationshipType>,
+    outgoing: &RelationshipAdjacency<'a>,
+    incoming: &RelationshipAdjacency<'a>,
+    work: &mut usize,
+) -> Result<Vec<RelationshipPath<'a>>, DbError> {
+    let mut stack = vec![(start.to_owned(), Vec::<&GraphRelationship>::new())];
+    let mut result = Vec::new();
+    while let Some((node, path)) = stack.pop() {
+        if path.len() >= hops.0 {
+            result.push((node.clone(), path.clone()));
+        }
+        if path.len() == hops.1 {
+            continue;
+        }
+        let mut next = Vec::new();
+        if direction != Direction::Incoming {
+            if let Some(edges) = outgoing.get(node.as_str()) {
+                next.extend(edges.iter().map(|edge| (*edge, &edge.target_id)));
+            }
+        }
+        if direction != Direction::Outgoing {
+            if let Some(edges) = incoming.get(node.as_str()) {
+                next.extend(edges.iter().map(|edge| (*edge, &edge.source_id)));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (edge, target) in next {
+            if rel_type.is_some_and(|rt| rt != edge.rel_type)
+                || !seen.insert(&edge.id)
+                || path.iter().any(|used| used.id == edge.id)
+            {
+                continue;
+            }
+            *work += 1;
+            if *work > 100_000 {
+                return Err(DbError::QueryError {
+                    query: "bounded path traversal".into(),
+                    cause: "Path traversal exceeded 100000 expansions; narrow the query".into(),
+                });
+            }
+            let mut trail = path.clone();
+            trail.push(edge);
+            stack.push((target.clone(), trail));
+        }
+    }
+    Ok(result)
 }
 
 fn execute_match(
@@ -907,7 +1000,7 @@ fn execute_match(
             Pattern::Relationship {
                 rel_var: Some(_),
                 ..
-            }
+            } | Pattern::Relationship { hops: Some(_), .. }
         )
     }) {
         for relationship in graph.iter_relationships() {
@@ -922,6 +1015,7 @@ fn execute_match(
         }
     }
 
+    let mut traversal_work = 0usize;
     for pattern in &mq.patterns {
         match pattern {
             Pattern::Node { var, label } => {
@@ -932,6 +1026,7 @@ fn execute_match(
                     bindings.push(Binding {
                         nodes: b,
                         relationships: HashMap::new(),
+                        paths: HashMap::new(),
                     });
                 }
             }
@@ -943,6 +1038,7 @@ fn execute_match(
                 dst_var,
                 dst_label,
                 direction,
+                hops,
             } => {
                 // Get source candidates
                 let src_candidates = get_label_candidates(src_label.as_deref(), indexes, graph);
@@ -957,6 +1053,41 @@ fn execute_match(
                 }
 
                 for src_id in &src_candidates {
+                    if let Some(hops) = hops {
+                        for (tid, path) in bounded_paths(
+                            src_id,
+                            *hops,
+                            *direction,
+                            rel_type_filter,
+                            &outgoing_relationships,
+                            &incoming_relationships,
+                            &mut traversal_work,
+                        )? {
+                            if dst_label.as_deref().is_some_and(|label| {
+                                graph
+                                    .get_node(&tid)
+                                    .is_none_or(|n| n.label.as_str() != label)
+                            }) {
+                                continue;
+                            }
+                            if src_var == dst_var && src_id != &tid {
+                                continue;
+                            }
+                            let mut nodes = HashMap::new();
+                            nodes.insert(src_var.clone(), src_id.clone());
+                            nodes.insert(dst_var.clone(), tid);
+                            let mut paths = HashMap::new();
+                            if let Some(var) = rel_var {
+                                paths.insert(var.clone(), path);
+                            }
+                            bindings.push(Binding {
+                                nodes,
+                                relationships: HashMap::new(),
+                                paths,
+                            });
+                        }
+                        continue;
+                    }
                     let neighbors = match direction {
                         Direction::Outgoing => indexes.outgoing.get(src_id.as_str()),
                         Direction::Incoming => indexes.incoming.get(src_id.as_str()),
@@ -1029,6 +1160,7 @@ fn execute_match(
                         bindings.push(Binding {
                             nodes: b,
                             relationships,
+                            paths: HashMap::new(),
                         });
                     }
                 }
@@ -1038,7 +1170,7 @@ fn execute_match(
 
     // Apply WHERE clause filter
     if let Some(where_expr) = &mq.where_clause {
-        bindings.retain(|b| eval_where(where_expr, &b.nodes, graph));
+        bindings.retain(|b| eval_where(where_expr, b, graph));
     }
 
     // Special case: count aggregation (BEFORE ORDER BY and LIMIT, per SQL semantics)
@@ -1061,17 +1193,19 @@ fn execute_match(
                 .items
                 .iter()
                 .map(|item| match item {
+                    ReturnItem::Var(var) if b.paths.contains_key(var) => serde_json::to_string(
+                        &b.paths[var].iter().map(|r| &r.id).collect::<Vec<_>>(),
+                    )
+                    .unwrap(),
                     ReturnItem::Var(var) => b
                         .relationships
                         .get(var)
                         .map(|relationship| relationship.id.clone())
                         .or_else(|| b.nodes.get(var).cloned())
                         .unwrap_or_default(),
-                    ReturnItem::Field(var, field) => b
-                        .nodes
-                        .get(var)
-                        .and_then(|id| get_field_str(graph, id, field))
-                        .unwrap_or_default(),
+                    ReturnItem::Field(var, field) => {
+                        binding_field_value(b, graph, var, field).to_string()
+                    }
                     ReturnItem::Count(_) => String::new(),
                 })
                 .collect();
@@ -1103,14 +1237,8 @@ fn execute_match(
         // lexicographically; numerics come first so `ORDER BY` on a
         // column of mostly-numbers keeps numeric semantics.
         bindings.sort_by(|a, b| {
-            let va = a
-                .nodes
-                .get(var)
-                .and_then(|id| get_field_str(graph, id, field));
-            let vb = b
-                .nodes
-                .get(var)
-                .and_then(|id| get_field_str(graph, id, field));
+            let va = binding_field_str(a, graph, var, field);
+            let vb = binding_field_str(b, graph, var, field);
             let a_str = va.as_deref().unwrap_or("");
             let b_str = vb.as_deref().unwrap_or("");
             let a_num = a_str.parse::<f64>().ok();
@@ -1142,7 +1270,12 @@ fn execute_match(
         for item in &mq.return_clause.items {
             match item {
                 ReturnItem::Var(var) => {
-                    if let Some(relationship) = binding.relationships.get(var) {
+                    if let Some(path) = binding.paths.get(var) {
+                        row.insert(
+                            var.clone(),
+                            serde_json::to_value(path).expect("Path is serializable"),
+                        );
+                    } else if let Some(relationship) = binding.relationships.get(var) {
                         row.insert(
                             var.clone(),
                             serde_json::to_value(relationship)
@@ -1157,12 +1290,7 @@ fn execute_match(
                 }
                 ReturnItem::Field(var, field) => {
                     let key = format!("{}.{}", var, field);
-                    if let Some(node_id) = binding.nodes.get(var) {
-                        let val = get_field_value(graph, node_id, field);
-                        row.insert(key, val);
-                    } else {
-                        row.insert(key, Value::Null);
-                    }
+                    row.insert(key, binding_field_value(binding, graph, var, field));
                 }
                 ReturnItem::Count(_) => {
                     // Already handled above
@@ -1192,65 +1320,25 @@ fn get_label_candidates(
     }
 }
 
-fn eval_where(expr: &WhereExpr, binding: &HashMap<String, String>, graph: &KnowledgeGraph) -> bool {
+fn eval_where(expr: &WhereExpr, binding: &Binding<'_>, graph: &KnowledgeGraph) -> bool {
     match expr {
-        WhereExpr::Eq(var, field, value) => {
-            if let Some(node_id) = binding.get(var) {
-                if let Some(node) = graph.get_node(node_id) {
-                    let node_val = get_node_field_str(node, field);
-                    match value {
-                        CypherValue::Str(s) => node_val.as_deref() == Some(s.as_str()),
-                        CypherValue::Int(n) => node_val.as_deref() == Some(&n.to_string()),
-                        CypherValue::Float(f) => node_val.as_deref() == Some(&f.to_string()),
-                        CypherValue::Bool(b) => node_val.as_deref() == Some(&b.to_string()),
-                    }
+        WhereExpr::Eq(var, field, value) | WhereExpr::NotEq(var, field, value) => {
+            let expected = match value {
+                CypherValue::Str(s) => s.clone(),
+                CypherValue::Int(n) => n.to_string(),
+                CypherValue::Float(n) => n.to_string(),
+                CypherValue::Bool(b) => b.to_string(),
+            };
+            binding_field_str(binding, graph, var, field).is_some_and(|actual| {
+                if matches!(expr, WhereExpr::Eq(..)) {
+                    actual == expected
                 } else {
-                    false
+                    actual != expected
                 }
-            } else {
-                false
-            }
-        }
-        WhereExpr::NotEq(var, field, value) => {
-            if let Some(node_id) = binding.get(var) {
-                if let Some(node) = graph.get_node(node_id) {
-                    let node_val = get_node_field_str(node, field);
-                    match value {
-                        // Treat a missing field as "we cannot evaluate" → false,
-                        // matching SQL three-valued logic and the rest of this
-                        // executor (Eq/Contains/StartsWith/EndsWith all return
-                        // false on missing). Returning true here previously
-                        // produced phantom rows for any binding pointing at a
-                        // node that had been removed but still had stale edges.
-                        CypherValue::Str(s) => match node_val {
-                            Some(v) => v != *s,
-                            None => false,
-                        },
-                        CypherValue::Int(n) => match node_val {
-                            Some(v) => v != n.to_string(),
-                            None => false,
-                        },
-                        CypherValue::Float(f) => match node_val {
-                            Some(v) => v != f.to_string(),
-                            None => false,
-                        },
-                        CypherValue::Bool(b) => match node_val {
-                            Some(v) => v != b.to_string(),
-                            None => false,
-                        },
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
+            })
         }
         WhereExpr::Compare(var, field, op, value) => {
-            let actual = binding
-                .get(var)
-                .map(|id| get_field_value(graph, id, field))
-                .unwrap_or(Value::Null);
+            let actual = binding_field_value(binding, graph, var, field);
             let ordering = match (&actual, value) {
                 (Value::String(a), CypherValue::Str(b)) => Some(a.cmp(b)),
                 (Value::Number(a), CypherValue::Int(b)) => {
@@ -1279,49 +1367,13 @@ fn eval_where(expr: &WhereExpr, binding: &HashMap<String, String>, graph: &Knowl
             })
         }
         WhereExpr::Contains(var, field, text) => {
-            if let Some(node_id) = binding.get(var) {
-                if let Some(node) = graph.get_node(node_id) {
-                    if let Some(val) = get_node_field_str(node, field) {
-                        val.contains(text.as_str())
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
+            binding_field_str(binding, graph, var, field).is_some_and(|s| s.contains(text))
         }
         WhereExpr::StartsWith(var, field, text) => {
-            if let Some(node_id) = binding.get(var) {
-                if let Some(node) = graph.get_node(node_id) {
-                    if let Some(val) = get_node_field_str(node, field) {
-                        val.starts_with(text.as_str())
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
+            binding_field_str(binding, graph, var, field).is_some_and(|s| s.starts_with(text))
         }
         WhereExpr::EndsWith(var, field, text) => {
-            if let Some(node_id) = binding.get(var) {
-                if let Some(node) = graph.get_node(node_id) {
-                    if let Some(val) = get_node_field_str(node, field) {
-                        val.ends_with(text.as_str())
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
+            binding_field_str(binding, graph, var, field).is_some_and(|s| s.ends_with(text))
         }
         WhereExpr::And(left, right) => {
             eval_where(left, binding, graph) && eval_where(right, binding, graph)
@@ -1330,6 +1382,46 @@ fn eval_where(expr: &WhereExpr, binding: &HashMap<String, String>, graph: &Knowl
             eval_where(left, binding, graph) || eval_where(right, binding, graph)
         }
         WhereExpr::Not(inner) => !eval_where(inner, binding, graph),
+    }
+}
+
+fn binding_field_value(
+    binding: &Binding<'_>,
+    graph: &KnowledgeGraph,
+    var: &str,
+    field: &str,
+) -> Value {
+    if let Some(relationship) = binding.relationships.get(var) {
+        serde_json::to_value(relationship)
+            .ok()
+            .and_then(|v| v.get(field).cloned())
+            .unwrap_or(Value::Null)
+    } else {
+        binding
+            .nodes
+            .get(var)
+            .map(|id| get_field_value(graph, id, field))
+            .unwrap_or(Value::Null)
+    }
+}
+fn binding_field_str(
+    binding: &Binding<'_>,
+    graph: &KnowledgeGraph,
+    var: &str,
+    field: &str,
+) -> Option<String> {
+    if binding.relationships.contains_key(var) {
+        match binding_field_value(binding, graph, var, field) {
+            Value::Null => None,
+            Value::String(s) => Some(s),
+            other => Some(other.to_string()),
+        }
+    } else {
+        binding
+            .nodes
+            .get(var)
+            .and_then(|id| graph.get_node(id))
+            .and_then(|node| get_node_field_str(node, field))
     }
 }
 
@@ -1394,12 +1486,6 @@ fn get_node_field_str(node: &GraphNode, field: &str) -> Option<String> {
             }
         }
     }
-}
-
-fn get_field_str(graph: &KnowledgeGraph, node_id: &str, field: &str) -> Option<String> {
-    graph
-        .get_node(node_id)
-        .and_then(|n| get_node_field_str(n, field))
 }
 
 fn get_field_value(graph: &KnowledgeGraph, node_id: &str, field: &str) -> Value {
