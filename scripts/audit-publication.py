@@ -33,6 +33,11 @@ PATTERNS = {
 }
 
 
+# Exact lexical alias in Mermaid's bundled language enum (`r.Pug="<alias>"`), the
+# legacy id of the Pug template language. Only this exact assignment is ignored.
+PUG_ALIAS = re.compile(r'(?<![\w$.])r\.Pug="ja[d]e"')
+
+
 EMAIL = re.compile(r'(?<![a-zA-Z0-9_.+-])[a-zA-Z0-9][a-zA-Z0-9_.+-]*@([a-zA-Z0-9.-]+\.[a-z]{2,})')
 # Match inside a token as well: same-case concatenation has no word boundary.
 EMBEDDED_PRIVATE = re.compile(PATTERNS['private-project-or-person'].pattern.replace(r'\b', ''))
@@ -84,6 +89,8 @@ def findings(data):
                     'example.com', 'example.org', 'example.net', 'y.tld'}):
                 yield {'line': number, 'rule': 'contact-needs-review'}
         for name, pattern in PATTERNS.items():
+            if name == 'private-project-or-person':
+                line = PUG_ALIAS.sub('r.Pug=""', line)
             if (pattern.search(line)
                     or (name == 'private-project-or-person'
                         and (pattern.search(identifier_words(line))

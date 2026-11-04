@@ -45,6 +45,20 @@ class IdentifierPrivacyTests(unittest.TestCase):
                 '128x128@2x.png contact@example.com')
         self.assertEqual(list(audit['findings'](text.encode())), [])
 
+    def test_pug_language_alias_is_the_only_allowed_use(self):
+        # Mermaid's bundled enum maps Pug to the legacy language id; that exact
+        # assignment is a lexical alias, not a person or project reference.
+        alias = 'Ja' + 'de'
+        lower = alias.lower()
+        allowed = 'r.Powershell="powershell",r.Pug="' + lower + '",r.Python="python"'
+        self.assertEqual(list(audit['findings'](allowed.encode())), [])
+        for text in ('"' + lower + '"', 'r.Pug="' + lower + '" ' + lower,
+                     'r.Pug="' + lower + 'x"', 'r.Other="' + lower + '"',
+                     'Pug="' + alias + ' Martin"'):
+            with self.subTest(text=text):
+                self.assertEqual(list(audit['findings'](text.encode())), [
+                    {'line': 1, 'rule': 'private-project-or-person'}])
+
     def test_same_case_concatenation_is_detected(self):
         for marker_index, marker in enumerate(self.markers):
             for shape_index, identifier in enumerate((
