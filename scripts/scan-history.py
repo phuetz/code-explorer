@@ -7,8 +7,14 @@ rev=output('rev-parse',a.revision).decode().strip(); commits=[rev] if a.single_t
 objects={}; media={}; issues=[]; counters=collections.Counter()
 # A phone number is a standalone token: digits embedded in a hexadecimal digest, a
 # base64 alphabet or an identifier have a letter/underscore neighbour. The counting
-# placeholder 0123456789 (digit alphabet) is not a number either.
-phones=re.compile(r'(?<![0-9A-Za-z_])(?:0[1-9](?:[ .-]?[0-9]{2}){4}|[+]33[ .-]?[1-9](?:[ .-]?[0-9]{2}){4})(?![0-9A-Za-z_])')
+# placeholder 0123456789 (digit alphabet) is not a number either. Shapes: national
+# (spaces, dots, dashes, NBSP, compact), (01) 23.., +33 / 0033 with optional (0).
+sep=r'[ .\-\u00a0\u202f]?'
+phones=re.compile(r'(?<![0-9A-Za-z_])(?:'
+  r'0[1-9]'+sep+r'(?:'+sep+r'[0-9]{2}){4}'                       # national: 01 23 45 67 89, 0123456789
+  r'|\(0[1-9]\)'+sep+r'[0-9]{2}(?:'+sep+r'[0-9]{2}){3}'                      # (01) 23 45 67 89
+  r'|(?:[+]|00)33'+sep+r'(?:\(0\)'+sep+r')?[1-9](?:'+sep+r'[0-9]{2}){4}'      # +33 1 .., 0033 1 .., +33 (0)1 ..
+  r')(?![0-9A-Za-z_])')
 digit_alphabet=re.compile(r'0123456789')
 # Built from parts: a literal private range would be flagged by this very scan.
 networks=[ipaddress.ip_network('.'.join(octets)+'/'+prefix) for octets,prefix in

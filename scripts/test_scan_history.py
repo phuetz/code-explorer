@@ -49,6 +49,30 @@ class PhoneDetectorTests(unittest.TestCase):
     pairs = ('01', '23', '45', '67', '89')
     # The French national forms the counting placeholder used to hide.
     national = tuple(map(spaced, (pairs,) * 3, (' ', '.', '-')))
+    p = pairs
+    # Assembled from pieces: every shape the mission lists, none written out.
+    other_forms = (
+        '+33 1 ' + spaced(p[1:], ' '),
+        '+33' + '1' + spaced(p[1:], ''),
+        '0033 1 ' + spaced(p[1:], ' '),
+        '+33 (0)1 ' + spaced(p[1:], ' '),
+        '(' + p[0] + ') ' + spaced(p[1:], ' '),
+        spaced(('06', '12', '34', '56', '78'), ' '),
+        spaced(('07', '12', '34', '56', '78'), '.'),
+        spaced(('06', '12', '34', '56', '78'), '\u00a0'),
+        spaced(p[:4] + ('88',), ''),  # compact, not the counting placeholder
+        '(' + p[0] + ')' + spaced(p[1:], ''),
+    )
+    not_numbers = (
+        'sha256 ' + 'ab' * 32,
+        'digits only: ' + '01234' + '56789',
+        'version 1.2.3 and 10.0.19045.5073',
+        'at 2026-11-04T14:42:00Z',
+        'epoch 17' + '30731320',
+        'id 20261104' + '144200',
+        'too long 0' + '6123456789' + '0',
+        'range 2026-01-23 up',
+    )
     placeholder = '01234' + '56789'
 
     def test_standalone_numbers_are_still_flagged(self):
@@ -60,6 +84,16 @@ class PhoneDetectorTests(unittest.TestCase):
         for number in self.national:
             with self.subTest(number=number):
                 self.assertEqual(len(scan('tel: ' + number + '\n')), 1)
+
+    def test_every_listed_shape_is_flagged(self):
+        for number in self.other_forms:
+            with self.subTest(number=number):
+                self.assertEqual(len(scan('tel: ' + number + '\n')), 1)
+
+    def test_non_numbers_are_not_flagged(self):
+        for text in self.not_numbers:
+            with self.subTest(text=text):
+                self.assertEqual(scan(text + '\n'), [])
 
     def test_digits_inside_a_longer_token_are_not_numbers(self):
         for text in self.digest_fragments:
