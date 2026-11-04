@@ -29,7 +29,8 @@ pub const DEFAULT_EXCLUDE_DIRS: &[&str] = &[
     "__pycache__",
     "coverage",
     ".git",
-    // Obvious backup folders.
+    // Test quarantines and obvious backup folders.
+    "_qa",
     "_archive",
     "archive",
     // Legacy .NET skips, previously hard-coded in `walk_repository`.
@@ -251,6 +252,16 @@ fn read_repo_patterns(repo_path: &Path) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quarantine_is_excluded_by_default_but_can_be_included_explicitly() {
+        let rules = ExclusionRules::with_defaults();
+        assert!(rules.is_excluded("_qa/copy/main.rs"));
+        assert!(rules.is_excluded("nested/_qa/copy/main.rs"));
+        assert!(!rules.is_excluded("src/_qa_helper.rs"));
+        let explicit = ExclusionRules::from_parts(true, &[] as &[&str], &["_qa"]);
+        assert!(!explicit.is_excluded("_qa/copy/main.rs"));
+    }
 
     #[test]
     fn defaults_drop_the_usual_suspects() {
