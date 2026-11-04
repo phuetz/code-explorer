@@ -35,16 +35,29 @@ def scan(text):
     return [f for f in found if f['path'] == 'sample.txt' and f['rule'] == 'phone-needs-review']
 
 
+def spaced(pairs, sep):
+    """Join digit pairs at run time: no phone-shaped literal in this file."""
+    return sep.join(pairs)
+
+
 class PhoneDetectorTests(unittest.TestCase):
     # Assembled at run time so this file holds no phone-shaped literal itself.
     standalone = ('06 12 3' + '4 56 78', '06.12.3' + '4.56.78', '06123' + '45678',
                   '+33 6 12 3' + '4 56 78')
     digest_fragments = ('checksum = "94fb8275041c72129eb51b7d0322c29b8387a0386' + '127718b096429201"',
                         'key=a0612' + '345678', '0612' + '345678z', 'x_0612' + '345678')
+    pairs = ('01', '23', '45', '67', '89')
+    # The French national forms the counting placeholder used to hide.
+    national = tuple(map(spaced, (pairs,) * 3, (' ', '.', '-')))
     placeholder = '01234' + '56789'
 
     def test_standalone_numbers_are_still_flagged(self):
         for number in self.standalone:
+            with self.subTest(number=number):
+                self.assertEqual(len(scan('tel: ' + number + '\n')), 1)
+
+    def test_national_numbers_with_separators_are_flagged(self):
+        for number in self.national:
             with self.subTest(number=number):
                 self.assertEqual(len(scan('tel: ' + number + '\n')), 1)
 

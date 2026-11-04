@@ -9,7 +9,7 @@ objects={}; media={}; issues=[]; counters=collections.Counter()
 # base64 alphabet or an identifier have a letter/underscore neighbour. The counting
 # placeholder 0123456789 (digit alphabet) is not a number either.
 phones=re.compile(r'(?<![0-9A-Za-z_])(?:0[1-9](?:[ .-]?[0-9]{2}){4}|[+]33[ .-]?[1-9](?:[ .-]?[0-9]{2}){4})(?![0-9A-Za-z_])')
-digit_alphabet=re.compile(r'0[ .-]?1[ .-]?2[ .-]?3[ .-]?4[ .-]?5[ .-]?6[ .-]?7[ .-]?8[ .-]?9')
+digit_alphabet=re.compile(r'0123456789')
 # Built from parts: a literal private range would be flagged by this very scan.
 networks=[ipaddress.ip_network('.'.join(octets)+'/'+prefix) for octets,prefix in
           ((('10','0','0','0'),'8'),(('172','16','0','0'),'12'),(('192','168','0','0'),'16'))]
