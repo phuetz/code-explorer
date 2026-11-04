@@ -3,6 +3,10 @@ import gzip
 from pathlib import Path
 import runpy
 import unittest
+import tempfile
+import shutil
+import subprocess
+import sys
 
 
 audit = runpy.run_path(str(Path(__file__).with_name('audit-publication.py')))
@@ -12,6 +16,17 @@ class IdentifierPrivacyTests(unittest.TestCase):
     # Assemble detector fixtures so the tests do not themselves publish markers.
     markers = ('Li' + 'sa', 'Am' + 'bre', 'Ja' + 'de',
                'CC' + 'AS', 'Ali' + 'sé', 'Rag' + 'Chat')
+
+    def test_import_does_not_add_bytecode_to_audited_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ('audit-publication.py', 'check-publication.py'):
+                shutil.copyfile(Path(__file__).with_name(name), root / name)
+            subprocess.run([sys.executable, '-c',
+                            'import runpy,sys; runpy.run_path(sys.argv[1])',
+                            str(root / 'audit-publication.py')], check=True)
+            self.assertEqual(sorted(p.name for p in root.iterdir()),
+                             ['audit-publication.py', 'check-publication.py'])
 
     def test_embedded_identifiers_are_detected(self):
         for marker_index, marker in enumerate(self.markers):

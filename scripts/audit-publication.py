@@ -15,10 +15,17 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import copy
+import sys
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('check-publication.py'))
 guard = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(guard)
+# Importing our local guard must not create a .pyc inside the exported tree.
+_previous_bytecode_setting = sys.dont_write_bytecode
+try:
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(guard)
+finally:
+    sys.dont_write_bytecode = _previous_bytecode_setting
 PATTERNS = {
     'private-project-or-person': re.compile(r'(?i)\b(?:cc[a]s|ali[s][eé]|rag\s*[c]hat|li[s]a|am[b]re|ja[d]e)\b'),
     'personal-domain': re.compile(r'(?i)(?:patricehuetz[.]fr|agile[-]up[.]com)'),
