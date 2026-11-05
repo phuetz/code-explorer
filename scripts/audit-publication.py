@@ -15,21 +15,46 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import copy
+import sys
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('check-publication.py'))
 guard = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(guard)
+# Importing our local guard must not create a .pyc inside the exported tree.
+_previous_bytecode_setting = sys.dont_write_bytecode
+try:
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(guard)
+finally:
+    sys.dont_write_bytecode = _previous_bytecode_setting
 PATTERNS = {
     'private-project-or-person': re.compile(r'(?i)\b(?:cc[a]s|ali[s][eé]|rag\s*[c]hat|li[s]a|am[b]re|ja[d]e)\b'),
-    'personal-domain': re.compile(r'(?i)patricehuetz[.]fr'),
+    'personal-domain': re.compile(r'(?i)(?:patricehuetz[.]fr|agile[-]up[.]com)'),
     'personal-windows-path': re.compile(r'(?i)[a-z]:[\\/]+Users[\\/]+(?:patri[c]e|patri)(?:[\\/]|\b)'),
 }
 
 
+# Exact lexical alias in Mermaid's bundled language enum (`r.Pug="<alias>"`), the
+# legacy id of the Pug template language. Only this exact assignment is ignored.
+PUG_ALIAS = re.compile(r'(?<![\w$.])r\.Pug="ja[d]e"')
+
+
 EMAIL = re.compile(r'(?<![a-zA-Z0-9_.+-])[a-zA-Z0-9][a-zA-Z0-9_.+-]*@([a-zA-Z0-9.-]+\.[a-z]{2,})')
+# Match inside a token as well: same-case concatenation has no word boundary.
+EMBEDDED_PRIVATE = re.compile(PATTERNS['private-project-or-person'].pattern.replace(r'\b', ''))
+# Exact ordinary words, never prefixes: appending a marker must still be flagged.
+ORDINARY_WORDS = frozenset('''
+    normalisation initialisation utilisation chambre jadeite
+    utilisateur utilisateurs actualiser localisation journalisation initialiser
+    réutilisation visualisation moccasin normalised balises personnalisés
+    utilisable normalise virtualisation reutilisation inutilisation personnalisées
+    utilisant sérialisation occasionally sérialisés utilisait canonicaliser
+    journaliser reutilisant contextualisee centralisé finalisé spécialisées
+    matérialisation normalisé sérialiser personnalisation visualisations visualiser
+    utilisations localiser initialise journalisée réalise sérialisées initialised
+'''.split())
 
 
-def identifier_words(text):
+def identifier_words(text, split_acronyms=True):
     """Expose camelCase, acronym, digit and underscore boundaries to the guard."""
     words = []
     for index, char in enumerate(text):
@@ -39,7 +64,8 @@ def identifier_words(text):
             words.append(' ')
             continue
         if ((previous.islower() and char.isupper())
-                or (previous.isupper() and char.isupper() and following.islower())
+                or (split_acronyms and previous.isupper() and char.isupper()
+                    and following.islower())
                 or (previous.isalpha() and char.isdigit())
                 or (previous.isdigit() and char.isalpha())):
             words.append(' ')
@@ -60,12 +86,23 @@ def findings(data):
                 continue
             domain = match.group(1).lower()
             if not (domain.endswith(('.invalid', '.example')) or domain in {
-                    'example.com', 'example.org', 'example.net', 'example.invalid', 'y.tld'}):
+                    'example.com', 'example.org', 'example.net', 'y.tld'}):
                 yield {'line': number, 'rule': 'contact-needs-review'}
         for name, pattern in PATTERNS.items():
+            if name == 'private-project-or-person':
+                line = PUG_ALIAS.sub('r.Pug=""', line)
             if (pattern.search(line)
                     or (name == 'private-project-or-person'
-                        and pattern.search(identifier_words(line)))):
+                        and (pattern.search(identifier_words(line))
+                             or any(EMBEDDED_PRIVATE.search(word)
+                                    and word.casefold() not in ORDINARY_WORDS
+                                    # Preserve acronyms in a second view: splitting
+                                    # before a lowercase suffix can sever a marker.
+                                    # Keep camelCase boundaries for ordinary words.
+                                    for text in (identifier_words(line),
+                                                 identifier_words(line, split_acronyms=False))
+                                    for word in re.findall(r'[^\W\d_]+',
+                                        re.sub(r'\\[nrt]', ' ', text)))))):
                 yield {'line': number, 'rule': name}
 
 

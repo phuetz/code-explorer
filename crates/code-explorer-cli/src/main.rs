@@ -154,6 +154,9 @@ enum Commands {
         after_help = "Examples:\n  code-explorer doctor\n  code-explorer doctor ../other-checkout\n  code-explorer doctor --json"
     )]
     Doctor {
+        /// Test protected secret storage in memory, without credentials or files
+        #[arg(long)]
+        secrets: bool,
         /// Path to the repository (defaults to current directory)
         #[arg(default_value = ".")]
         path: String,
@@ -286,6 +289,9 @@ enum Commands {
         exclude_tests: bool,
     },
     /// Execute a raw Cypher query
+    #[command(
+        after_help = "Examples:\n  code-explorer cypher \"MATCH (a)-[r:CALLS]->(b) RETURN r.confidence, r.reason LIMIT 5\"\n  code-explorer cypher \"MATCH (c)-[:EXTENDS*1..3]->(b) RETURN c.name, b.name\"\n\nVariable paths require explicit bounds (0..32 hops); traversal fails above 100000 expansions."
+    )]
     Cypher {
         /// Cypher query string
         query: String,
@@ -741,8 +747,16 @@ async fn async_main() -> anyhow::Result<()> {
         Commands::Status { path, repo, json } => {
             commands::status::run(path.as_deref().or(repo.as_deref()), json)
         }
-        Commands::Doctor { path, json } => {
-            let code = commands::doctor::run(&path, json)?;
+        Commands::Doctor {
+            path,
+            json,
+            secrets,
+        } => {
+            let code = if secrets {
+                commands::doctor::check_secret_store(json)?
+            } else {
+                commands::doctor::run(&path, json)?
+            };
             if code != 0 {
                 std::process::exit(code);
             }

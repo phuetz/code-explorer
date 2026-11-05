@@ -153,7 +153,7 @@ fn push_chunks(
 /// exceed `max_bytes`. A single paragraph larger than `max_bytes` is kept
 /// intact (we never split mid-paragraph because that breaks code blocks
 /// and citation precision — accepting a few oversized chunks is the lesser
-/// evil per the example.invalid 2026 RAG analysis).
+/// evil per the example.com 2026 RAG analysis).
 fn split_oversized(body: &str, max_bytes: usize) -> Vec<String> {
     if body.len() <= max_bytes {
         return vec![body.to_string()];

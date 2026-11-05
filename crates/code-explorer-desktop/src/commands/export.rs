@@ -22,7 +22,7 @@ pub async fn export_docs_docx(state: State<'_, AppState>) -> Result<String, Stri
         );
     }
 
-    let output_path = repo_path.join(".codeexplorer").join("documentation.docx");
+    let output_path = docx_output_path(&repo_path)?;
     let repo_name = repo_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -156,4 +156,41 @@ async fn get_active_repo_path(state: &State<'_, AppState>) -> Result<PathBuf, St
         .ok_or_else(|| format!("Repository '{}' not found", name))?;
 
     Ok(PathBuf::from(&entry.path))
+}
+
+fn docx_output_path(repo_path: &std::path::Path) -> Result<PathBuf, String> {
+    crate::security::output_path(
+        repo_path,
+        std::path::Path::new(".codeexplorer/documentation.docx"),
+    )
+}
+
+#[cfg(all(test, unix))]
+mod security_tests {
+    use super::*;
+    #[test]
+    fn docx_output_rejects_linked_file_and_parent() {
+        let root = std::env::temp_dir().join(format!(
+            "ce-docx-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = root.join("repo");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(repo.join(".codeexplorer")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("must-not-exist.docx");
+        std::os::unix::fs::symlink(&target, repo.join(".codeexplorer/documentation.docx")).unwrap();
+        let file_rejected = docx_output_path(&repo).is_err();
+        std::fs::remove_file(repo.join(".codeexplorer/documentation.docx")).unwrap();
+        let normal_accepted = docx_output_path(&repo).is_ok();
+        std::fs::remove_dir(repo.join(".codeexplorer")).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join(".codeexplorer")).unwrap();
+        let parent_rejected = docx_output_path(&repo).is_err();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(file_rejected && normal_accepted && parent_rejected);
+    }
 }

@@ -144,20 +144,8 @@ fn scan_node(
     if fp.is_empty() {
         return Vec::new();
     }
-    let full = repo.join(fp);
-    let canonical_repo = match repo.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return Vec::new(),
-    };
-    let canonical_file = match full.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return Vec::new(),
-    };
-    if !canonical_file.starts_with(&canonical_repo) {
-        return Vec::new();
-    }
-    let content = match std::fs::read_to_string(&canonical_file) {
-        Ok(c) => c,
+    let content = match crate::security::read_source(repo, fp, None) {
+        Ok((_, content)) => content,
         Err(_) => return Vec::new(),
     };
     let start = node.properties.start_line.unwrap_or(1).saturating_sub(1) as usize;
@@ -197,7 +185,7 @@ fn walk_repo(
         .build();
     for entry in walker.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -233,12 +221,12 @@ fn walk_repo(
                 continue;
             }
         }
-        let content = match std::fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
         let rel = match path.strip_prefix(repo) {
             Ok(p) => p.to_string_lossy().replace('\\', "/"),
+            Err(_) => continue,
+        };
+        let content = match crate::security::read_source(repo, &rel, None) {
+            Ok((_, content)) => content,
             Err(_) => continue,
         };
         for (idx, line) in content.lines().enumerate() {
@@ -290,8 +278,8 @@ fn apply(repo: &std::path::Path, edits: &[RenameEdit]) -> std::io::Result<serde_
     let mut applied_per_file: Vec<serde_json::Value> = Vec::new();
     for (file, mut edits) in by_file {
         edits.sort_by(|a, b| b.line.cmp(&a.line).then(b.col.cmp(&a.col)));
-        let full = repo.join(&file);
-        let content = std::fs::read_to_string(&full)?;
+        let (full, content) =
+            crate::security::read_source(repo, &file, None).map_err(std::io::Error::other)?;
         let mut lines: Vec<String> = content.lines().map(String::from).collect();
         let mut count = 0u32;
         for e in &edits {
@@ -315,6 +303,7 @@ fn apply(repo: &std::path::Path, edits: &[RenameEdit]) -> std::io::Result<serde_
         if content.ends_with('\n') {
             new_content.push('\n');
         }
+        let full = crate::security::output_path(repo, &full).map_err(std::io::Error::other)?;
         std::fs::write(&full, new_content)?;
         applied_per_file.push(serde_json::json!({"file": file, "applied": count}));
     }
@@ -335,3 +324,7 @@ mod tests {
         assert_eq!(truncate("abcdefghij", 5), "abcde…");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/rename_security.rs"]
+mod security_tests;

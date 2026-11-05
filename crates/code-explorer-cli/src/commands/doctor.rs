@@ -1362,3 +1362,37 @@ mod tests {
         assert!(text.contains("Verdict:"), "{text}");
     }
 }
+
+/// Probe only a synthetic payload in memory; never read or modify credentials.
+pub fn check_secret_store(json: bool) -> anyhow::Result<i32> {
+    use code_explorer_core::secret_store::{decode_secret_from_storage, encode_secret_for_storage};
+    let probe = b"Code Explorer protected storage diagnostic";
+    let result = encode_secret_for_storage(probe).and_then(|stored| {
+        decode_secret_from_storage(&stored)
+            .map(|decoded| decoded == probe && (!cfg!(windows) || stored != probe))
+    });
+    let (ok, message) = match result {
+        Ok(true) => (
+            true,
+            if cfg!(windows) {
+                "DPAPI : chiffrement et déchiffrement réussis en mémoire.".to_string()
+            } else {
+                "Diagnostic mémoire réussi. DPAPI est propre à Windows ; ce résultat ne le valide pas.".to_string()
+            },
+        ),
+        Ok(false) => (
+            false,
+            "Le stockage protégé ne préserve pas le contenu ou renvoie du clair.".to_string(),
+        ),
+        Err(error) => (false, error.to_string()),
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"check":"secret-store", "ok":ok, "platform":std::env::consts::OS, "message":message})
+        );
+    } else {
+        println!("{} {}", if ok { "OK" } else { "ERREUR" }, message);
+    }
+    Ok(if ok { 0 } else { 1 })
+}

@@ -67,7 +67,7 @@ jobs:
       - name: Package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "target/${{ matrix.target }}/release/code-explorer.exe" -DestinationPath "${{ matrix.asset }}"
+        run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/code-explorer.exe" --output "${{ matrix.asset }}"
 
       # Checksum next to each archive: `sha256sum -c <asset>.sha256` (Linux),
       # `shasum -a 256 -c <asset>.sha256` (macOS), `Get-FileHash` (Windows).

@@ -16,6 +16,8 @@ import unittest
 PRIVATE = ('/home/' + 'patrice', '/data/' + 'patrice', 'mini' + 'star', 'dark' + 'star')
 SHARED = ipaddress.ip_network('100.' + '64.0.0/10')
 EXAMPLES = {'100.64.0.1', '100.64.0.10', '100.64.0.11'}
+INTERNAL = tuple(ipaddress.ip_network(prefix + rest) for prefix, rest in [
+    ('10.', '0.0.0/8'), ('172.', '16.0.0/12'), ('192.', '168.0.0/16')])
 IPV4 = re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')
 
 
@@ -32,7 +34,8 @@ def violations(data):
                 address = ipaddress.ip_address(".".join(str(int(part)) for part in match.group().split(".")))
             except ValueError:
                 continue
-            if address in SHARED and str(address) not in EXAMPLES:
+            if ((address in SHARED and str(address) not in EXAMPLES)
+                    or any(address in network for network in INTERNAL)):
                 yield number, str(address)
 
 
@@ -47,6 +50,12 @@ class GuardTests(unittest.TestCase):
             self.assertTrue(list(violations(address.encode())))
         for address in [*EXAMPLES, '100.63.255.255', '100.128.0.0', '192.0.2.1']:
             self.assertFalse(list(violations(address.encode())))
+
+    def test_rfc1918_addresses_are_not_public_examples(self):
+        for address in ['10.' + '0.0.1', '172.' + '16.0.1', '192.' + '168.1.10']:
+            with self.subTest(address=address):
+                self.assertTrue(list(violations(address.encode())))
+        self.assertFalse(list(violations(b'192.0.2.10')))
 
     def test_padded_shared_address_is_not_an_escape(self):
         self.assertTrue(list(violations(f"100.{64:03d}.0.2".encode())))

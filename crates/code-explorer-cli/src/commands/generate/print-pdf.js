@@ -28,7 +28,7 @@ async function printPDF(htmlPath, pdfPath) {
   const browser = await require('./browser-runtime.cjs').launchOfflineBrowser(chromium, { headless: true, chromiumSandbox: !noSandbox, ...(process.env.CODE_EXPLORER_CHROMIUM_CHANNEL ? { channel: process.env.CODE_EXPLORER_CHROMIUM_CHANNEL } : {}), ...(process.env.CODE_EXPLORER_CHROMIUM_EXECUTABLE ? { executablePath: process.env.CODE_EXPLORER_CHROMIUM_EXECUTABLE } : {}), args }).catch((err) => {
     throw new Error(
       `${err && err.message ? err.message : err}\n` +
-        "If Chromium cannot start its sandbox on this host, set CODE_EXPLORER_PDF_NO_SANDBOX=1."
+        "Chromium could not start. Check session permissions and sandbox/security policy with your administrator."
     );
   });
 
@@ -85,6 +85,10 @@ async function printPDF(htmlPath, pdfPath) {
     throw new Error(`Mermaid rendering failed: ${JSON.stringify({ ...diagrams, errors })}`);
   }
 
+  // Printed documentation exposes references as text, without web toggles.
+  await page.evaluate(() => {
+    document.querySelectorAll('details:not(.mermaid-source)').forEach(detail => { detail.open = true; });
+  });
   await waitForPrintableAssets(page);
 
   await page.pdf({
@@ -92,7 +96,9 @@ async function printPDF(htmlPath, pdfPath) {
     format: "A4",
     margin: { top: "2.5cm", right: "2cm", bottom: "2.5cm", left: "2.5cm" },
     printBackground: true,
-    displayHeaderFooter: false,
+    displayHeaderFooter: true,
+    headerTemplate: '<div></div>',
+    footerTemplate: '<div style="font-size:8px;color:#64748b;width:100%;text-align:center">Page <span class="pageNumber"></span> / <span class="totalPages"></span></div>',
     preferCSSPageSize: true,
   });
 

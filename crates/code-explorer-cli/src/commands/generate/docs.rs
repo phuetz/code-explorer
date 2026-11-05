@@ -178,7 +178,7 @@ fn layer_type_label(layer_type: &str) -> &str {
 /// after its main folder, or `unnamed`; numbered ids (`community_4`,
 /// `Community:community_4`) read "Communauté 4". The raw label still drives
 /// the file name and page id.
-fn display_module_label(label: &str) -> String {
+pub(super) fn display_module_label(label: &str) -> String {
     let raw = label.trim();
     let tail = raw.strip_prefix("Community:").unwrap_or(raw);
     if let Some(number) = tail
@@ -188,7 +188,7 @@ fn display_module_label(label: &str) -> String {
         return trf!("Communauté {}", "Community {}", number);
     }
     if raw.eq_ignore_ascii_case("unnamed") {
-        return tr("Module sans nom", "Unnamed module").to_string();
+        return tr("Groupe de code", "Code group").to_string();
     }
     label.to_string()
 }
@@ -1143,9 +1143,9 @@ fn generate_docs_overview(
         f,
         "{}",
         trf!(
-            "Ce wiki couvre les pages d'orientation principales et **{} modules** générés à partir du graphe.",
-            "This wiki covers the main orientation pages and **{} modules** generated from the graph.",
-            merged_module_count
+            "Ce wiki couvre les pages d'orientation principales et **{}** du graphe.",
+            "This wiki covers the main orientation pages and **{}** generated from the graph.",
+            pluralized_count(merged_module_count, "module", "modules")
         )
     )?;
     writeln!(
@@ -1265,11 +1265,19 @@ fn generate_docs_architecture(
             f,
             "{}",
             trf!(
-                "Architecture système avec **{} modules**, **{} symboles** et **{} relations** dans le graphe.",
-                "System architecture with **{} modules**, **{} symbols** and **{} relationships** in the graph.",
-                merged_communities.len(),
-                node_count,
-                edge_count
+                "Architecture système avec **{}**, **{}** et **{}** dans le graphe.",
+                "System architecture with **{}**, **{}** and **{}** in the graph.",
+                pluralized_count(merged_communities.len(), "module", "modules"),
+                pluralized_count(
+                    node_count,
+                    tr("symbole", "symbol"),
+                    tr("symboles", "symbols")
+                ),
+                pluralized_count(
+                    edge_count,
+                    tr("relation", "relationship"),
+                    tr("relations", "relationships")
+                )
             )
         )?;
     }
@@ -1746,9 +1754,9 @@ fn generate_docs_architecture(
             f,
             "{}",
             trf!(
-                "La base de code est organisée en **{} modules interconnectés**.",
-                "The codebase is organized into **{} interconnected modules**.",
-                merged_communities.len()
+                "La base de code comprend **{}** dans le graphe.",
+                "The codebase contains **{}** in the graph.",
+                pluralized_count(merged_communities.len(), "module", "modules")
             )
         )?;
     }
@@ -3491,6 +3499,7 @@ fn generate_docs_getting_started(
     // or `_qa` are not projects of a solution.
     let mut project_files: BTreeMap<String, usize> = BTreeMap::new();
     let mut outside_projects: BTreeMap<String, usize> = BTreeMap::new();
+    let mut top_level_directories = BTreeSet::new();
     let mut project_by_dir: HashMap<PathBuf, Option<String>> = HashMap::new();
     for node in graph.iter_nodes() {
         if node.label == NodeLabel::File {
@@ -3500,6 +3509,9 @@ fn generate_docs_getting_started(
                     Some(project) => *project_files.entry(project).or_insert(0) += 1,
                     None => {
                         let top = path.split(['/', '\\']).next().unwrap_or(path);
+                        if top != path {
+                            top_level_directories.insert(top.to_string());
+                        }
                         *outside_projects.entry(top.to_string()).or_insert(0) += 1;
                     }
                 }
@@ -3555,19 +3567,24 @@ fn generate_docs_getting_started(
     } else if !outside_projects.is_empty() {
         writeln!(
             f,
-            "{}", trf!("Aucun fichier projet n'a été trouvé ; le dépôt s'organise en **{} répertoire{} de premier niveau** :", "No project file was found; the repository has **{} top-level folder{}**:", outside_projects.len(), if outside_projects.len() > 1 { "s" } else { "" })
+            "{}", trf!("Aucun fichier projet n'a été trouvé ; le dépôt contient **{} entrée{} de premier niveau** :", "No project file was found; the repository has **{} top-level {}**:", outside_projects.len(), tr(if outside_projects.len() > 1 { "s" } else { "" }, if outside_projects.len() > 1 { "entries" } else { "entry" }))
         )?;
         writeln!(f)?;
         writeln!(
             f,
             "{}",
-            tr("| Répertoire | Fichiers |", "| Directory | Files |")
+            tr("| Entrée | Type | Fichiers |", "| Entry | Type | Files |")
         )?;
-        writeln!(f, "|------------|----------|")?;
+        writeln!(f, "|--------|------|----------|")?;
         let mut folders: Vec<_> = outside_projects.iter().collect();
         folders.sort_by(|a, b| b.1.cmp(a.1));
         for (folder, count) in &folders {
-            writeln!(f, "| `{}` | {} |", folder, count)?;
+            let kind = if top_level_directories.contains(*folder) {
+                tr("Répertoire", "Directory")
+            } else {
+                tr("Fichier", "File")
+            };
+            writeln!(f, "| `{}` | {} | {} |", folder, kind, count)?;
         }
         writeln!(f)?;
     }
@@ -6593,6 +6610,33 @@ mod tests {
         std::fs::remove_dir_all(base).expect("cleanup");
     }
 
+    #[test]
+    fn getting_started_distinguishes_root_files_from_directories() {
+        let root = std::env::temp_dir().join(format!("ce-root-entries-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        let mut graph = KnowledgeGraph::new();
+        for path in ["names.py", "shop.py", "lib/helpers.py"] {
+            graph.add_node(node(
+                &format!("File:{path}"),
+                NodeLabel::File,
+                path,
+                path,
+                None,
+            ));
+        }
+        generate_docs_getting_started(&docs, &repo, "demo", &BTreeMap::new(), &graph).unwrap();
+        let page = std::fs::read_to_string(docs.join("getting-started.md")).unwrap();
+        assert!(page.contains("**3 entrées de premier niveau**"), "{page}");
+        assert!(page.contains("| `names.py` | Fichier | 1 |"), "{page}");
+        assert!(page.contains("| `shop.py` | Fichier | 1 |"), "{page}");
+        assert!(page.contains("| `lib` | Répertoire | 1 |"), "{page}");
+        assert!(!page.contains("**3 répertoires"), "{page}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Once real project names were listed, PdfCommander's table said
     /// "Génération de rapports PDF" for every project, tests included: the role
     /// came from keyword guesses (`pdf`, `ldap`, `letter`…) made for one client.
@@ -6973,7 +7017,7 @@ mod tests {
             "Communauté 4"
         );
         assert_eq!(display_module_label("community_12"), "Communauté 12");
-        assert_eq!(display_module_label("unnamed"), "Module sans nom");
+        assert_eq!(display_module_label("unnamed"), "Groupe de code");
         assert_eq!(display_module_label("Billing"), "Billing");
         assert_eq!(format_decimal(36.84, 1), "36,8");
         {
@@ -6982,7 +7026,7 @@ mod tests {
             assert_eq!(node_kind_label(&NodeLabel::Method), "Method");
             assert_eq!(node_kind_label(&NodeLabel::Enum), "Enum");
             assert_eq!(display_module_label("Community:community_4"), "Community 4");
-            assert_eq!(display_module_label("unnamed"), "Unnamed module");
+            assert_eq!(display_module_label("unnamed"), "Code group");
             assert_eq!(format_decimal(36.84, 1), "36.8");
             assert_eq!(pluralized_count(0, "file", "files"), "0 files");
         }
@@ -7091,8 +7135,8 @@ mod tests {
         assert!(gateway.contains("| Symbole | Fichier | Lignes |"));
         assert!(gateway.contains("(score : 0,90) dans `src/gateway.rs`"));
         assert!(gateway.contains("[<- Précédent : Prise en main](./../getting-started.md)"));
-        assert!(gateway.contains("[Suivant : Module sans nom ->](./unnamed.md)"));
-        assert!(unnamed.starts_with("# Module sans nom\n"));
+        assert!(gateway.contains("[Suivant : Groupe de code ->](./unnamed.md)"));
+        assert!(unnamed.starts_with("# Groupe de code\n"));
         assert!(unnamed.contains("### Autres (1)"));
         assert_single_language(&gateway, DocLang::Fr);
         assert_single_language(&unnamed, DocLang::Fr);
@@ -7110,8 +7154,8 @@ mod tests {
         assert!(gateway.contains("| Symbol | File | Lines |"));
         assert!(gateway.contains("(score: 0.90) in `src/gateway.rs`"));
         assert!(gateway.contains("[<- Previous: Getting started](./../getting-started.md)"));
-        assert!(gateway.contains("[Next: Unnamed module ->](./unnamed.md)"));
-        assert!(unnamed.starts_with("# Unnamed module\n"));
+        assert!(gateway.contains("[Next: Code group ->](./unnamed.md)"));
+        assert!(unnamed.starts_with("# Code group\n"));
         assert!(unnamed.contains("### Other (1)"));
         assert_single_language(&gateway, DocLang::En);
         assert_single_language(&unnamed, DocLang::En);

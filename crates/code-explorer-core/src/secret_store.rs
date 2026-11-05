@@ -11,7 +11,21 @@ use thiserror::Error;
 pub enum SecretStoreError {
     #[cfg(windows)]
     #[error("Windows DPAPI failed: {0}")]
-    WindowsDpapi(#[from] std::io::Error),
+    WindowsDpapi(#[source] std::io::Error),
+    #[cfg(windows)]
+    #[error("Windows DPAPI : accès refusé (code 5). Le stockage protégé est indisponible dans cette session (notamment SSH ou service non interactif). Relancez Code Explorer dans une session Windows interactive du même utilisateur, avec son profil chargé, puis exécutez `code-explorer doctor --secrets`. Si le refus persiste, faites vérifier les droits du profil par l'administrateur. Aucun secret n'a été enregistré en clair ; la protection DPAPI reste obligatoire. Détail : {0}")]
+    WindowsDpapiAccessDenied(#[source] std::io::Error),
+}
+
+#[cfg(windows)]
+impl From<std::io::Error> for SecretStoreError {
+    fn from(error: std::io::Error) -> Self {
+        if error.raw_os_error() == Some(5) {
+            Self::WindowsDpapiAccessDenied(error)
+        } else {
+            Self::WindowsDpapi(error)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -286,6 +300,26 @@ mod windows_dpapi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_access_denied_is_actionable_and_keeps_the_os_error() {
+        let error = SecretStoreError::from(std::io::Error::from_raw_os_error(5));
+        assert!(matches!(
+            error,
+            SecretStoreError::WindowsDpapiAccessDenied(_)
+        ));
+        let message = error.to_string();
+        assert!(message.contains("code 5"));
+        assert!(message.contains("session Windows interactive"));
+        assert!(message.contains("doctor --secrets"));
+        assert!(message.contains("protection DPAPI reste obligatoire"));
+        assert!(std::error::Error::source(&error).is_some());
+        assert!(matches!(
+            SecretStoreError::from(std::io::Error::from_raw_os_error(13)),
+            SecretStoreError::WindowsDpapi(_)
+        ));
+    }
 
     #[cfg(unix)]
     #[test]

@@ -5,6 +5,13 @@ appels et héritage. Sa CLI et son serveur MCP permettent de chercher une défin
 retrouver ses appelants et estimer les conséquences d’une modification, avec les
 chemins et lignes à vérifier dans les sources.
 
+Pour l’essayer en cinq minutes avec un binaire déjà construit, suivre la
+[démonstration à deux fichiers](#une-démonstration-reproductible) : `analyze`
+crée l’index, `query` retrouve une fonction et `impact` montre son appelant.
+Le [parcours automatisé](scripts/publication-smoke.py) vérifie ces résultats et
+les réponses MCP ; il ne demande ni compte ni clé API. La compilation et le
+téléchargement des dépendances sont hors de ces cinq minutes.
+
 ![Du dépôt aux réponses vérifiables](docs/architecture.svg)
 
 Le moteur est écrit en Rust et utilise tree-sitter. L’indexation, la recherche

@@ -93,3 +93,9 @@ docs/kit/
 # Python test caches
 __pycache__/
 *.pyc
+
+# Local browser payload used to assemble offline export candidates
+/export-runtime/browsers/
+
+# Local publication repository, never part of the published source tree
+/.publication/

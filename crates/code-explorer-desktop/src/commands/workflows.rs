@@ -374,20 +374,8 @@ fn run_read_file(
         Some(s) => s.to_string(),
         None => return (String::new(), None, Some("Missing 'path'".into())),
     };
-    let full = repo_path.join(&rel);
-    let canonical_repo = match repo_path.canonicalize() {
-        Ok(p) => p,
-        Err(e) => return (String::new(), None, Some(e.to_string())),
-    };
-    let canonical_file = match full.canonicalize() {
-        Ok(p) => p,
-        Err(e) => return (String::new(), None, Some(e.to_string())),
-    };
-    if !canonical_file.starts_with(&canonical_repo) {
-        return (String::new(), None, Some("Path escapes repo".into()));
-    }
-    match std::fs::read_to_string(&canonical_file) {
-        Ok(content) => {
+    match crate::security::read_source(repo_path, &rel, None) {
+        Ok((_, content)) => {
             let limit = params
                 .get("maxBytes")
                 .and_then(|v| v.as_u64())
@@ -591,3 +579,7 @@ mod tests {
             .contains("{{step_42.text}}"));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/workflow_read.rs"]
+mod read_security_tests;

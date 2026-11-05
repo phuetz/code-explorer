@@ -1922,7 +1922,7 @@ mod tests {
     fn loopback_host_detection_rejects_network_binds() {
         assert!(!is_loopback_host("0.0.0.0"));
         assert!(!is_loopback_host("::"));
-        assert!(!is_loopback_host("192.168.1.10"));
+        assert!(!is_loopback_host("192.0.2.10"));
     }
 
     #[test]
@@ -1934,7 +1934,7 @@ mod tests {
 
     #[test]
     fn loopback_origin_detection_rejects_remote_and_non_http_origins() {
-        assert!(!is_loopback_origin("http://192.168.1.10:5175"));
+        assert!(!is_loopback_origin("http://192.0.2.10:5175"));
         assert!(!is_loopback_origin("https://example.com"));
         assert!(!is_loopback_origin("file://localhost/tmp"));
         assert!(!is_loopback_origin("null"));
@@ -2289,7 +2289,7 @@ Contexte technique.
             resolve_auth_policy("127.0.0.1", None, true),
             Ok(AuthPolicy::Disabled)
         );
-        for host in ["0.0.0.0", "::", "192.168.1.10", "example.com"] {
+        for host in ["0.0.0.0", "::", "192.0.2.10", "example.com"] {
             assert!(
                 resolve_auth_policy(host, None, true).is_err(),
                 "--insecure-no-auth ne doit jamais ouvrir {host}"

@@ -2,15 +2,15 @@
 import { afterEach, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { createTestRuntime } from './mcp-test-runtime';
 import { MCPClient } from './mcp-client';
 
 let child: ChildProcess | undefined;
 let directory: string | undefined;
 afterEach(async () => {
   localStorage.removeItem('code-explorer.httpToken');
-  if (child && child.exitCode === null) {
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
     const exited = new Promise<void>((done) => child!.once('exit', () => done()));
     child.kill('SIGTERM');
     await exited;
@@ -19,22 +19,25 @@ afterEach(async () => {
 });
 
 it('explains provider probes unavailable on the authenticated serve router', async () => {
-  const repo = resolve('..');
-  const qa = join(repo, '_qa/reprise-2');
-  await mkdir(qa, { recursive: true });
-  directory = await mkdtemp(join(qa, 'chat-http-'));
+  const runtime = await createTestRuntime(import.meta.url);
+  const { repo, binary } = runtime;
+  directory = runtime.directory;
   const listener = createServer();
   await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
   const address = listener.address() as { port: number };
   await new Promise<void>((done) => listener.close(() => done()));
   const base = `http://127.0.0.1:${address.port}`;
   const token = 'reprise-local-fixture-authentication-token';
-  child = spawn(process.env.CODE_EXPLORER_TEST_BINARY || join(repo, 'target/debug/code-explorer'),
+  child = spawn(binary,
     ['serve', '--host', '127.0.0.1', '--port', String(address.port)], {
       cwd: repo, stdio: 'ignore', env: { ...process.env, HOME: directory,
-        CODE_EXPLORER_HOME: directory, CODE_EXPLORER_HTTP_TOKEN: token },
+        USERPROFILE: directory, CODE_EXPLORER_HOME: directory, CODE_EXPLORER_HTTP_TOKEN: token },
     });
+  let spawnError: Error | undefined;
+  child.once('error', (error) => { spawnError = error; });
   for (let i = 0; i < 100; i++) {
+    if (spawnError) throw spawnError;
+    if (child.exitCode !== null) throw new Error(`local Rust server exited: ${child.exitCode}`);
     try { if ((await fetch(`${base}/health`)).ok) break; } catch { /* starting */ }
     if (i === 99) throw new Error('local Rust server did not start');
     await new Promise((done) => setTimeout(done, 20));

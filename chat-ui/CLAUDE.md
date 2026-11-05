@@ -5,7 +5,7 @@ Instructions pour les futures sessions Claude Code travaillant sur `code-explore
 ## Project Overview
 
 Web app de chat IA = front-end React qui consomme un backend `code-explorer-mcp` (Rust)
-via JSON-RPC 2.0 sur HTTP. Conçu pour être déployé chez des clients example.invalid.
+via JSON-RPC 2.0 sur HTTP. Conçu pour être déployé chez des clients example.com.
 Interface MIT ; le moteur Rust reste BUSL-1.1. Ne pas présenter l’ensemble comme MIT.
 
 **Statut courant : V1** — client réel, pont Rust `serve-chat`, SSE et fournisseurs configurés côté serveur.
