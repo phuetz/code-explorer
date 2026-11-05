@@ -57,8 +57,19 @@ with tempfile.TemporaryDirectory(prefix='graph-contracts-',dir=qa) as temp:
             elif case=='012':
                 out=run('cypher','MATCH (a)-[r:CALLS]->(b) RETURN r.confidence, r.reason LIMIT 5')
                 assert 'null' not in out.lower(),out
-                out=run('cypher','MATCH (c)-[:EXTENDS*1..3]->(b) RETURN c.name, b.name')
-                assert 'Leaf' in out and 'Base' in out,out
+                def cypher_rows(query):
+                    out=run('cypher',query)
+                    return json.loads(out[out.index('['):])
+                rows=cypher_rows('MATCH (c)-[r:EXTENDS*1..3]->(b) RETURN c.name, b.name, r.confidence, r.reason')
+                assert len(rows)==3,rows
+                for row in rows:
+                    multi=row['c.name']=='Leaf' and row['b.name']=='Base'
+                    assert row['r.confidence']==([0.9,0.9] if multi else 0.9),row
+                    assert row['r.reason']==(['extends','extends'] if multi else 'extends'),row
+                rows=cypher_rows('MATCH (c)-[r:EXTENDS*1..3]->(b) WHERE r.confidence >= 0.5 RETURN c.name, b.name')
+                assert {(r['c.name'],r['b.name']) for r in rows}=={('Leaf','Middle'),('Leaf','Base'),('Middle','Base')},rows
+                rows=cypher_rows('MATCH (c)-[r:EXTENDS*1..3]->(b) RETURN DISTINCT r.confidence, r.reason ORDER BY r.confidence')
+                assert rows==[{'r.confidence':0.9,'r.reason':'extends'},{'r.confidence':[0.9,0.9],'r.reason':['extends','extends']}],rows
             elif case=='013':
                 out=run('cypher',"MATCH (n:Function) WHERE n.name = 'quarantine_canary' RETURN n.name")
                 assert 'quarantine_canary' not in out,out
