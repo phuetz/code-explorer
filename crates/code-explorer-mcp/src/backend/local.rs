@@ -2607,6 +2607,40 @@ impl LocalBackend {
             }
         }
 
+        // Literal fallback only when symbol retrieval found nothing. Reuse the
+        // bounded reader and access checks: no filesystem-wide scan, secrets,
+        // or symlinks escaping the repository. Sort paths for stable limits.
+        if results.is_empty() {
+            let paths: std::collections::BTreeSet<_> = graph
+                .iter_nodes()
+                .filter(|node| node.label == NodeLabel::File)
+                .map(|node| node.properties.file_path.as_str())
+                .collect();
+            'files: for path in paths {
+                if self.check_source_access(&entry.path, path).is_err() {
+                    continue;
+                }
+                let Some(content) =
+                    Self::read_code_snippet(&repo_path, path, Some(1), Some(u32::MAX))
+                else {
+                    continue;
+                };
+                for (line, text) in content.lines().enumerate() {
+                    if text.contains(query_str) {
+                        results.push(json!({
+                            "name": path, "label": "File", "filePath": path,
+                            "startLine": line + 1, "endLine": line + 1,
+                            "snippet": text.chars().take(2000).collect::<String>(),
+                            "matchType": "literal", "score": 0.0,
+                        }));
+                        if results.len() >= limit {
+                            break 'files;
+                        }
+                    }
+                }
+            }
+        }
+
         let duration = start.elapsed();
         Ok(json!({
             "content": [{
@@ -4291,6 +4325,50 @@ mod tests {
         let rows: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(rows[0]["n"]["id"], "prod");
+    }
+
+    #[tokio::test]
+    async fn regression_search_code_finds_literal_in_indexed_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        std::fs::write(
+            temp.path().join("checks.ts"),
+            "export function check() {\n  throw new Error('adresse non publique refusée');\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join("unindexed.ts"),
+            "adresse non publique refusée",
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("file", NodeLabel::File, "checks.ts", "checks.ts"));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "literal".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let result = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"literal", "query":"adresse non publique refusée"}),
+            )
+            .await
+            .unwrap();
+        let rows: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(rows[0]["filePath"], "checks.ts");
+        assert_eq!(rows[0]["startLine"], 2);
+        assert!(rows[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("adresse non publique refusée"));
     }
 
     #[tokio::test]

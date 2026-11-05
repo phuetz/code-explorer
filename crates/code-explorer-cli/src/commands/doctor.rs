@@ -1288,6 +1288,13 @@ mod tests {
         let first = commit_all(&repo, "first");
 
         write_index(&repo, &first, Some(1));
+        // A fresh index requires a source manifest, not just the HEAD stamp.
+        let entries = code_explorer_ingest::phases::structure::walk_repository(&repo).unwrap();
+        code_explorer_ingest::manifest::save_manifest(
+            &code_explorer_ingest::manifest::build_manifest_from_entries(&entries),
+            &repo.join(".codeexplorer/manifest.json"),
+        )
+        .unwrap();
         let at_head = diagnose(&repo.display().to_string(), &sandbox.empty_registry());
         assert_eq!(check(&at_head, "freshness").level, Level::Ok);
 
