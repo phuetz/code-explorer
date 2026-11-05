@@ -1321,6 +1321,30 @@ fn get_label_candidates(
 }
 
 fn eval_where(expr: &WhereExpr, binding: &Binding<'_>, graph: &KnowledgeGraph) -> bool {
+    // Lift each atomic path predicate over all edges. An empty path does
+    // not satisfy a property predicate (including inequality).
+    let var = match expr {
+        WhereExpr::Eq(var, ..)
+        | WhereExpr::NotEq(var, ..)
+        | WhereExpr::Compare(var, ..)
+        | WhereExpr::Contains(var, ..)
+        | WhereExpr::StartsWith(var, ..)
+        | WhereExpr::EndsWith(var, ..) => Some(var),
+        _ => None,
+    };
+    if let Some(var) = var {
+        if let Some(path) = binding.paths.get(var) {
+            return !path.is_empty()
+                && path.iter().all(|relationship| {
+                    let edge_binding = Binding {
+                        nodes: HashMap::new(),
+                        relationships: HashMap::from([(var.clone(), *relationship)]),
+                        paths: HashMap::new(),
+                    };
+                    eval_where(expr, &edge_binding, graph)
+                });
+        }
+    }
     match expr {
         WhereExpr::Eq(var, field, value) | WhereExpr::NotEq(var, field, value) => {
             let expected = match value {
@@ -1385,17 +1409,37 @@ fn eval_where(expr: &WhereExpr, binding: &Binding<'_>, graph: &KnowledgeGraph) -
     }
 }
 
+fn relationship_field_value(relationship: &GraphRelationship, field: &str) -> Value {
+    let field = match field {
+        "source_id" => "sourceId",
+        "target_id" => "targetId",
+        "rel_type" => "type",
+        _ => field,
+    };
+    serde_json::to_value(relationship)
+        .ok()
+        .and_then(|v| v.get(field).cloned())
+        .unwrap_or(Value::Null)
+}
+
 fn binding_field_value(
     binding: &Binding<'_>,
     graph: &KnowledgeGraph,
     var: &str,
     field: &str,
 ) -> Value {
-    if let Some(relationship) = binding.relationships.get(var) {
-        serde_json::to_value(relationship)
-            .ok()
-            .and_then(|v| v.get(field).cloned())
-            .unwrap_or(Value::Null)
+    if let Some(path) = binding.paths.get(var) {
+        if path.len() == 1 {
+            relationship_field_value(path[0], field)
+        } else {
+            Value::Array(
+                path.iter()
+                    .map(|r| relationship_field_value(r, field))
+                    .collect(),
+            )
+        }
+    } else if let Some(relationship) = binding.relationships.get(var) {
+        relationship_field_value(relationship, field)
     } else {
         binding
             .nodes
@@ -1410,7 +1454,7 @@ fn binding_field_str(
     var: &str,
     field: &str,
 ) -> Option<String> {
-    if binding.relationships.contains_key(var) {
+    if binding.relationships.contains_key(var) || binding.paths.contains_key(var) {
         match binding_field_value(binding, graph, var, field) {
             Value::Null => None,
             Value::String(s) => Some(s),

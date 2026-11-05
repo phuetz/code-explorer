@@ -31,7 +31,7 @@ fn edge_properties_project_filter_sort_and_distinguish_parallel_edges() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["r.step"], 2);
 }
-fn inheritance() -> InMemoryBackend {
+fn inheritance_graph() -> KnowledgeGraph {
     let mut graph = KnowledgeGraph::new();
     for id in ["a", "b", "c"] {
         graph.add_node(GraphNode {
@@ -54,7 +54,10 @@ fn inheritance() -> InMemoryBackend {
             step: None,
         });
     }
-    InMemoryBackend::from_graph(graph)
+    graph
+}
+fn inheritance() -> InMemoryBackend {
+    InMemoryBackend::from_graph(inheritance_graph())
 }
 #[test]
 fn bounded_paths_obey_depth_direction_labels_and_relationship_uniqueness() {
@@ -121,4 +124,121 @@ fn path_work_limit_is_reported_without_silent_truncation() {
         .execute_query("MATCH (a)-[:EXTENDS*1..32]->(b) RETURN b")
         .unwrap_err();
     assert!(error.to_string().contains("100000 expansions"), "{error}");
+}
+
+#[test]
+fn bounded_path_properties_keep_values_and_filter_every_edge() {
+    let backend = inheritance();
+    for pattern in ["(a)-[r:EXTENDS*1..3]->(b)", "(b)<-[r:EXTENDS*1..3]-(a)"] {
+        let rows = backend
+            .execute_query(&format!(
+                "MATCH {pattern} RETURN a.name, b.name, r.confidence, r.reason ORDER BY b.name"
+            ))
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            if row["a.name"] == "a" && row["b.name"] == "c" {
+                assert_eq!(row["r.confidence"], serde_json::json!([1.0, 1.0]));
+                assert_eq!(row["r.reason"], serde_json::json!(["fixture", "fixture"]));
+            } else {
+                assert_eq!(row["r.confidence"], 1.0);
+                assert_eq!(row["r.reason"], "fixture");
+            }
+        }
+        let rows = backend.execute_query(&format!("MATCH {pattern} WHERE r.confidence >= 0.5 AND r.reason = 'fixture' RETURN DISTINCT r.confidence, r.reason ORDER BY r.confidence")).unwrap();
+        assert_eq!(
+            rows,
+            serde_json::json!([
+                {"r.confidence": 1.0, "r.reason": "fixture"},
+                {"r.confidence": [1.0, 1.0], "r.reason": ["fixture", "fixture"]}
+            ])
+            .as_array()
+            .unwrap()
+            .clone()
+        );
+    }
+    let rows = backend
+        .execute_query("MATCH (a)-[r:EXTENDS*0]->(b) RETURN DISTINCT r.confidence")
+        .unwrap();
+    assert_eq!(rows[0]["r.confidence"], serde_json::json!([]));
+    assert!(backend
+        .execute_query("MATCH (a)-[r:EXTENDS*0]->(b) WHERE r.confidence >= 0.5 RETURN r")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn relationship_identifier_aliases_work_for_edges_and_paths() {
+    let backend = inheritance();
+    for bounds in ["", "*1..1", "*2"] {
+        let rows = backend.execute_query(&format!("MATCH (a)-[r:EXTENDS{bounds}]->(b) WHERE a.name = 'a' RETURN r.source_id, r.sourceId, r.target_id, r.targetId")).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["r.source_id"], row["r.sourceId"]);
+        assert_eq!(row["r.target_id"], row["r.targetId"]);
+        assert_eq!(
+            row["r.source_id"],
+            if bounds == "*2" {
+                serde_json::json!(["a", "b"])
+            } else {
+                serde_json::json!("a")
+            }
+        );
+    }
+    assert_eq!(
+        backend
+            .execute_query(
+                "MATCH (a)-[r:EXTENDS*1..3]->(b) WHERE r.source_id = 'a' RETURN r.source_id"
+            )
+            .unwrap()
+            .len(),
+        1
+    );
+    // The two-edge trail must fail even though its first edge matches.
+    assert!(backend
+        .execute_query("MATCH (a)-[r:EXTENDS*2]->(b) WHERE r.sourceId = 'a' RETURN r")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn mixed_path_values_preserve_order_and_reject_a_low_confidence_edge() {
+    let mut graph = inheritance_graph();
+    let mut edge = graph.get_relationship("bc").unwrap().clone();
+    edge.confidence = 0.25;
+    edge.reason = "weak".into();
+    graph.add_relationship(edge);
+    let backend = InMemoryBackend::from_graph(graph);
+    let rows = backend
+        .execute_query("MATCH (a)-[r:EXTENDS*2]->(b) RETURN r.confidence, r.reason")
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["r.confidence"], serde_json::json!([1.0, 0.25]));
+    assert_eq!(rows[0]["r.reason"], serde_json::json!(["fixture", "weak"]));
+    let rows = backend
+        .execute_query(
+            "MATCH (a)-[r:EXTENDS*1..3]->(b) WHERE r.confidence >= 0.5 RETURN a.name, b.name",
+        )
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![serde_json::json!({"a.name": "a", "b.name": "b"})]
+    );
+    for predicate in [
+        "r.reason = 'fixture'",
+        "r.reason <> 'weak'",
+        "r.reason CONTAINS 'fix'",
+        "r.reason STARTS WITH 'fix'",
+        "r.reason ENDS WITH 'ture'",
+    ] {
+        assert!(
+            backend
+                .execute_query(&format!(
+                    "MATCH (a)-[r:EXTENDS*2]->(b) WHERE {predicate} RETURN r"
+                ))
+                .unwrap()
+                .is_empty(),
+            "{predicate}"
+        );
+    }
 }
