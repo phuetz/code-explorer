@@ -153,3 +153,12 @@ UI desktop lint/build, puis `cargo fmt --check` et les tests Rust CLI/MCP/Deskto
 `symbol-relevance-bench.py` mesure Hit@5, rappel macro/micro@5 et MRR@5 sur
 21 cas factices, avec six cas karts facultatifs. Le protocole, les limites et
 les commandes de reproduction figurent dans [le guide](../docs/symbol-relevance.md).
+
+## Publication privacy checks
+
+`python3 scripts/check-publication.py --self-test` checks tracked content,
+including gzip and binary payloads, for private network details. To add private
+project names or workstation paths, copy `scripts/private-markers.example.json`
+to the ignored `private-markers.local.json`, edit it locally, then set
+`CODE_EXPLORER_PRIVATE_MARKERS_FILE` to its absolute path. Never commit the local
+policy. Diagnostics report only file and line.
