@@ -27,7 +27,8 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
     let cwd = crate::commands::query_cmd::resolve_repo_path(repo)?;
     let storage_paths = repo_manager::get_storage_paths(&cwd);
     let indexed = repo_manager::has_index(&cwd);
-    let dirty = super::utils::indexed_sources_changed(&cwd);
+    let changed_sources = code_explorer_ingest::freshness::indexed_source_change_count(&cwd);
+    let dirty = changed_sources.is_none_or(|count| count > 0);
     if json {
         let meta = if indexed {
             repo_manager::load_meta(&storage_paths.storage_path)?
@@ -59,6 +60,7 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                 "up_to_date": up_to_date,
                 "dirty_working_tree": git::has_uncommitted_changes(&cwd),
                 "indexed_sources_changed": dirty,
+                "changed_source_files": changed_sources,
                 "agent_integration_only_commit_change": integration_only,
                 "current_commit": current_commit,
                 "meta": meta,
@@ -107,7 +109,10 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
             println!("  Commit: {}", meta.last_commit);
             println!("  Storage: {}", storage_paths.storage_path.display());
             if dirty {
-                println!("  Sources: MODIFIED (indexed sources changed)");
+                match changed_sources {
+                    Some(count) => println!("  Sources: MODIFIED ({count} changed source files since indexing)"),
+                    None => println!("  Sources: UNKNOWN (manifest missing/unreadable or source scan failed; reindex required)"),
+                }
             }
 
             // Check if index is stale

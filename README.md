@@ -111,6 +111,24 @@ Voir [le guide d’intégration](docs/agent-install.md).
 - Rapports et documentation : `report`, `generate docs`, `generate html`.
 - Pertinence des symboles : [banc reproductible](docs/symbol-relevance.md).
 
+`status` compare les sources au manifeste de la dernière indexation, y compris
+les modifications non commitées, ajouts et suppressions. Il indique `STALE` et
+le nombre de fichiers sources différents (`changed_source_files` en JSON).
+Un manifeste absent/illisible ou une lecture impossible donne un état périmé
+avec un compte inconnu (`null`), jamais une preuve de fraîcheur. Les sources
+non suivies sont incluses ; les fichiers ignorés/exclus restent hors périmètre,
+comme lors de l'indexation. Un arbre Git sale peut être frais après
+`analyze --incremental`. Les fichiers hors périmètre ne sont pas comptés.
+
+`query` recherche les noms et descriptions des symboles : le nom exact passe
+en tête, les parties d'identifiant permettent `createDraft` → `handleCreateDraft`.
+Ce n'est pas une recherche garantie de sous-chaînes arbitraires ni de texte
+littéral. Pour les relations (`createDossier` → méthode `create`), utiliser
+`context createDossier`. L'outil MCP `search_code` recherche les symboles puis,
+en l'absence de résultat, le texte littéral (sensible à la casse) dans les fichiers
+indexés lisibles de 1 Mio au plus. Il renvoie fichier, ligne et extrait ; les
+fichiers non indexés et sensibles ne sont pas parcourus.
+
 Le [banc des appelants Go](docs/bench/ollama-callers.md) fournit un corpus épinglé,
 un oracle et les commandes de comptage. Résultat historique de la **release 0.2.1**,
 pour une seule question sur le dépôt Ollama :

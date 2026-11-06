@@ -98,6 +98,26 @@ pub fn indexed_sources_changed_with(repo_path: &Path, verified: &mut VerifiedSou
 }
 
 fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: SystemTime) -> bool {
+    source_change_count_at(repo_path, verified, now, false).is_none_or(|count| count > 0)
+}
+
+/// Count changed sources against the index, not against HEAD. Untracked sources
+/// obey the same exclusions as indexing. `None` means freshness is unprovable.
+pub fn indexed_source_change_count(repo_path: &Path) -> Option<usize> {
+    source_change_count_at(
+        repo_path,
+        &mut VerifiedSources::default(),
+        SystemTime::now(),
+        true,
+    )
+}
+
+fn source_change_count_at(
+    repo_path: &Path,
+    verified: &mut VerifiedSources,
+    now: SystemTime,
+    count_all: bool,
+) -> Option<usize> {
     use crate::{manifest, phases::structure};
     use code_explorer_core::config::exclusions::ExclusionRules;
     let storage = repo_manager::get_storage_path(repo_path);
@@ -109,14 +129,12 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
         // A new or missing manifest invalidates everything verified against it.
         *verified = VerifiedSources::default();
         let Ok(Some(manifest)) = manifest::load_manifest(&manifest_file) else {
-            return git::has_uncommitted_changes(repo_path);
+            return None;
         };
         verified.manifest = Some(manifest);
         verified.manifest_stamp = stamp;
     }
-    let Some(old) = verified.manifest.as_ref() else {
-        return git::has_uncommitted_changes(repo_path);
-    };
+    let old = verified.manifest.as_ref()?;
     let trusted_before = now.checked_sub(STAMP_MARGIN);
     let saved = std::fs::read(storage.join("analyze.json"))
         .ok()
@@ -138,43 +156,51 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
             Some(ExclusionRules::from_parts(false, &patterns, &includes))
         })
         .unwrap_or_else(|| ExclusionRules::for_repo(repo_path));
-    // Compare while walking: once any indexed source differs there is no
-    // need to read or hash the rest of the tree. Keep the same filters and
-    // text decoding as the indexing walk, and check removals at the end.
+    // Boolean callers stop at the first difference; status counts the whole
+    // scope. Use the indexer's filters/decoding and check removals at the end.
     let mut seen = 0usize;
+    let mut changed = 0usize;
     for entry in structure::build_walker(repo_path, &rules) {
         let Ok(entry) = entry else {
-            return true;
+            return None;
         };
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
         let path = entry.path();
         let Ok(relative) = path.strip_prefix(repo_path) else {
-            return true;
+            return None;
         };
         let relative = relative.to_string_lossy().replace('\\', "/");
         let Ok(metadata) = entry.metadata() else {
-            return true;
+            return None;
         };
         if metadata.len() > 2 * 1024 * 1024
             || crate::phases::file_type::detect_language_for_path(path, &relative).is_none()
         {
             continue;
         }
-        seen += 1;
         let Some(previous) = old.files.get(&relative) else {
-            return true;
+            changed += 1;
+            if !count_all {
+                return Some(changed);
+            }
+            continue;
         };
+        seen += 1;
         let current = SourceStamp::of(&metadata);
         if verified.files.get(&relative) == Some(&current) {
             continue;
         }
         let Ok(content) = code_explorer_core::storage::text::read_text(path) else {
-            return true;
+            return None;
         };
         if manifest::compute_hash_from_content(&content) != previous.hash {
-            return true;
+            changed += 1;
+            if !count_all {
+                return Some(changed);
+            }
+            continue;
         }
         if current
             .latest_change()
@@ -184,7 +210,7 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
             verified.files.insert(relative, current);
         }
     }
-    seen != old.files.len()
+    Some(changed + old.files.len() - seen)
 }
 
 #[cfg(test)]

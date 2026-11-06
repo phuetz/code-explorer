@@ -173,9 +173,9 @@ enum Commands {
         #[arg(long)]
         all: bool,
     },
-    /// Search the knowledge graph
+    /// Search indexed symbol names and descriptions (not full-text literals)
     #[command(
-        after_help = "Examples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
+        after_help = "Exact symbol names rank first; identifier parts match camelCase/snake_case names. Call relationships: use context SYMBOL, not query. For literal source text, use the MCP tool search_code (literal fallback over indexed files).\n\nExamples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
     )]
     Query {
         /// Natural language search query
