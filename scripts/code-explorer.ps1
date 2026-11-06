@@ -88,7 +88,7 @@ function Quote-ForPowerShell {
     return "'" + $Value.Replace("'", "''") + "'"
 }
 
-function Invoke-Code ExplorerCli {
+function Invoke-CodeExplorerCli {
     param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $CliArgs)
     Set-Location -LiteralPath $RepoRoot
     $cargoArgs = @("run", "-p", "code-explorer-cli", "--target-dir", $CliTargetDir, "--") + $CliArgs
@@ -547,7 +547,7 @@ function Stop-ChatViteProcesses {
     }
 }
 
-function Stop-Code ExplorerBackendOnPort {
+function Stop-CodeExplorerBackendOnPort {
     param([int] $Port)
 
     $pids = @(Get-ListeningProcessIds -Port $Port)
@@ -650,17 +650,17 @@ switch ($Command) {
 
     "login" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli login
+        Invoke-CodeExplorerCli login
     }
 
     "logout" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli logout
+        Invoke-CodeExplorerCli logout
     }
 
     "test-chatgpt" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli config test
+        Invoke-CodeExplorerCli config test
     }
 
     "serve" {
@@ -670,7 +670,7 @@ switch ($Command) {
             $env:CODE_EXPLORER_HTTP_TOKEN = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
             Write-Host "Jeton HTTP de cette session (CODE_EXPLORER_HTTP_TOKEN): $env:CODE_EXPLORER_HTTP_TOKEN" -ForegroundColor Yellow
         }
-        Invoke-Code ExplorerCli serve --port "$BackendPort"
+        Invoke-CodeExplorerCli serve --port "$BackendPort"
     }
 
     "chat" {
@@ -700,7 +700,7 @@ switch ($Command) {
 
         if (-not $NoBackend) {
             if ($RestartBackend) {
-                Stop-Code ExplorerBackendOnPort -Port $BackendPort
+                Stop-CodeExplorerBackendOnPort -Port $BackendPort
             }
             if (Test-HttpOk -Url $backendHealthUrl) {
                 Write-Step "Backend Code Explorer deja disponible sur $backendUrl"
@@ -767,12 +767,12 @@ switch ($Command) {
 
     "ask" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli ask "$Question" --path "$Repo"
+        Invoke-CodeExplorerCli ask "$Question" --path "$Repo"
     }
 
     "analyze" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli analyze "$Repo"
+        Invoke-CodeExplorerCli analyze "$Repo"
     }
 
     "docs" {
@@ -801,7 +801,7 @@ switch ($Command) {
         if ($Enrich) {
             $args += @("--enrich")
         }
-        Invoke-Code ExplorerCli @args
+        Invoke-CodeExplorerCli @args
         $htmlPath = Join-Path $docsDir "index.html"
         if ((-not $NoBrowser) -and (Test-Path -LiteralPath $htmlPath)) {
             Write-Step "Ouverture documentation HTML: $htmlPath"
