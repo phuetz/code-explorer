@@ -86,6 +86,19 @@ fn assert_success(output: &Output, operation: &str) {
     );
 }
 
+fn assert_missing_render_prerequisite(output: &Output, diagnostic: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "missing renderer prerequisite must fail: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("Error: {diagnostic}")) && stderr.contains("install-export.cmd"),
+        "missing renderer prerequisite must have an actionable diagnostic: {stderr}"
+    );
+    eprintln!("Verified missing renderer prerequisite: {diagnostic} (install-export.cmd)");
+}
+
 #[test]
 fn cli_help_shows_usage() {
     let output = code_explorer()
@@ -1988,19 +2001,33 @@ fn argon_docx_never_contacts_kroki_by_default() {
         .output();
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap();
-    assert_success(&result.unwrap(), "DOCX without network opt-in");
     assert_eq!(
         default_attempts, 0,
         "a default export attempted outbound HTTP through the local recording proxy"
-    );
-    assert_success(
-        &explicit.unwrap(),
-        "explicit Kroki opt-in handles an unavailable renderer without panic",
     );
     assert!(
         attempts.load(Ordering::Relaxed) > 0,
         "explicit endpoint must be contacted"
     );
+    // Keep the network assertions above even when a local renderer prerequisite
+    // is missing. Only the precise dependency errors permit a failed export;
+    // with a working runtime, both exports must still succeed.
+    for (output, operation) in [
+        (result.unwrap(), "DOCX without network opt-in"),
+        (
+            explicit.unwrap(),
+            "explicit Kroki opt-in handles an unavailable renderer without panic",
+        ),
+    ] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("Cannot find module 'playwright'") {
+            assert_missing_render_prerequisite(&output, "Playwright absent.");
+        } else if stderr.contains("browserType.launch: Executable doesn't exist") {
+            assert_missing_render_prerequisite(&output, "Chromium absent pour cette version");
+        } else {
+            assert_success(&output, operation);
+        }
+    }
 }
 
 #[test]
@@ -2053,10 +2080,14 @@ fn docx_kroki_failure_warns_before_local_render_error() {
         warning < local,
         "warning must precede the local fallback: {stderr}"
     );
-    assert!(
-        stderr.contains("missing-chromium"),
-        "local error must be retained: {stderr}"
-    );
+    if stderr.contains("Cannot find module 'playwright'") {
+        assert_missing_render_prerequisite(&output, "Playwright absent.");
+    } else {
+        assert!(
+            stderr.contains("missing-chromium"),
+            "local error must be retained: {stderr}"
+        );
+    }
 }
 
 #[cfg(unix)]
