@@ -68,8 +68,8 @@ The generated sources and indexes are disposable; no real repository is edited.
 The oracle fixes its child processes to two Rayon threads.
 The local-enrichment oracle additionally covers direct-neighbor invalidation,
 duplicate-route ownership, deletion and corrupt enrichment-cache fallback.
-See the [Tranche 2 measurement report](reports/2026-09-07-incremental.md) for exact
-snapshot hashes, real-copy scope, timings and remaining global phases.
+The executable oracles above define the reproducible checks; historical
+measurements from external working copies are not bundled with this guide.
 
 ## Long-lived MCP servers
 
@@ -101,11 +101,13 @@ cargo test --release -p code-explorer-mcp --locked
 
 ## Related boundaries
 
-`watch` still directly uses the old partial engine and is not repaired by this
-CLI parsing cache. `status` compares Git HEAD rather than dirty source content, so its
-up-to-date message does not establish worktree freshness. Plain `analyze` still
-uses its existing-index shortcut. Use the explicit update command above after
-editing; these fixes do not claim relevance-ranking or language-coverage gains.
+`watch` uses the in-place incremental engine described below. `status` compares
+indexed source contents with the saved manifest, including uncommitted changes,
+new files and deletions, as well as the Git revision. Excluded and ignored files
+remain outside the indexed scope. A missing or unreadable manifest cannot prove
+freshness and yields a stale state with an unknown changed-file count.
+Use `analyze --incremental` after editing. These checks do not establish
+relevance-ranking or language-coverage guarantees.
 
 ## Renames, deletions and branch switches
 

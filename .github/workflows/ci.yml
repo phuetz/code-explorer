@@ -28,7 +28,7 @@ jobs:
       # The Rust output crate embeds the existing locked Mermaid dependency.
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
 
@@ -65,7 +65,7 @@ jobs:
       # The Rust output crate embeds the existing locked Mermaid dependency.
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
 
@@ -76,6 +76,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Windows launcher syntax
+        run: python -m unittest discover -s scripts -p test_windows_launchers.py
 
       - name: cargo test
         run: cargo test --workspace --exclude code-explorer-desktop
@@ -88,7 +95,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
 
@@ -125,7 +132,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: npm audit
         working-directory: crates/code-explorer-desktop/ui

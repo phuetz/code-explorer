@@ -43,7 +43,7 @@ jobs:
       # The Rust output crate embeds the existing locked Mermaid dependency.
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
 

@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/*"]
-exclude = ["crates/code-explorer-lsp", "crates/code-explorer-storage", "crates/code-explorer-types"]
 resolver = "2"
 
 [workspace.package]

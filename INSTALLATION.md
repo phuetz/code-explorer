@@ -1,6 +1,6 @@
 # Installation de Code Explorer
 
-Pour Ubuntu, suivez le [guide d’installation Ubuntu](INSTALLATION_UBUNTU.md). Pour les autres plateformes, consultez les [instructions de compilation et de démarrage](README.fr.md#installation--compilation).
+Pour Ubuntu, suivez le [guide d’installation Ubuntu](INSTALLATION_UBUNTU.md). Pour les autres plateformes, consultez les [instructions de compilation et de démarrage](README.fr.md#installer-la-cli).
 
 La CLI compilée s’utilise directement :
 

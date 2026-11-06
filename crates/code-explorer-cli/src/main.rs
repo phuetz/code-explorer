@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "code-explorer",
-    about = "Graph-powered code intelligence for AI agents",
+    about = "Graph-powered code intelligence",
     version,
     author = "Code Explorer contributors",
     long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it via MCP (Model Context Protocol) for code analysis."

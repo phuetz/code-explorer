@@ -1,4 +1,7 @@
 [package]
+publish = false
+repository.workspace = true
+homepage.workspace = true
 name = "code-explorer-db"
 version.workspace = true
 edition.workspace = true
