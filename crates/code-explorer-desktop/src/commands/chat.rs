@@ -4174,7 +4174,7 @@ fn build_system_prompt(graph: &KnowledgeGraph, repo_path: &Path) -> String {
          context is often TRUNCATED. For any algorithm question, call `read_method` for the \
          key methods to see the full body, then trace the \
          control flow step-by-step.\n\n\
-         ## Rules — applied from the Sample methodology\n\n\
+         ## Rules — applied from the project template\n\n\
          - **Never invent**: if a tool returns nothing, say so. Do NOT fabricate class names, \
            file paths, method signatures, or Acme terminology. The methodology's #1 error is \
            *« Inventer des noms de champs »* — don't.\n\

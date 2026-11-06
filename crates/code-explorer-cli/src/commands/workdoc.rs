@@ -28,7 +28,7 @@ const CLI_MAX_HEADING_QUESTIONS: usize = 200;
 #[command(
     name = "code-explorer workdoc",
     about = "Process a Word questionnaire from the CLI: extract, answer, and export.",
-    after_help = "Examples:\n  code-explorer workdoc extract questions.docx --output workdoc.json --extract-mode headings\n  code-explorer workdoc list questions.docx --format markdown --output questions.md\n  code-explorer workdoc status questions.docx --path D:\\taf\\sample-app\n  code-explorer workdoc run questions.docx --path D:\\taf\\sample-app --state workdoc.json --reuse-previous --output answers.docx\n  code-explorer workdoc export workdoc.json --output answers.docx"
+    after_help = "Examples:\n  code-explorer workdoc extract questions.docx --output workdoc.json --extract-mode headings\n  code-explorer workdoc list questions.docx --format markdown --output questions.md\n  code-explorer workdoc status questions.docx --path C:\\repos\\sample-app\n  code-explorer workdoc run questions.docx --path C:\\repos\\sample-app --state workdoc.json --reuse-previous --output answers.docx\n  code-explorer workdoc export workdoc.json --output answers.docx"
 )]
 struct WorkdocCli {
     #[command(subcommand)]
@@ -2106,7 +2106,7 @@ mod tests {
             id: "doc-1".to_string(),
             filename: "Questions Sample.docx".to_string(),
             imported_at: 1,
-            repo: Some("D:/taf/sample-app".to_string()),
+            repo: Some("C:/repos/sample-app".to_string()),
             repo_name: Some("sample-app".to_string()),
             source_bytes: 10,
             markdown_chars: 20,

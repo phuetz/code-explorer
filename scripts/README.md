@@ -118,9 +118,9 @@ un ancien serveur.
 
 ```powershell
 .\code-explorer.cmd ask -Question "Resume ce projet en 5 lignes"
-.\code-explorer.cmd analyze -Repo D:\projects\code-explorer-from-c
-.\code-explorer.cmd docs -Repo D:\projects\code-explorer-from-c
-.\code-explorer.cmd docs -Repo D:\projects\code-explorer-from-c -Enrich
+.\code-explorer.cmd analyze -Repo C:\repos\code-explorer-from-c
+.\code-explorer.cmd docs -Repo C:\repos\code-explorer-from-c
+.\code-explorer.cmd docs -Repo C:\repos\code-explorer-from-c -Enrich
 .\code-explorer.cmd doctor
 ```
 

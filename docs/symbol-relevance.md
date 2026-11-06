@@ -31,23 +31,6 @@ Le script crée et supprime ses corpus et son HOME dans `--work-dir` (par défau
 `_qa/` du dépôt). Il ne réutilise aucun index existant. Sous Windows, utiliser
 `python` et `target\debug\code-explorer.exe`.
 
-Pour le symptôme karts de l'étude du 2 novembre, ajouter une archive locale
-produite depuis le dépôt déjà disponible, sans clone supplémentaire :
-
-```bash
-git -C /chemin/boucle-du-verger archive d9f5cf9 -o /chemin/lot/_qa/karts.tar
-python3 scripts/symbol-relevance-bench.py \
-  --binary target/debug/code-explorer \
-  --karts-archive _qa/karts.tar \
-  --output _qa/pertinence-karts.json --require-perfect
-```
-
-Les six cas karts ciblent `driftGrip` (nom complet, séparation par espace et par
-underscore), `driftBoost`, `DEFAULT_TUNING` et `toggleAutopilot`. La preuve
-enregistre le SHA-256 de l'archive fournie, celui du binaire et sa version.
-L'appelant doit consigner la révision Git de l'archive : le script ne déduit pas
-une révision à partir d'un tar et ne garantit pas sa provenance.
-
 ## Métriques et seuil
 
 Pour chaque requête positive, `R` est l'ensemble explicite des identités
@@ -73,42 +56,18 @@ mesure de précision sur tous les résultats possibles, de rappel sur tous les
 symboles d'un dépôt, de vitesse, ni de qualité générale des recherches en
 langage naturel. Les six variantes karts ne sont pas six défauts indépendants.
 
-## Origine du faux négatif
+## Observation historique du 2 novembre 2026
 
-La référence `dc010ca` n'était pas la tête locale la plus avancée au début du
-lot. La base retenue `85a5b3f` contient la réunion `0e44209`, `46aeb3f` et les
-correctifs Windows du chantier de construction. Elle contient déjà
-l'indexation des constantes et propriétés de module (`6fcfb73`, `ef8fe74`) et
-la recherche par sous-mots (`d060fd7`). Le banc doit être rejoué avec un binaire
-issu de cette base, puis réindexer les corpus : changer le code sans remplacer
-le binaire installé ne suffit pas. Aucune nouvelle modification du moteur ne
-doit être déduite du seul échec d'une ancienne CLI.
-
-## Mesure du 2 novembre 2026
-
-Même corpus factice et même archive karts `d9f5cf9`, SHA-256
-`a3b215e77d2b42bb67b278022fbee27ebea5368fabec51c78f7ce9936d0209ef`.
-Chaque passage repart sans index. La comparaison porte sur le binaire installé
-0.2.1 et une CLI Linux debug 0.3.0 construite sur la base `85a5b3f` ; elle ne
-mesure pas isolément l'effet d'un seul commit.
+Le corpus factice versionné a donné 6/21 cas réussis avec la CLI 0.2.1 et
+21/21 avec une CLI 0.3.0. Cette comparaison historique ne mesure pas l’effet
+isolé d’un commit et ne remplace pas un rejeu sur la révision évaluée.
+Les deux requêtes négatives passent dans les deux versions ; le rappel est
+calculé sur 19 requêtes positives et 22 identités attendues.
 
 | Corpus / CLI | Cas réussis | Hit@1 | Hit@5 | Rappel macro@5 | Rappel micro@5 | MRR@5 |
 |---|---:|---:|---:|---:|---:|---:|
-| Factice / 0.2.1 installée | 6/21 | 0,2632 | 0,2632 | 0,2368 | 0,2273 | 0,2632 |
-| Factice / 0.3.0 construite | 21/21 | 0,8947 | 1,0000 | 1,0000 | 1,0000 | 0,9474 |
-| Karts / 0.2.1 installée | 1/6 | 0,1667 | 0,1667 | 0,1667 | 0,1667 | 0,1667 |
-| Karts / 0.3.0 construite | 6/6 | 1,0000 | 1,0000 | 1,0000 | 1,0000 | 1,0000 |
+| Factice / 0.2.1 | 6/21 | 0,2632 | 0,2632 | 0,2368 | 0,2273 | 0,2632 |
+| Factice / 0.3.0 | 21/21 | 0,8947 | 1,0000 | 1,0000 | 1,0000 | 0,9474 |
 
-Les deux requêtes négatives factices passent dans les deux versions. Le rappel
-factice est calculé sur 19 requêtes positives et 22 identités attendues.
-`driftGrip` manque avec 0.2.1 ; la CLI construite le renvoie comme Property au
-rang 1 dans `physics.js:22`. Les index karts contiennent respectivement 4 084
-et 5 990 nœuds pour les mêmes 49 fichiers analysés. Ce volume supérieur ne
-constitue pas à lui seul une preuve de meilleure précision.
-
-Les preuves complètes sont les JSON `avant-021.json` et `apres-030.json` du lot
-`20261102-finir-code-explorer-banc-de-pertinence-des-symboles/auteur/preuves`
-dans le partage de Patrice. Le test CLI, les 24 tests FTS ciblés et les trois
-tests des métriques passent sous Linux. La première compilation distante
-Windows est bloquée avant les tests par le cache ONNX absent (`ort-sys`, code
-101) ; cette mesure ne valide pas ce banc sous Windows.
+Seul le corpus factice fourni est reproductible depuis ce dépôt. Les mesures
+sur des corpus externes non distribués ne sont pas présentées comme preuve.

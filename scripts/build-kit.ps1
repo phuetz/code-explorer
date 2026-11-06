@@ -18,20 +18,20 @@
   touched.
 
 .PARAMETER OutDir
-  Destination directory. Default: D:\projects\code-explorer-kit-v0\
+  Destination directory. Default: C:\repos\code-explorer-kit-v0\
 
 .PARAMETER SeedRepo
   Optional path of an indexed repo to embed (its `.codeexplorer/` is copied to
   data/repos/<name>/.codeexplorer/). Pass "" to skip.
 
 .EXAMPLE
-  pwsh scripts\build-kit.ps1 -SeedRepo "D:\taf\sample-app"
+  pwsh scripts\build-kit.ps1 -SeedRepo "C:\repos\sample-app"
 
 .NOTES
   Run from the workspace root. Assumes `cargo` and `npm` are on PATH.
 #>
 param(
-    [string]$OutDir = "D:\projects\code-explorer-kit-v0",
+    [string]$OutDir = "C:\repos\code-explorer-kit-v0",
     [string]$SeedRepo = ""
 )
 

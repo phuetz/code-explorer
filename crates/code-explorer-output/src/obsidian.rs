@@ -972,10 +972,10 @@ mod tests {
     fn strip_verbatim_prefix_handles_both_forms() {
         use std::path::PathBuf;
         // Plain extended path → prefix stripped.
-        let p = PathBuf::from(r"\\?\D:\taf\sample-app\.codeexplorer\docs");
+        let p = PathBuf::from(r"\\?\C:\repos\sample-app\.codeexplorer\docs");
         assert_eq!(
             strip_verbatim_prefix(&p).to_string_lossy(),
-            r"D:\taf\sample-app\.codeexplorer\docs"
+            r"C:\repos\sample-app\.codeexplorer\docs"
         );
         // UNC extended path → kept as-is (it's actually needed).
         let p = PathBuf::from(r"\\?\UNC\server\share\foo");

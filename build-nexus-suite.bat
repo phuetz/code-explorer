@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 echo ============================================================
-echo   🚀 AGILE UP - NEXUS SUITE BUILDER (v2026.4)
+echo   🚀 CODE EXPLORER - NEXUS SUITE BUILDER (v2026.4)
 echo ============================================================
 echo.
 

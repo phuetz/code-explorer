@@ -63,8 +63,10 @@ ne sont pas des succès. Consigner le profil, la toolchain et les dépendances e
 
 ## Desktop et distribution
 
-[BUILDING-J1.md](../BUILDING-J1.md) décrit le sidecar Tauri. Construire la CLI puis
-préparer ce sidecar avant `cargo build --workspace` ; ne jamais commiter le sidecar.
+Le desktop Tauri utilise un sidecar CLI. Construire la CLI, puis copier le
+binaire dans `crates/code-explorer-desktop/binaries/code-explorer-<target>`
+(`.exe` sous Windows), où `<target>` est le triplet Rust de la plateforme,
+avant `cargo build --workspace`. Ne jamais commiter ce binaire généré.
 Le workflow de release crée les archives et leurs sommes. La signature, le tag et
 la publication appartiennent au responsable de la release.
 

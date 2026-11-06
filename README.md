@@ -165,9 +165,9 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
 
 ## Développement et publication
 
-[Contribuer](CONTRIBUTING.md) · [Qualification](QUALITE.md) ·
+[Contribuer](CONTRIBUTING.md) ·
 [Construction à froid](docs/BUILDING-COLD.md) · [Changelog](CHANGELOG.md) ·
-[Plan de publication](PLAN-PUBLICATION.md).
+[Installation](INSTALLATION.md).
 
 ## Licence
 

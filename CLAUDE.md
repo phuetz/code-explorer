@@ -36,7 +36,7 @@ cd crates/code-explorer-desktop/ui && npm run dev    # Vite dev server
 cd crates/code-explorer-desktop/ui && npm run lint   # ESLint
 cd crates/code-explorer-desktop/ui && npm run build  # tsc + vite build
 
-# Build the standalone web chat (Vite + React 19, was D:/projects/code-explorer-chat)
+# Build the standalone web chat (Vite + React 19)
 cd chat-ui && npm install && npm run build
 # Run web chat in dev (port 5174 — proxies /api /health /mcp to code-explorer serve)
 cd chat-ui && npm run dev
@@ -166,8 +166,8 @@ Stdio and HTTP transports. `LocalBackend` coordinates registry loading and tool 
 - **Runtime data**: Indexed repos store data in `.codeexplorer/` (meta.json, graph.bin, csv/).
 - **DOCX brand customisation** (`crates/code-explorer-cli/src/commands/export_docx.rs`): `BrandConfig` loaded from `~/.codeexplorer/brand.json` (or `$CODE_EXPLORER_BRAND_FILE`) overrides client_name / company_name / footer_text / document_title in header, footer, title page, and `docProps/{core,app}.xml`. Missing file = no company branding — binary stays usable without setup.
 - **Offline Mermaid rendering**: the locked Desktop UI Mermaid dependency and its unchanged upstream attribution are embedded at Rust build time by `code-explorer-output/build.rs`. DOCX batches diagrams in one sandboxed browser; PDF uses the same bundle. Content uses an opaque origin, offline context and blocked network/file requests. Set `CODE_EXPLORER_CHROMIUM_CHANNEL=chrome` for installed Chrome; no sandbox fallback. Tests: `reprise_docx_contains_rendered_mermaid_images`, `reprise_pdf_renders_embedded_mermaid`.
-- **Document language** (`generate --lang fr|en`, default `fr`): one language per document. Every fixed text a generator writes into a deliverable goes through `commands/doc_lang.rs` (`tr(fr, en)`, `trf!` macro, per-thread `DocLang` set by `generate::run`). `--enrich-lang` defaults to `--lang`. Never write a bare English or French literal into a generated page: `scripts/test-j2.py -k one_language` scans both languages on a synthetic C# + ASP.NET MVC repo and fails on any foreign word.
-- **Pre-delivery linter**: `code-explorer validate-docs --repo <project>` walks `.codeexplorer/docs/**/*.md` and reports residual TODOs / unfilled `<!-- GNX:* -->` anchors / broken markdown links / short sections / missing §4 Algorithmes (Sample méthodo). Exits with code 2 on RED — usable as CI gate. Implemented in `crates/code-explorer-cli/src/commands/validate_docs.rs`.
+- **Document language** (`generate --lang fr|en`, default `fr`): one language per document. Every fixed text a generator writes into a deliverable goes through `commands/doc_lang.rs` (`tr(fr, en)`, `trf!` macro, per-thread `DocLang` set by `generate::run`). `--enrich-lang` defaults to `--lang`. Never write a bare English or French literal into a generated page: `scripts/test-offline-documents.py -k one_language` scans both languages on a synthetic C# + ASP.NET MVC repo and fails on any foreign word.
+- **Pre-delivery linter**: `code-explorer validate-docs --repo <project>` walks `.codeexplorer/docs/**/*.md` and reports residual TODOs / unfilled `<!-- GNX:* -->` anchors / broken markdown links / short sections / missing §4 Algorithmes (project template). Exits with code 2 on RED — usable as CI gate. Implemented in `crates/code-explorer-cli/src/commands/validate_docs.rs`.
 
 ## Gotchas
 
