@@ -1,7 +1,13 @@
 [package]
+publish = false
+repository.workspace = true
+homepage.workspace = true
 name = "code-explorer-rag"
-version = "0.3.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Document ingestion and graph anchoring for Code Explorer"
 
 [dependencies]
 code-explorer-core.workspace = true

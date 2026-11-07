@@ -1,5 +1,7 @@
 # Code Explorer
 
+Version 0.3.0 · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
+
 Code Explorer construit une carte locale d’un dépôt : fichiers, symboles, imports,
 appels et héritage. Sa CLI et son serveur MCP permettent de chercher une définition,
 retrouver ses appelants et estimer les conséquences d’une modification, avec les
@@ -22,10 +24,22 @@ non résolues doivent être vérifiés dans le code.
 
 ## Installer la CLI
 
-**Cette branche prépare la version 0.3.0 ; elle ne constitue pas une release publiée.**
-Le chemin rapide ci-dessous vise un binaire précompilé Linux x86-64, une fois
-l’archive publiée. L’objectif est une installation en moins de cinq minutes,
-hors téléchargement ; ce délai n’est pas une mesure du téléchargement GitHub.
+Depuis un checkout des sources, installer la CLI en une commande (Rust ≥ 1.88,
+chaîne C/C++ et dépendances natives nécessaires) :
+
+```bash
+cargo install --locked --path crates/code-explorer-cli
+```
+
+Pour installer depuis la branche publique disponible sur GitHub :
+
+```bash
+cargo install --locked --git https://github.com/phuetz/code-explorer code-explorer-cli
+```
+
+La version installée dépend de la révision publique ; vérifier `code-explorer --version`.
+Pour les binaires précompilés, choisir une archive réellement disponible dans les
+Releases et sa somme correspondante.
 
 Depuis un dossier vide, télécharger l’archive et sa somme depuis la
 [release choisie](https://github.com/phuetz/code-explorer/releases), puis :
@@ -42,9 +56,9 @@ code-explorer --version
 
 Une somme de contrôle détecte une archive altérée ; vérifier aussi la provenance
 avec `gh attestation verify code-explorer-linux-x86_64.tar.gz --repo phuetz/code-explorer`
-lorsque l’attestation de cette release est disponible. Windows et macOS ont leurs
-archives dédiées dans le même workflow ; leur qualification native reste à terminer
-pour cette candidate. Ne pas remplacer un binaire pendant qu’un serveur l’utilise.
+lorsque l’attestation de cette release est disponible. Le workflow fournit des
+archives propres à chaque plateforme ; consulter les prérequis de chacune dans
+[INSTALLATION.md](INSTALLATION.md). Ne pas remplacer un binaire pendant qu’un serveur l’utilise.
 
 Pour construire depuis les sources, Rust ≥ 1.88 et une chaîne C/C++ sont nécessaires :
 
@@ -130,18 +144,20 @@ indexés lisibles de 1 Mio au plus. Il renvoie fichier, ligne et extrait ; les
 fichiers non indexés et sensibles ne sont pas parcourus.
 
 Le [banc des appelants Go](docs/bench/ollama-callers.md) fournit un corpus épinglé,
-un oracle et les commandes de comptage. Résultat historique de la **release 0.2.1**,
-pour une seule question sur le dépôt Ollama :
+un oracle et les commandes de comptage. Le [résultat versionné](docs/bench/ollama-callers-results.json)
+compare une seule question sur Ollama :
 
-| Texte compté | Jetons (`o200k_base`) |
-|---|---:|
-| Réponse MCP `context` | 2 071 |
-| Lecture complète des fichiers repérés | 153 705 |
-| grep seul | 1 100 |
+| Texte compté | 0.2.1 | 0.3.0 | Unité |
+|---|---:|---:|---|
+| Réponse MCP `context` | 2 071 | 3 739 | jetons `o200k_base` |
+| Réponse CLI `context` | 403 | 1 890 | jetons `o200k_base` |
+| Lecture complète des fichiers repérés | 153 705 | 153 705 | jetons `o200k_base` |
+| grep seul | 1 100 | 1 100 | jetons `o200k_base` |
 
 Aucune session d’agent n’a été mesurée. Ces textes apportent des informations
-différentes ; lire des extraits peut coûter moins que la réponse MCP. Ces nombres
-ne sont pas ceux de la candidate courante et ne démontrent aucun gain universel.
+différentes ; lire des extraits peut coûter moins que la réponse MCP. Ce résultat
+historique n’est pas une mesure du binaire installé aujourd’hui et ne démontre
+aucun gain universel.
 La commande de reproduction, après préparation du corpus décrite dans le document :
 
 ```bash
@@ -163,15 +179,18 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
 - Une recherche constituée de caractères invisibles non classés comme espaces
   Unicode peut ne produire aucun résultat. Le graphe n’est pas un compilateur.
 
-## Développement et publication
+## Documentation et développement
 
-[Contribuer](CONTRIBUTING.md) · [Qualification](QUALITE.md) ·
+[Contribuer](CONTRIBUTING.md) ·
 [Construction à froid](docs/BUILDING-COLD.md) · [Changelog](CHANGELOG.md) ·
-[Plan de publication](PLAN-PUBLICATION.md).
+[Installation](INSTALLATION.md).
 
 ## Licence
 
-Business Source License 1.1. Les conditions exactes, notamment l’Additional Use
-Grant et la date de changement de licence, figurent dans [LICENSE](LICENSE).
-Ce dépôt n’annonce pas une autorisation générale ni une interdiction générale
-de tout usage commercial : lire la clause complète applicable à son usage.
+Business Source License 1.1 : usage en production autorisé pour ses propres
+besoins commerciaux internes et pour les usages personnels ou non commerciaux.
+L’Additional Use Grant exclut le service commercial d’intelligence de code à des
+tiers et les produits ou services commerciaux dont la valeur provient
+principalement de Code Explorer. Les usages hors de ce périmètre demandent une
+licence commerciale. Lire [LICENSE](LICENSE) pour les conditions complètes et
+la date de passage à Apache-2.0.

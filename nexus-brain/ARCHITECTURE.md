@@ -32,4 +32,4 @@ To ensure stability and speed of delivery, the ecosystem is split into two speci
 
 ---
 
-*This project is maintained by Agile Up as part of the Software Intelligence suite.*
+*This project is maintained by Patrice Huetz as part of the Software Intelligence suite.*

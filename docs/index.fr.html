@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Code Explorer — intelligence de code par graphe, pour les agents IA</title>
-  <meta name="description" content="Un moteur Rust qui pré-indexe tout ton dépôt en un graphe de connaissance et expose 7 outils essentiels via MCP par défaut (27 avec --all-tools, plus 3 avec --sfd-tools) — appelants, appelés, rayon d'impact — pour que les agents IA comprennent une base de code au lieu de lire les fichiers un par un. 14 langages, 100 % local." />
-  <meta property="og:title" content="Code Explorer — intelligence de code pour agents IA" />
-  <meta property="og:description" content="Graphe de connaissance pré-indexé via MCP. Rayon d'impact en 0,65 s au lieu de lire 35 000 tokens de source. 7 outils MCP essentiels par défaut, 14 langages, 100 % local. Rust." />
+  <title>Code Explorer — intelligence de code par graphe, pour les développeurs</title>
+  <meta name="description" content="Un moteur Rust qui pré-indexe tout ton dépôt en un graphe de connaissance et expose 7 outils essentiels via MCP par défaut (27 avec --all-tools, plus 3 avec --sfd-tools) — appelants, appelés, rayon d'impact — pour que les outils de développement comprennent une base de code au lieu de lire les fichiers un par un. 14 langages, 100 % local." />
+  <meta property="og:title" content="Code Explorer — intelligence de code pour développeurs" />
+  <meta property="og:description" content="Graphe de connaissances local, recherche des symboles et analyse des relations. 7 outils MCP essentiels, 14 langages, moteur Rust." />
   <meta property="og:type" content="website" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -32,13 +32,13 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <span class="pill">Rust · MCP · 14 langages · source-available</span>
-          <h1>Ton agent IA arrête de lire les fichiers un par un. Il comprend <span class="grad">toute la base de code.</span></h1>
+          <h1>Explore toute la structure de ton dépôt.</h1>
           <p class="lead">
             Code Explorer pré-indexe ton dépôt <strong>entier</strong> en un
             <strong>graphe de connaissance</strong> interrogeable — chaque fonction, classe, appel et import —
-            et le sert à n'importe quel agent IA via <a href="https://modelcontextprotocol.io/">MCP</a>. Demande
+            et le sert à vos outils de développement via <a href="https://modelcontextprotocol.io/">MCP</a>. Demande
             <em>« qui appelle ça ? »</em> ou <em>« qu'est-ce qui casse si je modifie ça ? »</em> et obtiens une
-            réponse précise en quelques millisecondes, au lieu de lire fichier après fichier.
+            réponse précise avec les chemins et lignes à vérifier dans les sources.
           </p>
           <div class="cta">
             <a class="btn btn-primary lg" href="https://github.com/phuetz/code-explorer">⭐ Star sur GitHub</a>
@@ -54,19 +54,15 @@
         </div>
         <div class="hero-media">
           <div class="terminal">
-            <div class="term-bar"><i></i><i></i><i></i><span>code-explorer impact</span></div>
-            <div class="term-body"><pre><span class="t-prompt">$</span> <span class="t-cmd">code-explorer impact executePlan --direction both</span>
-
-<span class="t-key">Aval</span> <span class="t-dim">(symboles affectés par un changement) :</span>
-  Niveau 1 (7)  Niveau 2 (39)  Niveau 3 (4)
-  Niveau 4 (7)  Niveau 5 (4)
-<span class="t-key">Amont</span> <span class="t-dim">(symboles qui affectent celui-ci) :</span>
-  Niveau 1 (1)  Niveau 2 (13)  Niveau 3 (22) …
-
-<span class="t-ok">✓ 136 symboles, 5 niveaux — 0,65 s</span>
-<span class="t-dim">  aucun fichier lu · graphe de tout le dépôt</span></pre></div>
+            <div class="term-bar"><i></i><i></i><i></i><span>Banc versionné · jetons o200k_base</span></div>
+            <div class="term-body"><pre>{
+  "ce-cli": 1890,
+  "ce-mcp": 3739,
+  "grep": 1100,
+  "files": 153705
+}</pre></div>
           </div>
-          <p class="caption">Vrai run sur une base de 1 984 fichiers. Une recherche texte ne peut pas calculer ce rayon d'impact transitif, point.</p>
+          <p class="caption">Extrait du résultat enregistré pour 0.3.0, sur une seule question du corpus Ollama. <a href="bench/ollama-callers-results.json">JSON</a></p>
         </div>
       </div>
     </section>
@@ -75,15 +71,15 @@
     <section id="picture" class="section">
       <div class="wrap">
         <h2>Vue d'ensemble</h2>
-        <p class="sub">Votre dépôt est analysé une fois en graphe de connaissances, puis interrogé par les développeurs et les agents IA via MCP.</p>
-        <p><a href="architecture.svg"><img src="architecture.svg" alt="Code Explorer: your repository is parsed with tree-sitter into a knowledge graph of files, symbols, calls, dependencies and changes, queried by developers and AI agents over MCP; impact analysis and 14 languages" style="width:100%;height:auto;border-radius:14px;display:block" loading="lazy"></a></p>
+        <p class="sub">Votre dépôt est analysé une fois en graphe de connaissances, puis interrogé par les développeurs et les outils de développement via MCP.</p>
+        <p><a href="architecture.svg"><img src="architecture.svg" alt="Code Explorer: your repository is parsed with tree-sitter into a knowledge graph of files, symbols, calls, dependencies and changes, queried by developers and development tools over MCP; impact analysis and 14 languages" style="width:100%;height:auto;border-radius:14px;display:block" loading="lazy"></a></p>
       </div>
     </section>
 
     <section id="why" class="section">
       <div class="wrap narrow">
         <h2>Le problème qu'il résout</h2>
-        <p class="sub">Les assistants IA de code (Claude Code, Cursor, Copilot…) lisent les fichiers <strong>un par un, à la demande</strong>.</p>
+        <p class="sub">Les outils de développement lisent les fichiers <strong>un par un, à la demande</strong>.</p>
         <ul class="shipped">
           <li>Ils lisent des <b>dizaines de fichiers</b> pour suivre une seule chaîne d'appels.</li>
           <li>Ils <b>repartent de zéro</b> à chaque conversation.</li>
@@ -97,39 +93,19 @@
     <!-- GAIN -->
     <section id="gain" class="section alt">
       <div class="wrap narrow">
-        <h2>Le gain, mesuré</h2>
-        <p class="sub">Chiffres réels, en indexant une base TypeScript de 1 984 fichiers (l'agent Code Buddy lui-même), mesurés le 2026-07-03.</p>
-
-        <div class="statline">
-          <span>📦 Index : <b>1 984 fichiers</b></span>
-          <span>🔗 <b>67 114 nœuds</b> / <b>153 966 arêtes</b></span>
-          <span>⚡ construit une fois</span>
-        </div>
-
-        <p class="sub" style="margin-top:30px;">Question : <em>« Qu'est-ce qui casse si je modifie <code>executePlan</code> ? »</em></p>
+        <h2>Des textes comptés, un corpus épinglé</h2>
+        <p class="sub">Ollama, révision <code>36a6e994d2f6c4ab94b3555185154d069e5dba87</code>. Une question sur les appelants de <code>ClientFromEnvironment</code> ; 26 fichiers et un oracle de 56 sites d’appel dans 48 fonctions.</p>
         <table class="gain">
-          <thead>
-            <tr><th></th><th>Agent seul (grep + lecture)</th><th>Agent + Code Explorer</th></tr>
-          </thead>
+          <thead><tr><th>Texte</th><th>0.3.0 · o200k_base</th></tr></thead>
           <tbody>
-            <tr>
-              <td class="col-q">Méthode</td>
-              <td class="bad">grep trouve <b>4 fichiers</b> qui mentionnent le nom</td>
-              <td class="good">un seul appel <code>impact</code></td>
-            </tr>
-            <tr>
-              <td class="col-q">Coût</td>
-              <td class="bad">les lire ≈ <b>35 000 tokens</b> <span class="t-dim">(est.)</span></td>
-              <td class="good"><b>0,65 s</b> · un seul appel</td>
-            </tr>
-            <tr>
-              <td class="col-q">Réponse</td>
-              <td class="bad">mentions directes seulement — le rayon d'impact transitif est <b>incalculable</b> par recherche texte</td>
-              <td class="good"><b>136 symboles impactés</b> (75 amont + 61 aval), 5 niveaux de profondeur</td>
-            </tr>
+            <tr><td>MCP context</td><td>3,739</td></tr>
+            <tr><td>CLI context</td><td>1,890</td></tr>
+            <tr><td>grep</td><td>1,100</td></tr>
+            <tr><td>Fichiers complets</td><td>153,705</td></tr>
           </tbody>
         </table>
-        <p class="honest" style="margin-top:24px;">L'enjeu n'est pas que l'économie de tokens. C'est la <strong>capacité</strong> : l'impact transitif complet, un agent en recherche texte ne peut pas le produire de façon fiable — il abandonne après quelques sauts ou il devine. Le graphe le rend en un seul appel.</p>
+        <p class="honest">Mesure de textes enregistrés, pas d’une session complète. Les sorties ne contiennent pas la même information : grep seul est plus court mais ne fournit pas les relations du graphe. Ces chiffres ne prouvent pas un gain universel.</p>
+        <p><a href="bench/ollama-callers.md">Protocole de reproduction</a> · <a href="bench/ollama-callers-results.json">JSON</a></p>
       </div>
     </section>
 
@@ -176,8 +152,8 @@
     <section id="install" class="section alt">
       <div class="wrap narrow">
         <h2>Démarrage rapide</h2>
-        <pre class="code"><code># 1. Build (release, binaire ~35 Mo)
-cargo build --release        # binaire dans target/release/code-explorer
+        <pre class="code"><code># 1. Installer depuis la branche publique (Rust 1.88+ et outils natifs)
+cargo install --locked --git https://github.com/phuetz/code-explorer code-explorer-cli
 
 # 2. Indexer le dépôt une fois (relancer avec --incremental après changements)
 code-explorer analyze .
@@ -198,9 +174,12 @@ code-explorer mcp-install         # écrit .mcp.json pour Claude Code
       <div class="wrap narrow">
         <h2>Licence</h2>
         <p class="lead" style="font-size:1.05rem;">
-          <strong>BSL 1.1.</strong> Libre d'utilisation, d'étude, de test et de dérivation
-          pour tout usage <strong>non commercial</strong> — projets perso, recherche, éducation, évaluation.
-          Consulter l’<a href="../LICENSE">Additional Use Grant complet</a> pour les usages autorisés et les restrictions.
+          <strong>BSL 1.1.</strong> L’usage en production est autorisé pour vos
+          <strong>propres besoins commerciaux internes</strong> et pour les usages personnels ou non commerciaux.
+          Cette autorisation exclut la fourniture d’un service commercial d’intelligence de code à des tiers,
+          ainsi que les produits ou services commerciaux dont la valeur provient principalement de Code Explorer.
+          Les usages hors de cette autorisation demandent une licence commerciale. Consulter l’
+          <a href="../LICENSE">Additional Use Grant complet</a> pour son périmètre, notamment les employés et prestataires.
         </p>
       </div>
     </section>

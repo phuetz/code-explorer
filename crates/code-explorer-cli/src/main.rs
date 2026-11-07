@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "code-explorer",
-    about = "Graph-powered code intelligence for AI agents",
+    about = "Graph-powered code intelligence",
     version,
     author = "Code Explorer contributors",
     long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it via MCP (Model Context Protocol) for code analysis."
@@ -21,7 +21,7 @@ struct Cli {
 enum Commands {
     /// Index a repository into a knowledge graph
     #[command(
-        after_help = "Examples:\n  code-explorer analyze\n  code-explorer analyze D:\\taf\\MyProject\n  code-explorer analyze --force --verbose\n  code-explorer analyze --llm-enrich"
+        after_help = "Examples:\n  code-explorer analyze\n  code-explorer analyze C:\\repos\\MyProject\n  code-explorer analyze --force --verbose\n  code-explorer analyze --llm-enrich"
     )]
     Analyze {
         /// Path to the repository (defaults to current directory)
@@ -318,7 +318,7 @@ enum Commands {
     },
     /// Generate documentation from the knowledge graph
     #[command(
-        after_help = "Examples:\n  code-explorer generate html --path D:\\taf\\MyProject\n  code-explorer generate agent-skill --path D:\\taf\\MyProject\n  code-explorer generate codex-skill --path D:\\taf\\MyProject\n  code-explorer generate pdf --input D:\\taf\\docs\\V2\n  code-explorer generate html --enrich --enrich-profile strict\n  code-explorer generate all --path D:\\taf\\MyProject\n  code-explorer generate inject --path D:\\taf\\MyProject --input inject.json"
+        after_help = "Examples:\n  code-explorer generate html --path C:\\repos\\MyProject\n  code-explorer generate agent-skill --path C:\\repos\\MyProject\n  code-explorer generate codex-skill --path C:\\repos\\MyProject\n  code-explorer generate pdf --input C:\\repos\\docs\\V2\n  code-explorer generate html --enrich --enrich-profile strict\n  code-explorer generate all --path C:\\repos\\MyProject\n  code-explorer generate inject --path C:\\repos\\MyProject --input inject.json"
     )]
     Generate {
         /// JSON result envelope; generated files and exit status are identical
@@ -433,7 +433,7 @@ enum Commands {
     },
     /// Ask a question about the codebase using the knowledge graph + LLM
     #[command(
-        after_help = "Examples:\n  code-explorer ask \"how does authentication work?\"\n  code-explorer ask \"quels controllers appellent le WebAPI?\" --path D:\\taf\\MyProject"
+        after_help = "Examples:\n  code-explorer ask \"how does authentication work?\"\n  code-explorer ask \"quels controllers appellent le WebAPI?\" --path C:\\repos\\MyProject"
     )]
     Ask {
         /// The question to ask
@@ -526,7 +526,7 @@ enum Commands {
     },
     /// Import execution traces (log files) to enrich the knowledge graph
     #[command(
-        after_help = "Examples:\n  code-explorer trace-import D:\\logs\\production.log\n  code-explorer trace-import trace.csv --path D:\\taf\\MyProject"
+        after_help = "Examples:\n  code-explorer trace-import D:\\logs\\production.log\n  code-explorer trace-import trace.csv --path C:\\repos\\MyProject"
     )]
     TraceImport {
         /// Path to the log/trace file
@@ -553,7 +553,7 @@ enum Commands {
 
     /// Import external documentation (Markdown, DOCX) for GraphRAG
     #[command(
-        after_help = "Examples:\n  code-explorer rag-import ./docs\n  code-explorer rag-import D:\\Specs --path D:\\taf\\MyProject\n\nSupported formats: .md (Markdown), .docx (Microsoft Word OOXML). Other files are silently skipped."
+        after_help = "Examples:\n  code-explorer rag-import ./docs\n  code-explorer rag-import D:\\Specs --path C:\\repos\\MyProject\n\nSupported formats: .md (Markdown), .docx (Microsoft Word OOXML). Other files are silently skipped."
     )]
     RagImport {
         /// Path to the documentation directory
@@ -565,7 +565,7 @@ enum Commands {
 
     /// Analyze tracing coverage and detect dead code
     #[command(
-        after_help = "Examples:\n  code-explorer coverage LetterService\n  code-explorer coverage --json\n  code-explorer coverage LetterService --path D:\\taf\\sample-app"
+        after_help = "Examples:\n  code-explorer coverage LetterService\n  code-explorer coverage --json\n  code-explorer coverage LetterService --path C:\\repos\\sample-app"
     )]
     Coverage {
         /// Class/Service name to analyze (omit for global report)
@@ -583,10 +583,10 @@ enum Commands {
         third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Lint generated documentation before delivery (residual TODOs, broken
-    /// links, unfilled GNX anchors, missing §4 Algorithmes per Sample méthodo).
+    /// links, unfilled GNX anchors, missing §4 Algorithmes per project template).
     /// Exits with code 2 if any RED-severity issue is found.
     #[command(
-        after_help = "Examples:\n  code-explorer validate-docs\n  code-explorer validate-docs --repo D:\\taf\\sample-app\n  code-explorer validate-docs --docs-dir D:\\taf\\sample-app\\livrables\\2026-04-26\n  code-explorer validate-docs --json"
+        after_help = "Examples:\n  code-explorer validate-docs\n  code-explorer validate-docs --repo C:\\repos\\sample-app\n  code-explorer validate-docs --docs-dir C:\\repos\\sample-app\\livrables\\2026-04-26\n  code-explorer validate-docs --json"
     )]
     ValidateDocs {
         /// Path to the repository (defaults to current directory)

@@ -1,19 +1,33 @@
 #!/usr/bin/env python3
 """Reject private host details in tracked content, including gzip assets.
 
-The three CGNAT addresses below are project examples, not an IANA-reserved
-range. No other address in the shared-address block is accepted.
+Private names are loaded from an optional external JSON file through
+CODE_EXPLORER_PRIVATE_MARKERS_FILE. Public CI checks network details by default.
+The three shared-address examples below are project fixtures.
 """
 import argparse
 import gzip
 import ipaddress
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
-# Assemble private markers so the checker also checks its own source unchanged.
-PRIVATE = ('/home/' + 'patrice', '/data/' + 'patrice', 'mini' + 'star', 'dark' + 'star')
+
+def private_markers():
+    filename = os.environ.get('CODE_EXPLORER_PRIVATE_MARKERS_FILE')
+    if not filename:
+        return ()
+    markers = json.loads(Path(filename).read_text(encoding='utf-8'))
+    if not isinstance(markers, list) or any(not isinstance(x, str) or not x.strip() for x in markers):
+        raise ValueError('Private markers must be a JSON list of nonempty strings')
+    return tuple(marker.casefold() for marker in markers)
+
+
 SHARED = ipaddress.ip_network('100.' + '64.0.0/10')
 EXAMPLES = {'100.64.0.1', '100.64.0.10', '100.64.0.11'}
 INTERNAL = tuple(ipaddress.ip_network(prefix + rest) for prefix, rest in [
@@ -21,13 +35,13 @@ INTERNAL = tuple(ipaddress.ip_network(prefix + rest) for prefix, rest in [
 IPV4 = re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')
 
 
-def violations(data):
+def violations(data, markers=()):
     if data.startswith(b'\x1f\x8b'):
         data = gzip.decompress(data)
     # Decode binary files too: embedded ASCII private paths must not bypass CI.
     for number, line in enumerate(data.decode('utf-8', 'replace').splitlines(), 1):
-        for marker in PRIVATE:
-            if marker in line.lower():
+        for marker in markers:
+            if marker in line.casefold():
                 yield number, marker
         for match in IPV4.finditer(line):
             try:
@@ -40,10 +54,20 @@ def violations(data):
 
 
 class GuardTests(unittest.TestCase):
+    def test_external_policy_is_loaded_and_casefolded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            policy = Path(folder) / 'markers.json'
+            policy.write_text('["Example Internal Project"]')
+            with patch.dict(os.environ, {'CODE_EXPLORER_PRIVATE_MARKERS_FILE': str(policy)}):
+                self.assertTrue(list(violations(b'EXAMPLE INTERNAL PROJECT', private_markers())))
+                policy.write_text('{"invalid": "shape"}')
+                with self.assertRaises(ValueError):
+                    private_markers()
+
     def test_private_markers_case_insensitive(self):
-        for marker in PRIVATE:
+        for marker in ('internal-example-host', '/home/example-operator'):
             with self.subTest(marker=marker):
-                self.assertTrue(list(violations(marker.upper().encode())))
+                self.assertTrue(list(violations(marker.upper().encode(), (marker,))))
 
     def test_shared_range_boundaries(self):
         for address in ['100.' + '64.0.0', '100.' + '64.0.2', '100.' + '127.255.255']:
@@ -61,9 +85,9 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(list(violations(f"100.{64:03d}.0.2".encode())))
 
     def test_binary_and_gzip(self):
-        private = PRIVATE[0].encode()
-        self.assertTrue(list(violations(b'\x00' + private)))
-        self.assertTrue(list(violations(gzip.compress(private))))
+        private = b'internal-example-host'
+        self.assertTrue(list(violations(b'\x00' + private, (private.decode(),))))
+        self.assertTrue(list(violations(gzip.compress(private), (private.decode(),))))
 
 
 def main():
@@ -76,6 +100,7 @@ def main():
             return 1
     root = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
     paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).split(b'\0')
+    markers = private_markers()
     failures = 0
     count = 0
     for raw in paths:
@@ -84,8 +109,8 @@ def main():
         path = Path(raw.decode('utf-8'))
         count += 1
         try:
-            for number, marker in violations((root / path).read_bytes()):
-                print(f'{path}:{number}: forbidden private detail ({marker})')
+            for number, marker in violations((root / path).read_bytes(), markers):
+                print(f'{path}:{number}: forbidden private detail')
                 failures += 1
         except (OSError, EOFError) as error:
             print(f'{path}: scan failed: {error}')

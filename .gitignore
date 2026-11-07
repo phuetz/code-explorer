@@ -99,3 +99,6 @@ __pycache__/
 
 # Local publication repository, never part of the published source tree
 /.publication/
+
+# Optional local publication policy (never commit private names)
+/private-markers.local.json

@@ -467,7 +467,7 @@ pub(super) fn get_profile_with_overrides(name: &str, config: &LlmConfig) -> Enri
 // ─── Phase 4 helpers: token budget + request shaping ─────────────────
 //
 // Three small functions, each surgical. They exist because the phase
-// 3 smoke run on D:/taf/sample-app showed that raising `max_tokens` to
+// 3 smoke run on C:/repos/sample-app showed that raising `max_tokens` to
 // 32k fixed JSON truncations but broke the 60 s fast-profile timeout
 // and amplified 503 rate-limit pressure from Gemini. The fixes
 // match the patterns we found in google-gemini/gemini-cli's

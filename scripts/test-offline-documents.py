@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""J2 black-box regressions: offline PDF/DOCX (B4, B5) and presentation (B8).
+"""OfflineDocuments black-box regressions: offline PDF/DOCX (B4, B5) and presentation (B8).
 
-Run: python3 scripts/test-j2.py --cli /absolute/path/code-explorer
+Run: python3 scripts/test-offline-documents.py --cli /absolute/path/code-explorer
 Requires Node/Playwright/Chromium (as for the PDF), Poppler (pdftotext),
 bwrap (network namespace without privileges) and strace. A missing tool skips
 the tests that need it, with the reason: never a silent pass.
@@ -24,7 +24,7 @@ args, unittest_args = parser.parse_known_args()
 CLI = str(Path(args.cli).resolve())
 
 OFFLINE = ['bwrap', '--dev-bind', '/', '/', '--unshare-net', '--']
-DIAGRAMS_MD = ('# Rendu J2\n\n```mermaid\nflowchart TD\n A[Analyse] --> B[Documentation]\n```\n\n'
+DIAGRAMS_MD = ('# Rendu OfflineDocuments\n\n```mermaid\nflowchart TD\n A[Analyse] --> B[Documentation]\n```\n\n'
                '```mermaid\nsequenceDiagram\n Client->>Moteur: Générer\n Moteur-->>Client: PDF\n```\n')
 LONG_PATHS = ['MrAdvice.Weaver/Annotation/MarkedNode.cs',
               'MrAdvice.Weaver/Annotation/MarkerDefinition.cs',
@@ -245,10 +245,10 @@ class NetworkTrace(unittest.TestCase):
         self.assertEqual(external_network_operations(trace), [])
 
 
-class J2(unittest.TestCase):
+class OfflineDocuments(unittest.TestCase):
     def setUp(self):
         (ROOT / '_qa').mkdir(exist_ok=True)
-        self.tmp = tempfile.TemporaryDirectory(prefix='ce-j2-', dir=ROOT / '_qa')
+        self.tmp = tempfile.TemporaryDirectory(prefix='ce-offline-', dir=ROOT / '_qa')
         self.root = Path(self.tmp.name)
         (self.root / 'tmp').mkdir()
         self.env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root),
@@ -281,7 +281,7 @@ class J2(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
         for cmd in (['init', '-q'], *(['add', str(p.relative_to(repo))] for p in sorted(repo.rglob('*')) if p.is_file()),
-                    ['-c', 'user.name=J2', '-c', 'user.email=j2@example.invalid', 'commit', '-qm', 'fixture']):
+                    ['-c', 'user.name=OfflineDocuments', '-c', 'user.email=j2@example.invalid', 'commit', '-qm', 'fixture']):
             subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
         self.assertEqual(self.run_cli('analyze', str(repo)).returncode, 0)
         return repo
@@ -293,7 +293,7 @@ class J2(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
         for cmd in (['init', '-q'], *(['add', str(p.relative_to(repo))] for p in sorted(repo.rglob('*')) if p.is_file()),
-                    ['-c', 'user.name=J2', '-c', 'user.email=j2@example.invalid', 'commit', '-qm', 'fixture']):
+                    ['-c', 'user.name=OfflineDocuments', '-c', 'user.email=j2@example.invalid', 'commit', '-qm', 'fixture']):
             subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
         self.assertEqual(self.run_cli('analyze', str(repo)).returncode, 0)
         return repo

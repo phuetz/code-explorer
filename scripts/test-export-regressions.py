@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""J1 black-box regressions. Requires a built CLI, Node/Playwright and Poppler.
+"""ExportRegressions black-box regressions. Requires a built CLI, Node/Playwright and Poppler.
 
-Run: python3 scripts/test-j1.py --cli /absolute/path/code-explorer
+Run: python3 scripts/test-export-regressions.py --cli /absolute/path/code-explorer
 The local HTTP oracle never contacts a model provider. --live runs a real,
 small enrichment through config test, using the caller's existing config.
 """
@@ -24,10 +24,10 @@ args, unittest_args = parser.parse_known_args()
 CLI = str(Path(args.cli).resolve())
 
 
-class J1(unittest.TestCase):
+class ExportRegressions(unittest.TestCase):
     def setUp(self):
         (ROOT / '_qa').mkdir(exist_ok=True)
-        self.tmp = tempfile.TemporaryDirectory(prefix='ce-j1-', dir=ROOT / '_qa')
+        self.tmp = tempfile.TemporaryDirectory(prefix='ce-export-', dir=ROOT / '_qa')
         self.root = Path(self.tmp.name)
         self.env = dict(os.environ, USERPROFILE=str(self.root),
                         CODE_EXPLORER_HOME=str(self.root / 'registry'), NO_COLOR='1')
@@ -45,7 +45,7 @@ class J1(unittest.TestCase):
 
     def test_B1_pdf_real_render(self):
         md = self.root / 'diagrams.md'
-        md.write_text('# Rendu J1\n\n```mermaid\nflowchart TD\n A[Analyse] --> B[Documentation]\n```\n\n'
+        md.write_text('# Rendu ExportRegressions\n\n```mermaid\nflowchart TD\n A[Analyse] --> B[Documentation]\n```\n\n'
                       '```mermaid\nsequenceDiagram\n Client->>Moteur: Générer\n Moteur-->>Client: PDF\n```\n')
         result = self.run_cli('generate', 'pdf', '--input', str(md))
         self.assertEqual(result.returncode, 0)
@@ -85,7 +85,7 @@ class J1(unittest.TestCase):
             conf.parent.mkdir()
             conf.write_text(json.dumps({'provider': 'anthropic', 'model': 'claude-haiku-5-5',
                 'base_url': f'http://127.0.0.1:{server.server_port}/v1',
-                'api_key': 'FAKE-KEY-J1', 'max_tokens': 8192}))
+                'api_key': 'FAKE-KEY-ExportRegressions', 'max_tokens': 8192}))
             result = self.run_cli('config', 'test')
             self.assertEqual(result.returncode, 0)
             self.assertEqual(len(requests), 1)
@@ -121,10 +121,10 @@ class J1(unittest.TestCase):
 
     def test_B10_authors_opt_in(self):
         repo = self.root / 'project'
-        shutil.copytree(os.environ['J1_DOTNET_FIXTURE'],
+        shutil.copytree(os.environ['ExportRegressions_DOTNET_FIXTURE'],
                         repo, ignore=shutil.ignore_patterns('.git', '.codeexplorer', 'bin', 'obj'))
         for cmd in (['init', '-q'], ['add', '.'],
-                    ['-c', 'user.name=J1 PRIVATE AUTHOR', '-c', 'user.email=j1@example.invalid', 'commit', '-qm', 'fixture']):
+                    ['-c', 'user.name=ExportRegressions PRIVATE AUTHOR', '-c', 'user.email=j1@example.invalid', 'commit', '-qm', 'fixture']):
             subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
         self.assertEqual(self.run_cli('analyze', str(repo)).returncode, 0)
         for flags, include in (([], False), (['--include-authors'], True)):
@@ -132,7 +132,7 @@ class J1(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             docs = repo / '.codeexplorer/docs'
             all_text = '\n'.join(p.read_text() for p in docs.rglob('*.md'))
-            self.assertEqual('J1 PRIVATE AUTHOR' in all_text, include)
+            self.assertEqual('ExportRegressions PRIVATE AUTHOR' in all_text, include)
             index = (docs / '_index.json').read_text()
             self.assertEqual('ownership.md' in index, include)
 
@@ -143,12 +143,12 @@ if __name__ == '__main__':
             raise SystemExit('NOT RUN: ANTHROPIC_API_KEY is absent. Configure Anthropic, then rerun with --live.')
         (ROOT / "_qa").mkdir(exist_ok=True)
         # Keep the key in the environment, with an isolated key-free config.
-        with tempfile.TemporaryDirectory(prefix='ce-j1-live-', dir=ROOT / '_qa') as live:
+        with tempfile.TemporaryDirectory(prefix='ce-export-live-', dir=ROOT / '_qa') as live:
             conf = Path(live) / '.codeexplorer/chat-config.json'
             conf.parent.mkdir()
             conf.write_text(json.dumps({'provider': 'anthropic',
                 'base_url': 'https://api.anthropic.com/v1',
-                'model': os.environ.get('J1_ANTHROPIC_MODEL', 'claude-haiku-5-5'),
+                'model': os.environ.get('ExportRegressions_ANTHROPIC_MODEL', 'claude-haiku-5-5'),
                 'max_tokens': 8192}))
             env = dict(os.environ, USERPROFILE=live)
             raise SystemExit(subprocess.call([CLI, 'config', 'test'], env=env))

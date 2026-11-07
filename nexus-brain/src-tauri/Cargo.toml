@@ -3,11 +3,15 @@
 [workspace]
 
 [package]
+publish = false
+license = "BUSL-1.1"
+rust-version = "1.88"
+repository = "https://github.com/phuetz/code-explorer"
 name = "nexus-brain"
 version = "0.3.0"
 edition = "2024"
 description = "Software Knowledge IDE — The Obsidian-like frontend for Code Explorer"
-authors = ["Agile Up"]
+authors = ["Patrice Huetz"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

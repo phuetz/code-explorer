@@ -36,7 +36,7 @@ cd crates/code-explorer-desktop/ui && npm run dev    # Vite dev server
 cd crates/code-explorer-desktop/ui && npm run lint   # ESLint
 cd crates/code-explorer-desktop/ui && npm run build  # tsc + vite build
 
-# Build the standalone web chat (Vite + React 19, was D:/projects/code-explorer-chat)
+# Build the standalone web chat (Vite + React 19)
 cd chat-ui && npm install && npm run build
 # Run web chat in dev (port 5174 — proxies /api /health /mcp to code-explorer serve)
 cd chat-ui && npm run dev
@@ -71,21 +71,20 @@ cargo clippy --workspace
 
 ## Workspace Architecture
 
-12 active crates in `crates/` (code-explorer-lsp, code-explorer-storage, and code-explorer-types are excluded from the workspace), with a strict dependency flow:
+12 active crates in `crates/`, with a strict dependency flow:
 
 ```
 code-explorer-cli (binary: "code-explorer")
   ├── code-explorer-mcp        (MCP server: 7 tools by default, 30 with --all-tools --sfd-tools; stdio/HTTP transport, JSON-RPC 2.0)
   ├── code-explorer-search      (Hybrid search: BM25 + optional ONNX semantic + RRF fusion)
   ├── code-explorer-db          (Database adapter: InMemory backend or optional KuzuDB)
-  ├── code-explorer-ingest      (8-phase ingestion pipeline, parallel with rayon)
+  ├── code-explorer-ingest      (7 static phases plus optional enrichment as phase 8, parallel with rayon)
   │     └── code-explorer-lang  (14 language providers: tree-sitter queries, import resolution, type extraction)
   ├── code-explorer-query       (Query execution)
   ├── code-explorer-output      (Output formatting)
   ├── code-explorer-git         (Git analytics: hotspots, coupling, ownership)
   ├── code-explorer-rag         (GraphRAG: doc chunking and semantic anchoring into the graph)
   └── code-explorer-core        (Core types: KnowledgeGraph, NodeLabel, SymbolTable, config)
-       └── code-explorer-types  (Shared type definitions)
 
 code-explorer-desktop (Tauri v2 desktop app)
   ├── code-explorer-db          (direct graph/index/FTS access, NOT via MCP envelope)
@@ -96,8 +95,8 @@ code-explorer-desktop (Tauri v2 desktop app)
 nexus-brain (separate Tauri v2 app — "Knowledge IDE", Obsidian-like vault editor)
   └── standalone — reads Markdown Vaults exported by Code Explorer, not a workspace member
 
-chat-ui/ (standalone web chat — Vite 7 + React 19 + Tailwind v4)
-  └── browser frontend that talks to `code-explorer serve --http 8080` via JSON-RPC + SSE.
+chat-ui/ (standalone web chat — Vite 8 + React 19 + Tailwind v4)
+  └── browser frontend that talks to `code-explorer serve --port 4747` via JSON-RPC + SSE.
       Imported in May 2026 from a separate repository. Not a Cargo crate —
       `cd chat-ui && npm run dev` on port 5174. Per-folder doc: `chat-ui/CLAUDE.md`.
       Roadmap: `chat-ui/README.md`.
@@ -107,7 +106,7 @@ chat-ui/ (standalone web chat — Vite 7 + React 19 + Tailwind v4)
 
 **Lang** (`code-explorer-lang`): `LanguageProvider` trait with 14 implementations (JS, TS, Python, Java, C, C++, C#, Go, Rust, PHP, Ruby, Kotlin, Swift, Razor). Each provider supplies tree-sitter query strings (`queries/`), import resolvers (`import_resolvers/`), named binding extractors (`named_bindings/`), type extractors, export detection, and call routing. Static dispatch via `registry.rs` (match on language variant, zero-cost).
 
-**Ingest** (`code-explorer-ingest`): Pipeline orchestrator in `pipeline.rs` runs 7 phases (some with sub-phases) sequentially:
+**Ingest** (`code-explorer-ingest`): Pipeline orchestrator in `pipeline.rs` runs 7 static phases (some with sub-phases) sequentially, followed by optional enrichment as phase 8:
 1. **Structure** — filesystem walk, File/Folder nodes
 2. **Parsing** — tree-sitter AST extraction, creates `HasMethod`/`HasProperty` nesting edges via `find_enclosing_class_id` parent-chain walk. Sub-phase 2b detects `.csproj` component libraries
 3. **Imports** — import resolution, File→File edges
@@ -166,8 +165,8 @@ Stdio and HTTP transports. `LocalBackend` coordinates registry loading and tool 
 - **Runtime data**: Indexed repos store data in `.codeexplorer/` (meta.json, graph.bin, csv/).
 - **DOCX brand customisation** (`crates/code-explorer-cli/src/commands/export_docx.rs`): `BrandConfig` loaded from `~/.codeexplorer/brand.json` (or `$CODE_EXPLORER_BRAND_FILE`) overrides client_name / company_name / footer_text / document_title in header, footer, title page, and `docProps/{core,app}.xml`. Missing file = no company branding — binary stays usable without setup.
 - **Offline Mermaid rendering**: the locked Desktop UI Mermaid dependency and its unchanged upstream attribution are embedded at Rust build time by `code-explorer-output/build.rs`. DOCX batches diagrams in one sandboxed browser; PDF uses the same bundle. Content uses an opaque origin, offline context and blocked network/file requests. Set `CODE_EXPLORER_CHROMIUM_CHANNEL=chrome` for installed Chrome; no sandbox fallback. Tests: `reprise_docx_contains_rendered_mermaid_images`, `reprise_pdf_renders_embedded_mermaid`.
-- **Document language** (`generate --lang fr|en`, default `fr`): one language per document. Every fixed text a generator writes into a deliverable goes through `commands/doc_lang.rs` (`tr(fr, en)`, `trf!` macro, per-thread `DocLang` set by `generate::run`). `--enrich-lang` defaults to `--lang`. Never write a bare English or French literal into a generated page: `scripts/test-j2.py -k one_language` scans both languages on a synthetic C# + ASP.NET MVC repo and fails on any foreign word.
-- **Pre-delivery linter**: `code-explorer validate-docs --repo <project>` walks `.codeexplorer/docs/**/*.md` and reports residual TODOs / unfilled `<!-- GNX:* -->` anchors / broken markdown links / short sections / missing §4 Algorithmes (Sample méthodo). Exits with code 2 on RED — usable as CI gate. Implemented in `crates/code-explorer-cli/src/commands/validate_docs.rs`.
+- **Document language** (`generate --lang fr|en`, default `fr`): one language per document. Every fixed text a generator writes into a deliverable goes through `commands/doc_lang.rs` (`tr(fr, en)`, `trf!` macro, per-thread `DocLang` set by `generate::run`). `--enrich-lang` defaults to `--lang`. Never write a bare English or French literal into a generated page: `scripts/test-offline-documents.py -k one_language` scans both languages on a synthetic C# + ASP.NET MVC repo and fails on any foreign word.
+- **Pre-delivery linter**: `code-explorer validate-docs --repo <project>` walks `.codeexplorer/docs/**/*.md` and reports residual TODOs / unfilled `<!-- GNX:* -->` anchors / broken markdown links / short sections / missing §4 Algorithmes (project template). Exits with code 2 on RED — usable as CI gate. Implemented in `crates/code-explorer-cli/src/commands/validate_docs.rs`.
 
 ## Gotchas
 
