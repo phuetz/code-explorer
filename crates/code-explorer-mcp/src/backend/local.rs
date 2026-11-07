@@ -5036,7 +5036,8 @@ mod tests {
             third.path
         );
         backend.default_repo = None;
-        backend.current_dir = Some(dir.clone());
+        // Test registry fallback independently of indexes above the sandbox.
+        backend.current_dir = None;
         assert!(backend.resolve_repo(None).is_err());
         backend.registry = vec![other.clone()];
         assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);

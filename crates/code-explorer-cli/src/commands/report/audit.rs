@@ -14,7 +14,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -1506,9 +1505,8 @@ fn build_actions(a: &Audit) -> Vec<Action> {
 // ─── I/O ────────────────────────────────────────────────────────────────
 
 fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = code_explorer_core::storage::git::command(repo)
         .args(args)
-        .current_dir(repo)
         .output()
         .ok()?;
     if out.status.success() {
