@@ -24,6 +24,11 @@ non résolues doivent être vérifiés dans le code.
 
 ## Installer la CLI
 
+**Windows PowerShell** : suivre le [parcours Windows](INSTALLATION.md#windows-x64--archive-précompilée)
+pour vérifier/extracter le ZIP, construire la CLI seule et lancer la démonstration.
+Les exemples Bash ci-dessous demandent un shell compatible ; PowerShell utilise
+`Get-FileHash`, `Expand-Archive`, `Set-Content` et `$env:PATH`.
+
 Depuis un checkout des sources, installer la CLI en une commande (Rust ≥ 1.88,
 chaîne C/C++ et dépendances natives nécessaires) :
 

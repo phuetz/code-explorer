@@ -8,8 +8,10 @@ Elle ne signe, ne distribue et ne publie rien. Ne jamais compiler dans la cible
 
 Rust ≥ 1.88, Cargo, une chaîne C/C++, Git, Python 3 et les dépendances système
 exigées par les bibliothèques natives. La CI décrit les plateformes prises en charge.
-Node/npm et les dépendances du verrou frontend servent au Mermaid embarqué et
-au rendu de documents ; le rendu DOCX/PDF demande aussi Playwright et Chromium.
+Le paquet Mermaid embarqué est versionné dans les sources ; Node/npm ne sont
+pas requis pour compiler la CLI de base. Le rendu DOCX/PDF avec diagrammes
+demande Node, Playwright et Chromium. Pour PowerShell, suivre le
+[parcours Windows](../INSTALLATION.md#windows--construire-la-cli-depuis-les-sources).
 Les fonctions utilisant un modèle ou une API ne sont pas requises pour le parcours local.
 
 ## Sources et cible isolées
@@ -60,6 +62,13 @@ Les tests Git sur le dépôt lui-même nécessitent un checkout avec son histori
 une archive de sources seule ne les remplace pas. Pour le rendu, utiliser un écran
 Xvfb privé si nécessaire et conserver le sandbox Chromium. Les tests ignorés
 ne sont pas des succès. Consigner le profil, la toolchain et les dépendances externes.
+
+Sous Windows, lancer Python avec `-X utf8` (ou `$env:PYTHONUTF8 = '1'`) pour
+que les fixtures textuelles soient écrites en UTF-8. Les gardes de banc utilisant
+`pwd` et `/dev/shm` sont explicitement ignorées sur Windows. Si les dossiers
+temporaires sont placés dans un dépôt Git déjà indexé, leurs tests de « dépôt
+absent » peuvent hériter du Git ou de l'index parent : utiliser une racine de test
+sans index et borner la découverte Git avec `GIT_CEILING_DIRECTORIES`.
 
 ## Desktop et distribution
 
