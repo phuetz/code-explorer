@@ -2,9 +2,11 @@
 from pathlib import Path
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +19,16 @@ def invalid_function_names(source):
 
 
 class WindowsLauncherTests(unittest.TestCase):
+    def test_html_export_keeps_temporary_sources_in_repository(self):
+        class ReachedSandbox(Exception):
+            pass
+
+        with patch('tempfile.TemporaryDirectory', side_effect=ReachedSandbox) as sandbox:
+            with self.assertRaises(ReachedSandbox):
+                runpy.run_path(str(ROOT / 'scripts/test-html-export.py'))
+        directory = Path(sandbox.call_args.kwargs['dir']).resolve()
+        self.assertTrue(directory.is_relative_to(ROOT / '_qa'), directory)
+
     def test_fallback_rejects_spaces_in_function_identifiers(self):
         self.assertEqual(invalid_function_names("function Invoke-Example Cli {"),
                          ["Invoke-Example Cli"])
