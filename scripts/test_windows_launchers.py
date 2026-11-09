@@ -5,6 +5,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,31 @@ def invalid_function_names(source):
 
 
 class WindowsLauncherTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows batch launcher')
+    def test_release_cli_honors_cargo_target_and_rejects_missing_binary(self):
+        qa = ROOT / '_qa'
+        qa.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='release-launcher-', dir=qa) as folder:
+            root = Path(folder)
+            tools = root / 'tools'
+            tools.mkdir()
+            (tools / 'cargo.cmd').write_bytes(b'@exit /b 0\r\n')
+            target = root / 'target with spaces'
+            binary = target / 'release/code-explorer.exe'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'fixture')
+            env = {**os.environ, 'CARGO_TARGET_DIR': str(target),
+                   'PATH': str(tools) + os.pathsep + os.environ['SYSTEMROOT'] + '\\System32'}
+            command = ['cmd.exe', '/d', '/c', str(ROOT / 'build-release.bat'), 'cli']
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(str(binary), result.stdout)
+            self.assertIn('(0 MB)', result.stdout)
+            binary.unlink()
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('binary not found', result.stdout)
+
     def test_html_export_keeps_temporary_sources_in_repository(self):
         class ReachedSandbox(Exception):
             pass
