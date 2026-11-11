@@ -1,0 +1,23 @@
+[
+  {"query":"driftGrip","expected":[["physics.js","Property","driftGrip"]],"forbidden":[["physics.js","Function","driftGripHelper"]]},
+  {"query":"driftgrip","expected":[["physics.js","Property","driftGrip"]]},
+  {"query":"drift_grip","expected":[["physics.js","Property","driftGrip"]]},
+  {"query":"drift grip","expected":[["physics.js","Property","driftGrip"]]},
+  {"query":"drift","expected":[["physics.js","Property","driftGrip"],["physics.js","Property","driftBoost"],["physics.js","Function","driftGripHelper"]]},
+  {"query":"DEFAULT_TUNING","expected":[["physics.js","Const","DEFAULT_TUNING"]]},
+  {"query":"point","expected":[["physics.js","Function","point"],["physics.js","Property","point"]],"first":["physics.js","Function","point"]},
+  {"query":"toggleAutopilot","expected":[["controls.ts","Function","toggleAutopilot"]]},
+  {"query":"autopilot","expected":[["controls.ts","Function","toggleAutopilot"]]},
+  {"query":"show_finish_screen","expected":[["controls.ts","Function","showFinishScreen"]]},
+  {"query":"finish screen","expected":[["controls.ts","Function","showFinishScreen"]]},
+  {"query":"RemoveBg","expected":[["commands.cs","Class","RemoveBgCommand"]],"forbidden":[["commands.cs","Class","RemoveCommand"],["commands.cs","Class","BgCommand"]]},
+  {"query":"RemoveBgCommand","expected":[["commands.cs","Class","RemoveBgCommand"]]},
+  {"query":"HTTPServer","expected":[["commands.cs","Class","HTTPServer"]]},
+  {"query":"http server","expected":[["commands.cs","Class","HTTPServer"]]},
+  {"query":"HTTP2","expected":[["controls.ts","Function","parseHTTP2Response"]]},
+  {"query":"parseHTTP2Response","expected":[["controls.ts","Function","parseHTTP2Response"]]},
+  {"query":"MAX_SPEED","expected":[["config.py","Const","MAX_SPEED"]]},
+  {"query":"parseFiles","expected":[["config.py","Function","parse_files"]]},
+  {"query":"MissingSymbol","expected":[]},
+  {"query":"queued","expected":[]}
+]

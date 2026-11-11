@@ -1,0 +1,1 @@
+{"id":"msg_011CfpWdP1Fu7yT7WZTPkG5e","choices":[{"finish_reason":"length","index":0,"message":{"role":"assistant","content":""}}],"created":1791450713,"model":"claude-sonnet-5-5","object":"chat.completion","usage":{"completion_tokens":40,"prompt_tokens":79,"total_tokens":119}}

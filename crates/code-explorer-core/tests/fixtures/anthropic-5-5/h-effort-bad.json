@@ -1,0 +1,1 @@
+{"id":"msg_011CfpWdeRwvZA32rKjsWjs6","choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"Hi there! How can I help you today?"}}],"created":1791450716,"model":"claude-sonnet-5-5","object":"chat.completion","usage":{"completion_tokens":14,"prompt_tokens":10,"total_tokens":24}}
