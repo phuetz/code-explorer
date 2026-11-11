@@ -1,7 +1,6 @@
 //! The `context` command: 360-degree symbol view via in-memory snapshot.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::storage::repo_manager;
@@ -9,7 +8,7 @@ use code_explorer_core::symbol::selection::select_symbol_with_test_filter;
 use code_explorer_core::test_paths::is_test_symbol;
 
 pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow::Result<()> {
-    let repo_path = resolve_repo_path(repo)?;
+    let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
     let storage = repo_manager::get_storage_paths(&repo_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
@@ -269,14 +268,4 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
     }
 
     Ok(())
-}
-
-fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<std::path::PathBuf> {
-    match repo {
-        Some(r) => {
-            let p = Path::new(r);
-            Ok(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
-        }
-        None => Ok(std::env::current_dir()?),
-    }
 }
