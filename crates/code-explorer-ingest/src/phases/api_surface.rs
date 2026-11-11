@@ -176,6 +176,7 @@ static RE_RUBY_RAILS: Lazy<Regex> = Lazy::new(|| {
 
 static RE_DJANGO_URL: Lazy<Regex> = Lazy::new(|| {
     // One-line `path("login/", views.LoginView.as_view(), ...)` and `re_path`.
+    // The route may be empty: `path("", views.home)` is Django's root.
     // The handler capture keeps the dotted callable (`views.LoginView.as_view`),
     // not only the last identifier. `(?:^|[^.\w])` rejects `os.path(`.
     // A call split across lines is not seen: the scan is line-based.
@@ -183,7 +184,7 @@ static RE_DJANGO_URL: Lazy<Regex> = Lazy::new(|| {
         r#"(?x)
         (?:^|[^.\w])
         (path|re_path)\s*\(\s*
-        [rRuUbB]*['"]([^'"]+)['"]\s*,\s*
+        [rRuUbB]*['"]([^'"]*)['"]\s*,\s*
         ([A-Za-z_][\w.]*)
         "#,
     )
@@ -906,5 +907,24 @@ mod tests {
             scan_file(&file).is_empty(),
             "the scan is line-based; a split call is not an endpoint"
         );
+    }
+
+    #[test]
+    fn django_root_path_is_counted_next_to_login() {
+        for body in [
+            "path(\"\", views.home)\npath(\"login/\", views.login)\n",
+            "path('', views.home)\npath('login/', views.login)\n",
+        ] {
+            let file = fe("app/urls.py", body, SupportedLanguage::Python);
+            let eps = scan_file(&file);
+            assert_eq!(eps.len(), 2, "the empty root route must be counted:\n{body}");
+            assert_eq!(eps[0].route, "");
+            assert_eq!(eps[0].handler_hint.as_deref(), Some("views.home"));
+            assert_eq!(eps[1].route, "login/");
+            let mut graph = KnowledgeGraph::new();
+            let stats = extract_api_surface(&mut graph, &[file]);
+            assert_eq!(stats.endpoints, 2, "{body}");
+            assert_eq!(stats.django, 2, "{body}");
+        }
     }
 }
