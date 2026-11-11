@@ -964,11 +964,14 @@ fn push_workspace_list(value: &Value, globs: &mut Vec<String>) {
 /// Both shapes are accepted, without a YAML crate:
 /// a block (`packages:` then `- 'packages/*'`) and a one-line list
 /// (`packages: ['packages/*']` or `packages: ["packages/*"]`).
+/// A `#` outside quotes is a comment, so `packages: # monorepo` still opens
+/// the block, and `# don't` is not read as a glob.
 fn pnpm_package_globs(text: &str) -> Vec<String> {
     let mut globs = Vec::new();
     let mut in_packages = false;
     for line in text.lines() {
-        let trimmed = line.trim();
+        let visible = strip_yaml_comment(line);
+        let trimmed = visible.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
@@ -999,6 +1002,32 @@ fn pnpm_package_globs(text: &str) -> Vec<String> {
         }
     }
     globs
+}
+
+/// YAML 1.2: `#` starts a comment only outside quotes, and only at the
+/// start of the line or after whitespace. The returned slice has no comment.
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut prev_ws = true;
+    for (i, ch) in line.char_indices() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            prev_ws = false;
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            prev_ws = false;
+            continue;
+        }
+        if ch == '#' && prev_ws {
+            return line[..i].trim_end();
+        }
+        prev_ws = ch.is_whitespace();
+    }
+    line.trim_end()
 }
 
 /// `packages:` or `packages :` at the start of a trimmed line.
@@ -1580,6 +1609,7 @@ mod tests {
             "packages:\n  - 'packages/*'\n",
             "packages: ['packages/*']\n",
             "packages: [\"packages/*\"]\n",
+            "packages: # monorepo packages\n  - 'packages/*'\n",
         ] {
             let dir = std::env::temp_dir().join(format!(
                 "ce-pnpm-inline-{}-{}",
@@ -1647,6 +1677,42 @@ mod tests {
 
             std::fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// A `#` outside quotes is a YAML comment. `701b2614` read the block under
+    /// `packages: # …`. The inline reader must not treat that comment as the
+    /// whole list, nor an apostrophe in `# don't` as a quoted glob.
+    #[test]
+    fn pnpm_comment_keeps_the_block_list_and_ignores_a_trailing_note() {
+        assert_eq!(
+            pnpm_package_globs("packages: # monorepo packages\n  - 'packages/*'\n"),
+            vec!["packages/*".to_string()],
+            "a comment on the packages key must not hide the block list"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: # 'not-a-glob'\n  - 'packages/*'\n"),
+            vec!["packages/*".to_string()],
+            "quotes inside the key comment are not globs"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: ['packages/*'] # don't\n"),
+            vec!["packages/*".to_string()],
+            "an apostrophe in the trailing comment must not become a glob"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: [\"packages/*\"] # don't\n"),
+            vec!["packages/*".to_string()]
+        );
+        assert_eq!(
+            pnpm_package_globs("packages:\n  - 'packages/*' # don't\n"),
+            vec!["packages/*".to_string()],
+            "a comment on a block item must not be part of the glob"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: ['pkg#foo/*']\n"),
+            vec!["pkg#foo/*".to_string()],
+            "a hash inside quotes stays in the glob"
+        );
     }
 
     #[test]
