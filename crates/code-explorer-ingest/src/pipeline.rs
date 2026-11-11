@@ -420,6 +420,7 @@ pub async fn run_pipeline(
         api_stats.go += stats.go;
         api_stats.php += stats.php;
         api_stats.ruby += stats.ruby;
+        api_stats.django += stats.django;
     }
     let duration = phase_start.elapsed();
     tracing::info!(
