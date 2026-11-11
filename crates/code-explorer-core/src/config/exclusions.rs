@@ -626,4 +626,46 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&outside).ok();
     }
+
+    #[test]
+    fn indexing_exclusions_doc_matches_the_help_always_on_list() {
+        let doc = include_str!("../../../../docs/indexing-exclusions.md");
+        let section = doc.split_once("## The default list").expect("section").1;
+        let block = section.split("```").nth(1).expect("fenced default list");
+        let tokens: Vec<&str> = block.split_whitespace().collect();
+        let mut problems = Vec::new();
+        for name in DEFAULT_EXCLUDE_DIRS {
+            if !tokens.contains(name) {
+                problems.push(format!("missing `{name}`"));
+            }
+            if !NO_DEFAULT_EXCLUDES_HELP.contains(name) {
+                problems.push(format!("help is missing `{name}`"));
+            }
+        }
+        for glob in DEFAULT_EXCLUDE_GLOBS {
+            if !tokens.contains(glob) {
+                problems.push(format!("missing `{glob}`"));
+            }
+            if !NO_DEFAULT_EXCLUDES_HELP.contains(glob) {
+                problems.push(format!("help is missing `{glob}`"));
+            }
+        }
+        if tokens.contains(&"packages") {
+            problems.push(
+                "packages is listed as always excluded; the help keeps it for NuGet only"
+                    .to_string(),
+            );
+        }
+        if tokens.len() != DEFAULT_EXCLUDE_DIRS.len() + DEFAULT_EXCLUDE_GLOBS.len() {
+            problems.push(format!(
+                "fenced list has {} names, the always-on list has {}",
+                tokens.len(),
+                DEFAULT_EXCLUDE_DIRS.len() + DEFAULT_EXCLUDE_GLOBS.len()
+            ));
+        }
+        assert!(
+            problems.is_empty(),
+            "docs/indexing-exclusions.md vs --help: {problems:?}\n{block}"
+        );
+    }
 }
