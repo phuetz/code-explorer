@@ -354,6 +354,12 @@ fn read_repo_patterns(repo_path: &Path) -> (Vec<String>, Vec<String>) {
 mod tests {
     use super::*;
 
+    /// `bin` must not match inside `binary`. Names keep `.`, `_` and `*`.
+    fn help_lists_name(help: &str, name: &str) -> bool {
+        help.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '*')))
+            .any(|token| token == name)
+    }
+
     #[test]
     fn quarantine_is_excluded_by_default_but_can_be_included_explicitly() {
         let rules = ExclusionRules::with_defaults();
@@ -638,7 +644,7 @@ mod tests {
             if !tokens.contains(name) {
                 problems.push(format!("missing `{name}`"));
             }
-            if !NO_DEFAULT_EXCLUDES_HELP.contains(name) {
+            if !help_lists_name(NO_DEFAULT_EXCLUDES_HELP, name) {
                 problems.push(format!("help is missing `{name}`"));
             }
         }
@@ -646,7 +652,7 @@ mod tests {
             if !tokens.contains(glob) {
                 problems.push(format!("missing `{glob}`"));
             }
-            if !NO_DEFAULT_EXCLUDES_HELP.contains(glob) {
+            if !help_lists_name(NO_DEFAULT_EXCLUDES_HELP, glob) {
                 problems.push(format!("help is missing `{glob}`"));
             }
         }
@@ -667,5 +673,13 @@ mod tests {
             problems.is_empty(),
             "docs/indexing-exclusions.md vs --help: {problems:?}\n{block}"
         );
+    }
+
+    #[test]
+    fn help_name_match_rejects_a_longer_word() {
+        assert!(!help_lists_name("dist, binary, target", "bin"));
+        assert!(help_lists_name("dist, bin, target", "bin"));
+        assert!(help_lists_name(NO_DEFAULT_EXCLUDES_HELP, "bin"));
+        assert!(help_lists_name(NO_DEFAULT_EXCLUDES_HELP, "*.bak"));
     }
 }
