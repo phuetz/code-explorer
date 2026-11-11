@@ -960,6 +960,10 @@ fn push_workspace_list(value: &Value, globs: &mut Vec<String>) {
 }
 
 /// The `packages:` list of a pnpm-workspace.yaml. Only that list is read.
+///
+/// Both shapes are accepted, without a YAML crate:
+/// a block (`packages:` then `- 'packages/*'`) and a one-line list
+/// (`packages: ['packages/*']` or `packages: ["packages/*"]`).
 fn pnpm_package_globs(text: &str) -> Vec<String> {
     let mut globs = Vec::new();
     let mut in_packages = false;
@@ -970,7 +974,19 @@ fn pnpm_package_globs(text: &str) -> Vec<String> {
         }
         let top_level = !line.starts_with(' ') && !line.starts_with('\t');
         if top_level {
-            in_packages = trimmed == "packages:" || trimmed.starts_with("packages:");
+            if let Some(rest) = packages_key_rest(trimmed) {
+                let rest = rest.trim();
+                if rest.is_empty() {
+                    in_packages = true;
+                } else {
+                    // The value is complete on this line. Indented lines that
+                    // follow belong to another key, not to this list.
+                    in_packages = false;
+                    push_quoted_pnpm_items(rest, &mut globs);
+                }
+            } else {
+                in_packages = false;
+            }
             continue;
         }
         if !in_packages {
@@ -983,6 +999,35 @@ fn pnpm_package_globs(text: &str) -> Vec<String> {
         }
     }
     globs
+}
+
+/// `packages:` or `packages :` at the start of a trimmed line.
+/// The remainder is the inline value, empty when the list is a block.
+fn packages_key_rest(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("packages")?;
+    rest.trim_start().strip_prefix(':')
+}
+
+/// Quoted globs inside `['packages/*', "apps/*"]`. Unquoted tokens are left
+/// out: pnpm quotes these globs, and reading the quotes needs no parser.
+fn push_quoted_pnpm_items(text: &str, globs: &mut Vec<String>) {
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\'' && ch != '"' {
+            continue;
+        }
+        let mut item = String::new();
+        for next in chars.by_ref() {
+            if next == ch {
+                break;
+            }
+            item.push(next);
+        }
+        let item = item.trim().trim_matches('/');
+        if !item.is_empty() && !globs.iter().any(|existing| existing == item) {
+            globs.push(item.to_string());
+        }
+    }
 }
 
 fn workspace_glob_match(pattern: &str, path: &str) -> bool {
@@ -1525,6 +1570,83 @@ mod tests {
         assert!(!configs.workspace_packages.contains_key("@acme/skipped"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `@w/lib` must become an IMPORTS edge for the block list and for the
+    /// one-line list, with single or double quotes.
+    #[test]
+    fn scoped_import_is_an_imports_edge_for_block_and_inline_pnpm_workspace() {
+        for yaml in [
+            "packages:\n  - 'packages/*'\n",
+            "packages: ['packages/*']\n",
+            "packages: [\"packages/*\"]\n",
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "ce-pnpm-inline-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let write = |rel: &str, body: &str| {
+                let path = dir.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, body).unwrap();
+            };
+            write("pnpm-workspace.yaml", yaml);
+            write("packages/lib/package.json", r#"{"name":"@w/lib"}"#);
+            write("packages/lib/src/index.ts", "export const value = 1;\n");
+            write(
+                "packages/app/src/main.ts",
+                "import { value } from \"@w/lib\";\n",
+            );
+
+            let lib = "packages/lib/src/index.ts";
+            let app = "packages/app/src/main.ts";
+            let files = vec![
+                FileEntry {
+                    path: lib.to_string(),
+                    content: "export const value = 1;\n".to_string(),
+                    size: 24,
+                    language: Some(SupportedLanguage::TypeScript),
+                },
+                FileEntry {
+                    path: app.to_string(),
+                    content: "import { value } from \"@w/lib\";\n".to_string(),
+                    size: 34,
+                    language: Some(SupportedLanguage::TypeScript),
+                },
+            ];
+            let extracted = ExtractedData {
+                imports: vec![crate::phases::parsing::ExtractedImport {
+                    file_path: app.to_string(),
+                    raw_import_path: "@w/lib".to_string(),
+                    binding_text: Some("import { value } from \"@w/lib\";".to_string()),
+                    language: "typescript".to_string(),
+                }],
+                ..Default::default()
+            };
+            let mut graph = KnowledgeGraph::new();
+            let symbols = SymbolTable::new();
+            resolve_imports(&mut graph, &dir, &files, &extracted, &symbols)
+                .unwrap_or_else(|err| panic!("resolve_imports failed for {yaml:?}: {err}"));
+
+            let imports: Vec<_> = graph
+                .iter_relationships()
+                .filter(|rel| rel.rel_type == RelationshipType::Imports)
+                .collect();
+            assert_eq!(
+                imports.len(),
+                1,
+                "yaml {yaml:?} must resolve @w/lib to one IMPORTS edge, got {imports:?}"
+            );
+            assert_eq!(imports[0].source_id, generate_id("File", app));
+            assert_eq!(imports[0].target_id, generate_id("File", lib));
+            assert_eq!(imports[0].confidence, 0.9);
+
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]
