@@ -58,6 +58,8 @@ Desktop.ini
 .env
 .env.local
 .env.*.local
+.env.production
+!.env.production.example
 
 # Local notes / scratch (not part of the project)
 /next-steps.md
