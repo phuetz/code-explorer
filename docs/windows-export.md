@@ -68,6 +68,39 @@ seule l'exécution réelle en session 1 peut valider DPAPI sur cette machine.
 Si le banc est lancé par un pont partagé, ses écritures hors du dépôt
 doivent également être autorisées par le lanceur du lot.
 
+### Portée des contrôles Linux et Windows
+
+Sous Linux, `python3 -m unittest discover -s scripts -p
+test_windows_dpapi_harness.py -v` découvre six tests et les ignore tous : la
+classe exige Windows, `powershell.exe` et LM Resizer. Son code de sortie 0
+ne valide donc ni l'orchestration PowerShell ni DPAPI.
+
+Même exécutés sous Windows, ces six tests restent des contrôles du harnais :
+conservation du profil et configuration Cargo, refus d'une session 0 simulée,
+capture LM Resizer d'un `cmd.exe` synthétique (sortie 37, empreinte du binaire
+et copie exacte du tee), restauration d'un index après code non nul ou
+exception, puis ordre des étapes et priorité des erreurs avec une session 1
+simulée. Ils ne lancent ni Cargo ni Code Explorer ; les étapes du produit
+sont remplacées par des fonctions de test.
+
+Le filtre `cargo test --locked --offline -p code-explorer-core secret_store`
+exécute cinq tests sous Linux : refus d'un lien symbolique, comparaison de
+chaînes, aller-retour mémoire, lecture du format historique et indicateur de
+migration. Sur cette plateforme, l'encodage et le décodage recopient les
+octets et la migration est désactivée. Les deux tests propres à Windows
+(diagnostic d'accès refusé et stockage différent du clair avec en-tête DPAPI)
+ne sont pas compilés. De même, `doctor --secrets` annonce explicitement sous
+Linux que son diagnostic mémoire ne valide pas DPAPI.
+
+Une preuve DPAPI exige le vrai binaire Windows, exécuté dans la session de
+bureau attendue, avec le profil du même utilisateur chargé : conserver la
+tête source, l'empreinte du binaire, la session, les codes natifs et les
+journaux complets de `doctor --secrets` et des tests `secret_store`.
+Un succès du harnais synthétique, une compilation croisée ou une commande
+distante en session de service ne remplace pas cette recette. Le banc ne
+prouve pas à lui seul le refus de déchiffrement par un autre utilisateur,
+une migration persistée complète ou une connexion OAuth réelle.
+
 ## Assemblage local (sans publication)
 
 ```text
