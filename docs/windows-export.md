@@ -74,7 +74,11 @@ doivent également être autorisées par le lanceur du lot.
 python scripts/package-windows-export.py --binary target/debug/code-explorer.exe --output candidat.zip
 ```
 
-Pour préparer un paquet hors ligne, ajouter `--runtime-archive runtime.zip`.
+Pour préparer un paquet hors ligne, ajouter `--runtime-archive runtime.zip`
+et `--extra-licenses inventaire-runtime.json`. Ce dernier doit inventorier
+chaque fichier ajouté (empreinte, licence, notice complète), y compris les
+DLL voisines de l'exécutable. Le format et les obligations sont décrits dans
+[les licences de release](RELEASE-LICENSES.md#paquets-et-compléments-windows).
 Cette archive doit contenir uniquement `export-runtime/node_modules/` (issu
 du verrou npm) et `export-runtime/browsers/` (Chromium pour Windows x64).
 Node.js demeure un prérequis externe. Le script refuse un fichier ZIP de

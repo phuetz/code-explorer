@@ -17,6 +17,8 @@ import zipfile
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--runtime-archive', type=Path, required=True)
+    p.add_argument('--extra-licenses', type=Path, required=True,
+                   help='Inventaire et notices qualifiés du runtime et des DLL')
     p.add_argument('--ort-cache-source', type=Path)
     args = p.parse_args()
     if os.name != 'nt':
@@ -90,7 +92,7 @@ def main():
             return 1
     binary = Path(env['CARGO_TARGET_DIR']) / 'debug' / 'code-explorer.exe'
     package = qa / 'code-explorer-windows-export-candidat.zip'
-    _, passed = run('assemble', [sys.executable, 'scripts/package-windows-export.py', '--binary', str(binary), '--output', str(package), '--runtime-archive', str(args.runtime_archive.resolve())])
+    _, passed = run('assemble', [sys.executable, 'scripts/package-windows-export.py', '--binary', str(binary), '--output', str(package), '--runtime-archive', str(args.runtime_archive.resolve()), '--extra-licenses', str(args.extra_licenses.resolve())])
     if not passed: return 1
     installed = qa / 'Installation export Windows'
     with zipfile.ZipFile(package) as z:

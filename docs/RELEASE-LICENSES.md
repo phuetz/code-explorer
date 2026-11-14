@@ -1,0 +1,173 @@
+# Licences des paquets CLI
+
+Ce document accompagne `LICENSE`, `THIRD-PARTY-NOTICES` et
+`licenses/inventory.json`. Il décrit les dépendances de la CLI construite sans
+option supplémentaire par `.github/workflows/release.yml`, pour Linux x64,
+Windows x64 et macOS ARM64. Il ne vaut pas qualification de publication.
+
+## Inventaire reproductible
+
+`scripts/release-licenses.py` est l'équivalent versionné d'un inventaire
+`cargo about` pour ce périmètre. Il utilise `cargo metadata --locked --offline`
+et, **pour chaque cible**, `cargo tree --locked --offline -p code-explorer-cli
+--target <cible> --edges normal,build --prefix none --format '{p}'`.
+Les dépendances de test sont exclues. Les outils de compilation et macros sont
+conservés par prudence ; l'inventaire est un surensemble de ce que l'édition
+des liens conserve effectivement. Ce n'est pas une liste aveugle de Cargo.lock
+ni une prétention de désassembler trois binaires natifs.
+
+La fermeture des dépendances d'exécution de **Mermaid 12.3.0** vient du verrou
+`crates/code-explorer-desktop/ui/package-lock.json`. Le build Rust lit pourtant
+le bundle déjà versionné dans `crates/code-explorer-output/assets/mermaid` :
+le hash de ce bundle fait donc aussi partie des entrées surveillées. Certaines
+dépendances peuvent être éliminées du bundle ; leurs notices sont conservées.
+Les archives npm sont vérifiées avec leur `integrity`, sans installation ni
+exécution de script. Le verrou `export-runtime/package-lock.json` apporte les
+notices de Playwright et playwright-core 1.59.1, et de l'option fsevents pour
+macOS, même si ce dernier n'est pas installé sur Windows.
+
+Les textes de licence, copyright et NOTICE sont conservés intégralement dans
+`THIRD-PARTY-NOTICES`, dédupliqués par SHA-256. Les sous-répertoires natifs des
+crates sont parcourus aussi : ring/BoringSSL, Oniguruma et les composants
+vendus avec les crates ne disparaissent pas derrière la licence du wrapper.
+Seuls le BOM UTF-8, les fins de ligne et les espaces de fin de ligne sont
+normalisés ; les textes et attributions ne sont pas réécrits.
+Quand le paquet Cargo omet sa licence (notamment plusieurs grammaires
+tree-sitter), le texte est récupéré dans le dépôt amont à la révision de
+`.cargo_vcs_info.json`, jamais à la tête courante. Les liens exacts sont dans
+l'inventaire. Pour khroma 2.1.0, le manifeste omet la licence ; le fichier
+`package/license` déclare MIT et justifie l'exception explicite du générateur.
+Le paquet tree-sitter-swift 0.7.1 omet aussi LICENSE et marque sa source
+`dirty` : le texte MIT récupéré à sa révision déclarée est joint, mais la
+correspondance avec cette source modifiée reste signalée à la relecture.
+
+ONNX Runtime est un second niveau de dépendance : `ort-sys 2.0.0-rc.12`
+télécharge par défaut les archives CPU **1.24.2** depuis sa table `dist.txt`.
+Les trois téléchargements sont vérifiés par le SHA-256 de cette table ;
+l'inventaire donne aussi les fichiers natifs et leurs empreintes. La licence
+Microsoft et son `ThirdPartyNotices.txt` de la même version sont joints.
+Cette notice couvre plusieurs variantes (dont Eigen sous MPL-2.0 et des
+composants optionnels) ; elle ne prouve pas à elle seule la composition de
+chaque bibliothèque statique pyke. Ce point reste signalé `review_required`.
+La sélection MIT de ces entrées concerne ONNX Runtime lui-même, et ne
+relicencie pas ses dépendances.
+
+Pour reproduire, utiliser Python **3.11+**, Cargo/Rust avec les dépendances
+verrouillées disponibles dans un CARGO_HOME isolé, et un accès réseau pour les
+textes/amonts et les paquets npm. Aucun build n'est nécessaire :
+
+```sh
+python3 scripts/release-licenses.py --generate --cache _qa/license-cache
+python3 scripts/release-licenses.py --check
+python3 -m unittest discover -s scripts -p test_release_licenses.py -v
+```
+
+`--check` est hors ligne. Il refuse une modification des manifestes, verrous,
+licences propres au produit, du bundle, du générateur, ou du workflow de
+release sans régénération. Il contrôle les sélections et l'intégrité des
+notices. Ce contrôle de fraîcheur ne remplace pas une nouvelle revue des
+licences quand les dépendances changent. Une construction avec d'autres
+features, un Mermaid de remplacement ou un ORT fourni via l'environnement
+demande son propre inventaire et sa recette.
+Les empreintes des entrées textuelles normalisent CRLF en LF pour les
+extractions Git Windows ; celles des téléchargements et payloads portent
+toujours sur leurs octets bruts.
+
+## Choix non GPL et obligations conservées
+
+| Composant ou expression | Choix appliqué | À conserver / fournir |
+|---|---|---|
+| `MIT OR Apache-2.0` et anciennes variantes avec `/` | MIT | Copyright, autorisation et exclusion de garantie intégralement. |
+| `MIT AND …` ou autre conjonction | Toutes les branches `AND` | Les obligations s'additionnent ; aucune branche n'est perdue. |
+| DOMPurify 3.4.17 : `MPL-2.0 OR Apache-2.0` | Apache-2.0 | Licence, attributions et notices ; signaler d'éventuelles modifications. |
+| elkjs 0.12.1 : `EPL-2.0 OR GPL-3.0-or-later` | **EPL-2.0**, sans recours à la licence secondaire GPL | Notice EPL et disponibilité des sources couvertes, y compris modifications éventuelles. |
+| colored 3.1.1 | MPL-2.0 | Notice et disponibilité des sources des fichiers couverts, y compris modifications éventuelles. |
+| ring : `Apache-2.0 AND ISC` | Apache-2.0 **et** ISC | Textes et attributions de ring et du code natif embarqué. |
+| Mermaid, Lodash/Underscore, Cytoscape et autres composants MIT | MIT | Textes et copyrights originaux, y compris les commentaires de licence anciens du bundle. |
+
+La source exacte des crates est accessible par les URL de téléchargement
+crates.io de l'inventaire. Les archives npm, avec leurs URL et empreintes,
+restent accessibles au même endroit. Pour les sources Java de l'algorithme
+ELK et les scripts de génération d'elkjs, conserver aussi le projet amont
+[elkjs 0.12.1, révision publiée](https://github.com/kieler/elkjs/tree/624ae90aa37110033a8af59c5ccbb292708b4317) et sa correspondance
+avec [Eclipse ELK](https://github.com/eclipse-elk/elk). Avant distribution,
+la recette doit vérifier et archiver les sources correspondantes couvertes
+EPL/MPL ; une URL tierce n'est pas une promesse de disponibilité indéfinie.
+Aucune modification de ces composants tiers n'est faite par ce lot.
+
+Références des obligations : [Apache-2.0, article 4](https://www.apache.org/licenses/LICENSE-2.0),
+[MPL-2.0, distribution des formes exécutables](https://www.mozilla.org/en-US/MPL/2.0/FAQ/),
+[EPL-2.0, distribution et licence secondaire](https://www.eclipse.org/legal/epl-2.0/faq/).
+Les textes complets joints priment sur ce résumé.
+
+Le parseur refuse les expressions mal formées et les licences sans branche
+autorisée. Il n'accepte aucune GPL ni LGPL dans la fermeture Rust/npm.
+La présence du mot GPL dans une alternative non choisie, dans la licence
+BSL ou dans le texte MPL n'est pas une sélection de GPL.
+
+## Paquets et compléments Windows
+
+Les trois archives CLI de release incluent la licence racine, les notices,
+l'inventaire et ce document. Les commandes d'assemblage, sans publication :
+
+```sh
+python3 scripts/package-release.py --binary target/release/code-explorer --output candidate.tar.gz
+python3 scripts/package-windows-export.py --binary target/release/code-explorer.exe --output candidate.zip
+```
+
+Les DLL voisines de l'exécutable et le runtime Windows optionnel contiennent
+des composants que les verrous Rust/npm ne décrivent pas complètement
+(Chromium, FFmpeg, dépendances système, etc.). L'assembleur exige désormais
+`--extra-licenses <manifeste.json>` avant de les joindre. Le préparateur doit
+relire la licence et les obligations de chaque composant ; il n'y a pas de
+case d'approbation automatique inventée par ce lot. Format du manifeste :
+
+```json
+{
+  "schema": 1,
+  "files": {
+    "example.dll": {
+      "sha256": "EMPREINTE_DES_OCTETS_REELLEMENT_JOINTS",
+      "license": "MIT",
+      "notice": "TEXTE_COMPLET_ET_COPYRIGHT_DU_COMPOSANT"
+    }
+  }
+}
+```
+
+Les clés sont exactement les noms dans le ZIP : `example.dll` ou
+`export-runtime/node_modules/...`, `export-runtime/browsers/...`. Tous les
+fichiers supplémentaires doivent apparaître, avec leur empreinte et leur
+notice. Le manifeste et les notices complémentaires sont joints au paquet.
+Une licence LGPL n'est acceptée par cette voie que pour un `.dll`, `.so`,
+`.dylib` ou `.exe` distinct, avec `separate_library: true` et la notice jointe.
+Ce marqueur exige une vérification réelle du préparateur ; les sources,
+possibilités de remplacement/reliaison et autres obligations LGPL restent à
+qualifier. Une bibliothèque LGPL liée statiquement n'est pas autorisée par
+cette règle. Aucun runtime Chromium préparé n'a été qualifié par ce lot.
+Node.js et le navigateur téléchargé par `install-export.cmd` ne sont pas
+contenus dans l'archive CLI de base ; les notices livrées par leur propre
+distribution doivent être conservées après installation.
+
+Les installateurs **desktop**, **NexusBrain**, le kit USB avec chat et leurs
+frontends sont des livrables distincts ; cet inventaire CLI ne les couvre pas.
+Leurs configurations ne sont pas modifiées pour faire passer les notices CLI
+pour un inventaire complet de ces applications. Ils demandent un inventaire
+Rust/npm/native propre avant toute livraison.
+
+## Décisions à prendre par Patrice
+
+- **Périmètre MIT/BSL** : `chat-ui/LICENSE` dit MIT, copyright 2026 Patrice
+  Huetz ; la racine et les crates déclarent BUSL-1.1. Patrice doit préciser si
+  le MIT vise tout le chat, certains fichiers ou une autre frontière, et
+  comment cette frontière s'applique au kit USB/desktop qui combine les deux.
+  Ce lot ne remplace ni ne déplace ces licences et ne prétend pas retirer des
+  droits sur d'anciennes distributions MIT. Aucun ancien historique n'est
+  réécrit ; la future publication à racine neuve reste un autre lot.
+- **Publication** : nom et URL du dépôt public **À DÉCIDER** ; version publique
+  **À DÉCIDER** (la valeur de travail 0.3.0 n'est pas une décision) ; clé et
+  politique de signature **À DÉCIDER**.
+- **Natif** : recette des bibliothèques ONNX statiquement liées et des
+  compléments Windows ; conservation des sources EPL/MPL correspondantes.
+  Signaler tout doute ou LGPL statique à Patrice ; ne pas l'accepter au nom
+  d'une notice générique ou de la licence du wrapper.
