@@ -2,6 +2,7 @@
 """Régressions des quatre bloquants de la relecture du 14 novembre."""
 import builtins
 import hashlib
+import getpass
 import importlib.util
 import io
 import os
@@ -48,6 +49,73 @@ class LicenseReview(unittest.TestCase):
                 with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
                     preparation.prepare(binary, candidate)
                 self.assertFalse(candidate.exists())
+
+    def test_native_preparation_remaps_foreign_roots_and_rejects_unterminated_names(self):
+        paths = load('release-paths')
+        preparation = load('prepare-release-binary')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            roots = paths.build_paths(Path('/unusual-volume/confidential-build'),
+                {'HOME': '/unusual-home/build-operator', 'CARGO_HOME': '/unusual-volume/confidential-build/cache'},
+                username='build-operator')
+            policy = folder / 'paths.json'
+            policy.write_text(json.dumps(roots))
+            binary, output = folder / 'binary', folder / 'portable'
+            source = b'header\0/unusual-volume/confidential-build/cache/registry/example/src/scanner.c\0tail'
+            binary.write_bytes(source)
+            preparation.prepare(binary, output, policy)
+            self.assertEqual(len(source), output.stat().st_size)
+            self.assertNotIn(b'confidential-build', output.read_bytes())
+            self.assertIn(b'/cargo/', output.read_bytes())
+            self.assertEqual(binary.read_bytes(), source)
+            binary.write_bytes(preparation.NATIVE_PREFIX + b'onnxruntime/core/file.cc')
+            with self.assertRaises(ValueError):
+                preparation.prepare(binary, folder / 'unterminated', policy)
+            self.assertFalse((folder / 'unterminated').exists())
+
+    def test_foreign_path_policy_reaches_both_packagers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            policy = folder / 'paths.json'
+            policy.write_text(json.dumps({'schema': 1, 'remaps': [
+                {'from': '/odd-volume/private-checkout', 'to': '/src/project'}],
+                'markers': ['remote-operator', 'private-checkout']}))
+            for script, suffix in [('package-release', '.tar.gz'), ('package-windows-export', '.zip')]:
+                for marker in [b'/odd-volume/private-checkout/src/lib.rs', b'workspace/remote-operator/src/lib.rs',
+                               b'private-checkout']:
+                    binary = folder / 'binary'
+                    binary.write_bytes(b'header\0' + marker + b'\0')
+                    output = folder / ('refused' + suffix)
+                    with self.subTest(script=script, marker=marker), self.assertRaisesRegex(ValueError, 'personnel'):
+                        load(script).package(binary, output, path_policy=policy)
+                    self.assertFalse(output.exists())
+
+    def test_long_source_root_crossing_chunks_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            policy = Path(folder) / 'paths.json'
+            root = '/odd-volume/' + 'q' * 200
+            policy.write_text(json.dumps({'schema': 1, 'remaps': [{'from': root, 'to': '/cargo'}], 'markers': []}))
+            marker = root.encode()
+            content = b'x' * ((1 << 20) - len(marker)) + b'\0' + marker + b'/file.rs\0'
+            with self.assertRaisesRegex(ValueError, 'personnel'):
+                load('release-licenses').check_binary_stream(io.BytesIO(content), policy)
+
+    def test_release_builder_keeps_existing_flags_and_maps_complete_cargo_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            policy = folder / 'paths.json'
+            cargo = folder / 'private-dependencies'
+            env = {'CARGO_HOME': str(cargo), 'CARGO_ENCODED_RUSTFLAGS': '--cfg\x1fexisting_flag'}
+            with patch.dict(os.environ, env), patch('subprocess.run') as execute:
+                load('build-release').build(policy, 'x86_64-unknown-linux-gnu')
+            command = execute.call_args.args[0]
+            flags = execute.call_args.kwargs['env']['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+            self.assertEqual(command, ['cargo', 'build', '--locked', '--release', '-p', 'code-explorer-cli',
+                                       '--target', 'x86_64-unknown-linux-gnu'])
+            self.assertEqual(flags[:2], ['--cfg', 'existing_flag'])
+            self.assertIn('--remap-path-prefix=' + str(cargo) + '=/cargo', flags)
+            recorded = load('release-paths').load_policy(policy)
+            self.assertTrue(all(item['to'] in ['/src/project', '/cargo', '/rust', '/user'] for item in recorded['remaps']))
 
     def mutate_inventory(self, mutation):
         policy = load('release-licenses')
@@ -96,12 +164,25 @@ class LicenseReview(unittest.TestCase):
             folder = Path(folder)
             binary = folder / 'binary'
             for script, suffix in [('package-release', '.tar.gz'), ('package-windows-export', '.zip')]:
-                for marker in [b'/home/example/.cargo', b'C:\\Users\\Example\\src', b'c:/users/Example/src']:
+                for marker in [b'/home/example/.cargo', b'C:\\Users\\Example\\src', b'c:/users/Example/src', b'/data/example/private.c',
+                               f'workspace/{getpass.getuser()}/checkout/lib.rs'.encode(),
+                               f'/unusual-volume/{getpass.getuser()}/checkout/file.cc'.encode(),
+                               b'D:\\Users\\Example\\src']:
                     binary.write_bytes(b'fixture\x00' + marker)
                     output = folder / ('candidate' + suffix)
                     with self.subTest(script=script, marker=marker), self.assertRaisesRegex(ValueError, 'personnel'):
                         load(script).package(binary, output)
                     self.assertFalse(output.exists())
+
+    def test_binary_guard_rejects_real_builder_identity_across_chunks(self):
+        marker = ('workspace/' + getpass.getuser() + '/checkout/source.rs').encode()
+        content = b'x' * ((1 << 20) - 2) + b'\0' + marker + b'\0'
+        with self.assertRaisesRegex(ValueError, 'personnel'):
+            load('release-licenses').check_binary_stream(io.BytesIO(content))
+
+    def test_binary_guard_allows_public_routes_and_neutral_source_directories(self):
+        load('release-licenses').check_binary_stream(io.BytesIO(
+            b'Route /api/users/:id\0/cargo/registry/crate/src/data/file.rs\0'))
 
     def test_binary_guard_checks_chunk_boundaries(self):
         with tempfile.TemporaryDirectory() as folder:

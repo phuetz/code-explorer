@@ -134,32 +134,49 @@ BSL ou dans le texte MPL n'est pas une sélection de GPL.
 
 ## Paquets et compléments Windows
 
-Le profil release utilise les règles stables `--remap-path-prefix` de
-`.cargo/config.toml` (également appliquées aux autres profils) pour neutraliser
-les racines utilisateur Linux/macOS/Windows et les chemins de travail locaux.
-Ne pas remplacer ces règles par des `RUSTFLAGS` personnels lors du build.
-Les deux assembleurs refusent un binaire contenant `/home/` ou un chemin
-Windows sous `C:\Users\` (y compris les variantes de casse et de séparateur).
-Le contrôle porte sur les octets du binaire avant la création de l'archive.
-Les archives natives ONNX précompilées contiennent également des noms de
-sources sous `/home/runner/work/ort-artifacts/ort-artifacts/onnxruntime/`.
-`scripts/prepare-release-binary.py` remplace ce seul préfixe de noms de sources
-C++ terminés par NUL par `/build/agent/work/ort-artifacts/ort-artifacts/onnxruntime/`,
-de même longueur. Cette adaptation des diagnostics conserve les offsets et la
-taille du binaire ; elle ne change pas le code des composants. Le binaire
-compilé est conservé, un nouveau fichier est créé exclusivement et tout autre
-chemin personnel provoque un refus. La préparation précède l'assemblage,
-les empreintes et l'attestation ; elle ne doit pas être appliquée après signature.
+La construction release passe par `scripts/build-release.py`. Ce lanceur
+applique `--remap-path-prefix` aux **racines complètes** du dépôt, du cache
+Cargo, de Rustup et du HOME effectif, vers `/src/project`, `/cargo`, `/rust`
+et `/user`. Remplacer seulement `/home/` ou `/data/` conserverait l'identité
+utilisateur et le nom du dossier de travail ; cette méthode n'est pas utilisée.
+Les règles les plus spécifiques gagnent, notamment pour un cache Cargo situé
+dans le dépôt. Les options Rust existantes sont conservées avant ces règles.
+
+Le lanceur conserve hors des archives un fichier JSON `--path-policy` avec
+les racines et les marqueurs du constructeur. Il faut transmettre ce fichier
+à la préparation et à l'assemblage, notamment si le binaire est transféré
+sur une autre machine. Ce fichier contient des chemins locaux et ne doit pas
+être publié. Les marqueurs comprennent le nom d'utilisateur et le nom du
+dossier de travail lorsqu'ils ne sont pas des noms génériques de runner.
+`CODE_EXPLORER_PRIVATE_MARKERS_FILE` permet d'ajouter une liste JSON externe
+de marqueurs propres au préparateur.
+
+Les assembleurs contrôlent les octets avant de créer l'archive : racines
+`/home/`, `/Users/`, `/data/`, chemins Windows utilisateur, racines complètes
+et marqueurs du constructeur. Les marqueurs sont aussi recherchés après
+transformation du préfixe ou changement de séparateur/casse. Sans fichier de
+politique explicite, le contrôle utilise le contexte de la machine courante ;
+il ne connaît pas l'identité d'un autre constructeur.
+
+Les bibliothèques natives déjà compilées ne sont pas transformées par rustc.
+`scripts/prepare-release-binary.py` remappe leurs noms de sources reconnus,
+terminés par NUL : le préfixe ONNX connu et les racines complètes enregistrées
+par le lanceur. Les remplacements ont la même longueur (complétée par des `/`
+pour les racines locales), afin de conserver la taille et les offsets du
+binaire. Seules des chaînes de noms de sources sont adaptées. Le fichier de
+compilation est conservé et la sortie est créée exclusivement. La même garde
+contrôle ensuite tous les marqueurs ; un résidu provoque un refus. Cette
+préparation précède les empreintes, l'attestation et toute signature.
 
 Les trois archives CLI de release incluent la licence racine, les notices,
-l'inventaire et ce document. Les commandes d'assemblage, sans publication :
+l'inventaire et ce document. Commandes locales, sans publication :
 
 ```sh
-cargo build --locked --release -p code-explorer-cli
-python3 scripts/prepare-release-binary.py --binary target/release/code-explorer --output target/release/code-explorer-portable
-python3 scripts/package-release.py --binary target/release/code-explorer-portable --output candidate.tar.gz
+python3 scripts/build-release.py --path-policy target/release-paths.json
+python3 scripts/prepare-release-binary.py --binary target/release/code-explorer --output target/release/code-explorer-portable --path-policy target/release-paths.json
+python3 scripts/package-release.py --binary target/release/code-explorer-portable --output candidate.tar.gz --path-policy target/release-paths.json
 # Windows : préparer code-explorer.exe vers code-explorer-portable avant :
-python3 scripts/package-windows-export.py --binary target/release/code-explorer-portable --output candidate.zip
+python3 scripts/package-windows-export.py --binary target/release/code-explorer-portable --output candidate.zip --path-policy target/release-paths.json
 ```
 
 Le workflow configure Python 3.11 avec `actions/setup-python@v5` avant les

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remapper les noms de sources ONNX précompilés avant l'assemblage CLI."""
+"""Remapper les diagnostics natifs puis contrôler l'identité du constructeur."""
 import argparse
 import io
 from pathlib import Path
@@ -11,30 +11,47 @@ NATIVE_PREFIX = b'/home/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
 PORTABLE_PREFIX = b'/build/agent/work/ort-artifacts/ort-artifacts/onnxruntime/'
 
 
-def prepare(binary, output):
+def prepare(binary, output, path_policy=None):
     data = binary.read_bytes()
-    # Ces noms de sources sont des littéraux des bibliothèques C++ ONNX déjà
+    # Ces noms de sources sont des littéraux de bibliothèques C/C++ déjà
     # compilées : --remap-path-prefix de Rust ne peut pas les transformer.
-    # Ne toucher qu'au préfixe connu de noms de fichiers diagnostics terminés
+    # Ne toucher qu’aux préfixes connus de noms de fichiers diagnostics terminés
     # par NUL ; conserver exactement la taille et les offsets du binaire.
     assert len(NATIVE_PREFIX) == len(PORTABLE_PREFIX)
-    count = data.count(NATIVE_PREFIX)
-    for part in data.split(NATIVE_PREFIX)[1:]:
-        suffix = part.split(b'\0', 1)[0]
-        if not re.fullmatch(rb'[A-Za-z0-9_./+-]+\.(?:cc|cpp|h|inc)', suffix):
-            raise ValueError('Préfixe ONNX hors nom de source connu ; examen nécessaire')
-    prepared = data.replace(NATIVE_PREFIX, PORTABLE_PREFIX)
+    paths = runpy.run_path(str(ROOT / 'scripts/release-paths.py'))
+    origins = paths['load_policy'](path_policy) if path_policy is not None else paths['build_paths'](ROOT)
+    mappings = [(NATIVE_PREFIX, PORTABLE_PREFIX)]
+    for item in sorted(origins['remaps'], key=lambda item: len(item['from']), reverse=True):
+        for source in paths['source_variants'](item['from']):
+            separator = '\\' if '\\' in source else '/'
+            prefix = (source.rstrip('/\\') + separator).encode()
+            target = (item['to'] + '/').encode()
+            if len(target) > len(prefix):
+                if prefix in data:
+                    raise ValueError('Racine native trop courte pour un remappage de taille constante')
+                continue
+            mappings.append((prefix, target.ljust(len(prefix), b'/')))
+    prepared = data
+    count = 0
+    for prefix, target in mappings:
+        for part in prepared.split(prefix)[1:]:
+            suffix, delimiter, _ = part.partition(b'\0')
+            if not delimiter or not re.fullmatch(rb'[A-Za-z0-9_./+\\-]+\.(?:c|cc|cpp|h|hpp|inc|rs)', suffix):
+                raise ValueError('Préfixe natif hors nom de source connu terminé par NUL ; examen nécessaire')
+        count += prepared.count(prefix)
+        prepared = prepared.replace(prefix, target)
     policy = runpy.run_path(str(ROOT / 'scripts/release-licenses.py'))
-    policy['check_binary_stream'](io.BytesIO(prepared))
+    policy['check_binary_stream'](io.BytesIO(prepared), path_policy)
     with output.open('xb') as stream:
         stream.write(prepared)
     output.chmod(0o755)
-    print(f'Binaire préparé : {count} chemins diagnostics ONNX remappés ; {len(prepared)} octets ; {output}')
+    print(f'Binaire préparé : {count} chemins diagnostics natifs remappés ; {len(prepared)} octets ; {output}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--path-policy', type=Path, help='Racines et marqueurs du constructeur fournis par build-release.py')
     args = parser.parse_args()
-    prepare(args.binary, args.output)
+    prepare(args.binary, args.output, args.path_policy)

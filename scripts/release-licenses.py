@@ -147,6 +147,7 @@ def input_paths():
                        'scripts/package-release.py', 'scripts/package-windows-export.py',
                        'docs/RELEASE-LICENSES.md', '.cargo/config.toml', CARGO_EXCLUDED,
                        'scripts/prepare-release-binary.py',
+                       'scripts/build-release.py', 'scripts/release-paths.py',
                        'crates/code-explorer-output/build.rs',
                        'crates/code-explorer-output/assets/mermaid/package.json',
                        'crates/code-explorer-output/assets/mermaid/LICENSE',
@@ -302,20 +303,28 @@ def legal_files():
     return ['LICENSE', NOTICES, INVENTORY, 'docs/RELEASE-LICENSES.md']
 
 
-def check_binary(binary):
+def check_binary(binary, path_policy=None):
     """Refuser les chemins personnels, même à cheval sur deux blocs de lecture."""
     with binary.open('rb') as stream:
-        check_binary_stream(stream)
+        check_binary_stream(stream, path_policy)
 
 
-def check_binary_stream(stream):
-    pattern = re.compile(rb'/home/|c:[/\\]+users[/\\]+', re.I)
+def check_binary_stream(stream, path_policy=None):
+    import runpy
+
+    paths = runpy.run_path(str(ROOT / 'scripts/release-paths.py'))
+    policies = [paths['build_paths'](ROOT)]
+    if path_policy is not None:
+        policies.append(paths['load_policy'](path_policy))
+    patterns = [paths['guard_patterns'](policy) for policy in policies]
+    overlap = max(item[2] for item in patterns)
     tail = b''
     while chunk := stream.read(1 << 20):
         data = tail + chunk
-        if pattern.search(data):
-            raise ValueError('Chemin personnel dans le binaire ; reconstruire avec le remappage release')
-        tail = data[-32:]
+        normalized = data.replace(b'\\', b'/').lower()
+        if any(path.search(normalized) or marker.search(normalized) for path, marker, _ in patterns):
+            raise ValueError('Chemin ou marqueur personnel dans le binaire ; reconstruire avec le remappage release')
+        tail = data[-overlap:]
 
 
 def extra_legal(payloads, manifest=None):

@@ -18,11 +18,11 @@ def portable_metadata(member):
     return member
 
 
-def package(binary, output):
+def package(binary, output, path_policy=None):
     if not binary.is_file():
         raise ValueError(f'Exécutable absent : {binary}')
     policy = runpy.run_path(str(ROOT / 'scripts/release-licenses.py'))
-    policy['check_binary'](binary)
+    policy['check_binary'](binary, path_policy)
     files = policy['legal_files']()
     # Mode exclusif : une archive existante n'est jamais écrasée.
     with output.open('xb') as stream:
@@ -38,5 +38,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--path-policy', type=Path, help='Racines et marqueurs du constructeur, notamment pour un binaire reçu')
     args = parser.parse_args()
-    package(args.binary, args.output)
+    package(args.binary, args.output, args.path_policy)

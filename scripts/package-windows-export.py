@@ -29,11 +29,11 @@ def add_file(archive, path, name):
         shutil.copyfileobj(source, destination)
 
 
-def package(binary, output, runtime_archive=None, extra_licenses=None):
+def package(binary, output, runtime_archive=None, extra_licenses=None, path_policy=None):
     if not binary.is_file():
         raise ValueError(f"Executable absent : {binary}")
     policy = runpy.run_path(str(ROOT / 'scripts/release-licenses.py'))
-    policy['check_binary'](binary)
+    policy['check_binary'](binary, path_policy)
     legal = policy['legal_files']()
     dlls = sorted(binary.parent.glob('*.dll'))
     payloads = {}
@@ -85,5 +85,6 @@ if __name__ == '__main__':
     p.add_argument('--runtime-archive', type=Path)
     p.add_argument('--extra-licenses', type=Path,
                    help='Inventaire et notices de chaque DLL et fichier du runtime optionnel')
+    p.add_argument('--path-policy', type=Path, help='Racines et marqueurs du constructeur, notamment pour un binaire reçu')
     args = p.parse_args()
-    package(args.binary, args.output, args.runtime_archive, args.extra_licenses)
+    package(args.binary, args.output, args.runtime_archive, args.extra_licenses, args.path_policy)
