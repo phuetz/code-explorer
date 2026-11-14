@@ -19,8 +19,9 @@ ni une prétention de désassembler trois binaires natifs.
 La fermeture des dépendances d'exécution de **Mermaid 12.3.0** vient du verrou
 `crates/code-explorer-desktop/ui/package-lock.json`. Le build Rust lit pourtant
 le bundle déjà versionné dans `crates/code-explorer-output/assets/mermaid` :
-le hash de ce bundle fait donc aussi partie des entrées surveillées. Certaines
-dépendances peuvent être éliminées du bundle ; leurs notices sont conservées.
+le hash de ce bundle fait donc aussi partie des entrées surveillées. Ce bundle
+est embarqué en entier dans le binaire, y compris elkjs ; les notices de toute
+la fermeture verrouillée sont conservées par prudence.
 Les archives npm sont vérifiées avec leur `integrity`, sans installation ni
 exécution de script. Le verrou `export-runtime/package-lock.json` apporte les
 notices de Playwright et playwright-core 1.59.1, et de l'option fsevents pour
@@ -82,6 +83,12 @@ extractions Git Windows ; celles des téléchargements et payloads portent
 toujours sur leurs octets bruts.
 
 ## Choix non GPL et obligations conservées
+
+Décision du 14 novembre 2026 : les licences **EPL-2.0** (elkjs dans le bundle
+Mermaid) et **MPL-2.0** (colored dans la CLI Rust) sont acceptées dans le
+produit. Leurs notices sont jointes aux archives ; les sources correspondantes
+des composants couverts EPL/MPL, avec les modifications éventuelles, doivent
+être disponibles pour les destinataires selon les termes de ces licences.
 
 | Composant ou expression | Choix appliqué | À conserver / fournir |
 |---|---|---|

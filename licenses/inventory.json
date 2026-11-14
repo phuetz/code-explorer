@@ -28,7 +28,7 @@
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "b8812b2c7367bf4c5d124a408f50efc32c2e47947566b6c476d4de852630f5fe",
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
-    "docs/RELEASE-LICENSES.md": "b5e070643f9b92ed32fe7593f37cd86d4e4a579fdd16d61dcfc924b400800c60",
+    "docs/RELEASE-LICENSES.md": "b7c5cf805c7af9e58344d0e578ba6e44d7866d7c1199eb5334a1fbd9b5b383b9",
     "export-runtime/package-lock.json": "654046fb5d46de45ca1d2ce12a2e514a1691b5180c3aef7bb7b4eafa4163341f",
     "scripts/package-release.py": "03648e263f096302298b000687a90f668c6dd8c9d0c96d3369e4c84a70d123ee",
     "scripts/package-windows-export.py": "997944e4fe92ff34784a7e97b1b9da59830e9a30e62793144e442d65a31c420b",
