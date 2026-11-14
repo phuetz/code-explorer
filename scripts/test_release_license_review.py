@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Régressions des quatre bloquants de la relecture du 14 novembre."""
 import builtins
+import hashlib
 import importlib.util
 import io
 import json
@@ -43,6 +44,48 @@ class LicenseReview(unittest.TestCase):
                 with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
                     preparation.prepare(binary, candidate)
                 self.assertFalse(candidate.exists())
+
+    def mutate_inventory(self, mutation):
+        policy = load('release-licenses')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for name in [*policy.input_paths(), policy.INVENTORY, policy.NOTICES]:
+                destination = folder / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes((ROOT / name).read_bytes())
+            inventory = json.loads((folder / policy.INVENTORY).read_text())
+            mutation(folder, inventory, policy)
+            (folder / policy.INVENTORY).write_text(json.dumps(inventory))
+            with patch.object(policy, 'ROOT', folder):
+                policy.check()
+
+    def test_removed_ring_component_is_rejected(self):
+        def remove(folder, inventory, policy):
+            inventory['components'] = [c for c in inventory['components']
+                                       if not (c['ecosystem'] == 'cargo' and c['name'] == 'ring')]
+        with self.assertRaisesRegex(ValueError, 'Cargo|cargo'):
+            self.mutate_inventory(remove)
+
+    def test_emptied_license_block_with_updated_global_hash_is_rejected(self):
+        def empty(folder, inventory, policy):
+            path = folder / policy.NOTICES
+            text = path.read_text()
+            first = text.index('===== TEXT ')
+            body = text.index('\n', first) + 1
+            end = text.index('===== TEXT ', body)
+            path.write_text(text[:body] + '\n' + text[end:])
+            inventory['notices_sha256'] = policy.digest(path)
+        with self.assertRaisesRegex(ValueError, 'Texte|texte|bloc'):
+            self.mutate_inventory(empty)
+
+    def test_removed_npm_and_native_components_are_rejected(self):
+        for ecosystem in ['npm', 'native']:
+            def remove(folder, inventory, policy):
+                victim = next(c for c in inventory['components'] if c['ecosystem'] == ecosystem)
+                inventory['components'].remove(victim)
+            with self.subTest(ecosystem=ecosystem), self.assertRaises(ValueError):
+                self.mutate_inventory(remove)
+
 
     def test_packagers_reject_personal_paths_before_creating_archive(self):
         with tempfile.TemporaryDirectory() as folder:

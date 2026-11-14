@@ -29,12 +29,13 @@
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "b8812b2c7367bf4c5d124a408f50efc32c2e47947566b6c476d4de852630f5fe",
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
-    "docs/RELEASE-LICENSES.md": "3908649823a318d017ddfbd6c79150ea4a440f9e86a48e797e13eae86dec2186",
+    "docs/RELEASE-LICENSES.md": "da7a09eaa38caaff984f65fe2dbd2f759fde4a107596a3307d32d93e53c9de1d",
     "export-runtime/package-lock.json": "654046fb5d46de45ca1d2ce12a2e514a1691b5180c3aef7bb7b4eafa4163341f",
+    "licenses/cargo-excluded.json": "27dcd42717f35934d06f8859887f9c156e42a84d22624840742f70ea15b46a40",
     "scripts/package-release.py": "c33a4ad63140ffa245f52dc41e8b551f8a78166326dfb8ef8e51ccfd21b82653",
     "scripts/package-windows-export.py": "77eeb7a985b1b8cedc97adc70b78083a214a0c1d6c877730ec3f1c869573c116",
     "scripts/prepare-release-binary.py": "13e2746a1babfc62db2dcea72ccee88189acce45a7bd1945334df029e8ec4dbc",
-    "scripts/release-licenses.py": "76156b1bec8da87a638d1259940a7f97d07e5b7733875dac999bbd2a92591363"
+    "scripts/release-licenses.py": "21bf093c53c38deecb2e32150d71c347231a3f1baf94a801caa5f094bf0b5cbd"
   },
   "notices_sha256": "da3cb90b10de35ff18b8e7d38587f039325e8c900913e42c379184fedccb7501",
   "components": [

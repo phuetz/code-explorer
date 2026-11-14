@@ -74,7 +74,16 @@ python3 -m unittest discover -s scripts -p 'test_release_licen*.py' -v
 `--check` est hors ligne. Il refuse une modification des manifestes, verrous,
 licences propres au produit, du bundle, du générateur, ou du workflow de
 release sans régénération. Il contrôle les sélections et l'intégrité des
-notices. Ce contrôle de fraîcheur ne remplace pas une nouvelle revue des
+notices : chaque bloc non vide est rehaché sur sa propre clé SHA-256, et
+chaque référence doit pointer vers un bloc présent. Les composants Cargo,
+avec leurs empreintes, et les exclusions explicites de
+`licenses/cargo-excluded.json` doivent partitionner exactement les paquets
+externes de Cargo.lock. Les exclusions représentent les paquets hors de la
+fermeture CLI normale/build établie à la génération ; leur modification
+fait partie des entrées surveillées. Pour npm, les deux fermetures verrouillées
+(Mermaid et Playwright, dépendances optionnelles comprises) sont recalculées
+et comparées intégralement (identités, URL et intégrités). Les trois entrées
+ONNX doivent être présentes. Ce contrôle de fraîcheur ne remplace pas une nouvelle revue des
 licences quand les dépendances changent. Une construction avec d'autres
 features, un Mermaid de remplacement ou un ORT fourni via l'environnement
 demande son propre inventaire et sa recette.
