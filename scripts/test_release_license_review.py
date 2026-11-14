@@ -22,6 +22,13 @@ def load(name):
 
 
 class LicenseReview(unittest.TestCase):
+    def test_packaged_documents_contain_no_internal_decisions(self):
+        for name in load('release-licenses').legal_files():
+            content = (ROOT / name).read_text(encoding='utf-8')
+            for marker in ['À DÉCIDER', 'Décisions à prendre', 'Il ne vaut pas qualification de publication']:
+                with self.subTest(document=name, marker=marker):
+                    self.assertFalse(marker in content, f'{name}: {marker}')
+
     def test_tree_sitter_has_its_own_mit_and_unicode_licenses(self):
         inventory = json.loads((ROOT / 'licenses/inventory.json').read_text(encoding='utf-8'))
         component = next(c for c in inventory['components']

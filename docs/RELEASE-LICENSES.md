@@ -3,7 +3,7 @@
 Ce document accompagne `LICENSE`, `THIRD-PARTY-NOTICES` et
 `licenses/inventory.json`. Il décrit les dépendances de la CLI construite sans
 option supplémentaire par `.github/workflows/release.yml`, pour Linux x64,
-Windows x64 et macOS ARM64. Il ne vaut pas qualification de publication.
+Windows x64 et macOS ARM64.
 
 ## Inventaire reproductible
 
@@ -168,20 +168,3 @@ frontends sont des livrables distincts ; cet inventaire CLI ne les couvre pas.
 Leurs configurations ne sont pas modifiées pour faire passer les notices CLI
 pour un inventaire complet de ces applications. Ils demandent un inventaire
 Rust/npm/native propre avant toute livraison.
-
-## Décisions à prendre par Patrice
-
-- **Périmètre MIT/BSL** : `chat-ui/LICENSE` dit MIT, copyright 2026 Patrice
-  Huetz ; la racine et les crates déclarent BUSL-1.1. Patrice doit préciser si
-  le MIT vise tout le chat, certains fichiers ou une autre frontière, et
-  comment cette frontière s'applique au kit USB/desktop qui combine les deux.
-  Ce lot ne remplace ni ne déplace ces licences et ne prétend pas retirer des
-  droits sur d'anciennes distributions MIT. Aucun ancien historique n'est
-  réécrit ; la future publication à racine neuve reste un autre lot.
-- **Publication** : nom et URL du dépôt public **À DÉCIDER** ; version publique
-  **À DÉCIDER** (la valeur de travail 0.3.0 n'est pas une décision) ; clé et
-  politique de signature **À DÉCIDER**.
-- **Natif** : recette des bibliothèques ONNX statiquement liées et des
-  compléments Windows ; conservation des sources EPL/MPL correspondantes.
-  Signaler tout doute ou LGPL statique à Patrice ; ne pas l'accepter au nom
-  d'une notice générique ou de la licence du wrapper.
