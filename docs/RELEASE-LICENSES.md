@@ -34,12 +34,20 @@ Seuls le BOM UTF-8, les fins de ligne et les espaces de fin de ligne sont
 normalisés ; les textes et attributions ne sont pas réécrits.
 Quand le paquet Cargo omet sa licence (notamment plusieurs grammaires
 tree-sitter), le texte est récupéré dans le dépôt amont à la révision de
-`.cargo_vcs_info.json`, jamais à la tête courante. Les liens exacts sont dans
+`.cargo_vcs_info.json`, depuis `path_in_vcs` puis ses parents, jamais à la tête courante.
+Une sous-licence, par exemple `tree-sitter/src/unicode/LICENSE`, ne remplace
+pas la licence propre du paquet à sa racine ; `license_file` explicite est
+aussi pris en compte. Les liens exacts sont dans
 l'inventaire. Pour khroma 2.1.0, le manifeste omet la licence ; le fichier
 `package/license` déclare MIT et justifie l'exception explicite du générateur.
 Le paquet tree-sitter-swift 0.7.1 omet aussi LICENSE et marque sa source
 `dirty` : le texte MIT récupéré à sa révision déclarée est joint, mais la
 correspondance avec cette source modifiée reste signalée à la relecture.
+La collecte conserve aussi les pluriels LICENSES/NOTICES, ThirdPartyNotices,
+THIRD-PARTY/THIRD_PARTY et UNLICENSE, notamment les attributions des composants
+internes de Playwright/playwright-core et de tinyexec. Pour npm, une notice
+de sous-composant ne dispense pas d'une licence propre à la racine du paquet ;
+si celle-ci manque, la génération s'arrête pour examen.
 
 ONNX Runtime est un second niveau de dépendance : `ort-sys 2.0.0-rc.12`
 télécharge par défaut les archives CPU **1.24.2** depuis sa table `dist.txt`.
@@ -59,7 +67,7 @@ textes/amonts et les paquets npm. Aucun build n'est nécessaire :
 ```sh
 python3 scripts/release-licenses.py --generate --cache _qa/license-cache
 python3 scripts/release-licenses.py --check
-python3 -m unittest discover -s scripts -p test_release_licenses.py -v
+python3 -m unittest discover -s scripts -p 'test_release_licen*.py' -v
 ```
 
 `--check` est hors ligne. Il refuse une modification des manifestes, verrous,
@@ -114,6 +122,12 @@ l'inventaire et ce document. Les commandes d'assemblage, sans publication :
 python3 scripts/package-release.py --binary target/release/code-explorer --output candidate.tar.gz
 python3 scripts/package-windows-export.py --binary target/release/code-explorer.exe --output candidate.zip
 ```
+
+Le workflow configure Python 3.11 avec `actions/setup-python@v5` avant les
+commandes Python, invoquées uniformément par `python` sur les trois OS.
+Dans les TAR, les propriétaires sont neutralisés (`uid=gid=0`, noms vides,
+en-têtes PAX locaux supprimés), l'exécutable est en 0755 et les quatre documents
+en 0644, indépendamment des permissions des fichiers de départ.
 
 Les DLL voisines de l'exécutable et le runtime Windows optionnel contiennent
 des composants que les verrous Rust/npm ne décrivent pas complètement

@@ -11,12 +11,11 @@ import hashlib
 import io
 import json
 import lzma
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
 import tarfile
-import tomllib
 import urllib.error
 import urllib.request
 
@@ -25,7 +24,11 @@ TARGETS = ['x86_64-unknown-linux-gnu', 'x86_64-pc-windows-msvc', 'aarch64-apple-
 ALLOWED = ['MIT', 'Apache-2.0', 'BSD-3-Clause', 'BSD-2-Clause', 'ISC', '0BSD',
            'Zlib', 'Unicode-3.0', 'CC0-1.0', 'Unlicense', 'BSL-1.0',
            'CDLA-Permissive-2.0', 'MPL-2.0', 'EPL-2.0']
-LICENSE_NAME = re.compile(r'^(licen[cs]e|copying|notice|copyright)([._-]|$)', re.I)
+LICENSE_NAME = re.compile(
+    r'^(?!.*\.(?:[cm]?js|[jt]sx?|py|rs|c|cpp|h|hpp|java|go)$)'
+    r'(?:(?:licen[cs]es?|copying|notices?|copyright|unlicense)(?:[._-]|$)'
+    r'|(?:third[._ -]?party|3rd[._ -]?party)(?:[._ -]?(?:licen[cs]es?|notices?))?(?:[._-]|$))', re.I)
+PRIMARY_LICENSE_NAME = re.compile(r'^(?:licen[cs]es?|copying|unlicense)(?:[._-]|$)', re.I)
 INVENTORY = 'licenses/inventory.json'
 NOTICES = 'THIRD-PARTY-NOTICES'
 
@@ -34,6 +37,44 @@ def digest(path):
     # Les entrées sont des textes : git peut les extraire en CRLF sur Windows.
     # Les empreintes de payloads natifs/npm, elles, portent sur les octets bruts.
     return hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+
+
+def cargo_legal_files(base, license_file=None):
+    """Conserver les sous-notices sans les confondre avec la licence du paquet."""
+    paths = {path for path in base.rglob('*') if path.is_file() and LICENSE_NAME.match(path.name)}
+    primary = any(path.parent == base and PRIMARY_LICENSE_NAME.match(path.name) for path in paths)
+    if license_file:
+        explicit = Path(license_file)
+        explicit = explicit if explicit.is_absolute() else base / explicit
+        if not explicit.is_file() or not explicit.resolve().is_relative_to(base.resolve()):
+            raise ValueError('license_file absent ou hors du paquet Cargo')
+        paths.add(explicit)
+        primary = True
+    return sorted(paths), primary
+
+
+def upstream_license_urls(repository, vcs):
+    """Chercher à la révision publiée, du sous-dossier VCS jusqu'à la racine."""
+    repo = (repository or '').removesuffix('.git')
+    revision = vcs.get('git', {}).get('sha1', '')
+    folder = PurePosixPath(vcs.get('path_in_vcs', ''))
+    if (not repo.startswith('https://github.com/') or not re.fullmatch(r'[0-9a-f]{40}', revision)
+            or folder.is_absolute() or '..' in folder.parts):
+        raise ValueError('Licence primaire manquante : source amont non épinglée ou non prise en charge')
+    prefix = repo.replace('https://github.com/', 'https://raw.githubusercontent.com/') + '/' + revision
+    for directory in [folder, *folder.parents]:
+        path = '' if directory == PurePosixPath('.') else directory.as_posix() + '/'
+        for filename in ['LICENSE', 'LICENSE-MIT', 'LICENSE.md', 'LICENCE', 'LICENCE.md', 'COPYING', 'UNLICENSE']:
+            yield prefix + '/' + path + filename
+
+
+def npm_legal_members(archive, package_root):
+    root = PurePosixPath(package_root)
+    members = [member for member in sorted(archive.getmembers(), key=lambda m: m.name)
+               if member.isfile() and LICENSE_NAME.match(PurePosixPath(member.name).name)]
+    primary = any(PurePosixPath(member.name).parent == root and
+                  PRIMARY_LICENSE_NAME.match(PurePosixPath(member.name).name) for member in members)
+    return members, primary
 
 
 def choose(expression):
@@ -192,6 +233,8 @@ def download(url, cache):
 
 
 def generate(cache):
+    import tomllib
+
     cache.mkdir(parents=True, exist_ok=True)
     components, texts = [], {}
 
@@ -219,28 +262,23 @@ def generate(cache):
         vcs_path = base / '.cargo_vcs_info.json'
         vcs = json.loads(vcs_path.read_text(encoding='utf-8')) if vcs_path.exists() else {}
         expression = package['license']
-        documents = []
-        for path in sorted(base.rglob('*')):
-            if path.is_file() and LICENSE_NAME.match(path.name):
-                documents.append(document(path.read_bytes(), f'crate:{name}@{version}/{path.relative_to(base).as_posix()}'))
-        recovered_license = not documents
-        if not documents:
+        paths, primary_license = cargo_legal_files(base, package.get('license_file'))
+        documents = [document(path.read_bytes(), f'crate:{name}@{version}/{path.relative_to(base).as_posix()}')
+                     for path in paths]
+        recovered_license = not primary_license
+        if recovered_license:
             # Certaines grammaires tree-sitter omettent LICENSE dans leur .crate.
             # La révision est celle enregistrée par cargo package, jamais HEAD.
-            repo = package['repository'].removesuffix('.git')
-            if not repo.startswith('https://github.com/'):
-                raise ValueError(f'Licence manquante, source à examiner : {name}')
-            prefix = repo.replace('https://github.com/', 'https://raw.githubusercontent.com/') + '/' + vcs['git']['sha1']
-            for filename in ['LICENSE', 'LICENSE-MIT', 'LICENSE.md', 'LICENCE', 'LICENCE.md', 'COPYING']:
-                url = prefix + '/' + filename
+            for url in upstream_license_urls(package['repository'], vcs):
                 try:
                     documents.append(document(download(url, cache), url))
+                    primary_license = True
                     break
                 except urllib.error.HTTPError as error:
                     if error.code != 404:
                         raise
-            if not documents:
-                raise ValueError(f'Aucune licence amont trouvée : {name}@{version}')
+            if not primary_license:
+                raise ValueError(f'Aucune licence primaire amont trouvée : {name}@{version}')
         components.append({'ecosystem': 'cargo', 'name': name, 'version': version,
                            'license': expression, 'selected': choose(expression),
                            'targets': sorted(set(targets)),
@@ -323,11 +361,11 @@ def generate(cache):
                 if len(manifests) != 1:
                     raise ValueError(f'Manifeste npm ambigu : {name}@{version}')
                 manifest = json.load(archive.extractfile(manifests[0]))
-                for member in sorted(archive.getmembers(), key=lambda m: m.name):
-                    if member.isfile() and LICENSE_NAME.match(Path(member.name).name):
-                        documents.append(document(archive.extractfile(member).read(), f'{url}#{member.name}'))
-            if not documents:
-                raise ValueError(f'Texte de licence npm absent : {name}@{version}')
+                members, primary_license = npm_legal_members(archive, PurePosixPath(manifests[0].name).parent)
+                for member in members:
+                    documents.append(document(archive.extractfile(member).read(), f'{url}#{member.name}'))
+            if not primary_license:
+                raise ValueError(f'Licence primaire npm absente à la racine : {name}@{version}')
             expression = package.get('license', manifest.get('license'))
             if not expression and manifest.get('licenses'):
                 expression = ' OR '.join(item['type'] for item in manifest['licenses'])

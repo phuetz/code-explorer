@@ -40,6 +40,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       # The Rust output crate embeds the existing locked Mermaid dependency.
       - uses: actions/setup-node@v4
         with:
@@ -61,14 +65,14 @@ jobs:
         run: python scripts/release-licenses.py --check
 
       - name: Test CLI license packaging
-        run: python -m unittest discover -s scripts -p test_release_licenses.py -v
+        run: python -m unittest discover -s scripts -p 'test_release_licen*.py' -v
 
       - name: Build release binary
         run: cargo build --locked --release -p code-explorer-cli --target ${{ matrix.target }}
 
       - name: Package (unix)
         if: runner.os != 'Windows'
-        run: python3 scripts/package-release.py --binary "target/${{ matrix.target }}/release/code-explorer" --output "${{ matrix.asset }}"
+        run: python scripts/package-release.py --binary "target/${{ matrix.target }}/release/code-explorer" --output "${{ matrix.asset }}"
 
       - name: Package (windows)
         if: runner.os == 'Windows'

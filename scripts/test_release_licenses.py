@@ -71,7 +71,7 @@ class ReleaseLicenses(unittest.TestCase):
             output = folder / 'windows.zip'
             load('package-windows-export').package(binary, output)
             with zipfile.ZipFile(output) as archive:
-                for name in ['LICENSE', 'THIRD-PARTY-NOTICES', 'licenses/inventory.json']:
+                for name in ['LICENSE', 'THIRD-PARTY-NOTICES', 'licenses/inventory.json', 'docs/RELEASE-LICENSES.md']:
                     self.assertEqual(archive.read(name), (ROOT / name).read_bytes())
 
     def test_unix_archives_contain_licenses(self):
@@ -86,8 +86,11 @@ class ReleaseLicenses(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 with tarfile.open(output) as archive:
-                    for name in ['LICENSE', 'THIRD-PARTY-NOTICES', 'licenses/inventory.json']:
+                    for name in ['LICENSE', 'THIRD-PARTY-NOTICES', 'licenses/inventory.json', 'docs/RELEASE-LICENSES.md']:
                         self.assertEqual(archive.extractfile(name).read(), (ROOT / name).read_bytes())
+                    for member in archive.getmembers():
+                        self.assertEqual((member.uid, member.gid, member.uname, member.gname), (0, 0, '', ''))
+                        self.assertEqual(member.mode, 0o755 if member.name == 'code-explorer' else 0o644)
 
     def test_uninventoried_extra_payload_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:

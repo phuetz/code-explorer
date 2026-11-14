@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Régressions des quatre bloquants de la relecture du 14 novembre."""
+import builtins
+import importlib.util
+import io
+import json
+from pathlib import Path
+import re
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class LicenseReview(unittest.TestCase):
+    def test_tree_sitter_has_its_own_mit_and_unicode_licenses(self):
+        inventory = json.loads((ROOT / 'licenses/inventory.json').read_text(encoding='utf-8'))
+        component = next(c for c in inventory['components']
+                         if c['ecosystem'] == 'cargo' and c['name'] == 'tree-sitter')
+        documents = {d['source']: d for d in component['documents']}
+        own = 'https://raw.githubusercontent.com/tree-sitter/tree-sitter/5e8760bf462ce7b19b3d2396d5b7860f3906a297/LICENSE'
+        self.assertIn(own, documents)
+        self.assertIn('crate:tree-sitter@0.24.7/src/unicode/LICENSE', documents)
+        notices = (ROOT / 'THIRD-PARTY-NOTICES').read_text(encoding='utf-8')
+        text = notices.split(f'===== TEXT {documents[own]["sha256"]}\n', 1)[1].split('\n===== TEXT ', 1)[0]
+        self.assertIn('Permission is hereby granted, free of charge', text)
+        self.assertIn('Max Brunsfeld', text)
+
+    def test_four_omitted_attributions_are_in_the_generated_inventory(self):
+        inventory = json.loads((ROOT / 'licenses/inventory.json').read_text(encoding='utf-8'))
+        expected = [('playwright', 'package/ThirdPartyNotices.txt'),
+                    ('playwright-core', 'package/ThirdPartyNotices.txt'),
+                    ('tinyexec', 'package/dist/LICENSES.txt'), ('cfg_aliases', '/NOTICES.md')]
+        for name, suffix in expected:
+            with self.subTest(name=name):
+                component = next(c for c in inventory['components'] if c['name'] == name)
+                self.assertTrue(any(d['source'].endswith(suffix) for d in component['documents']))
+
+    def test_legal_names_include_plural_third_party_and_unlicense(self):
+        policy = load('release-licenses')
+        for name in ['LICENSES.txt', 'NOTICES.md', 'ThirdPartyNotices.txt',
+                     'THIRD-PARTY-NOTICES', 'THIRD_PARTY_LICENSES.md', 'UNLICENSE',
+                     'LICENSE-MIT', 'COPYING', 'Copyright.txt']:
+            with self.subTest(name=name):
+                self.assertIsNotNone(policy.LICENSE_NAME.match(name))
+        for name in ['a-source-file.py', 'license_checker.py', 'licenses.js', 'licenses.d.ts', 'license-update.mjs']:
+            with self.subTest(source_file=name):
+                self.assertIsNone(policy.LICENSE_NAME.match(name))
+
+    def test_cargo_honors_explicit_license_file(self):
+        policy = load('release-licenses')
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / 'legal').mkdir()
+            custom = base / 'legal/terms.txt'
+            custom.write_text('Custom license fixture', encoding='utf-8')
+            paths, primary = policy.cargo_legal_files(base, 'legal/terms.txt')
+            self.assertTrue(primary)
+            self.assertIn(custom, paths)
+            with self.assertRaises(ValueError):
+                policy.cargo_legal_files(base, 'missing.txt')
+
+    def test_nested_license_does_not_replace_primary_monorepo_license(self):
+        policy = load('release-licenses')
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            nested = base / 'src/unicode/LICENSE'
+            nested.parent.mkdir(parents=True)
+            nested.write_text('Unicode license fixture', encoding='utf-8')
+            paths, primary = policy.cargo_legal_files(base)
+            self.assertEqual(paths, [nested])
+            self.assertFalse(primary)
+            vcs = {'git': {'sha1': '5e8760bf462ce7b19b3d2396d5b7860f3906a297'}, 'path_in_vcs': 'lib'}
+            urls = list(policy.upstream_license_urls('https://github.com/tree-sitter/tree-sitter', vcs))
+            prefix = 'https://raw.githubusercontent.com/tree-sitter/tree-sitter/' + vcs['git']['sha1']
+            self.assertIn(prefix + '/lib/LICENSE', urls)
+            self.assertIn(prefix + '/LICENSE', urls)
+            self.assertLess(urls.index(prefix + '/lib/LICENSE'), urls.index(prefix + '/LICENSE'))
+
+    def test_npm_needs_a_primary_license_at_the_package_root(self):
+        policy = load('release-licenses')
+        for root, own in [('package', False), ('d3', True)]:
+            with self.subTest(root=root):
+                buffer = io.BytesIO()
+                with tarfile.open(fileobj=buffer, mode='w') as archive:
+                    names = [f'{root}/dist/LICENSES.txt', f'{root}/ThirdPartyNotices.txt']
+                    if own:
+                        names.append(f'{root}/LICENSE')
+                    for name in names:
+                        member = tarfile.TarInfo(name)
+                        member.size = len(b'license fixture')
+                        archive.addfile(member, io.BytesIO(b'license fixture'))
+                buffer.seek(0)
+                with tarfile.open(fileobj=buffer) as archive:
+                    members, primary = policy.npm_legal_members(archive, root)
+                    self.assertEqual(primary, own)
+                    self.assertEqual({m.name for m in members}, set(names))
+
+    def test_release_sets_python_before_every_python_command(self):
+        source = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        setup = source.index('uses: actions/setup-python@v5')
+        version = re.search(r'python-version:\s*[\'"]?(\d+)\.(\d+)', source[setup:])
+        self.assertIsNotNone(version)
+        self.assertGreaterEqual(tuple(map(int, version.groups())), (3, 11))
+        runs = list(re.finditer(r'run: (python3?)\s', source))
+        self.assertGreaterEqual(len(runs), 4)
+        for command in runs:
+            self.assertGreater(command.start(), setup)
+            self.assertEqual(command.group(1), 'python')
+
+    def test_check_and_packaging_import_without_tomllib(self):
+        original = builtins.__import__
+
+        def without_tomllib(name, *args, **kwargs):
+            if name == 'tomllib':
+                raise ModuleNotFoundError('tomllib absent, older Python check fixture')
+            return original(name, *args, **kwargs)
+
+        with patch('builtins.__import__', side_effect=without_tomllib):
+            load('release-licenses').check()
+
+    def test_tar_owners_permissions_and_four_legal_documents(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            binary = folder / 'binary'
+            binary.write_bytes(b'non executable input fixture')
+            binary.chmod(0o644)
+            original = tarfile.TarFile.gettarinfo
+
+            def local_owner(archive, *args, **kwargs):
+                member = original(archive, *args, **kwargs)
+                member.uid, member.gid = 23456, 34567
+                member.uname, member.gname = 'local-operator', 'local-group'
+                member.pax_headers = {'uname': 'local-operator', 'gname': 'local-group'}
+                return member
+
+            output = folder / 'candidate.tar.gz'
+            with patch.object(tarfile.TarFile, 'gettarinfo', local_owner):
+                load('package-release').package(binary, output)
+            with tarfile.open(output) as archive:
+                self.assertEqual(set(archive.getnames()), {'code-explorer', 'LICENSE',
+                                 'THIRD-PARTY-NOTICES', 'licenses/inventory.json', 'docs/RELEASE-LICENSES.md'})
+                for member in archive.getmembers():
+                    self.assertEqual((member.uid, member.gid, member.uname, member.gname), (0, 0, '', ''))
+                    self.assertEqual(member.mode, 0o755 if member.name == 'code-explorer' else 0o644)
+                    self.assertNotIn('uname', member.pax_headers)
+                    self.assertNotIn('gname', member.pax_headers)
+                    self.assertTrue(member.isfile())
+                    expected = binary if member.name == 'code-explorer' else ROOT / member.name
+                    self.assertEqual(archive.extractfile(member).read(), expected.read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main()
