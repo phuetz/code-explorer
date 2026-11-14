@@ -348,7 +348,7 @@ mod tests {
         for query in [
             "LOAD FROM '/etc/passwd' RETURN *",
             "COPY Secret TO '/tmp/out.csv'",
-            "COPY User FROM '/home/user/.codeexplorer/chat-config.json'",
+            "COPY User FROM '/workspace/.codeexplorer/chat-config.json'",
             "copy User from '/tmp/x.csv'",
             "MATCH (n) RETURN n; COPY (MATCH (a) RETURN a) TO '/tmp/o.csv'",
             "EXPORT DATABASE '/tmp/dump'",

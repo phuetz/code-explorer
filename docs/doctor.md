@@ -33,23 +33,23 @@ when something is wrong — the exact command that repairs it.
 ```
 Code Explorer Doctor
   Repository: .
-  Resolved:   /home/dev/projects/handbook
+  Resolved:   /workspace/handbook
 
-  [OK   ] path       /home/dev/projects/handbook
+  [OK   ] path       /workspace/handbook
                linked git worktree
-               shared git dir: /home/dev/projects/main/.git
+               shared git dir: /workspace/main/.git
                branch: chapter-7
   [OK   ] index      12434 nodes, 28073 edges (18.1 MB)
   [WARN ] coverage   412 prose files on disk, none indexed
                headings and internal links are invisible to `context` / `search_code`
-               fix: code-explorer analyze /home/dev/projects/handbook --force --include-docs
+               fix: code-explorer analyze /workspace/handbook --force --include-docs
   [WARN ] bulk       1 large directory would be indexed for nothing
                src                         5402 files    61.2 MB  5350 parseable - this repository's own source
                vendor                       612 files     4.1 MB  612 parseable - consider --exclude vendor
                node_modules              124068 files     2.2 GB  dropped by 'node_modules'
-               fix: code-explorer analyze /home/dev/projects/handbook --force --exclude vendor
+               fix: code-explorer analyze /workspace/handbook --force --exclude vendor
   [WARN ] freshness  index is 2 commit(s) behind HEAD
-               fix: code-explorer analyze /home/dev/projects/handbook
+               fix: code-explorer analyze /workspace/handbook
 
   Verdict: usable, 3 warning(s).
 ```
@@ -79,14 +79,14 @@ A directory `.gitignore` covers never appears at all: it was never walked. See
 ```json
 {
   "requestedPath": ".",
-  "canonicalPath": "/home/dev/projects/handbook",
+  "canonicalPath": "/workspace/handbook",
   "checks": [
     {
       "id": "freshness",
       "level": "warn",
       "summary": "index is 2 commit(s) behind HEAD",
       "details": ["indexed 8e6c503f → HEAD 5a41982d"],
-      "fix": "code-explorer analyze /home/dev/projects/handbook"
+      "fix": "code-explorer analyze /workspace/handbook"
     }
   ],
   "status": "warn"

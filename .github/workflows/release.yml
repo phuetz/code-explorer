@@ -40,6 +40,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
       # The Rust output crate embeds the existing locked Mermaid dependency.
       - uses: actions/setup-node@v4
         with:
@@ -58,7 +62,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --locked --release -p code-explorer-cli --target ${{ matrix.target }}
+        run: python scripts/build-release-cli.py --target ${{ matrix.target }}
 
       - name: Package (unix)
         if: runner.os != 'Windows'
@@ -68,6 +72,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/code-explorer.exe" --output "${{ matrix.asset }}"
+
+      # Refuse archives missing legal notices or matching the default privacy guard.
+      # The private marker policy is kept outside the repository and must also be
+      # applied in the private release verification before publication.
+      - name: Check packaged release
+        run: python scripts/check-publication.py --artifact "${{ matrix.asset }}" --reject-user-paths --require-notices
 
       # Checksum next to each archive: `sha256sum -c <asset>.sha256` (Linux),
       # `shasum -a 256 -c <asset>.sha256` (macOS), `Get-FileHash` (Windows).

@@ -162,3 +162,12 @@ project names or workstation paths, copy `scripts/private-markers.example.json`
 to the ignored `private-markers.local.json`, edit it locally, then set
 `CODE_EXPLORER_PRIVATE_MARKERS_FILE` to its absolute path. Never commit the local
 policy. Diagnostics report only file and line.
+
+To scan release files as well as the tracked sources, pass `--artifact PATH`
+for each ZIP, tar, gzip or binary. Archive members are inspected without being
+extracted. Supply the external marker policy for private names and paths; the
+network-only default is not a complete privacy policy. Scan each final package
+on every target platform, including any separately distributed installers.
+Add `--reject-user-paths` to inspect artifact payloads for generic user profile
+paths (ASCII and UTF-16LE). Add `--require-notices` to reject packages missing root `LICENSE` or
+`THIRD-PARTY-NOTICES`. Presence alone does not establish notice completeness.
