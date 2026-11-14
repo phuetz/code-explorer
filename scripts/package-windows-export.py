@@ -19,6 +19,7 @@ def package(binary, output, runtime_archive=None, extra_licenses=None):
     if not binary.is_file():
         raise ValueError(f"Executable absent : {binary}")
     policy = runpy.run_path(str(ROOT / 'scripts/release-licenses.py'))
+    policy['check_binary'](binary)
     legal = policy['legal_files']()
     dlls = sorted(binary.parent.glob('*.dll'))
     payloads = {}

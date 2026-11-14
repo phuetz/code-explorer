@@ -6,7 +6,8 @@
     "aarch64-apple-darwin"
   ],
   "inputs": {
-    ".github/workflows/release.yml": "ffd47311091cb6ed8372e6884985404e75e1559aa117e1939c073117f5934126",
+    ".cargo/config.toml": "4a4731a7640b61c0ecf12b0128252a40f839c2aab881309217f9f2f156676576",
+    ".github/workflows/release.yml": "905e4d9233555a814b9ff42ea8c28d0f3b09035cd9d732e77b0796c32adade28",
     "Cargo.lock": "afa70bd6c33a1cffd2fcaaf9c89fbb64549d744246df752d5d265778e8b36f10",
     "Cargo.toml": "b35a19df5cb85c5511afae4e508543e20e6ff56de4ad731121ab153b6b41d8f0",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
@@ -28,11 +29,12 @@
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "b8812b2c7367bf4c5d124a408f50efc32c2e47947566b6c476d4de852630f5fe",
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
-    "docs/RELEASE-LICENSES.md": "b7c5cf805c7af9e58344d0e578ba6e44d7866d7c1199eb5334a1fbd9b5b383b9",
+    "docs/RELEASE-LICENSES.md": "3908649823a318d017ddfbd6c79150ea4a440f9e86a48e797e13eae86dec2186",
     "export-runtime/package-lock.json": "654046fb5d46de45ca1d2ce12a2e514a1691b5180c3aef7bb7b4eafa4163341f",
-    "scripts/package-release.py": "03648e263f096302298b000687a90f668c6dd8c9d0c96d3369e4c84a70d123ee",
-    "scripts/package-windows-export.py": "997944e4fe92ff34784a7e97b1b9da59830e9a30e62793144e442d65a31c420b",
-    "scripts/release-licenses.py": "39aab31d5b0a02a23b2368388c841f00e2f0d79354a7d3ddeeaeecb6661ba004"
+    "scripts/package-release.py": "c33a4ad63140ffa245f52dc41e8b551f8a78166326dfb8ef8e51ccfd21b82653",
+    "scripts/package-windows-export.py": "77eeb7a985b1b8cedc97adc70b78083a214a0c1d6c877730ec3f1c869573c116",
+    "scripts/prepare-release-binary.py": "13e2746a1babfc62db2dcea72ccee88189acce45a7bd1945334df029e8ec4dbc",
+    "scripts/release-licenses.py": "76156b1bec8da87a638d1259940a7f97d07e5b7733875dac999bbd2a92591363"
   },
   "notices_sha256": "da3cb90b10de35ff18b8e7d38587f039325e8c900913e42c379184fedccb7501",
   "components": [

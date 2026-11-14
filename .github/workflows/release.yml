@@ -27,15 +27,18 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            binary: code-explorer
             asset: code-explorer-linux-x86_64.tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
+            binary: code-explorer
             asset: code-explorer-macos-aarch64.tar.gz
           # x86_64-apple-darwin (Intel Mac) omitted: ort/ONNX Runtime ships no
           # prebuilt for that target, so the embeddings feature can't link.
           # Intel Mac users build from source; Apple Silicon is covered above.
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            binary: code-explorer.exe
             asset: code-explorer-windows-x86_64.zip
     steps:
       - uses: actions/checkout@v4
@@ -70,14 +73,17 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release -p code-explorer-cli --target ${{ matrix.target }}
 
+      - name: Prepare portable binary diagnostics
+        run: python scripts/prepare-release-binary.py --binary "target/${{ matrix.target }}/release/${{ matrix.binary }}" --output "target/${{ matrix.target }}/release/code-explorer-portable"
+
       - name: Package (unix)
         if: runner.os != 'Windows'
-        run: python scripts/package-release.py --binary "target/${{ matrix.target }}/release/code-explorer" --output "${{ matrix.asset }}"
+        run: python scripts/package-release.py --binary "target/${{ matrix.target }}/release/code-explorer-portable" --output "${{ matrix.asset }}"
 
       - name: Package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/code-explorer.exe" --output "${{ matrix.asset }}"
+        run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/code-explorer-portable" --output "${{ matrix.asset }}"
 
       # Checksum next to each archive: `sha256sum -c <asset>.sha256` (Linux),
       # `shasum -a 256 -c <asset>.sha256` (macOS), `Get-FileHash` (Windows).

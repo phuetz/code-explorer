@@ -1,0 +1,10 @@
+# Stable Rust remapping, including the release profile used by CI and local builds.
+# Apply to every profile so a local release cannot omit these flags.
+[build]
+rustflags = [
+    "--remap-path-prefix=/home/=users/",
+    "--remap-path-prefix=/Users/=users/",
+    '--remap-path-prefix=C:\Users\=users/',
+    '--remap-path-prefix=C:/Users/=users/',
+    "--remap-path-prefix=/data/=workspace/",
+]

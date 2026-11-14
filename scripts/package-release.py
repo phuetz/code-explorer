@@ -20,6 +20,7 @@ def package(binary, output):
     if not binary.is_file():
         raise ValueError(f'Exécutable absent : {binary}')
     policy = runpy.run_path(str(ROOT / 'scripts/release-licenses.py'))
+    policy['check_binary'](binary)
     files = policy['legal_files']()
     # Mode exclusif : une archive existante n'est jamais écrasée.
     with output.open('xb') as stream:

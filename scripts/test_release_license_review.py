@@ -22,6 +22,47 @@ def load(name):
 
 
 class LicenseReview(unittest.TestCase):
+    def test_native_diagnostic_preparation_is_narrow_and_preserves_input(self):
+        preparation = load('prepare-release-binary')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            binary = folder / 'binary'
+            output = folder / 'portable'
+            source = b'header\0' + preparation.NATIVE_PREFIX + b'onnxruntime/core/example.cc\0tail'
+            binary.write_bytes(source)
+            preparation.prepare(binary, output)
+            self.assertEqual(binary.read_bytes(), source)
+            self.assertEqual(output.read_bytes(), source.replace(preparation.NATIVE_PREFIX, preparation.PORTABLE_PREFIX))
+            self.assertEqual(output.stat().st_size, binary.stat().st_size)
+            with self.assertRaises(FileExistsError):
+                preparation.prepare(binary, output)
+            for unsafe in [b'/home/example/private.cc', b'C:\\Users\\Example\\source.rs',
+                           preparation.NATIVE_PREFIX + b'not-a-source\0']:
+                binary.write_bytes(source + unsafe)
+                candidate = folder / 'refused'
+                with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
+                    preparation.prepare(binary, candidate)
+                self.assertFalse(candidate.exists())
+
+    def test_packagers_reject_personal_paths_before_creating_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            binary = folder / 'binary'
+            for script, suffix in [('package-release', '.tar.gz'), ('package-windows-export', '.zip')]:
+                for marker in [b'/home/example/.cargo', b'C:\\Users\\Example\\src', b'c:/users/Example/src']:
+                    binary.write_bytes(b'fixture\x00' + marker)
+                    output = folder / ('candidate' + suffix)
+                    with self.subTest(script=script, marker=marker), self.assertRaisesRegex(ValueError, 'personnel'):
+                        load(script).package(binary, output)
+                    self.assertFalse(output.exists())
+
+    def test_binary_guard_checks_chunk_boundaries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'binary'
+            binary.write_bytes(b'x' * ((1 << 20) - 3) + b'/home/example')
+            with self.assertRaisesRegex(ValueError, 'personnel'):
+                load('release-licenses').check_binary(binary)
+
     def test_packaged_documents_contain_no_internal_decisions(self):
         for name in load('release-licenses').legal_files():
             content = (ROOT / name).read_text(encoding='utf-8')

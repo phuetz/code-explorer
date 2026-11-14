@@ -108,7 +108,9 @@ ELK et les scripts de génération d'elkjs, conserver aussi le projet amont
 avec [Eclipse ELK](https://github.com/eclipse-elk/elk). Avant distribution,
 la recette doit vérifier et archiver les sources correspondantes couvertes
 EPL/MPL ; une URL tierce n'est pas une promesse de disponibilité indéfinie.
-Aucune modification de ces composants tiers n'est faite par ce lot.
+Les sources de ces composants tiers ne sont pas modifiées. La préparation
+du binaire remappe uniquement les noms de sources diagnostics ONNX décrits
+ci-dessous.
 
 Références des obligations : [Apache-2.0, article 4](https://www.apache.org/licenses/LICENSE-2.0),
 [MPL-2.0, distribution des formes exécutables](https://www.mozilla.org/en-US/MPL/2.0/FAQ/),
@@ -122,12 +124,32 @@ BSL ou dans le texte MPL n'est pas une sélection de GPL.
 
 ## Paquets et compléments Windows
 
+Le profil release utilise les règles stables `--remap-path-prefix` de
+`.cargo/config.toml` (également appliquées aux autres profils) pour neutraliser
+les racines utilisateur Linux/macOS/Windows et les chemins de travail locaux.
+Ne pas remplacer ces règles par des `RUSTFLAGS` personnels lors du build.
+Les deux assembleurs refusent un binaire contenant `/home/` ou un chemin
+Windows sous `C:\Users\` (y compris les variantes de casse et de séparateur).
+Le contrôle porte sur les octets du binaire avant la création de l'archive.
+Les archives natives ONNX précompilées contiennent également des noms de
+sources sous `/home/runner/work/ort-artifacts/ort-artifacts/onnxruntime/`.
+`scripts/prepare-release-binary.py` remplace ce seul préfixe de noms de sources
+C++ terminés par NUL par `/build/agent/work/ort-artifacts/ort-artifacts/onnxruntime/`,
+de même longueur. Cette adaptation des diagnostics conserve les offsets et la
+taille du binaire ; elle ne change pas le code des composants. Le binaire
+compilé est conservé, un nouveau fichier est créé exclusivement et tout autre
+chemin personnel provoque un refus. La préparation précède l'assemblage,
+les empreintes et l'attestation ; elle ne doit pas être appliquée après signature.
+
 Les trois archives CLI de release incluent la licence racine, les notices,
 l'inventaire et ce document. Les commandes d'assemblage, sans publication :
 
 ```sh
-python3 scripts/package-release.py --binary target/release/code-explorer --output candidate.tar.gz
-python3 scripts/package-windows-export.py --binary target/release/code-explorer.exe --output candidate.zip
+cargo build --locked --release -p code-explorer-cli
+python3 scripts/prepare-release-binary.py --binary target/release/code-explorer --output target/release/code-explorer-portable
+python3 scripts/package-release.py --binary target/release/code-explorer-portable --output candidate.tar.gz
+# Windows : préparer code-explorer.exe vers code-explorer-portable avant :
+python3 scripts/package-windows-export.py --binary target/release/code-explorer-portable --output candidate.zip
 ```
 
 Le workflow configure Python 3.11 avec `actions/setup-python@v5` avant les

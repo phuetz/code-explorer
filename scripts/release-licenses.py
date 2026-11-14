@@ -143,7 +143,8 @@ def input_paths():
     return sorted(set(['Cargo.toml', 'Cargo.lock', 'LICENSE', 'chat-ui/LICENSE',
                        '.github/workflows/release.yml', 'scripts/release-licenses.py',
                        'scripts/package-release.py', 'scripts/package-windows-export.py',
-                       'docs/RELEASE-LICENSES.md',
+                       'docs/RELEASE-LICENSES.md', '.cargo/config.toml',
+                       'scripts/prepare-release-binary.py',
                        'crates/code-explorer-output/build.rs',
                        'crates/code-explorer-output/assets/mermaid/package.json',
                        'crates/code-explorer-output/assets/mermaid/LICENSE',
@@ -181,6 +182,22 @@ def check():
 def legal_files():
     check()
     return ['LICENSE', NOTICES, INVENTORY, 'docs/RELEASE-LICENSES.md']
+
+
+def check_binary(binary):
+    """Refuser les chemins personnels, même à cheval sur deux blocs de lecture."""
+    with binary.open('rb') as stream:
+        check_binary_stream(stream)
+
+
+def check_binary_stream(stream):
+    pattern = re.compile(rb'/home/|c:[/\\]+users[/\\]+', re.I)
+    tail = b''
+    while chunk := stream.read(1 << 20):
+        data = tail + chunk
+        if pattern.search(data):
+            raise ValueError('Chemin personnel dans le binaire ; reconstruire avec le remappage release')
+        tail = data[-32:]
 
 
 def extra_legal(payloads, manifest=None):
