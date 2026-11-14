@@ -40,11 +40,13 @@ IPV4 = re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')
 
 # No private names are embedded here. Match profile paths in ASCII and UTF-16LE.
 USER_PATHS = (
-    re.compile(rb'(?<![\w/])/home/[^/\x00\s"\']+'),
-    re.compile(rb'(?<![\w/])/Users/[^/\x00\s"\']+'),
+    re.compile(rb'(?<![\w/])/home/[^/\x00\s"\'\[\]]+'),
+    re.compile(rb'(?i)(?<![\w/])/users/[A-Za-z0-9_.-][^/\x00\s"\']*'),
+    re.compile(rb'(?i)[a-z]:/{1,2}users/{1,2}[^/\x00\s"\']+'),
+    re.compile(rb'(?i)[a-z]:\\\\users\\\\[^\\\x00\s"\']+'),
     re.compile(rb'(?i)[a-z]:\\users\\[^\\\x00\s"\']+'),
     re.compile('/home/'.encode('utf-16le') + rb'(?:(?![/\x00]\x00).{2})+', re.DOTALL),
-    re.compile('/Users/'.encode('utf-16le') + rb'(?:(?![/\x00]\x00).{2})+', re.DOTALL),
+    re.compile('/Users/'.encode('utf-16le') + rb'(?:(?![/\x00]\x00).{2})+', re.DOTALL | re.IGNORECASE),
     re.compile(rb'(?i)[a-z]\x00:\x00\\\x00u\x00s\x00e\x00r\x00s\x00\\\x00(?:(?![\\/\x00]\x00).{2})+', re.DOTALL),
 )
 
@@ -152,8 +154,8 @@ def main():
     parser.add_argument('--require-notices', action='store_true',
                         help='Require LICENSE and THIRD-PARTY-NOTICES at each archive root')
     args = parser.parse_args()
-    if (args.require_notices or args.reject_user_paths) and not args.artifact:
-        parser.error('--require-notices and --reject-user-paths require --artifact')
+    if args.require_notices and not args.artifact:
+        parser.error('--require-notices requires --artifact')
     if args.self_test:
         result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(GuardTests))
         if not result.wasSuccessful():
@@ -169,19 +171,27 @@ def main():
         path = Path(raw.decode('utf-8'))
         count += 1
         try:
-            for number, marker in violations((root / path).read_bytes(), markers):
-                print(f'{path}:{number}: forbidden private detail')
-                failures += 1
-        except (OSError, EOFError) as error:
+            for label, data in archive_members(str(path), (root / path).read_bytes()):
+                for offset in user_path_violations(data):
+                    print(f'{label}: byte {offset}: user profile path')
+                    failures += 1
+                for number, marker in violations(data, markers):
+                    print(f'{label}:{number}: forbidden private detail')
+                    failures += 1
+        except (OSError, EOFError, ValueError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, zlib.error) as error:
             print(f'{path}: scan failed: {error}')
             failures += 1
     for artifact in args.artifact:
         try:
-            root_members = set()
+            root_members = {}
             for label, payload in archive_members(str(artifact), artifact.read_bytes()):
                 parts = label.split('!')
                 if len(parts) == 2:
-                    root_members.add(parts[1])
+                    name = parts[1]
+                    while name.startswith('./'):
+                        name = name[2:]
+                    if name in {'LICENSE', 'THIRD-PARTY-NOTICES'}:
+                        root_members.setdefault(name, []).append(len(payload))
                 if args.reject_user_paths:
                     for offset in user_path_violations(payload):
                         print(f'{label}: byte {offset}: user profile path')
@@ -190,9 +200,13 @@ def main():
                     print(f'{label}:{number}: forbidden private detail')
                     failures += 1
             if args.require_notices:
-                for name in sorted({'LICENSE', 'THIRD-PARTY-NOTICES'} - root_members):
-                    print(f'{artifact}: required file missing: {name}')
-                    failures += 1
+                for name in sorted({'LICENSE', 'THIRD-PARTY-NOTICES'}):
+                    if name not in root_members:
+                        print(f'{artifact}: required file missing: {name}')
+                        failures += 1
+                    elif len(root_members[name]) != 1 or root_members[name][0] == 0:
+                        print(f'{artifact}: required file empty or duplicated: {name}')
+                        failures += 1
         except (OSError, EOFError, ValueError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, zlib.error) as error:
             print(f'{artifact}: scan failed: {error}')
             failures += 1

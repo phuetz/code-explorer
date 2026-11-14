@@ -171,3 +171,11 @@ on every target platform, including any separately distributed installers.
 Add `--reject-user-paths` to inspect artifact payloads for generic user profile
 paths (ASCII and UTF-16LE). Add `--require-notices` to reject packages missing root `LICENSE` or
 `THIRD-PARTY-NOTICES`. Presence alone does not establish notice completeness.
+
+The privacy guard also scans tracked source files, including compressed members,
+for generic profile paths. The release helper maps both logical and resolved
+source, cache, toolchain, temporary and target paths. Native Windows compiler
+flags and the resulting Windows packages still require native verification.
+The Unix and Windows CLI packagers include the product license and third-party
+notices and refuse to assemble if either file is missing or empty. The optional
+Windows runtime and adjacent DLLs require their own license qualification.

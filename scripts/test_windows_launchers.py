@@ -28,7 +28,8 @@ class WindowsLauncherTests(unittest.TestCase):
             root = Path(folder)
             tools = root / 'tools'
             tools.mkdir()
-            (tools / 'cargo.cmd').write_bytes(b'@exit /b 0\r\n')
+            (tools / 'cargo.cmd').write_bytes(b'@exit /b 1\r\n')
+            (tools / 'python.cmd').write_bytes(b'@exit /b 0\r\n')
             target = root / 'target with spaces'
             binary = target / 'release/code-explorer.exe'
             binary.parent.mkdir(parents=True)

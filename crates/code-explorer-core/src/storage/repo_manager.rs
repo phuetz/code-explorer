@@ -455,7 +455,7 @@ pub fn save_metrics(
 ///    `~/.codeexplorer/` then resolves to the kit's own directory rather than
 ///    the operator's `%USERPROFILE%\.codeexplorer`.
 /// 2. **`USERPROFILE`** (Windows) / **`HOME`** (other) — standard user home.
-/// 3. A safe sentinel fallback (`C:\Users\Default` / `/tmp`) — should never
+/// 3. A temporary-directory fallback — should never
 ///    actually be hit; protects against panics if the environment is empty.
 fn dirs_or_home() -> PathBuf {
     if let Ok(override_path) = std::env::var("CODE_EXPLORER_HOME") {
@@ -468,7 +468,7 @@ fn dirs_or_home() -> PathBuf {
     {
         std::env::var("USERPROFILE")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("C:\\Users\\Default"))
+            .unwrap_or_else(|_| std::env::temp_dir())
     }
     #[cfg(not(target_os = "windows"))]
     {

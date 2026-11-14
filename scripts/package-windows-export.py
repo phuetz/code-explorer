@@ -15,7 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def package(binary, output, runtime_archive=None):
     if not binary.is_file():
         raise ValueError(f"Executable absent : {binary}")
+    legal = ['LICENSE', 'THIRD-PARTY-NOTICES']
+    for name in legal:
+        if not (ROOT / name).is_file() or not (ROOT / name).stat().st_size:
+            raise ValueError(f'Notice absente ou vide : {name}')
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        for name in legal:
+            z.write(ROOT / name, name)
         z.write(binary, 'code-explorer.exe')
         for dll in sorted(binary.parent.glob('*.dll')):
             z.write(dll, dll.name)

@@ -63,8 +63,13 @@ REM ─── Step 1: Build CLI ────────────────
 
 REM Desktop requires the CLI sidecar, so always build it.
 
+where python >nul 2>&1
+if errorlevel 1 (
+    echo [ERR]   Python not found.
+    exit /b 1
+)
 echo [INFO]  Building CLI (release)...
-call cargo build --locked --release -p code-explorer-cli
+call python scripts\build-release-cli.py
 if errorlevel 1 (
     echo [ERR]   CLI build failed
     exit /b 1

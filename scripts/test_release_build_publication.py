@@ -38,3 +38,24 @@ class ReleaseBuildTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class CanonicalPathTests(unittest.TestCase):
+    def test_symlink_target_and_registry_are_remapped(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); real=root/'actual'; real.mkdir(); link=root/'alias'; link.symlink_to(real, target_is_directory=True)
+            cargo=root/'cargo'; cargo.mkdir(); (cargo/'registry').symlink_to(real, target_is_directory=True)
+            environment={'HOME':str(root), 'CARGO_HOME':str(cargo), 'CARGO_TARGET_DIR':str(link)}
+            with patch.dict('os.environ',environment,clear=True), patch('sys.argv',['build-release-cli.py']), \
+                 patch.object(release_build.subprocess,'check_output',return_value='/toolchain\n'), \
+                 patch.object(release_build.subprocess,'call',return_value=0) as call:
+                self.assertEqual(release_build.main(),0)
+            flags=call.call_args.kwargs['env']['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+            self.assertTrue(any(str(real) in flag for flag in flags))
+
+    def test_release_scripts_use_remapping_builder(self):
+        root=Path(__file__).resolve().parent.parent
+        for name in ('build-release.sh','build-release.bat'):
+            with self.subTest(name=name):
+                self.assertIn('scripts/build-release-cli.py', (root/name).read_text().replace('\\','/'))

@@ -83,3 +83,56 @@ class ArtifactTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class ReviewRegressionTests(unittest.TestCase):
+    def test_windows_escaped_and_slash_forms_and_macos_case(self):
+        samples = [b'C:' + b'\\\\Users\\\\sample\\file', b'c:/' + b'users/sample/file', b'/' + b'users/sample/project']
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertTrue(list(guard.user_path_violations(sample)))
+        self.assertFalse(list(guard.user_path_violations(b'/api/users/42')))
+
+    def test_tracked_source_paths_are_scanned(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'tracked.txt').write_bytes(b'/' + b'home/sample/project')
+            def git_output(command, **kwargs):
+                return str(root) if '--show-toplevel' in command else b'tracked.txt\0'
+            with patch.object(guard.subprocess, 'check_output', side_effect=git_output), \
+                 patch.object(sys, 'argv', ['check-publication.py']), \
+                 patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(guard.main(), 1)
+
+    def test_compressed_tracked_source_is_scanned(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'tracked.gz').write_bytes(gzip.compress(b'/' + b'home/sample/project'))
+            def git_output(command, **kwargs):
+                return str(root) if '--show-toplevel' in command else b'tracked.gz\0'
+            with patch.object(guard.subprocess, 'check_output', side_effect=git_output), \
+                 patch.object(sys, 'argv', ['check-publication.py']), \
+                 patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(guard.main(), 1)
+
+    def test_tar_dot_prefix_and_empty_notice(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = root / 'release.tar'
+            def git_output(command, **kwargs):
+                return str(root) if '--show-toplevel' in command else b''
+            def check():
+                with patch.object(guard.subprocess, 'check_output', side_effect=git_output), \
+                     patch.object(sys, 'argv', ['check-publication.py', '--artifact', str(archive), '--require-notices']), \
+                     patch.dict(os.environ, {}, clear=True):
+                    return guard.main()
+            def make(notice):
+                with tarfile.open(archive, 'w') as tar:
+                    for name, data in [('./LICENSE', b'license'), ('./THIRD-PARTY-NOTICES', notice)]:
+                        info=tarfile.TarInfo(name); info.size=len(data); tar.addfile(info, io.BytesIO(data))
+            make(b'notice')
+            self.assertEqual(check(), 0)
+            make(b'')
+            self.assertEqual(check(), 1)
