@@ -63,7 +63,8 @@ relicencie pas ses dépendances.
 
 Pour reproduire, utiliser Python **3.11+**, Cargo/Rust avec les dépendances
 verrouillées disponibles dans un CARGO_HOME isolé, et un accès réseau pour les
-textes/amonts et les paquets npm. Aucun build n'est nécessaire :
+textes/amonts et les paquets npm. Les tests du workflow requièrent PyYAML
+6.0.1 (`python3 -m pip install PyYAML==6.0.1`). Aucun build n'est nécessaire :
 
 ```sh
 python3 scripts/release-licenses.py --generate --cache _qa/license-cache
@@ -165,7 +166,12 @@ Le workflow configure Python 3.11 avec `actions/setup-python@v5` avant les
 commandes Python, invoquées uniformément par `python` sur les trois OS.
 Dans les TAR, les propriétaires sont neutralisés (`uid=gid=0`, noms vides,
 en-têtes PAX locaux supprimés), l'exécutable est en 0755 et les quatre documents
-en 0644, indépendamment des permissions des fichiers de départ.
+en 0644, indépendamment des permissions des fichiers de départ. Les dates TAR
+et gzip sont fixées à zéro ; gzip n'embarque aucun nom de fichier source.
+Les dates ZIP sont fixées au 1er janvier 1980 et ses modes sont normalisés
+(0755 pour les exécutables/scripts Windows, 0644 pour les autres fichiers).
+À octets d'entrée et versions Python/zlib identiques, les archives sont
+reproductibles, indépendamment des dates, permissions et noms de sortie.
 
 Les DLL voisines de l'exécutable et le runtime Windows optionnel contiennent
 des composants que les verrous Rust/npm ne décrivent pas complètement
@@ -192,10 +198,26 @@ Les clés sont exactement les noms dans le ZIP : `example.dll` ou
 fichiers supplémentaires doivent apparaître, avec leur empreinte et leur
 notice. Le manifeste et les notices complémentaires sont joints au paquet.
 Une licence LGPL n'est acceptée par cette voie que pour un `.dll`, `.so`,
-`.dylib` ou `.exe` distinct, avec `separate_library: true` et la notice jointe.
-Ce marqueur exige une vérification réelle du préparateur ; les sources,
-possibilités de remplacement/reliaison et autres obligations LGPL restent à
-qualifier. Une bibliothèque LGPL liée statiquement n'est pas autorisée par
+`.dylib` ou `.exe` distinct, avec la notice jointe et un objet
+`separate_library` de la forme suivante :
+
+```json
+{
+  "file": "example.dll",
+  "source": {
+    "url": "https://example.org/corresponding-source.tar.gz",
+    "sha256": "EMPREINTE_SHA256_HEXADECIMALE_DES_SOURCES"
+  },
+  "replacement": "Remplacer la DLL adjacente puis relancer le programme."
+}
+```
+
+`file` doit correspondre à la clé du manifeste ; l'URL des sources doit être
+HTTPS, son empreinte doit avoir 64 chiffres hexadécimaux et la procédure de
+remplacement doit être renseignée. Les chaînes et booléens seuls sont refusés.
+Ces déclarations structurées exigent une vérification réelle du préparateur :
+le contrôle ne télécharge pas les sources et ne prouve pas leur correspondance,
+ni le remplacement/reliaison effectif, ni les autres obligations LGPL. Une bibliothèque LGPL liée statiquement n'est pas autorisée par
 cette règle. Aucun runtime Chromium préparé n'a été qualifié par ce lot.
 Node.js et le navigateur téléchargé par `install-export.cmd` ne sont pas
 contenus dans l'archive CLI de base ; les notices livrées par leur propre

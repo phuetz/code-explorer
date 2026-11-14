@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -338,7 +339,19 @@ def extra_legal(payloads, manifest=None):
             raise ValueError(f'Empreinte différente de l’inventaire : {path}')
         license = record.get('license')
         if license in ['LGPL-2.1-only', 'LGPL-2.1-or-later', 'LGPL-3.0-only', 'LGPL-3.0-or-later']:
-            if not record.get('separate_library') or Path(path).suffix.lower() not in ['.dll', '.so', '.dylib', '.exe']:
+            separate = record.get('separate_library')
+            if not isinstance(separate, dict):
+                raise ValueError(f'LGPL sans bibliothèque séparée documentée : {path}')
+            source = separate.get('source')
+            source = source if isinstance(source, dict) else {}
+            url = source.get('url', '')
+            url = urllib.parse.urlsplit(url) if isinstance(url, str) else urllib.parse.urlsplit('')
+            replacement = separate.get('replacement')
+            if (separate.get('file') != path or Path(path).suffix.lower() not in ['.dll', '.so', '.dylib', '.exe']
+                    or url.scheme != 'https' or not url.netloc
+                    or not isinstance(source.get('sha256'), str)
+                    or not re.fullmatch(r'[0-9a-f]{64}', source['sha256'])
+                    or not isinstance(replacement, str) or not replacement.strip()):
                 raise ValueError(f'LGPL sans bibliothèque séparée documentée : {path}')
             selected = license
         else:

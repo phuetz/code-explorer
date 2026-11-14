@@ -378,7 +378,7 @@ pub enum StreamEvent {
 pub type ToolStreamCallback = Box<dyn Fn(StreamEvent) + Send + Sync>;
 
 /// Maximum LLM ↔ tool-loop round-trips before we force a final answer.
-/// Patrice's empirical observation on the desktop chat: lookup-style
+/// Observed behavior on the desktop chat: lookup-style
 /// questions converge in 1-2; architectural traces sometimes need 5-6;
 /// 8 leaves headroom without letting a runaway loop burn the token budget.
 const MAX_TOOL_ITERATIONS: usize = 8;

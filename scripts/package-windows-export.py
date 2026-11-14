@@ -15,6 +15,20 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def portable_member(name):
+    member = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    member.create_system = 3
+    mode = 0o755 if name == 'code-explorer.exe' or name.endswith(('.exe', '.cmd')) else 0o644
+    member.external_attr = (0o100000 | mode) << 16
+    member.compress_type = zipfile.ZIP_DEFLATED
+    return member
+
+
+def add_file(archive, path, name):
+    with path.open('rb') as source, archive.open(portable_member(name), 'w') as destination:
+        shutil.copyfileobj(source, destination)
+
+
 def package(binary, output, runtime_archive=None, extra_licenses=None):
     if not binary.is_file():
         raise ValueError(f"Executable absent : {binary}")
@@ -43,23 +57,23 @@ def package(binary, output, runtime_archive=None, extra_licenses=None):
     # Valider avant de créer le ZIP, pour ne pas laisser de paquet incomplet.
     extra = policy['extra_legal'](payloads, extra_licenses)
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
-        z.write(binary, 'code-explorer.exe')
+        add_file(z, binary, 'code-explorer.exe')
         for name in legal:
-            z.write(ROOT / name, name)
+            add_file(z, ROOT / name, name)
         for dll in dlls:
-            z.write(dll, dll.name)
+            add_file(z, dll, dll.name)
         for name, content in extra.items():
-            z.writestr(name, content)
+            z.writestr(portable_member(name), content)
         for name in ['package.json', 'package-lock.json', 'check.cjs']:
-            z.write(ROOT / 'export-runtime' / name, f'export-runtime/{name}')
-        z.write(ROOT / 'crates/code-explorer-output/src/browser-runtime.cjs', 'export-runtime/browser-runtime.cjs')
-        z.write(ROOT / 'scripts/install-export.cmd', 'install-export.cmd')
-        z.write(ROOT / 'docs/windows-export.md', 'README-EXPORT.md')
+            add_file(z, ROOT / 'export-runtime' / name, f'export-runtime/{name}')
+        add_file(z, ROOT / 'crates/code-explorer-output/src/browser-runtime.cjs', 'export-runtime/browser-runtime.cjs')
+        add_file(z, ROOT / 'scripts/install-export.cmd', 'install-export.cmd')
+        add_file(z, ROOT / 'docs/windows-export.md', 'README-EXPORT.md')
         if runtime_archive:
             with zipfile.ZipFile(runtime_archive) as runtime:
-                for name in runtime.namelist():
+                for name in sorted(runtime.namelist()):
                     if not name.endswith('/'):
-                        with runtime.open(name) as source, z.open(name, 'w') as destination:
+                        with runtime.open(name) as source, z.open(portable_member(name), 'w') as destination:
                             shutil.copyfileobj(source, destination)
     print(f'Paquet candidat (non publie) : {output}')
 

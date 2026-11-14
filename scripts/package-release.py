@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assemble une archive CLI Unix avec les licences, sans publication."""
 import argparse
+import gzip
 from pathlib import Path
 import runpy
 import tarfile
@@ -12,6 +13,7 @@ def portable_metadata(member):
     member.uid = member.gid = 0
     member.uname = member.gname = ''
     member.mode = 0o755 if member.name == 'code-explorer' else 0o644
+    member.mtime = 0
     member.pax_headers = {}
     return member
 
@@ -24,10 +26,11 @@ def package(binary, output):
     files = policy['legal_files']()
     # Mode exclusif : une archive existante n'est jamais écrasée.
     with output.open('xb') as stream:
-        with tarfile.open(fileobj=stream, mode='w:gz', dereference=True) as archive:
-            archive.add(binary, arcname='code-explorer', filter=portable_metadata)
-            for name in files:
-                archive.add(ROOT / name, arcname=name, filter=portable_metadata)
+        with gzip.GzipFile(fileobj=stream, mode='wb', filename='', mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode='w', dereference=True) as archive:
+                archive.add(binary, arcname='code-explorer', filter=portable_metadata)
+                for name in files:
+                    archive.add(ROOT / name, arcname=name, filter=portable_metadata)
     print(f'Paquet candidat (non publié) : {output}')
 
 

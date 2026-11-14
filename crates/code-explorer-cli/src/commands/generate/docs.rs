@@ -6920,7 +6920,7 @@ mod tests {
         std::fs::write(
             repo.join(".devin").join("wiki.json"),
             r#"{
-              "repo_notes": [{"content": "Prioritize authentication.", "author": "Patrice"}],
+              "repo_notes": [{"content": "Prioritize authentication.", "author": "Example Author"}],
               "pages": [{
                 "title": "Authentication System",
                 "purpose": "Document the login flow and auth controllers",

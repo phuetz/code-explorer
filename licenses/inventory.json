@@ -7,7 +7,7 @@
   ],
   "inputs": {
     ".cargo/config.toml": "4a4731a7640b61c0ecf12b0128252a40f839c2aab881309217f9f2f156676576",
-    ".github/workflows/release.yml": "905e4d9233555a814b9ff42ea8c28d0f3b09035cd9d732e77b0796c32adade28",
+    ".github/workflows/release.yml": "546a3b705af5245b4e8148b211cdcbf5c82bd2b289c8a0dbb358eb1a70c95053",
     "Cargo.lock": "afa70bd6c33a1cffd2fcaaf9c89fbb64549d744246df752d5d265778e8b36f10",
     "Cargo.toml": "b35a19df5cb85c5511afae4e508543e20e6ff56de4ad731121ab153b6b41d8f0",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
@@ -29,13 +29,13 @@
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "b8812b2c7367bf4c5d124a408f50efc32c2e47947566b6c476d4de852630f5fe",
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
-    "docs/RELEASE-LICENSES.md": "da7a09eaa38caaff984f65fe2dbd2f759fde4a107596a3307d32d93e53c9de1d",
+    "docs/RELEASE-LICENSES.md": "e30f150eddce1c7ed73851d70571a223aa071197f0fb28d32c94f17bf538ee1e",
     "export-runtime/package-lock.json": "654046fb5d46de45ca1d2ce12a2e514a1691b5180c3aef7bb7b4eafa4163341f",
     "licenses/cargo-excluded.json": "27dcd42717f35934d06f8859887f9c156e42a84d22624840742f70ea15b46a40",
-    "scripts/package-release.py": "c33a4ad63140ffa245f52dc41e8b551f8a78166326dfb8ef8e51ccfd21b82653",
-    "scripts/package-windows-export.py": "77eeb7a985b1b8cedc97adc70b78083a214a0c1d6c877730ec3f1c869573c116",
+    "scripts/package-release.py": "8f8ca7063b2781f19febe9f53be372ab4ffd2acfc79bad7d31c1ae8955b5c7c7",
+    "scripts/package-windows-export.py": "76abd266aa18d3f39d2453bcb2310c2e22b1ad4475b8b0ecc6eaa49419242e60",
     "scripts/prepare-release-binary.py": "13e2746a1babfc62db2dcea72ccee88189acce45a7bd1945334df029e8ec4dbc",
-    "scripts/release-licenses.py": "21bf093c53c38deecb2e32150d71c347231a3f1baf94a801caa5f094bf0b5cbd"
+    "scripts/release-licenses.py": "2bd4d700db55b6b1b03ae7c522d0b1fe0ce1d203b79cdf209706fe25becd3ed9"
   },
   "notices_sha256": "da3cb90b10de35ff18b8e7d38587f039325e8c900913e42c379184fedccb7501",
   "components": [

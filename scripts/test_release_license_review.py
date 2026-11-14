@@ -4,13 +4,17 @@ import builtins
 import hashlib
 import importlib.util
 import io
+import os
 import json
 from pathlib import Path
 import re
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -196,17 +200,35 @@ class LicenseReview(unittest.TestCase):
                     self.assertEqual(primary, own)
                     self.assertEqual({m.name for m in members}, set(names))
 
+    def assert_release_python_setup(self, source):
+        workflow = yaml.safe_load(source)
+        commands = 0
+        for name, job in workflow['jobs'].items():
+            configured = False
+            for step in job.get('steps', []):
+                if step.get('uses') == 'actions/setup-python@v5':
+                    version = str(step.get('with', {}).get('python-version', ''))
+                    self.assertRegex(version, r'^\d+\.\d+$')
+                    self.assertGreaterEqual(tuple(map(int, version.split('.'))), (3, 11))
+                    configured = True
+                runs = re.findall(r'(?:^|\n)\s*(python3?)\s', step.get('run', ''))
+                for executable in runs:
+                    self.assertTrue(configured, f'{name}: Python command before setup-python')
+                    self.assertEqual(executable, 'python')
+                    commands += 1
+        self.assertGreaterEqual(commands, 4)
+
     def test_release_sets_python_before_every_python_command(self):
+        self.assert_release_python_setup((ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8'))
+
+    def test_release_rejects_commented_or_wrong_job_python_setup(self):
         source = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
-        setup = source.index('uses: actions/setup-python@v5')
-        version = re.search(r'python-version:\s*[\'"]?(\d+)\.(\d+)', source[setup:])
-        self.assertIsNotNone(version)
-        self.assertGreaterEqual(tuple(map(int, version.groups())), (3, 11))
-        runs = list(re.finditer(r'run: (python3?)\s', source))
-        self.assertGreaterEqual(len(runs), 4)
-        for command in runs:
-            self.assertGreater(command.start(), setup)
-            self.assertEqual(command.group(1), 'python')
+        commented = source.replace('uses: actions/setup-python@v5', '# uses: actions/setup-python@v5')
+        setup = "      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.11\"\n"
+        wrong_job = source.replace(setup, '') + '\n  unrelated:\n    runs-on: ubuntu-latest\n    steps:\n' + setup
+        for mutation in [commented, wrong_job]:
+            with self.subTest(mutation=mutation[:30]), self.assertRaises(AssertionError):
+                self.assert_release_python_setup(mutation)
 
     def test_check_and_packaging_import_without_tomllib(self):
         original = builtins.__import__
@@ -218,6 +240,32 @@ class LicenseReview(unittest.TestCase):
 
         with patch('builtins.__import__', side_effect=without_tomllib):
             load('release-licenses').check()
+
+    def test_archives_are_reproducible_with_fixed_headers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            binary = folder / 'binary'
+            binary.write_bytes(b'archive fixture')
+            for script, suffix in [('package-release', '.tar.gz'), ('package-windows-export', '.zip')]:
+                first, second = folder / ('a' + suffix), folder / ('b' + suffix)
+                binary.chmod(0o700)
+                load(script).package(binary, first)
+                binary.chmod(0o777)
+                os.utime(binary, (1700000000, 1700000000))
+                load(script).package(binary, second)
+                self.assertEqual(hashlib.sha256(first.read_bytes()).hexdigest(),
+                                 hashlib.sha256(second.read_bytes()).hexdigest(), script)
+                if suffix == '.tar.gz':
+                    self.assertEqual(first.read_bytes()[3:8], b'\x00' * 5)
+                    with tarfile.open(first) as archive:
+                        for member in archive:
+                            self.assertEqual(member.mtime, 0)
+                            self.assertEqual(member.pax_headers, {})
+                else:
+                    with zipfile.ZipFile(first) as archive:
+                        for member in archive.infolist():
+                            self.assertEqual(member.date_time, (1980, 1, 1, 0, 0, 0))
+                            self.assertEqual(member.create_system, 3)
 
     def test_tar_owners_permissions_and_four_legal_documents(self):
         with tempfile.TemporaryDirectory() as folder:
