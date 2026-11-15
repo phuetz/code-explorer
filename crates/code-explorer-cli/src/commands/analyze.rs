@@ -72,16 +72,6 @@ pub async fn run(
 
     let exclusions = walk.resolve(&repo_path);
     let include_generated = walk.include_generated || walk.third_party.include_third_party;
-    let source_options = serde_json::json!({
-        "include_generated": include_generated,
-        "third_party": format!("{:?}", walk.third_party),
-        "include_file": walk.third_party.include_file,
-        "exclude_file": walk.third_party.exclude_file,
-        "exclusions": format!("{exclusions:?}"),
-        "exclude_patterns": exclusions.patterns(),
-        "include_patterns": exclusions.includes(),
-        "include_docs": include_docs,
-    });
     if exclusions.is_empty() {
         println!("Exclusions:  none (--no-default-excludes)");
     } else {
@@ -108,6 +98,19 @@ pub async fn run(
         );
     }
 
+    let (current_manifest, index_docs) = code_explorer_ingest::source_inventory::inventory(&repo_path, &exclusions, include_docs)?;
+    let source_options = serde_json::json!({
+        "include_generated": include_generated,
+        "third_party": format!("{:?}", walk.third_party),
+        "include_file": walk.third_party.include_file,
+        "exclude_file": walk.third_party.exclude_file,
+        "exclusions": format!("{exclusions:?}"),
+        "exclude_patterns": exclusions.patterns(),
+        "include_patterns": exclusions.includes(),
+        "include_docs": include_docs,
+        "index_docs": index_docs,
+    });
+
     // Reuse an index only when both its revision and source contents still match.
     // A dirty tree, an older HEAD or an interrupted run must be refreshable
     // without requiring the caller to know about --force.
@@ -124,10 +127,6 @@ pub async fn run(
         )
         .ok()
         .flatten();
-        let entries =
-            code_explorer_ingest::phases::structure::walk_repository_with(&repo_path, &exclusions)?;
-        let current_manifest =
-            code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
         let same_sources = old_manifest.as_ref().is_some_and(|old| {
             code_explorer_ingest::manifest::diff_manifests(old, &current_manifest).is_empty()
         });
@@ -211,7 +210,7 @@ pub async fn run(
         skip_git,
         incremental,
         llm_enrich: llm_config,
-        include_docs,
+        include_docs: Some(index_docs),
         exclusions: Some(exclusions.clone()),
         third_party: walk.third_party.policy(&repo_path)?,
         include_generated,
@@ -284,12 +283,7 @@ pub async fn run(
 
             // Save file manifest for incremental indexing
             {
-                let file_entries = code_explorer_ingest::phases::structure::walk_repository_with(
-                    &repo_path,
-                    &exclusions,
-                )?;
-                let manifest =
-                    code_explorer_ingest::manifest::build_manifest_from_entries(&file_entries);
+                let (manifest, _) = code_explorer_ingest::source_inventory::inventory(&repo_path, &exclusions, Some(index_docs))?;
                 let manifest_file =
                     code_explorer_ingest::manifest::manifest_path(&storage_paths.storage_path);
                 code_explorer_ingest::manifest::save_manifest(&manifest, &manifest_file)?;

@@ -41,11 +41,13 @@ pub async fn run(path: Option<&str>) -> Result<()> {
             code_explorer_ingest::pipeline::run_pipeline(&repo_path, Some(tx), Default::default())
                 .await?;
 
-        // Save initial manifest alongside snapshot
-        let file_entries = code_explorer_ingest::phases::structure::walk_repository(&repo_path)?;
-        let manifest = code_explorer_ingest::manifest::build_manifest_from_entries(&file_entries);
+        // Persist the same code + document inventory as normal analysis.
+        let (manifest, index_docs) = code_explorer_ingest::source_inventory::inventory(
+            &repo_path, &code_explorer_core::config::exclusions::ExclusionRules::for_repo(&repo_path), None,
+        )?;
         let manifest_file = code_explorer_ingest::manifest::manifest_path(&storage.storage_path);
         code_explorer_ingest::manifest::save_manifest(&manifest, &manifest_file)?;
+        std::fs::write(storage.storage_path.join("analyze.json"), serde_json::to_vec(&serde_json::json!({"source_options":{"index_docs": index_docs}}))?)?;
 
         snapshot::save_snapshot(&result.graph, &snap_path)?;
         Arc::new(Mutex::new(result.graph))
@@ -86,8 +88,8 @@ pub async fn run(path: Option<&str>) -> Result<()> {
                         DebouncedEventKind::Any | DebouncedEventKind::AnyContinuous
                     ) {
                         let path = &event.path;
-                        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                            if SupportedLanguage::from_extension(&format!(".{ext}")).is_some() {
+                        if path.extension().is_some() {
+                            if is_watched_extension(path, code_explorer_ingest::source_inventory::documents_enabled(&storage.storage_path, false)) {
                                 let rel = path
                                     .strip_prefix(&repo_path)
                                     .unwrap_or(path)
@@ -230,4 +232,21 @@ pub async fn run(path: Option<&str>) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn is_watched_extension(path: &Path, documents: bool) -> bool {
+    if documents && code_explorer_ingest::phases::docs::DocKind::from_path(&path.to_string_lossy()).is_some() {
+        return true;
+    }
+    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| SupportedLanguage::from_extension(&format!(".{ext}")).is_some())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn watch_accepts_enabled_documents() {
+        assert!(is_watched_extension(Path::new("guide.md"), true));
+        assert!(!is_watched_extension(Path::new("guide.md"), false));
+        assert!(is_watched_extension(Path::new("source.rs"), false));
+    }
 }

@@ -86,7 +86,13 @@ pub fn incremental_update(
     // repository must not start paying for a documentation pass because it
     // was watched. Without this, a deleted or renamed Markdown file kept its
     // File and Section nodes forever — the manifest never mentioned it.
-    let track_documents = graph_has_documents(graph);
+    let track_documents = crate::source_inventory::documents_enabled(storage_path, graph_has_documents(graph));
+    // Migrate legacy graph-only document policy before its last document can disappear.
+    let mut saved = crate::source_inventory::saved_options(storage_path);
+    if track_documents && saved["source_options"]["index_docs"].is_null() {
+        saved["source_options"]["index_docs"] = serde_json::json!(true);
+        std::fs::write(storage_path.join("analyze.json"), serde_json::to_vec_pretty(&saved).unwrap())?;
+    }
     let doc_entries: Vec<DocEntry> = if track_documents {
         docs_phase::walk_documents(repo_path)?
     } else {
@@ -94,19 +100,7 @@ pub fn incremental_update(
     };
 
     // Step 3: Build new manifest from discovered files (code + prose)
-    let mut new_manifest = manifest::build_manifest_from_entries(&file_entries);
-    if !doc_entries.is_empty() {
-        let doc_paths: Vec<(String, std::path::PathBuf)> = doc_entries
-            .iter()
-            .map(|d| (d.path.clone(), repo_path.join(&d.path)))
-            .collect();
-        let borrowed: Vec<(&str, &Path)> = doc_paths
-            .iter()
-            .map(|(rel, abs)| (rel.as_str(), abs.as_path()))
-            .collect();
-        let doc_manifest = manifest::build_manifest(&borrowed);
-        new_manifest.files.extend(doc_manifest.files);
-    }
+    let new_manifest = crate::source_inventory::manifest_for_entries(repo_path, &file_entries, &doc_entries);
 
     // Step 4: Diff manifests
     let changes = manifest::diff_manifests(&old_manifest, &new_manifest);
@@ -171,10 +165,6 @@ pub fn incremental_update(
 
     // Apply the persisted indexing choice to watch updates as well: changing
     // a generated file must not bring its symbols back into the graph.
-    let saved: serde_json::Value = std::fs::read(storage_path.join("analyze.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default();
     let include_generated = saved["source_options"]["include_generated"]
         .as_bool()
         .unwrap_or(false);

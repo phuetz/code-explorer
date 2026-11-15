@@ -141,6 +141,7 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
     // Compare while walking: once any indexed source differs there is no
     // need to read or hash the rest of the tree. Keep the same filters and
     // text decoding as the indexing walk, and check removals at the end.
+    let documents = crate::source_inventory::documents_enabled(&storage, false);
     let mut seen = 0usize;
     for entry in structure::build_walker(repo_path, &rules) {
         let Ok(entry) = entry else {
@@ -157,8 +158,9 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
         let Ok(metadata) = entry.metadata() else {
             return true;
         };
+        let is_document = documents && crate::phases::docs::DocKind::from_path(&relative).is_some();
         if metadata.len() > 2 * 1024 * 1024
-            || crate::phases::file_type::detect_language_for_path(path, &relative).is_none()
+            || (!is_document && crate::phases::file_type::detect_language_for_path(path, &relative).is_none())
         {
             continue;
         }
@@ -173,7 +175,11 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
         let Ok(content) = code_explorer_core::storage::text::read_text(path) else {
             return true;
         };
-        if manifest::compute_hash_from_content(&content) != previous.hash {
+        let hash = if is_document {
+            let Ok(hash) = manifest::compute_hash(path) else { return true; };
+            hash
+        } else { manifest::compute_hash_from_content(&content) };
+        if hash != previous.hash {
             return true;
         }
         if current

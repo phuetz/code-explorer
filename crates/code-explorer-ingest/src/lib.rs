@@ -3,6 +3,7 @@ pub mod freshness;
 pub mod grammar;
 pub mod incremental;
 pub mod manifest;
+pub mod source_inventory;
 pub mod phases;
 pub mod pipeline;
 pub mod type_env;
