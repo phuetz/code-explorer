@@ -1,6 +1,7 @@
 //! The `ask` command: ask questions about the codebase using graph + LLM.
 
 mod responses;
+mod tool_policy;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -507,7 +508,7 @@ pub async fn ask_question_with_tools(
 
     let tools: Vec<Value> = code_explorer_mcp::tools::definitions::tool_definitions()
         .into_iter()
-        .filter(|t| !local_openai_compat || is_local_tool_name(t.name))
+        .filter(|t| tool_policy::allowed(t.name) && (!local_openai_compat || is_local_tool_name(t.name)))
         .map(|t| {
             json!({
                 "type": "function",
@@ -637,7 +638,7 @@ pub async fn ask_question_with_tools(
 
                     let result = {
                         let mut backend_guard = mcp_backend.lock().await;
-                        backend_guard.call_tool(&tc.name, &args).await
+                        tool_policy::execute(&mut backend_guard, &tc.name, &args).await
                     };
                     let (success, result_str) = match result {
                         Ok(v) => (true, v.to_string()),
@@ -797,7 +798,7 @@ pub async fn ask_question_with_tools(
 
                     let result = {
                         let mut backend_guard = mcp_backend.lock().await;
-                        backend_guard.call_tool(&name, &args).await
+                        tool_policy::execute(&mut backend_guard, &name, &args).await
                     };
                     let (success, result_str) = match result {
                         Ok(v) => (true, v.to_string()),
