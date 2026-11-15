@@ -52,8 +52,8 @@ pub struct LocalBackend {
     follow_registry_file: bool,
     /// Cached snapshots keyed by absolute snapshot path, shared across tool calls.
     snapshot_cache: HashMap<PathBuf, Arc<KnowledgeGraph>>,
-    /// Cheap disk fingerprints used to detect snapshots replaced by re-indexing.
-    snapshot_fingerprints: HashMap<PathBuf, FileFingerprint>,
+    /// Content fingerprints detect replacements even when size and mtime match.
+    snapshot_fingerprints: HashMap<PathBuf, [u8; 32]>,
     /// Cached graph indexes (adjacency lists + label index), built lazily.
     indexes_cache: HashMap<PathBuf, Arc<GraphIndexes>>,
     /// Cached full-text search index, built lazily.
@@ -72,7 +72,7 @@ struct BrowseIndex {
 }
 
 /// Cheap disk fingerprint (length + mtime) used to detect a file replaced
-/// behind a long-lived cache: graph snapshots, and the global registry.
+/// behind the global registry cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileFingerprint {
     len: u64,
@@ -87,6 +87,21 @@ impl FileFingerprint {
             modified: metadata.modified()?,
         })
     }
+}
+
+/// Stream the snapshot hash without allocating another snapshot-sized buffer.
+fn snapshot_fingerprint(path: &std::path::Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 { break; }
+        digest.update(&buffer[..count]);
+    }
+    Ok(digest.finalize().into())
 }
 
 const MAX_QUERY_LIMIT: usize = 100;
@@ -321,15 +336,14 @@ impl LocalBackend {
 
     /// Load a snapshot from disk, returning a cached `Arc<KnowledgeGraph>` if already loaded.
     ///
-    /// Freshness uses file length and modification time so normal lookups do not re-read the
-    /// full snapshot. A replacement that preserves both values cannot be detected without a
-    /// persisted snapshot generation, which the current snapshot format does not provide.
+    /// Verify content on each lookup: external replacements can preserve size and mtime.
+    /// Parsed graphs and their indexes remain cached while the digest is unchanged.
     fn load_cached_snapshot(&mut self, snap_path: &std::path::Path) -> Result<Arc<KnowledgeGraph>> {
         let key = snap_path.to_path_buf();
 
-        // Retry once when an atomic replacement lands between metadata and snapshot reads.
+        // Retry once when an atomic replacement lands between fingerprint and snapshot reads.
         for attempt in 0..2 {
-            let fingerprint = match FileFingerprint::read(snap_path) {
+            let fingerprint = match snapshot_fingerprint(snap_path) {
                 Ok(fingerprint) => fingerprint,
                 Err(error) => {
                     self.invalidate_snapshot_caches(&key)?;
@@ -354,7 +368,7 @@ impl LocalBackend {
                     return Err(McpError::Internal(format!("Failed to load graph: {error}")));
                 }
             };
-            let loaded_fingerprint = match FileFingerprint::read(snap_path) {
+            let loaded_fingerprint = match snapshot_fingerprint(snap_path) {
                 Ok(fingerprint) => fingerprint,
                 Err(error) => {
                     self.invalidate_snapshot_caches(&key)?;
@@ -4076,6 +4090,28 @@ mod tests {
         code_explorer_db::snapshot::save_snapshot(&replacement, &dir.path().join(".codeexplorer/graph.bin")).unwrap();
         let after = backend.tool_cypher(&args).await.unwrap();
         assert!(after.to_string().contains("AfterReplacement"), "{after}");
+        assert!(!after.to_string().contains("Before"));
+    }
+
+    #[tokio::test]
+    async fn cypher_refreshes_when_snapshot_size_and_mtime_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("node", NodeLabel::Function, "Before", "a.rs"));
+        let mut backend = foundation_backend(dir.path(), &graph);
+        let path = dir.path().join(".codeexplorer/graph.bin");
+        let args = json!({"repo":"fixture","query":"MATCH (n:Function) RETURN n.name"});
+        assert!(backend.tool_cypher(&args).await.unwrap().to_string().contains("Before"));
+        let metadata = std::fs::metadata(&path).unwrap();
+        let mut replacement = KnowledgeGraph::new();
+        replacement.add_node(test_node("node", NodeLabel::Function, "After!", "a.rs"));
+        code_explorer_db::snapshot::save_snapshot(&replacement, &path).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap()
+            .set_modified(metadata.modified().unwrap()).unwrap();
+        assert_eq!(metadata.len(), std::fs::metadata(&path).unwrap().len());
+        assert_eq!(metadata.modified().unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        let after = backend.tool_cypher(&args).await.unwrap();
+        assert!(after.to_string().contains("After!"), "{after}");
         assert!(!after.to_string().contains("Before"));
     }
 
