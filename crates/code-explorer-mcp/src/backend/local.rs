@@ -620,7 +620,7 @@ impl LocalBackend {
                 }
             }
             Some(name_or_path) => {
-                if let Some(entry) = self.lookup_registry(name_or_path) {
+                if let Some(entry) = self.lookup_registry(name_or_path)? {
                     return Ok(entry.clone());
                 }
                 if self.scoped {
@@ -646,7 +646,7 @@ impl LocalBackend {
     }
 
     /// Match a repo argument against the in-memory registry.
-    fn lookup_registry(&self, name_or_path: &str) -> Option<&RegistryEntry> {
+    fn lookup_registry(&self, name_or_path: &str) -> Result<Option<&RegistryEntry>> {
         let lookup_key = normalize_repo_lookup_key(name_or_path);
         let matches_key = |e: &RegistryEntry, key: &str| -> bool {
             if registry_entry_id(e) == key {
@@ -666,18 +666,31 @@ impl LocalBackend {
             !key.contains('/') && path_key.ends_with(&format!("/{}", key))
         };
 
-        if let Some(entry) = self.registry.iter().find(|e| matches_key(e, &lookup_key)) {
-            return Some(entry);
+        // Stable IDs are explicit identities, not ambiguous display names.
+        let mut matches: Vec<_> = self.registry.iter().filter(|e| registry_entry_id(e) == lookup_key).collect();
+        if matches.is_empty() {
+            matches = self.registry.iter().filter(|e| matches_key(e, &lookup_key)).collect();
         }
-
-        // Second pass on canonical paths: `.`/`..` segments, trailing slashes,
-        // symlinked parents and relative arguments all name the same repo but
-        // never match the raw string stored in the registry.
-        let canonical_key = canonical_lookup_key(name_or_path)?;
-        self.registry.iter().find(|e| {
-            matches_key(e, &canonical_key)
-                || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
-        })
+        if matches.is_empty() {
+            if let Some(canonical_key) = canonical_lookup_key(name_or_path) {
+                matches = self.registry.iter().filter(|e| {
+                    matches_key(e, &canonical_key)
+                        || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
+                }).collect();
+            }
+        }
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.into_iter().next()),
+            _ => {
+                let mut candidates: Vec<_> = matches.iter().map(|e| format!("{} [{}]", e.path, registry_entry_id(e))).collect();
+                candidates.sort();
+                Err(McpError::InvalidArguments {
+                    tool: "repo".into(),
+                    reason: format!("Ambiguous repository '{name_or_path}'; use an exact path or ID: {}", candidates.join(", ")),
+                })
+            }
+        }
     }
 
     /// Build the actionable "repository not found" error: what was looked up,
@@ -3967,6 +3980,24 @@ mod tests {
         let mut backend = LocalBackend::with_registry_path(repo.join("registry.json"));
         backend.registry.push(RegistryEntry { name: "fixture".into(), path: repo.to_string_lossy().into(), storage_path: storage.to_string_lossy().into(), indexed_at: String::new(), last_commit: String::new(), stats: None });
         backend
+    }
+
+    #[test]
+    fn repository_name_ambiguity_requires_a_path_or_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = foundation_backend(dir.path(), &KnowledgeGraph::new());
+        let first = backend.registry[0].clone();
+        let mut second = first.clone();
+        second.path = dir.path().join("other/fixture").to_string_lossy().into();
+        second.storage_path = format!("{}/.codeexplorer", second.path);
+        backend.registry.push(second.clone());
+        let error = backend.resolve_repo(Some("fixture")).unwrap_err().to_string();
+        for entry in [&first, &second] {
+            assert!(error.contains(&entry.path), "{error}");
+            assert!(error.contains(&registry_entry_id(entry)), "{error}");
+            assert_eq!(backend.resolve_repo(Some(&entry.path)).unwrap().path, entry.path);
+            assert_eq!(backend.resolve_repo(Some(&registry_entry_id(entry))).unwrap().path, entry.path);
+        }
     }
 
     #[tokio::test]
