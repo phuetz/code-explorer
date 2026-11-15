@@ -506,30 +506,7 @@ impl LocalBackend {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Option<String> {
-        if code_explorer_core::llm::is_sensitive_file(std::path::Path::new(file_path)) {
-            return None;
-        }
-        let full_path = repo_path.join(file_path);
-        let canonical_repo = repo_path.canonicalize().ok()?;
-        let canonical_file = full_path.canonicalize().ok()?;
-        if !canonical_file.starts_with(&canonical_repo)
-            || code_explorer_core::llm::is_sensitive_file(&canonical_file)
-        {
-            return None;
-        }
-        use std::io::Read;
-        let file = std::fs::File::open(&canonical_file).ok()?;
-        const MAX_SOURCE_BYTES: u64 = 1_048_576;
-        if file.metadata().ok()?.len() > MAX_SOURCE_BYTES {
-            return None;
-        }
-        let mut content = String::new();
-        file.take(MAX_SOURCE_BYTES + 1)
-            .read_to_string(&mut content)
-            .ok()?;
-        if content.len() as u64 > MAX_SOURCE_BYTES {
-            return None;
-        }
+        let (_, content) = code_explorer_core::source_fs::read_source(repo_path, file_path, None).ok()?;
         let lines: Vec<&str> = content.lines().collect();
         let s = start.unwrap_or(1).saturating_sub(1) as usize;
         if s >= lines.len() {
@@ -2243,29 +2220,8 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve `trace_file` against the repo root and require the canonical
-        // path to stay inside the repo. Without this, an MCP client could
-        // supply an arbitrary absolute path (or `..`-laden relative path) and
-        // exfiltrate any file the server can read.
-        let candidate = if std::path::Path::new(trace_file).is_absolute() {
-            std::path::PathBuf::from(trace_file)
-        } else {
-            repo_path.join(trace_file)
-        };
-        let canonical_trace = candidate
-            .canonicalize()
-            .map_err(|_| McpError::Internal(format!("Trace file not found: {}", trace_file)))?;
-        let canonical_repo = repo_path
-            .canonicalize()
-            .map_err(|e| McpError::Internal(format!("Failed to canonicalize repo path: {}", e)))?;
-        if !canonical_trace.starts_with(&canonical_repo) {
-            return Err(McpError::Internal(
-                "trace_file must be a path inside the repository".to_string(),
-            ));
-        }
-
-        let trace_content = std::fs::read_to_string(&canonical_trace)
-            .map_err(|e| McpError::Internal(format!("Failed to read trace file: {}", e)))?;
+        let (_, trace_content) = code_explorer_core::source_fs::read_source(&repo_path, trace_file, None)
+            .map_err(McpError::Internal)?;
 
         let steps = code_explorer_core::trace::parse_trace(&trace_content)
             .map_err(|e| McpError::Internal(format!("Failed to parse trace: {}", e)))?;
@@ -2299,28 +2255,9 @@ impl LocalBackend {
                             obj.insert("startLine".to_string(), json!(node.properties.start_line));
                             obj.insert("endLine".to_string(), json!(node.properties.end_line));
 
-                            // Path traversal guard: the graph node's file_path
-                            // comes from a snapshot that may contain `..`
-                            // segments (corrupted or hand-crafted), and we
-                            // mustn't let them escape the repo root and
-                            // exfiltrate arbitrary files into MCP responses.
-                            let full_path = repo_path.join(&node.properties.file_path);
-                            let source_safe = match (
-                                full_path.canonicalize().ok(),
-                                repo_path.canonicalize().ok(),
-                            ) {
-                                (Some(canon), Some(root)) => canon.starts_with(&root),
-                                _ => false,
-                            };
-                            if source_safe {
-                                if let (Some(start), Some(end)) =
-                                    (node.properties.start_line, node.properties.end_line)
-                                {
-                                    if let Some(source) =
-                                        code_explorer_core::trace::extract_source_lines(
-                                            &full_path, start, end,
-                                        )
-                                    {
+                            if let (Some(start), Some(end)) = (node.properties.start_line, node.properties.end_line) {
+                                if end >= start {
+                                    if let Some(source) = Self::read_code_snippet(&repo_path, &node.properties.file_path, Some(start), Some(end)) {
                                         obj.insert("sourceCode".to_string(), json!(source));
                                     }
                                 }
@@ -3854,17 +3791,7 @@ fn scan_node_occurrences(
     if file_path.is_empty() {
         return Vec::new();
     }
-    let full = repo_path.join(file_path);
-    let Ok(canonical_repo) = repo_path.canonicalize() else {
-        return Vec::new();
-    };
-    let Ok(canonical_file) = full.canonicalize() else {
-        return Vec::new();
-    };
-    if !canonical_file.starts_with(&canonical_repo) {
-        return Vec::new();
-    }
-    let Ok(content) = std::fs::read_to_string(&canonical_file) else {
+    let Ok((_, content)) = code_explorer_core::source_fs::read_source(repo_path, file_path, None) else {
         return Vec::new();
     };
 
@@ -3908,7 +3835,7 @@ fn scan_repo_for_identifier(
         .build();
     for entry in walker.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
         // Skip binary-ish extensions cheaply.
@@ -3945,12 +3872,12 @@ fn scan_repo_for_identifier(
                 continue;
             }
         }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
-        };
         let rel = match path.strip_prefix(repo_path) {
             Ok(p) => p.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
+        };
+        let Ok((_, content)) = code_explorer_core::source_fs::read_source(repo_path, &rel, None) else {
+            continue;
         };
         for (idx, line) in content.lines().enumerate() {
             let line_no = (idx + 1) as u32;
@@ -4002,14 +3929,8 @@ fn apply_edits_to_disk(repo_path: &std::path::Path, edits: &[Value]) -> std::io:
         old: e["old_text"].as_str().ok_or_else(invalid)?.into(),
         new: e["new_text"].as_str().ok_or_else(invalid)?.into(),
     })).collect::<std::io::Result<Vec<_>>>()?;
-    let root = repo_path.canonicalize()?;
     let files = code_explorer_core::rename::apply(&edits, |file| {
-        let path = root.join(file).canonicalize()?;
-        if !path.starts_with(&root) {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Path escapes repo"));
-        }
-        let content = std::fs::read_to_string(&path)?;
-        Ok((path, content))
+        code_explorer_core::source_fs::read_source(repo_path, file, None).map_err(std::io::Error::other)
     })?;
     Ok(json!({"files": files.into_iter().map(|(file, applied)| json!({"file":file,"applied":applied})).collect::<Vec<_>>()}))
 }
@@ -4033,6 +3954,43 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 mod tests {
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
+
+    fn foundation_backend(repo: &std::path::Path, graph: &KnowledgeGraph) -> LocalBackend {
+        let storage = repo.join(".codeexplorer");
+        code_explorer_db::snapshot::save_snapshot(graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::with_registry_path(repo.join("registry.json"));
+        backend.registry.push(RegistryEntry { name: "fixture".into(), path: repo.to_string_lossy().into(), storage_path: storage.to_string_lossy().into(), indexed_at: String::new(), last_commit: String::new(), stats: None });
+        backend
+    }
+
+    #[test]
+    fn optional_readers_reject_sensitive_large_and_linked_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".env"), "Foo").unwrap();
+        std::fs::write(dir.path().join("big.rs"), format!("Foo{}", " ".repeat(1024*1024))).unwrap();
+        std::fs::write(dir.path().join("ok.rs"), "Foo").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join(".env"), dir.path().join("alias.rs")).unwrap();
+        let re = regex::Regex::new("Foo").unwrap();
+        let edits = scan_repo_for_identifier(dir.path(), &re, "Bar", &std::collections::HashSet::new());
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        assert_eq!(edits[0]["file"], "ok.rs");
+        for file in [".env", "big.rs"] {
+            let mut node = test_node("n", NodeLabel::Function, "Foo", file);
+            node.properties.end_line = Some(1);
+            assert!(scan_node_occurrences(dir.path(), &node, &re, "Bar").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_trace_reader_rejects_sensitive_and_large_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = foundation_backend(dir.path(), &KnowledgeGraph::new());
+        for (file, content) in [(".env", "[{\"method\":\"Foo\"}]".to_string()), ("big.json", format!("[{{\"method\":\"{}\"}}]", "x".repeat(1024*1024)))] {
+            std::fs::write(dir.path().join(file), content).unwrap();
+            assert!(backend.tool_analyze_execution_trace(&json!({"repo":"fixture", "trace_file":file})).await.is_err(), "{file}");
+        }
+    }
 
     #[test]
     fn rename_preserves_crlf_and_repeated_utf8_occurrences() {

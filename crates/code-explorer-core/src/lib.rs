@@ -18,3 +18,5 @@ pub mod test_paths;
 pub mod trace;
 
 pub mod doc_lang;
+
+pub mod source_fs;
