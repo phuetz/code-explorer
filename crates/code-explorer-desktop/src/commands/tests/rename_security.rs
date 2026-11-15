@@ -142,3 +142,19 @@ fn rename_fallback_keeps_both_occurrences() {
     std::fs::write(repo.0.join("source.rs"), "old old").unwrap();
     assert_eq!(walk_repo(&repo.0, &regex::Regex::new("old").unwrap(), "new", &HashSet::new()).len(), 2);
 }
+
+#[test]
+fn rename_selection_rejects_homonyms_and_preserves_case() {
+    let mut graph = code_explorer_core::graph::KnowledgeGraph::new();
+    for (id, name) in [("a", "Foo"), ("b", "Foo"), ("c", "foo")] {
+        graph.add_node(GraphNode { id: id.into(), label: NodeLabel::Function, properties: NodeProperties { name: name.into(), ..Default::default() } });
+    }
+    assert!(rename_selection(&graph, "Foo").is_err());
+    assert_eq!(rename_selection(&graph, "foo").unwrap().0, HashSet::from(["c".to_string()]));
+}
+#[test]
+fn rename_selection_uses_resolved_name_for_exact_id() {
+    let mut graph = code_explorer_core::graph::KnowledgeGraph::new();
+    graph.add_node(GraphNode { id: "Function:source.rs:Foo".into(), label: NodeLabel::Function, properties: NodeProperties { name: "Foo".into(), ..Default::default() } });
+    assert_eq!(rename_selection(&graph, "Function:source.rs:Foo").unwrap().1, "Foo");
+}

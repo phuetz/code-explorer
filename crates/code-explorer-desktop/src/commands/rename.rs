@@ -43,15 +43,7 @@ pub async fn rename_run(
     let repo_path = PathBuf::from(&repo_path_str);
 
     // ── Resolve target node ids ────────────────────────────────
-    let lower = target.to_lowercase();
-    let target_ids: HashSet<String> = graph
-        .iter_nodes()
-        .filter(|n| n.id == target || n.properties.name.to_lowercase() == lower)
-        .map(|n| n.id.clone())
-        .collect();
-    if target_ids.is_empty() {
-        return Err(format!("Symbol '{target}' not found in graph"));
-    }
+    let (target_ids, symbol_name) = rename_selection(&graph, target)?;
 
     // ── Collect referencing source nodes ───────────────────────
     let want = |rt: RelationshipType| {
@@ -76,7 +68,7 @@ pub async fn rename_run(
     }
 
     // ── Build word-boundary regex once ─────────────────────────
-    let word_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(target))) {
+    let word_re = match regex::Regex::new(&format!(r"\b{}\b", regex::escape(&symbol_name))) {
         Ok(re) => re,
         Err(e) => return Err(format!("Invalid identifier '{target}': {e}")),
     };
@@ -130,6 +122,13 @@ pub async fn rename_run(
         text_search_edits,
         applied,
     })
+}
+
+fn rename_selection(graph: &code_explorer_core::graph::KnowledgeGraph, target: &str) -> Result<(HashSet<String>, String), String> {
+    let node = code_explorer_core::symbol::selection::select_symbol(graph, target, None)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Symbol '{target}' not found in graph"))?;
+    Ok((HashSet::from([node.id.clone()]), node.properties.name.clone()))
 }
 
 fn scan_node(
