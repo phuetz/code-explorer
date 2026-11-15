@@ -307,12 +307,16 @@ impl LocalBackend {
             )
     }
 
-    fn invalidate_snapshot_caches(&mut self, key: &std::path::Path) {
+    fn invalidate_snapshot_caches(&mut self, key: &std::path::Path) -> Result<()> {
         self.snapshot_cache.remove(key);
         self.snapshot_fingerprints.remove(key);
         self.indexes_cache.remove(key);
         self.fts_cache.remove(key);
         self.browse_cache.remove(key);
+        if let Some(storage) = key.parent() {
+            self.pool.disconnect(&storage.join("db")).map_err(McpError::Db)?;
+        }
+        Ok(())
     }
 
     /// Load a snapshot from disk, returning a cached `Arc<KnowledgeGraph>` if already loaded.
@@ -328,7 +332,7 @@ impl LocalBackend {
             let fingerprint = match FileFingerprint::read(snap_path) {
                 Ok(fingerprint) => fingerprint,
                 Err(error) => {
-                    self.invalidate_snapshot_caches(&key);
+                    self.invalidate_snapshot_caches(&key)?;
                     return Err(McpError::Internal(format!(
                         "Failed to inspect graph snapshot: {error}"
                     )));
@@ -340,20 +344,20 @@ impl LocalBackend {
                     return Ok(Arc::clone(cached));
                 }
             } else {
-                self.invalidate_snapshot_caches(&key);
+                self.invalidate_snapshot_caches(&key)?;
             }
 
             let graph = match code_explorer_db::snapshot::load_snapshot(snap_path) {
                 Ok(graph) => graph,
                 Err(error) => {
-                    self.invalidate_snapshot_caches(&key);
+                    self.invalidate_snapshot_caches(&key)?;
                     return Err(McpError::Internal(format!("Failed to load graph: {error}")));
                 }
             };
             let loaded_fingerprint = match FileFingerprint::read(snap_path) {
                 Ok(fingerprint) => fingerprint,
                 Err(error) => {
-                    self.invalidate_snapshot_caches(&key);
+                    self.invalidate_snapshot_caches(&key)?;
                     return Err(McpError::Internal(format!(
                         "Failed to inspect loaded graph snapshot: {error}"
                     )));
@@ -361,7 +365,7 @@ impl LocalBackend {
             };
 
             if loaded_fingerprint != fingerprint {
-                self.invalidate_snapshot_caches(&key);
+                self.invalidate_snapshot_caches(&key)?;
                 if attempt == 0 {
                     continue;
                 }
@@ -1695,7 +1699,7 @@ impl LocalBackend {
         }))
     }
 
-    async fn tool_cypher(&self, args: &Value) -> Result<Value> {
+    async fn tool_cypher(&mut self, args: &Value) -> Result<Value> {
         let cypher = args.get("query").and_then(|v| v.as_str()).ok_or_else(|| {
             McpError::InvalidArguments {
                 tool: "cypher".into(),
@@ -1711,6 +1715,8 @@ impl LocalBackend {
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let entry = self.resolve_repo(repo_name)?;
         let db_path = std::path::Path::new(&entry.storage_path).join("db");
+        // Observe the same generation as query/context before reusing the pool.
+        self.load_cached_snapshot(&std::path::Path::new(&entry.storage_path).join("graph.bin"))?;
         let adapter = self.pool.get_or_open(&db_path).map_err(McpError::Db)?;
 
         let query_start = Instant::now();
@@ -3961,6 +3967,23 @@ mod tests {
         let mut backend = LocalBackend::with_registry_path(repo.join("registry.json"));
         backend.registry.push(RegistryEntry { name: "fixture".into(), path: repo.to_string_lossy().into(), storage_path: storage.to_string_lossy().into(), indexed_at: String::new(), last_commit: String::new(), stats: None });
         backend
+    }
+
+    #[tokio::test]
+    async fn cypher_refreshes_after_snapshot_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("before", NodeLabel::Function, "Before", "a.rs"));
+        let mut backend = foundation_backend(dir.path(), &graph);
+        let args = json!({"repo":"fixture","query":"MATCH (n:Function) RETURN n.name"});
+        let before = backend.tool_cypher(&args).await.unwrap();
+        assert!(before.to_string().contains("Before"));
+        let mut replacement = KnowledgeGraph::new();
+        replacement.add_node(test_node("after", NodeLabel::Function, "AfterReplacement", "b.rs"));
+        code_explorer_db::snapshot::save_snapshot(&replacement, &dir.path().join(".codeexplorer/graph.bin")).unwrap();
+        let after = backend.tool_cypher(&args).await.unwrap();
+        assert!(after.to_string().contains("AfterReplacement"), "{after}");
+        assert!(!after.to_string().contains("Before"));
     }
 
     #[test]
