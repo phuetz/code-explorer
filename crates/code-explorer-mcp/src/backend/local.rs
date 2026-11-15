@@ -747,6 +747,36 @@ impl LocalBackend {
             .collect()
     }
 
+    fn stale_warning(&mut self, entry: &RegistryEntry) -> Option<String> {
+        let path = std::path::Path::new(&entry.path);
+        let head = code_explorer_core::storage::git::current_commit(path);
+        let commit_changed = head.as_ref().is_some_and(|head| {
+            head != &entry.last_commit
+                && !code_explorer_ingest::freshness::only_agent_integration_committed(
+                    path,
+                    &entry.last_commit,
+                    head,
+                )
+        });
+        let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
+            path,
+            self.verified_sources.entry(path.to_path_buf()).or_default(),
+        );
+        let warning = (commit_changed || dirty).then(|| {
+            format!(
+                "index perime (commit {}, HEAD {}{})",
+                entry.last_commit,
+                head.as_deref().unwrap_or("unknown"),
+                if dirty {
+                    "; sources modifiees depuis indexation"
+                } else {
+                    ""
+                }
+            )
+        });
+        warning
+    }
+
     /// Dispatch a tool call by name with the given arguments.
     pub async fn call_tool(&mut self, name: &str, args: &Value) -> Result<Value> {
         if !self.tool_allowed(name) {
@@ -760,7 +790,7 @@ impl LocalBackend {
         }
         // Pick up repositories indexed since the server started (defect D1).
         self.refresh_registry_if_changed();
-        match name {
+        let mut result = match name {
             "list_repos" => self.tool_list_repos(),
             "query" => self.tool_query(args).await,
             "context" => self.tool_context(args).await,
@@ -795,7 +825,17 @@ impl LocalBackend {
             "write_sfd_draft" => self.tool_write_sfd_draft(args).await,
             "validate_sfd" => self.tool_validate_sfd(args).await,
             _ => Err(McpError::UnknownTool(name.to_string())),
+        }?;
+        if matches!(name, "context" | "impact" | "detect_changes" | "rename" | "cypher"
+            | "coverage" | "diagram" | "report" | "search_processes" | "analyze_execution_trace"
+            | "search_code" | "get_insights" | "find_cycles" | "find_similar_code" | "list_todos"
+            | "get_complexity" | "list_endpoints" | "list_db_tables" | "list_env_vars" | "get_endpoint_handler") {
+            let entry = self.resolve_repo(args.get("repo").and_then(Value::as_str))?;
+            if let Some(warning) = self.stale_warning(&entry) {
+                result["_meta"]["staleWarning"] = json!(warning);
+            }
         }
+        Ok(result)
     }
 
     // ─── Tool Implementations ───────────────────────────────────────
@@ -888,32 +928,7 @@ impl LocalBackend {
 
         let (snap_path, stale_warning) = {
             let entry = self.resolve_repo(repo_name)?;
-            let path = std::path::Path::new(&entry.path);
-            let head = code_explorer_core::storage::git::current_commit(path);
-            let commit_changed = head.as_ref().is_some_and(|head| {
-                head != &entry.last_commit
-                    && !code_explorer_ingest::freshness::only_agent_integration_committed(
-                        path,
-                        &entry.last_commit,
-                        head,
-                    )
-            });
-            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
-                path,
-                self.verified_sources.entry(path.to_path_buf()).or_default(),
-            );
-            let warning = (commit_changed || dirty).then(|| {
-                format!(
-                    "index perime (commit {}, HEAD {}{})",
-                    entry.last_commit,
-                    head.as_deref().unwrap_or("unknown"),
-                    if dirty {
-                        "; sources modifiees depuis indexation"
-                    } else {
-                        ""
-                    }
-                )
-            });
+            let warning = self.stale_warning(&entry);
             (
                 std::path::Path::new(&entry.storage_path).join("graph.bin"),
                 warning,
@@ -3978,6 +3993,26 @@ mod tests {
         let mut backend = LocalBackend::with_registry_path(repo.join("registry.json"));
         backend.registry.push(RegistryEntry { name: "fixture".into(), path: repo.to_string_lossy().into(), storage_path: storage.to_string_lossy().into(), indexed_at: String::new(), last_commit: String::new(), stats: None });
         backend
+    }
+
+    #[tokio::test]
+    async fn graph_consumers_share_freshness_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.rs");
+        std::fs::write(&source, "fn Foo() {}\n").unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("foo", NodeLabel::Function, "Foo", "a.rs"));
+        let mut backend = foundation_backend(dir.path(), &graph);
+        let entries = code_explorer_ingest::phases::structure::walk_repository(dir.path()).unwrap();
+        code_explorer_ingest::manifest::save_manifest(&code_explorer_ingest::manifest::build_manifest_from_entries(&entries), &dir.path().join(".codeexplorer/manifest.json")).unwrap();
+        for dirty in [true, false] {
+            std::fs::write(&source, if dirty { "fn Foo() { changed(); }\n" } else { "fn Foo() {}\n" }).unwrap();
+            for name in ["query", "context", "impact", "cypher"] {
+                let query = if name == "cypher" { "MATCH (n:Function) RETURN n.name" } else { "Foo" };
+                let result = backend.call_tool(name, &json!({"repo":"fixture", "name":"Foo", "target":"Foo", "query":query})).await.unwrap();
+                assert_eq!(result["_meta"]["staleWarning"].is_string(), dirty, "{name}: {result}");
+            }
+        }
     }
 
     #[tokio::test]
