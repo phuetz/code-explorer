@@ -51,13 +51,14 @@ class LicenseReview(unittest.TestCase):
                 self.assertFalse(candidate.exists())
 
     def test_native_preparation_remaps_foreign_roots_and_rejects_unterminated_names(self):
-        paths = load('release-paths')
         preparation = load('prepare-release-binary')
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
-            roots = paths.build_paths(Path('/unusual-volume/confidential-build'),
-                {'HOME': '/unusual-home/build-operator', 'CARGO_HOME': '/unusual-volume/confidential-build/cache'},
-                username='build-operator')
+            roots = {'schema': 1, 'remaps': [
+                {'from': '/unusual-volume/confidential-build', 'to': '/src/project'},
+                {'from': '/unusual-volume/confidential-build/cache', 'to': '/cargo'},
+                {'from': '/unusual-home/build-operator', 'to': '/user'},
+            ], 'markers': ['confidential-build', 'build-operator']}
             policy = folder / 'paths.json'
             policy.write_text(json.dumps(roots))
             binary, output = folder / 'binary', folder / 'portable'
