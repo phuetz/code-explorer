@@ -3970,6 +3970,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cypher_reports_true_total_and_truncation_at_boundary() {
+        for count in [999, 1000, 1001] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut graph = KnowledgeGraph::new();
+            for n in 0..count {
+                graph.add_node(test_node(&format!("n{n}"), NodeLabel::Function, &format!("f{n}"), "a.rs"));
+            }
+            let mut backend = foundation_backend(dir.path(), &graph);
+            let result = backend.tool_cypher(&json!({"repo":"fixture", "query":"MATCH (n:Function) RETURN n.name"})).await.unwrap();
+            assert_eq!(result["_meta"]["totalRows"], count);
+            assert_eq!(result["_meta"]["rowCount"], count.min(1000));
+            assert_eq!(result["_meta"]["truncated"], count > 1000);
+        }
+    }
+
+    #[tokio::test]
     async fn cypher_refreshes_after_snapshot_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let mut graph = KnowledgeGraph::new();

@@ -163,7 +163,7 @@ impl DatabaseBackend for InMemoryBackend {
         })?;
 
         let query_start = std::time::Instant::now();
-        let mut results = super::cypher::execute(&stmt, graph, indexes, &self.fts_index)?;
+        let results = super::cypher::execute(&stmt, graph, indexes, &self.fts_index)?;
         let duration = query_start.elapsed();
 
         if duration.as_secs() > 5 {
@@ -174,15 +174,8 @@ impl DatabaseBackend for InMemoryBackend {
             );
         }
 
-        if results.len() > 1000 {
-            tracing::warn!(
-                total_rows = results.len(),
-                "Query returned {} results, truncating to 1000",
-                results.len()
-            );
-            results.truncate(1000);
-        }
-
+        // Presentation boundaries cap their own responses after counting rows.
+        // Truncating here would make an incomplete result indistinguishable.
         Ok(results)
     }
 
