@@ -93,7 +93,10 @@ impl Fixture {
 
     fn explorer(&self, args: &[&str]) -> Output {
         let mut command = Command::new(test_binary());
-        command.args(args).env("CODE_EXPLORER_HOME", &self.home);
+        command
+            .args(args)
+            .env("CODE_EXPLORER_HOME", &self.home)
+            .env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap());
         // These fixtures exercise analytical inclusion/exclusion on a complete
         // graph. Indexing exclusion itself is covered by argon_generated_sources.
         if args.first() == Some(&"analyze") {
