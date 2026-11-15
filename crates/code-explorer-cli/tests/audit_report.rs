@@ -32,12 +32,15 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        Self::new_in(name, &std::env::temp_dir())
+    }
+
+    fn new_in(name: &str, parent: &Path) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("ce-audit-{name}-{}-{nonce}", std::process::id()));
+        let root = parent.join(format!("ce-audit-{name}-{}-{nonce}", std::process::id()));
         let home = root.join("explorer-home");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("Scripts")).unwrap();
@@ -96,7 +99,7 @@ impl Fixture {
         command
             .args(args)
             .env("CODE_EXPLORER_HOME", &self.home)
-            .env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap());
+            .env_remove("GIT_CEILING_DIRECTORIES");
         // These fixtures exercise analytical inclusion/exclusion on a complete
         // graph. Indexing exclusion itself is covered by argon_generated_sources.
         if args.first() == Some(&"analyze") {
@@ -471,7 +474,11 @@ fn identifiers_are_stable_across_runs() {
 #[test]
 fn summary_report_without_git_history_gives_no_grade() {
     // Reviewer's case: a tarball without `.git` used to get "A / 100".
-    let f = Fixture::new("nogit");
+    // The archive is nested in an unrelated Git repository, with no Git ceiling.
+    let parent = Fixture::new("parent");
+    parent.write("parent.txt", "unrelated history");
+    parent.commit("parent history", AUTHOR_ONE);
+    let f = Fixture::new_in("nogit", parent.path());
     f.write("src/Orders.cs", ORDERS_V1);
     f.commit("v1", AUTHOR_ONE);
     f.explorer_ok(&["analyze", &f.p(), "--skip-git"]);
