@@ -117,7 +117,7 @@ pub fn commit_exists(repo_path: &Path, commit: &str) -> bool {
 
 /// Check tracked and untracked changes, excluding the generated root index.
 pub fn has_uncommitted_changes(repo_path: &Path) -> bool {
-    Command::new("git")
+    command(repo_path)
         .args([
             "status",
             "--porcelain",
@@ -127,7 +127,6 @@ pub fn has_uncommitted_changes(repo_path: &Path) -> bool {
             ".",
             ":(exclude).codeexplorer",
         ])
-        .current_dir(repo_path)
         .output()
         .map(|output| output.status.success() && !output.stdout.is_empty())
         .unwrap_or(false)
