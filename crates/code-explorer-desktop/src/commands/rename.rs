@@ -83,12 +83,12 @@ pub async fn rename_run(
 
     // ── graph_edits: definitions + scoped reference sites ──────
     let mut graph_edits: Vec<RenameEdit> = Vec::new();
-    let mut covered: HashSet<(String, u32)> = HashSet::new();
+    let mut covered: HashSet<(String, u32, u32)> = HashSet::new();
 
     for tid in &target_ids {
         if let Some(tn) = graph.get_node(tid) {
             for edit in scan_node(&repo_path, tn, &word_re, new_name, "definition", 1.0) {
-                let key = (edit.file.clone(), edit.line);
+                let key = (edit.file.clone(), edit.line, edit.col);
                 if covered.insert(key) {
                     graph_edits.push(edit);
                 }
@@ -98,7 +98,7 @@ pub async fn rename_run(
     for src_id in &ref_sources {
         if let Some(src) = graph.get_node(src_id) {
             for edit in scan_node(&repo_path, src, &word_re, new_name, "reference", 0.9) {
-                let key = (edit.file.clone(), edit.line);
+                let key = (edit.file.clone(), edit.line, edit.col);
                 if covered.insert(key) {
                     graph_edits.push(edit);
                 }
@@ -116,7 +116,7 @@ pub async fn rename_run(
         .collect();
 
     let applied = if !dry_run && !graph_edits.is_empty() {
-        apply(&repo_path, &graph_edits).ok()
+        Some(apply(&repo_path, &graph_edits).map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -176,7 +176,7 @@ fn walk_repo(
     repo: &std::path::Path,
     re: &regex::Regex,
     new_name: &str,
-    covered: &HashSet<(String, u32)>,
+    covered: &HashSet<(String, u32, u32)>,
 ) -> Vec<RenameEdit> {
     let mut out = Vec::new();
     let walker = ignore::WalkBuilder::new(repo)
@@ -231,10 +231,10 @@ fn walk_repo(
         };
         for (idx, line) in content.lines().enumerate() {
             let line_no = (idx + 1) as u32;
-            if covered.contains(&(rel.clone(), line_no)) {
-                continue;
-            }
-            if let Some(m) = re.find(line) {
+            for m in re.find_iter(line) {
+                if covered.contains(&(rel.clone(), line_no, (m.start() + 1) as u32)) {
+                    continue;
+                }
                 out.push(RenameEdit {
                     file: rel.clone(),
                     line: line_no,
@@ -270,44 +270,16 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 fn apply(repo: &std::path::Path, edits: &[RenameEdit]) -> std::io::Result<serde_json::Value> {
-    use std::collections::BTreeMap;
-    let mut by_file: BTreeMap<String, Vec<&RenameEdit>> = BTreeMap::new();
-    for e in edits {
-        by_file.entry(e.file.clone()).or_default().push(e);
-    }
-    let mut applied_per_file: Vec<serde_json::Value> = Vec::new();
-    for (file, mut edits) in by_file {
-        edits.sort_by(|a, b| b.line.cmp(&a.line).then(b.col.cmp(&a.col)));
-        let (full, content) =
-            crate::security::read_source(repo, &file, None).map_err(std::io::Error::other)?;
-        let mut lines: Vec<String> = content.lines().map(String::from).collect();
-        let mut count = 0u32;
-        for e in &edits {
-            let idx = (e.line as usize).saturating_sub(1);
-            if idx >= lines.len() {
-                continue;
-            }
-            let col = (e.col as usize).saturating_sub(1);
-            let line = &lines[idx];
-            let end = col + e.old_text.len();
-            if end <= line.len() && line[col..end] == *e.old_text {
-                let mut patched = String::with_capacity(line.len() + e.new_text.len());
-                patched.push_str(&line[..col]);
-                patched.push_str(&e.new_text);
-                patched.push_str(&line[end..]);
-                lines[idx] = patched;
-                count += 1;
-            }
-        }
-        let mut new_content = lines.join("\n");
-        if content.ends_with('\n') {
-            new_content.push('\n');
-        }
-        let full = crate::security::output_path(repo, &full).map_err(std::io::Error::other)?;
-        std::fs::write(&full, new_content)?;
-        applied_per_file.push(serde_json::json!({"file": file, "applied": count}));
-    }
-    Ok(serde_json::json!({"files": applied_per_file}))
+    let edits: Vec<_> = edits.iter().map(|e| code_explorer_core::rename::Edit {
+        file: e.file.clone(), line: e.line, col: e.col,
+        old: e.old_text.clone(), new: e.new_text.clone(),
+    }).collect();
+    let files = code_explorer_core::rename::apply(&edits, |file| {
+        let (path, content) = crate::security::read_source(repo, file, None).map_err(std::io::Error::other)?;
+        let path = crate::security::output_path(repo, &path).map_err(std::io::Error::other)?;
+        Ok((path, content))
+    })?;
+    Ok(serde_json::json!({"files": files.into_iter().map(|(file, applied)| serde_json::json!({"file":file,"applied":applied})).collect::<Vec<_>>()}))
 }
 
 #[cfg(test)]

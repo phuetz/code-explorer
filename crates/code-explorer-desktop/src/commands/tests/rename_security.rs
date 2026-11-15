@@ -119,3 +119,26 @@ fn rename_scan_and_apply_enforce_same_source_boundary() {
         "old\n"
     );
 }
+
+#[test]
+fn rename_preserves_crlf_and_utf8() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("source.rs"), "é old old\r\n// stable\r\n").unwrap();
+    let mut first = edit("source.rs"); first.col = 4;
+    let mut second = edit("source.rs"); second.col = 8;
+    apply(&repo.0, &[first, second]).unwrap();
+    assert_eq!(std::fs::read_to_string(repo.0.join("source.rs")).unwrap(), "é new new\r\n// stable\r\n");
+}
+#[test]
+fn rename_prevalidates_second_file() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("a.rs"), "old").unwrap();
+    assert!(apply(&repo.0, &[edit("a.rs"), edit("z.rs")]).is_err());
+    assert_eq!(std::fs::read_to_string(repo.0.join("a.rs")).unwrap(), "old");
+}
+#[test]
+fn rename_fallback_keeps_both_occurrences() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("source.rs"), "old old").unwrap();
+    assert_eq!(walk_repo(&repo.0, &regex::Regex::new("old").unwrap(), "new", &HashSet::new()).len(), 2);
+}
