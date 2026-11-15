@@ -99,7 +99,6 @@ pub fn indexed_sources_changed_with(repo_path: &Path, verified: &mut VerifiedSou
 
 fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: SystemTime) -> bool {
     use crate::{manifest, phases::structure};
-    use code_explorer_core::config::exclusions::ExclusionRules;
     let storage = repo_manager::get_storage_path(repo_path);
     let manifest_file = manifest::manifest_path(&storage);
     let stamp = std::fs::metadata(&manifest_file)
@@ -118,26 +117,7 @@ fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: Sys
         return git::has_uncommitted_changes(repo_path);
     };
     let trusted_before = now.checked_sub(STAMP_MARGIN);
-    let saved = std::fs::read(storage.join("analyze.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
-    let rules = saved
-        .as_ref()
-        .and_then(|saved| {
-            let options = &saved["source_options"];
-            let patterns: Vec<_> = options["exclude_patterns"]
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
-            let includes: Vec<_> = options["include_patterns"]
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
-            Some(ExclusionRules::from_parts(false, &patterns, &includes))
-        })
-        .unwrap_or_else(|| ExclusionRules::for_repo(repo_path));
+    let rules = crate::source_inventory::saved_rules(repo_path, &storage);
     // Compare while walking: once any indexed source differs there is no
     // need to read or hash the rest of the tree. Keep the same filters and
     // text decoding as the indexing walk, and check removals at the end.

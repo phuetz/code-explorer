@@ -31,3 +31,17 @@ pub fn inventory(repo: &Path, rules: &ExclusionRules, include_docs: Option<bool>
     let enabled = include_docs.unwrap_or_else(|| docs::should_index_docs(code.len(), docs.len()));
     Ok((manifest_for_entries(repo, &code, if enabled { &docs } else { &[] }), enabled))
 }
+
+/// Restore the fully resolved CLI rules, including an explicitly empty set.
+pub fn saved_rules(repo: &Path, storage: &Path) -> ExclusionRules {
+    let saved = saved_options(storage);
+    let options = &saved["source_options"];
+    match (options["exclude_patterns"].as_array(), options["include_patterns"].as_array()) {
+        (Some(excludes), Some(includes)) => {
+            let excludes: Vec<_> = excludes.iter().filter_map(|v| v.as_str()).collect();
+            let includes: Vec<_> = includes.iter().filter_map(|v| v.as_str()).collect();
+            ExclusionRules::from_parts(false, &excludes, &includes)
+        }
+        _ => ExclusionRules::for_repo(repo),
+    }
+}

@@ -80,7 +80,8 @@ pub fn incremental_update(
         .unwrap_or_default();
 
     // Step 2: Walk repository to discover current files
-    let file_entries = phases::structure::walk_repository(repo_path)?;
+    let rules = crate::source_inventory::saved_rules(repo_path, storage_path);
+    let file_entries = phases::structure::walk_repository_with(repo_path, &rules)?;
 
     // Prose participates only if the index already holds documents: a code
     // repository must not start paying for a documentation pass because it
@@ -94,7 +95,7 @@ pub fn incremental_update(
         std::fs::write(storage_path.join("analyze.json"), serde_json::to_vec_pretty(&saved).unwrap())?;
     }
     let doc_entries: Vec<DocEntry> = if track_documents {
-        docs_phase::walk_documents(repo_path)?
+        docs_phase::walk_documents_with(repo_path, &rules)?
     } else {
         Vec::new()
     };
@@ -181,7 +182,7 @@ pub fn incremental_update(
     })?;
     let manifests = phases::structure::scan_manifests(
         repo_path,
-        &code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path),
+        &rules,
     );
     let changed_entries: Vec<_> = file_entries
         .iter()
@@ -232,7 +233,7 @@ pub fn incremental_update(
         // Create file/folder structure nodes for new files
         let manifests = phases::structure::scan_manifests(
             repo_path,
-            &code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path),
+            &rules,
         );
         phases::structure::create_structure_nodes_with(graph, &parse_entries, &manifests);
 
@@ -531,6 +532,24 @@ mod watch_engine_tests {
             .iter_nodes()
             .map(|n| n.properties.file_path.clone())
             .collect()
+    }
+
+    #[test]
+    fn incremental_preserves_saved_cli_exclusions() {
+        let sandbox = Sandbox::new("saved-exclusions");
+        sandbox.write("source.rs", "fn source() {}\n");
+        sandbox.write("hidden/ignored.rs", "fn hidden() {}\n");
+        let rules = code_explorer_core::config::exclusions::ExclusionRules::from_parts(false, &["hidden"], &[]);
+        let files = phases::structure::walk_repository_with(&sandbox.root, &rules).unwrap();
+        assert!(files.iter().all(|entry| entry.path != "hidden/ignored.rs"));
+        let mut graph = KnowledgeGraph::new();
+        phases::structure::create_structure_nodes(&mut graph, &files);
+        manifest::save_manifest(&manifest::build_manifest_from_entries(&files), &manifest::manifest_path(&sandbox.storage())).unwrap();
+        sandbox.write(".codeexplorer/analyze.json", &serde_json::json!({"source_options":{"exclude_patterns":["hidden"],"include_patterns":[], "include_docs":false}}).to_string());
+        sandbox.write("source.rs", "fn source() { let changed = 1; }\n");
+        let result = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        assert!(!result.new_manifest.files.contains_key("hidden/ignored.rs"));
+        assert!(!paths_in_graph(&graph).contains("hidden/ignored.rs"));
     }
 
     #[tokio::test]
