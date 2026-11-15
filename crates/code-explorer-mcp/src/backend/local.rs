@@ -2944,14 +2944,12 @@ impl LocalBackend {
         std::fs::create_dir_all(&memory_dir)
             .map_err(|e| McpError::Internal(format!("Cannot create memory dir: {e}")))?;
 
-        // Generate filename from timestamp
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let memory_file = memory_dir.join(format!("fact_{ts}.md"));
-
-        std::fs::write(&memory_file, fact)
+        // Exclusive creation also protects against concurrent writers/collisions.
+        let memory_file = memory_dir.join(format!("fact_{}.md", uuid::Uuid::new_v4()));
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&memory_file)
+            .map_err(|e| McpError::Internal(format!("Cannot create memory: {e}")))?;
+        file.write_all(fact.as_bytes())
             .map_err(|e| McpError::Internal(format!("Cannot write memory: {e}")))?;
 
         Ok(json!({
@@ -3980,6 +3978,19 @@ mod tests {
         let mut backend = LocalBackend::with_registry_path(repo.join("registry.json"));
         backend.registry.push(RegistryEntry { name: "fixture".into(), path: repo.to_string_lossy().into(), storage_path: storage.to_string_lossy().into(), indexed_at: String::new(), last_commit: String::new(), stats: None });
         backend
+    }
+
+    #[tokio::test]
+    async fn successive_memories_keep_every_fact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = foundation_backend(dir.path(), &KnowledgeGraph::new());
+        for n in 0..5 {
+            backend.tool_save_memory(&json!({"repo":"fixture", "fact":format!("fact {n}")})).await.unwrap();
+        }
+        let mut facts: Vec<_> = std::fs::read_dir(dir.path().join(".codeexplorer/memory")).unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap()).collect();
+        facts.sort();
+        assert_eq!(facts, (0..5).map(|n| format!("fact {n}")).collect::<Vec<_>>());
     }
 
     #[test]
