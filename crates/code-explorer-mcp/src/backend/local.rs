@@ -5036,7 +5036,9 @@ mod tests {
             third.path
         );
         backend.default_repo = None;
-        backend.current_dir = Some(dir.clone());
+        // The temporary directory may itself be inside an indexed checkout.
+        // Disable cwd selection when testing ambiguous registry fallback.
+        backend.current_dir = None;
         assert!(backend.resolve_repo(None).is_err());
         backend.registry = vec![other.clone()];
         assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
