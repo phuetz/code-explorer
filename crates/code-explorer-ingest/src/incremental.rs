@@ -5,8 +5,8 @@
 //! 2. Scans current files and computes a new manifest
 //! 3. Diffs the two manifests to find added / modified / removed files
 //! 4. Removes graph nodes for removed/modified files
-//! 5. Re-parses added/modified files and inserts new nodes
-//! 6. Re-runs import resolution for affected files
+//! 5. Re-parses sources repository-wide when code changed
+//! 6. Re-runs import/call/heritage resolution with all source references
 //! 7. Saves the updated manifest and graph snapshot
 
 use std::collections::HashSet;
@@ -154,12 +154,16 @@ pub fn incremental_update(
         "Incremental update: detected changes"
     );
 
-    // Step 5: Remove old nodes for modified + removed files
-    for change in &changes {
-        let path = match change {
-            FileChange::Removed(p) | FileChange::Modified(p) => p,
-            FileChange::Added(_) => continue,
-        };
+    // Resolution consumes extracted references, including those in unchanged
+    // callers. Rebuild the source graph whenever code changes, so deleted or
+    // retargeted edges cannot survive and incoming edges are resolved again.
+    let code_changed = affected_files.iter().any(|path| docs_phase::DocKind::from_path(path).is_none());
+    if code_changed {
+        affected_files.extend(file_entries.iter().map(|entry| entry.path.clone()));
+        affected_files.extend(doc_entries.iter().map(|entry| entry.path.clone()));
+    }
+    // Step 5: Remove nodes for the complete resolution input (plus removals).
+    for path in &affected_files {
         let removed_count = graph.remove_nodes_by_file(path);
         result.nodes_removed += removed_count;
         debug!(path = %path, removed = removed_count, "Removed old graph nodes");
@@ -212,7 +216,7 @@ pub fn incremental_update(
         .map(|e| e.path.clone())
         .collect();
 
-    // Step 6: Re-parse added + modified files
+    // Step 6: Parse all invalidated sources
     let entries_to_parse: Vec<&FileEntry> = file_entries
         .iter()
         .filter(|e| {
@@ -251,7 +255,7 @@ pub fn incremental_update(
         let mut symbol_table = SymbolTable::new();
         phases::parsing::build_symbol_table(graph, &mut symbol_table);
 
-        // Re-run import resolution for changed files only
+        // Re-run import resolution for every source when code changed
         let (import_map, named_import_map, re_export_map, package_map, module_alias_map) =
             phases::imports::resolve_imports(
                 graph,
@@ -261,7 +265,7 @@ pub fn incremental_update(
                 &symbol_table,
             )?;
 
-        // Re-run call resolution for changed files
+        // Re-run call resolution for every source when code changed
         phases::calls::resolve_calls(
             graph,
             &extracted,
@@ -275,7 +279,7 @@ pub fn incremental_update(
             repo_path,
         )?;
 
-        // Re-run heritage processing for changed files
+        // Re-run heritage processing for every source when code changed
         phases::heritage::process_heritage(
             graph,
             &extracted,
@@ -537,6 +541,27 @@ mod watch_engine_tests {
             .iter_nodes()
             .map(|n| n.properties.file_path.clone())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn incremental_retains_calls_from_unchanged_files() {
+        let sandbox = Sandbox::new("incoming-call");
+        sandbox.write("a.ts", "import { target } from './b';\nexport function caller() { target(); }\n");
+        sandbox.write("b.ts", "export function target() {}\n");
+        let initial = crate::pipeline::run_pipeline(&sandbox.root, None, Default::default()).await.unwrap();
+        let mut graph = initial.graph;
+        seed(&sandbox, &mut graph);
+        let calls = |g: &KnowledgeGraph| -> Vec<(String, String)> {
+            let mut pairs: Vec<_> = g.iter_relationships()
+                .filter(|r| r.rel_type == code_explorer_core::graph::types::RelationshipType::Calls)
+                .map(|r| (r.source_id.clone(), r.target_id.clone())).collect();
+            pairs.sort(); pairs
+        };
+        assert!(!calls(&graph).is_empty(), "fixture must resolve caller -> target");
+        sandbox.write("b.ts", "export function target() { return 42; }\n");
+        incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        let full = crate::pipeline::run_pipeline(&sandbox.root, None, Default::default()).await.unwrap();
+        assert_eq!(calls(&graph), calls(&full.graph));
     }
 
     #[test]
