@@ -141,11 +141,11 @@ class LicenseReview(unittest.TestCase):
     def test_emptied_license_block_with_updated_global_hash_is_rejected(self):
         def empty(folder, inventory, policy):
             path = folder / policy.NOTICES
-            text = path.read_text()
+            text = path.read_text(encoding='utf-8')
             first = text.index('===== TEXT ')
             body = text.index('\n', first) + 1
             end = text.index('===== TEXT ', body)
-            path.write_text(text[:body] + '\n' + text[end:])
+            path.write_text(text[:body] + '\n' + text[end:], encoding='utf-8')
             inventory['notices_sha256'] = policy.digest(path)
         with self.assertRaisesRegex(ValueError, 'Texte|texte|bloc'):
             self.mutate_inventory(empty)
