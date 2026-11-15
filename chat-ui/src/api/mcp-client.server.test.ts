@@ -20,7 +20,7 @@ afterEach(async () => {
 
 it('explains provider probes unavailable on the authenticated serve router', async () => {
   const runtime = await createTestRuntime(import.meta.url);
-  const { repo, binary } = runtime;
+  const { binary } = runtime;
   directory = runtime.directory;
   const listener = createServer();
   await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
@@ -30,7 +30,7 @@ it('explains provider probes unavailable on the authenticated serve router', asy
   const token = 'reprise-local-fixture-authentication-token';
   child = spawn(binary,
     ['serve', '--host', '127.0.0.1', '--port', String(address.port)], {
-      cwd: repo, stdio: 'ignore', env: { ...process.env, HOME: directory,
+      cwd: directory, stdio: 'ignore', env: { ...process.env, HOME: directory,
         USERPROFILE: directory, CODE_EXPLORER_HOME: directory, CODE_EXPLORER_HTTP_TOKEN: token },
     });
   let spawnError: Error | undefined;
