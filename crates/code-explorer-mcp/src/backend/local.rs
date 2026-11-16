@@ -770,7 +770,7 @@ impl LocalBackend {
         }
         // Pick up repositories indexed since the server started (defect D1).
         self.refresh_registry_if_changed();
-        match name {
+        let mut response = match name {
             "list_repos" => self.tool_list_repos(),
             "query" => self.tool_query(args).await,
             "context" => self.tool_context(args).await,
@@ -805,7 +805,62 @@ impl LocalBackend {
             "write_sfd_draft" => self.tool_write_sfd_draft(args).await,
             "validate_sfd" => self.tool_validate_sfd(args).await,
             _ => Err(McpError::UnknownTool(name.to_string())),
+        }?;
+        if matches!(
+            name,
+            "query"
+                | "context"
+                | "impact"
+                | "detect_changes"
+                | "rename"
+                | "cypher"
+                | "coverage"
+                | "diagram"
+                | "report"
+                | "search_processes"
+                | "analyze_execution_trace"
+                | "search_code"
+                | "read_file"
+                | "get_insights"
+                | "find_cycles"
+                | "find_similar_code"
+                | "list_todos"
+                | "get_complexity"
+                | "list_endpoints"
+                | "list_db_tables"
+                | "list_env_vars"
+                | "get_endpoint_handler"
+        ) {
+            let entry = self.resolve_repo(args.get("repo").and_then(Value::as_str))?;
+            let path = std::path::Path::new(&entry.path);
+            let head = code_explorer_core::storage::git::current_commit(path);
+            let commit_changed = head.as_ref().is_some_and(|head| {
+                head != &entry.last_commit
+                    && !code_explorer_ingest::freshness::only_agent_integration_committed(
+                        path,
+                        &entry.last_commit,
+                        head,
+                    )
+            });
+            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
+                path,
+                self.verified_sources.entry(path.to_path_buf()).or_default(),
+            );
+            let warning = (commit_changed || dirty).then(|| {
+                format!(
+                    "index perime (commit {}, HEAD {}{})",
+                    entry.last_commit,
+                    head.as_deref().unwrap_or("unknown"),
+                    if dirty {
+                        "; sources modifiees depuis indexation"
+                    } else {
+                        ""
+                    }
+                )
+            });
+            response["_meta"]["staleWarning"] = json!(warning);
         }
+        Ok(response)
     }
 
     // ─── Tool Implementations ───────────────────────────────────────
@@ -896,38 +951,9 @@ impl LocalBackend {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let (snap_path, stale_warning) = {
+        let snap_path = {
             let entry = self.resolve_repo(repo_name)?;
-            let path = std::path::Path::new(&entry.path);
-            let head = code_explorer_core::storage::git::current_commit(path);
-            let commit_changed = head.as_ref().is_some_and(|head| {
-                head != &entry.last_commit
-                    && !code_explorer_ingest::freshness::only_agent_integration_committed(
-                        path,
-                        &entry.last_commit,
-                        head,
-                    )
-            });
-            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
-                path,
-                self.verified_sources.entry(path.to_path_buf()).or_default(),
-            );
-            let warning = (commit_changed || dirty).then(|| {
-                format!(
-                    "index perime (commit {}, HEAD {}{})",
-                    entry.last_commit,
-                    head.as_deref().unwrap_or("unknown"),
-                    if dirty {
-                        "; sources modifiees depuis indexation"
-                    } else {
-                        ""
-                    }
-                )
-            });
-            (
-                std::path::Path::new(&entry.storage_path).join("graph.bin"),
-                warning,
-            )
+            std::path::Path::new(&entry.storage_path).join("graph.bin")
         };
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
@@ -944,7 +970,6 @@ impl LocalBackend {
                 "_meta": {
                     "hint": hints::hint_for("query"),
                     "resultCount": results.len(),
-                    "staleWarning": stale_warning
                 }
             }));
         }
@@ -1017,7 +1042,6 @@ impl LocalBackend {
                 "hint": hints::hint_for("query"),
                 "resultCount": results.len(),
                 "processCount": processes_vec.len(),
-                "staleWarning": stale_warning,
             }
         }))
     }
@@ -4507,6 +4531,25 @@ mod tests {
             last_commit: String::new(),
             stats: None,
         });
+        for (tool, args) in [
+            ("context", json!({"repo":"freshness", "name":"hello"})),
+            ("impact", json!({"repo":"freshness", "target":"hello"})),
+            (
+                "cypher",
+                json!({"repo":"freshness", "query":"MATCH (n:Function) RETURN n.name"}),
+            ),
+        ] {
+            assert!(
+                backend.call_tool(tool, &args).await.unwrap()["_meta"]["staleWarning"].is_null()
+            );
+            std::fs::write(&source, "fn hello() { changed(); }\n").unwrap();
+            let result = backend.call_tool(tool, &args).await.unwrap();
+            assert!(
+                result["_meta"]["staleWarning"].as_str().is_some(),
+                "{tool}: {result}"
+            );
+            std::fs::write(&source, "fn hello() {}\n").unwrap();
+        }
         for grouped in [true, false] {
             let args = json!({"repo":"freshness", "query":"hello", "group_by_process":grouped});
             assert!(
