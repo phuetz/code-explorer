@@ -46,3 +46,11 @@ Viewport 1440×1000 ; titre et contenu vérifiés ; thème changé ; 1 SVG visib
 ![Accueil de la documentation synthétique](recette-windows-2026-11-16/documentation-accueil.png)
 
 ![Architecture et thème clair](recette-windows-2026-11-16/documentation-architecture.png)
+
+## Contrôle avant la candidate 0.2.2
+
+Les deux captures ont été relues visuellement : elles ne montrent que les
+sources synthétiques, sans chemin de machine ni donnée personnelle. Le texte
+ne contient que des chemins relatifs de recette et le profil générique Windows
+`C:\Users\Default`, utilisé pour décrire le défaut corrigé. Ces trois fichiers
+sont conservés. Cette relecture ne valide pas DPAPI en session interactive.

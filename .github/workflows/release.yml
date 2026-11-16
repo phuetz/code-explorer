@@ -67,6 +67,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Check release versions
+        run: python scripts/check-versions.py
+
       - name: Check third-party license inventory
         run: python scripts/release-licenses.py --check
 
@@ -77,16 +80,19 @@ jobs:
         run: python scripts/build-release.py --target ${{ matrix.target }} --path-policy "target/${{ matrix.target }}/release-paths.json"
 
       - name: Prepare portable binary diagnostics
-        run: python scripts/prepare-release-binary.py --binary "target/${{ matrix.target }}/release/${{ matrix.binary }}" --output "target/${{ matrix.target }}/release/code-explorer-portable" --path-policy "target/${{ matrix.target }}/release-paths.json"
+        run: python scripts/prepare-release-binary.py --binary "target/${{ matrix.target }}/release/${{ matrix.binary }}" --output "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
+
+      - name: Verify shipped CLI version
+        run: python scripts/check-versions.py --binary "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}"
 
       - name: Package (unix)
         if: runner.os != 'Windows'
-        run: python scripts/package-release.py --binary "target/${{ matrix.target }}/release/code-explorer-portable" --output "${{ matrix.asset }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
+        run: python scripts/package-release.py --binary "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}" --output "${{ matrix.asset }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
 
       - name: Package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/code-explorer-portable" --output "${{ matrix.asset }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
+        run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}" --output "${{ matrix.asset }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
 
       # Checksum next to each archive: `sha256sum -c <asset>.sha256` (Linux),
       # `shasum -a 256 -c <asset>.sha256` (macOS), `Get-FileHash` (Windows).

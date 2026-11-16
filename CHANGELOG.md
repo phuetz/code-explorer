@@ -3,7 +3,24 @@
 All notable changes to Code Explorer are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.3.0]
+## [0.2.2] - 2026-11-16
+
+### Analyse et recherche
+
+- Résolution des appels Rust qualifiés, des interfaces C# et des imports de
+  paquets TypeScript en monorepo ; détection des routes Django.
+- Recherche par nom exact, sous-mots camelCase et accents ; constantes et
+  fonctions shell recherchables, signalement des extraits devenus décalés.
+- Indexation des grands corpus et requêtes répétées accélérées ; le mode
+  `watch` conserve les appels des fichiers inchangés et les exclusions choisies.
+- Catalogue MCP de sept outils par défaut ; sélection ambiguë de dépôt refusée,
+  fraîcheur et troncature des réponses rendues visibles.
+
+### Interfaces et documentation
+
+- Chat sur le dépôt avec sources, accès par jeton et gestion des interruptions
+  de flux ; clés et choix de modèles isolés par fournisseur.
+- Documentation de prise en main et parcours PowerShell du premier client.
 
 ### Ajouts
 
@@ -45,6 +62,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   utilisable ; un refus est une erreur explicite.
 - Sommes SHA-256 et attestations prévues par le workflow de distribution.
   La disponibilité et la signature des binaires dépendent de la release choisie.
+
+### Livraison et Windows
+
+- Numéro de version harmonisé à 0.2.2 dans la CLI, les interfaces et les
+  configurations Tauri ; contrôle automatisé des manifestes et verrous.
+- Notices des dépendances incluses dans les archives ; chemins du constructeur
+  remappés et contrôlés avant l'empaquetage.
+- Audit Git borné au dépôt demandé, stockage temporaire utilisable en l'absence
+  de profil Windows et normalisation CRLF distinguée d'un enrichissement réel.
+- Recettes Windows rendues portables (chemins, permissions, fixtures et dates).
+
+### Limites connues de cette candidate
+
+- DPAPI n'est pas validé en session interactive : les deux tests de stockage
+  Windows restent en refus code 5 en session 0 ; vérification par l'utilisateur
+  requise avant de considérer ce parcours validé.
+- ARM64, installateurs MSI/NSIS et fenêtre Tauri native non testés dans cette
+  préparation. SmartScreen après téléchargement Internet non exercé.
+- Les captures de la recette Windows portent sur une documentation synthétique
+  dans Chromium, pas sur la fenêtre native de l'application.
 
 ## [0.2.1] - 2026-09-16
 
