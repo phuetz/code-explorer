@@ -130,3 +130,31 @@ fn missing_manifest_is_not_reported_fresh() {
     assert_eq!(value["up_to_date"], false, "{text}");
     assert!(value["changed_source_files"].is_null(), "{text}");
 }
+
+#[test]
+fn documents_participate_in_freshness_and_normal_reanalysis() {
+    let f = Fixture::new();
+    f.write("guide.md", "# OriginalTitle\n\nSynthetic text.\n");
+    f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    f.status(0);
+    f.write("guide.md", "# UpdatedTitle\n\nSynthetic text changed.\n");
+    f.status(1);
+    let output = f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    assert!(
+        !output.contains("already indexed and up-to-date"),
+        "{output}"
+    );
+    f.status(0);
+    let text = f.run(&["query", "UpdatedTitle", "--compact"]);
+    assert!(text.contains("UpdatedTitle"), "{text}");
+    fs::remove_file(f.0.path().join("guide.md")).unwrap();
+    f.status(1);
+    f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    f.status(0);
+    f.write("new.md", "# ReaddedTitle\n");
+    f.status(1);
+    f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    f.status(0);
+    let text = f.run(&["query", "ReaddedTitle", "--compact"]);
+    assert!(text.contains("ReaddedTitle"), "{text}");
+}
