@@ -683,10 +683,10 @@ fn freshness_check(
         ));
     }
     if indexed == head && super::utils::indexed_sources_changed(repo_path) {
-        let summary = if git::has_uncommitted_changes(repo_path) {
-            "index is stale (working tree sources modified)"
-        } else {
-            "index is stale (indexed sources changed)"
+        let summary = match git::has_uncommitted_changes(repo_path) {
+            Some(true) => "index is stale (working tree sources modified)",
+            Some(false) => "index is stale (indexed sources changed)",
+            None => "index is stale (indexed sources changed; Git status unknown)",
         };
         return Check::new("freshness", Level::Warn, summary)
             .detail(format!("HEAD is {}", short(&head)))

@@ -79,34 +79,29 @@ pub fn incremental_update(
         })?
         .unwrap_or_default();
 
-    // Step 2: Walk repository to discover current files
-    let file_entries = phases::structure::walk_repository(repo_path)?;
-
-    // Prose participates only if the index already holds documents: a code
-    // repository must not start paying for a documentation pass because it
-    // was watched. Without this, a deleted or renamed Markdown file kept its
-    // File and Section nodes forever — the manifest never mentioned it.
-    let track_documents = graph_has_documents(graph);
+    let saved: serde_json::Value = std::fs::read(storage_path.join("analyze.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default();
+    let rules = phases::structure::saved_exclusion_rules(repo_path, &saved);
+    // Use the same saved options for code, documents and package manifests.
+    let file_entries = phases::structure::walk_repository_with(repo_path, &rules)?;
+    let discovered_docs = docs_phase::walk_documents_with(repo_path, &rules)?;
+    let track_documents = saved["source_options"]["include_docs"]
+        .as_bool()
+        .unwrap_or_else(|| {
+            (saved["source_options"].is_null() && graph_has_documents(graph))
+                || docs_phase::should_index_docs(file_entries.len(), discovered_docs.len())
+        });
     let doc_entries: Vec<DocEntry> = if track_documents {
-        docs_phase::walk_documents(repo_path)?
+        discovered_docs
     } else {
         Vec::new()
     };
 
     // Step 3: Build new manifest from discovered files (code + prose)
     let mut new_manifest = manifest::build_manifest_from_entries(&file_entries);
-    if !doc_entries.is_empty() {
-        let doc_paths: Vec<(String, std::path::PathBuf)> = doc_entries
-            .iter()
-            .map(|d| (d.path.clone(), repo_path.join(&d.path)))
-            .collect();
-        let borrowed: Vec<(&str, &Path)> = doc_paths
-            .iter()
-            .map(|(rel, abs)| (rel.as_str(), abs.as_path()))
-            .collect();
-        let doc_manifest = manifest::build_manifest(&borrowed);
-        new_manifest.files.extend(doc_manifest.files);
-    }
+    manifest::add_documents(&mut new_manifest, repo_path, &doc_entries);
 
     // Step 4: Diff manifests
     let changes = manifest::diff_manifests(&old_manifest, &new_manifest);
@@ -167,10 +162,6 @@ pub fn incremental_update(
 
     // Apply the persisted indexing choice to watch updates as well: changing
     // a generated file must not bring its symbols back into the graph.
-    let saved: serde_json::Value = std::fs::read(storage_path.join("analyze.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default();
     let include_generated = saved["source_options"]["include_generated"]
         .as_bool()
         .unwrap_or(false);
@@ -185,10 +176,7 @@ pub fn incremental_update(
         phase: "incremental".into(),
         message: e.to_string(),
     })?;
-    let manifests = phases::structure::scan_manifests(
-        repo_path,
-        &code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path),
-    );
+    let manifests = phases::structure::scan_manifests(repo_path, &rules);
     let changed_entries: Vec<_> = file_entries
         .iter()
         .filter(|e| affected_files.contains(&e.path))
@@ -228,7 +216,23 @@ pub fn incremental_update(
         })
         .collect();
 
-    if !entries_to_parse.is_empty() {
+    let code_changed = changes.iter().any(|change| {
+        let path = match change {
+            FileChange::Added(path) | FileChange::Modified(path) | FileChange::Removed(path) => {
+                path
+            }
+        };
+        Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                code_explorer_core::config::languages::SupportedLanguage::from_extension(&format!(
+                    ".{ext}"
+                ))
+                .is_some()
+            })
+    });
+    if code_changed {
         // Create temporary copies for structure + parse
         let parse_entries: Vec<FileEntry> = entries_to_parse.iter().map(|e| (*e).clone()).collect();
 
@@ -236,14 +240,11 @@ pub fn incremental_update(
         let edges_before = graph.relationship_count();
 
         // Create file/folder structure nodes for new files
-        let manifests = phases::structure::scan_manifests(
-            repo_path,
-            &code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path),
-        );
+        let manifests = phases::structure::scan_manifests(repo_path, &rules);
         phases::structure::create_structure_nodes_with(graph, &parse_entries, &manifests);
 
         // Parse AST
-        let extracted = phases::parsing::parse_files(graph, &parse_entries, None)?;
+        phases::parsing::parse_files(graph, &parse_entries, None)?;
 
         result.nodes_added = count_graph_nodes_for_files(graph, &parse_entries);
 
@@ -251,17 +252,48 @@ pub fn incremental_update(
         let mut symbol_table = SymbolTable::new();
         phases::parsing::build_symbol_table(graph, &mut symbol_table);
 
-        // Re-run import resolution for changed files only
+        // Re-extract unchanged callers as well: deleting a changed target also
+        // deletes incoming edges, so changed-file extraction alone loses them.
+        // Parse into a temporary graph to preserve existing node properties.
+        let resolution_entries: Vec<FileEntry> = file_entries
+            .iter()
+            .filter(|e| !excluded.contains(&e.path))
+            .cloned()
+            .collect();
+        let mut extraction_graph = KnowledgeGraph::new();
+        let extracted =
+            phases::parsing::parse_files(&mut extraction_graph, &resolution_entries, None)?;
+
+        // Drop old derived relations before rebuilding, including relations
+        // whose previous resolution is no longer valid after a change.
+        let stale_edges: Vec<String> = graph
+            .iter_relationships()
+            .filter(|r| {
+                matches!(
+                    r.rel_type,
+                    code_explorer_core::graph::types::RelationshipType::Calls
+                        | code_explorer_core::graph::types::RelationshipType::Imports
+                        | code_explorer_core::graph::types::RelationshipType::Extends
+                        | code_explorer_core::graph::types::RelationshipType::Implements
+                )
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        for id in stale_edges {
+            graph.remove_relationship(&id);
+        }
+
+        // Resolve the entire repository against the updated graph.
         let (import_map, named_import_map, re_export_map, package_map, module_alias_map) =
             phases::imports::resolve_imports(
                 graph,
                 repo_path,
-                &parse_entries,
+                &resolution_entries,
                 &extracted,
                 &symbol_table,
             )?;
 
-        // Re-run call resolution for changed files
+        // Re-run call resolution for all files.
         phases::calls::resolve_calls(
             graph,
             &extracted,
@@ -271,11 +303,11 @@ pub fn incremental_update(
             &re_export_map,
             &package_map,
             &module_alias_map,
-            &file_entries,
+            &resolution_entries,
             repo_path,
         )?;
 
-        // Re-run heritage processing for changed files
+        // Re-run heritage processing for all files.
         phases::heritage::process_heritage(
             graph,
             &extracted,
@@ -296,17 +328,24 @@ pub fn incremental_update(
         );
     }
 
-    // Step 6b: Re-index prose documents that were added or modified. Their
-    // old nodes were already removed in step 5 (a document's File and Section
-    // nodes share its `file_path`).
+    // Rebuild document links as well: unchanged documents can point to a
+    // modified or newly added file, and code resolution clears import edges.
     if track_documents {
-        let changed_docs: Vec<DocEntry> = doc_entries
-            .iter()
-            .filter(|d| affected_files.contains(&d.path))
-            .cloned()
+        let stale_doc_links: Vec<_> = graph
+            .iter_relationships()
+            .filter(|r| {
+                r.rel_type == code_explorer_core::graph::types::RelationshipType::Imports
+                    && graph.get_node(&r.source_id).is_some_and(|node| {
+                        docs_phase::DocKind::from_path(&node.properties.file_path).is_some()
+                    })
+            })
+            .map(|r| r.id.clone())
             .collect();
-        if !changed_docs.is_empty() {
-            let mut to_index = changed_docs;
+        for id in stale_doc_links {
+            graph.remove_relationship(&id);
+        }
+        if !doc_entries.is_empty() {
+            let mut to_index = doc_entries.clone();
             docs_phase::load_document_contents(repo_path, &mut to_index);
             let known_files: HashSet<String> = file_entries
                 .iter()
@@ -314,7 +353,10 @@ pub fn incremental_update(
                 .chain(doc_entries.iter().map(|d| d.path.clone()))
                 .collect();
             let stats = docs_phase::create_document_nodes(graph, &to_index, &known_files);
-            result.documents_updated = stats.documents;
+            result.documents_updated = to_index
+                .iter()
+                .filter(|d| affected_files.contains(&d.path))
+                .count();
             debug!(
                 documents = stats.documents,
                 headings = stats.headings,
@@ -539,6 +581,60 @@ mod watch_engine_tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn unchanged_caller_retains_call_after_callee_changes() {
+        use code_explorer_core::graph::types::RelationshipType;
+        let sandbox = Sandbox::new("incoming-call");
+        sandbox.write("value.ts", "export function value() { return 1; }\n");
+        sandbox.write(
+            "client.ts",
+            "import { value } from './value';\nexport function run() { return value(); }\n",
+        );
+        let opts = || crate::pipeline::PipelineOptions {
+            skip_git: true,
+            ..Default::default()
+        };
+        let mut graph = crate::pipeline::run_pipeline(&sandbox.root, None, opts())
+            .await
+            .unwrap()
+            .graph;
+        let files = phases::structure::walk_repository(&sandbox.root).unwrap();
+        manifest::save_manifest(
+            &manifest::build_manifest_from_entries(&files),
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        let calls = |g: &KnowledgeGraph| -> HashSet<(String, String)> {
+            g.iter_relationships()
+                .filter(|r| r.rel_type == RelationshipType::Calls)
+                .map(|r| (r.source_id.clone(), r.target_id.clone()))
+                .collect()
+        };
+        assert!(calls(&graph).contains(&(
+            "Function:client.ts:run".into(),
+            "Function:value.ts:value".into()
+        )));
+        sandbox.write("value.ts", "export function value() { return 2; }\n");
+        let update = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        let full = crate::pipeline::run_pipeline(&sandbox.root, None, opts())
+            .await
+            .unwrap()
+            .graph;
+        assert_eq!(calls(&graph), calls(&full));
+        manifest::save_manifest(
+            &update.new_manifest,
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        sandbox.remove("value.ts");
+        incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        let full = crate::pipeline::run_pipeline(&sandbox.root, None, opts())
+            .await
+            .unwrap()
+            .graph;
+        assert_eq!(calls(&graph), calls(&full));
+    }
+
     #[test]
     fn a_deleted_source_file_leaves_no_node_and_no_empty_folder() {
         let sandbox = Sandbox::new("delete");
@@ -641,6 +737,91 @@ mod watch_engine_tests {
         assert!(names.contains("New title"), "{names:?}");
         assert!(names.contains("Added section"), "{names:?}");
         assert!(!names.contains("Old title"), "{names:?}");
+    }
+
+    #[test]
+    fn watch_reindexes_document_added_after_last_deletion() {
+        let sandbox = Sandbox::new("doc-readded");
+        sandbox.write("guide.md", "# Old\n");
+        sandbox.write(
+            ".codeexplorer/analyze.json",
+            r#"{"source_options":{"include_docs":true}}"#,
+        );
+        let mut graph = KnowledgeGraph::new();
+        seed(&sandbox, &mut graph);
+        sandbox.remove("guide.md");
+        let update = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        manifest::save_manifest(
+            &update.new_manifest,
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        sandbox.write("new.md", "# NewTitle\n");
+        let update = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        assert!(graph
+            .iter_nodes()
+            .any(|n| n.label == NodeLabel::Section && n.properties.name == "NewTitle"));
+        manifest::save_manifest(
+            &update.new_manifest,
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::freshness::indexed_source_change_count(&sandbox.root),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn source_change_preserves_document_links() {
+        use code_explorer_core::graph::types::RelationshipType;
+        let sandbox = Sandbox::new("doc-links");
+        sandbox.write("src/main.rs", "fn main() {}\n");
+        sandbox.write("guide.md", "# Guide\n[Other](other.md)\n");
+        sandbox.write("other.md", "# Other\n");
+        let mut graph = KnowledgeGraph::new();
+        seed(&sandbox, &mut graph);
+        let links = |g: &KnowledgeGraph| {
+            g.iter_relationships()
+                .filter(|r| {
+                    r.rel_type == RelationshipType::Imports && r.source_id.contains("guide.md")
+                })
+                .count()
+        };
+        assert_eq!(links(&graph), 1);
+        sandbox.write("src/main.rs", "fn main() { let x = 1; }\n");
+        incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        assert_eq!(links(&graph), 1);
+    }
+
+    #[test]
+    fn watch_keeps_saved_cli_exclusions() {
+        let sandbox = Sandbox::new("saved-exclusions");
+        sandbox.write("src/main.rs", "fn main() {}\n");
+        sandbox.write("skip/hidden.rs", "fn hidden() {}\n");
+        sandbox.write("skip/hidden.md", "# Hidden\n");
+        sandbox.write("keep/allowed.rs", "fn allowed() {}\n");
+        sandbox.write(".codeexplorer/analyze.json", r#"{"source_options":{"exclude_patterns":["skip","keep"],"include_patterns":["keep"],"include_docs":true}}"#);
+        let rules = code_explorer_core::config::exclusions::ExclusionRules::from_parts(
+            false,
+            &["skip", "keep"],
+            &["keep"],
+        );
+        let files = phases::structure::walk_repository_with(&sandbox.root, &rules).unwrap();
+        let mut graph = KnowledgeGraph::new();
+        phases::structure::create_structure_nodes(&mut graph, &files);
+        manifest::save_manifest(
+            &manifest::build_manifest_from_entries(&files),
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        sandbox.write("src/main.rs", "fn main() { let n = 1; }\n");
+        let update = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        assert_eq!(update.added, 0);
+        assert!(!paths_in_graph(&graph)
+            .iter()
+            .any(|p| p.starts_with("skip/")));
+        assert!(paths_in_graph(&graph).contains("keep/allowed.rs"));
     }
 
     #[test]

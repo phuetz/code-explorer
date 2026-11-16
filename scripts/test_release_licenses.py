@@ -135,7 +135,8 @@ class ReleaseLicenses(unittest.TestCase):
             manifest = Path(folder) / 'extra.json'
             record = {'sha256': 'fixture-hash', 'license': 'LGPL-2.1-only', 'notice': 'LGPL fixture notice'}
             for path, separate, accepted in [('example.dll', False, False), ('example.lib', True, False),
-                                              ('example.dll', True, True)]:
+                                              ('example.dll', True, False), ('example.dll', 'oui', False),
+                                              ('example.dll', {'file': 'example.dll', 'source': {'url': 'https://example.com/source.tar.gz', 'sha256': 'a' * 64}, 'replacement': 'Replace the adjacent DLL and restart.'}, True)]:
                 manifest.write_text(json.dumps({'schema': 1, 'files': {path: {**record, 'separate_library': separate}}}))
                 if accepted:
                     self.assertIn('THIRD-PARTY-NOTICES-EXTRAS', policy.extra_legal({path: 'fixture-hash'}, manifest))

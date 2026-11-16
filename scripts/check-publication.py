@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reject private host details in tracked content, including gzip assets.
 
-Private names are loaded from an optional external JSON file through
-CODE_EXPLORER_PRIVATE_MARKERS_FILE. Public CI checks network details by default.
+Private names are loaded from an external JSON file through
+CODE_EXPLORER_PRIVATE_MARKERS_FILE. Public CI explicitly uses --network-only.
 The three shared-address examples below are project fixtures.
 """
 import argparse
@@ -18,12 +18,14 @@ import unittest
 from unittest.mock import patch
 
 
-def private_markers():
+def private_markers(network_only=False):
+    if network_only:
+        return ()
     filename = os.environ.get('CODE_EXPLORER_PRIVATE_MARKERS_FILE')
     if not filename:
-        return ()
+        raise ValueError('CODE_EXPLORER_PRIVATE_MARKERS_FILE required; use --network-only for an IP-only scan')
     markers = json.loads(Path(filename).read_text(encoding='utf-8'))
-    if not isinstance(markers, list) or any(not isinstance(x, str) or not x.strip() for x in markers):
+    if not isinstance(markers, list) or not markers or any(not isinstance(x, str) or not x.strip() for x in markers):
         raise ValueError('Private markers must be a JSON list of nonempty strings')
     return tuple(marker.casefold() for marker in markers)
 
@@ -54,6 +56,13 @@ def violations(data, markers=()):
 
 
 class GuardTests(unittest.TestCase):
+    def test_absent_markers_fail_unless_network_only_is_explicit(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ValueError):
+                private_markers()
+            self.assertEqual(private_markers(network_only=True), ())
+
+
     def test_external_policy_is_loaded_and_casefolded(self):
         with tempfile.TemporaryDirectory() as folder:
             policy = Path(folder) / 'markers.json'
@@ -93,6 +102,7 @@ class GuardTests(unittest.TestCase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--network-only', action='store_true', help='Explicitly scan IP addresses only, without private markers')
     args = parser.parse_args()
     if args.self_test:
         result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(GuardTests))
@@ -100,7 +110,11 @@ def main():
             return 1
     root = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
     paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).split(b'\0')
-    markers = private_markers()
+    try:
+        markers = private_markers(args.network_only)
+    except (ValueError, OSError) as error:
+        print(f'Publication guard configuration error: {error}')
+        return 2
     failures = 0
     count = 0
     for raw in paths:

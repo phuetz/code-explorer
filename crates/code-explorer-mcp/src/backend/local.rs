@@ -313,6 +313,9 @@ impl LocalBackend {
         self.indexes_cache.remove(key);
         self.fts_cache.remove(key);
         self.browse_cache.remove(key);
+        if let Some(storage) = key.parent() {
+            let _ = self.pool.disconnect(&storage.join("db"));
+        }
     }
 
     /// Load a snapshot from disk, returning a cached `Arc<KnowledgeGraph>` if already loaded.
@@ -506,30 +509,8 @@ impl LocalBackend {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Option<String> {
-        if code_explorer_core::llm::is_sensitive_file(std::path::Path::new(file_path)) {
-            return None;
-        }
-        let full_path = repo_path.join(file_path);
-        let canonical_repo = repo_path.canonicalize().ok()?;
-        let canonical_file = full_path.canonicalize().ok()?;
-        if !canonical_file.starts_with(&canonical_repo)
-            || code_explorer_core::llm::is_sensitive_file(&canonical_file)
-        {
-            return None;
-        }
-        use std::io::Read;
-        let file = std::fs::File::open(&canonical_file).ok()?;
-        const MAX_SOURCE_BYTES: u64 = 1_048_576;
-        if file.metadata().ok()?.len() > MAX_SOURCE_BYTES {
-            return None;
-        }
-        let mut content = String::new();
-        file.take(MAX_SOURCE_BYTES + 1)
-            .read_to_string(&mut content)
-            .ok()?;
-        if content.len() as u64 > MAX_SOURCE_BYTES {
-            return None;
-        }
+        let (_, content) =
+            code_explorer_core::source_read::read_source(repo_path, file_path, None).ok()?;
         let lines: Vec<&str> = content.lines().collect();
         let s = start.unwrap_or(1).saturating_sub(1) as usize;
         if s >= lines.len() {
@@ -639,7 +620,7 @@ impl LocalBackend {
                 }
             }
             Some(name_or_path) => {
-                if let Some(entry) = self.lookup_registry(name_or_path) {
+                if let Some(entry) = self.lookup_registry(name_or_path)? {
                     return Ok(entry.clone());
                 }
                 if self.scoped {
@@ -665,7 +646,7 @@ impl LocalBackend {
     }
 
     /// Match a repo argument against the in-memory registry.
-    fn lookup_registry(&self, name_or_path: &str) -> Option<&RegistryEntry> {
+    fn lookup_registry(&self, name_or_path: &str) -> Result<Option<&RegistryEntry>> {
         let lookup_key = normalize_repo_lookup_key(name_or_path);
         let matches_key = |e: &RegistryEntry, key: &str| -> bool {
             if registry_entry_id(e) == key {
@@ -685,18 +666,41 @@ impl LocalBackend {
             !key.contains('/') && path_key.ends_with(&format!("/{}", key))
         };
 
-        if let Some(entry) = self.registry.iter().find(|e| matches_key(e, &lookup_key)) {
-            return Some(entry);
-        }
+        let mut matches: Vec<_> = self
+            .registry
+            .iter()
+            .filter(|e| matches_key(e, &lookup_key))
+            .collect();
 
         // Second pass on canonical paths: `.`/`..` segments, trailing slashes,
         // symlinked parents and relative arguments all name the same repo but
         // never match the raw string stored in the registry.
-        let canonical_key = canonical_lookup_key(name_or_path)?;
-        self.registry.iter().find(|e| {
-            matches_key(e, &canonical_key)
-                || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
-        })
+        if matches.is_empty() {
+            if let Some(canonical_key) = canonical_lookup_key(name_or_path) {
+                matches = self
+                    .registry
+                    .iter()
+                    .filter(|e| {
+                        matches_key(e, &canonical_key)
+                            || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
+                    })
+                    .collect();
+            }
+        }
+        if matches.len() > 1 {
+            let choices = matches
+                .iter()
+                .map(|entry| format!("{} ({})", registry_entry_id(entry), entry.path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(McpError::InvalidArguments {
+                tool: "resolve_repo".into(),
+                reason: format!(
+                    "Ambiguous repository '{name_or_path}'; use an ID or full path: {choices}"
+                ),
+            });
+        }
+        Ok(matches.into_iter().next())
     }
 
     /// Build the actionable "repository not found" error: what was looked up,
@@ -766,7 +770,7 @@ impl LocalBackend {
         }
         // Pick up repositories indexed since the server started (defect D1).
         self.refresh_registry_if_changed();
-        match name {
+        let mut response = match name {
             "list_repos" => self.tool_list_repos(),
             "query" => self.tool_query(args).await,
             "context" => self.tool_context(args).await,
@@ -801,7 +805,62 @@ impl LocalBackend {
             "write_sfd_draft" => self.tool_write_sfd_draft(args).await,
             "validate_sfd" => self.tool_validate_sfd(args).await,
             _ => Err(McpError::UnknownTool(name.to_string())),
+        }?;
+        if matches!(
+            name,
+            "query"
+                | "context"
+                | "impact"
+                | "detect_changes"
+                | "rename"
+                | "cypher"
+                | "coverage"
+                | "diagram"
+                | "report"
+                | "search_processes"
+                | "analyze_execution_trace"
+                | "search_code"
+                | "read_file"
+                | "get_insights"
+                | "find_cycles"
+                | "find_similar_code"
+                | "list_todos"
+                | "get_complexity"
+                | "list_endpoints"
+                | "list_db_tables"
+                | "list_env_vars"
+                | "get_endpoint_handler"
+        ) {
+            let entry = self.resolve_repo(args.get("repo").and_then(Value::as_str))?;
+            let path = std::path::Path::new(&entry.path);
+            let head = code_explorer_core::storage::git::current_commit(path);
+            let commit_changed = head.as_ref().is_some_and(|head| {
+                head != &entry.last_commit
+                    && !code_explorer_ingest::freshness::only_agent_integration_committed(
+                        path,
+                        &entry.last_commit,
+                        head,
+                    )
+            });
+            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
+                path,
+                self.verified_sources.entry(path.to_path_buf()).or_default(),
+            );
+            let warning = (commit_changed || dirty).then(|| {
+                format!(
+                    "index perime (commit {}, HEAD {}{})",
+                    entry.last_commit,
+                    head.as_deref().unwrap_or("unknown"),
+                    if dirty {
+                        "; sources modifiees depuis indexation"
+                    } else {
+                        ""
+                    }
+                )
+            });
+            response["_meta"]["staleWarning"] = json!(warning);
         }
+        Ok(response)
     }
 
     // ─── Tool Implementations ───────────────────────────────────────
@@ -892,38 +951,9 @@ impl LocalBackend {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let (snap_path, stale_warning) = {
+        let snap_path = {
             let entry = self.resolve_repo(repo_name)?;
-            let path = std::path::Path::new(&entry.path);
-            let head = code_explorer_core::storage::git::current_commit(path);
-            let commit_changed = head.as_ref().is_some_and(|head| {
-                head != &entry.last_commit
-                    && !code_explorer_ingest::freshness::only_agent_integration_committed(
-                        path,
-                        &entry.last_commit,
-                        head,
-                    )
-            });
-            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
-                path,
-                self.verified_sources.entry(path.to_path_buf()).or_default(),
-            );
-            let warning = (commit_changed || dirty).then(|| {
-                format!(
-                    "index perime (commit {}, HEAD {}{})",
-                    entry.last_commit,
-                    head.as_deref().unwrap_or("unknown"),
-                    if dirty {
-                        "; sources modifiees depuis indexation"
-                    } else {
-                        ""
-                    }
-                )
-            });
-            (
-                std::path::Path::new(&entry.storage_path).join("graph.bin"),
-                warning,
-            )
+            std::path::Path::new(&entry.storage_path).join("graph.bin")
         };
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
@@ -940,7 +970,6 @@ impl LocalBackend {
                 "_meta": {
                     "hint": hints::hint_for("query"),
                     "resultCount": results.len(),
-                    "staleWarning": stale_warning
                 }
             }));
         }
@@ -1013,7 +1042,6 @@ impl LocalBackend {
                 "hint": hints::hint_for("query"),
                 "resultCount": results.len(),
                 "processCount": processes_vec.len(),
-                "staleWarning": stale_warning,
             }
         }))
     }
@@ -1597,7 +1625,7 @@ impl LocalBackend {
         // `graph_edits` = token occurrences inside a node whose relationship
         // to the target is graph-confirmed. Confidence 0.9–1.0.
         let mut graph_edits: Vec<Value> = Vec::new();
-        let mut covered: std::collections::HashSet<(String, u32)> =
+        let mut covered: std::collections::HashSet<(String, u32, u32)> =
             std::collections::HashSet::new();
 
         let word_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(target))).ok();
@@ -1613,6 +1641,7 @@ impl LocalBackend {
                                 .unwrap_or("")
                                 .to_string(),
                             edit.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                            edit.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                         );
                         if covered.insert(key) {
                             let mut ed = edit;
@@ -1642,6 +1671,7 @@ impl LocalBackend {
                             .unwrap_or("")
                             .to_string(),
                         edit.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                        edit.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                     );
                     if covered.insert(key) {
                         let mut ed = edit;
@@ -1671,7 +1701,10 @@ impl LocalBackend {
         // Apply phase: only when dry_run=false AND every edit is high-confidence.
         // Never auto-apply text_search_edits — they require human review.
         let applied = if !dry_run && !graph_edits.is_empty() {
-            apply_edits_to_disk(&repo_path, &graph_edits).ok()
+            Some(
+                apply_edits_to_disk(&repo_path, &graph_edits)
+                    .map_err(|e| McpError::Internal(format!("rename failed: {e}")))?,
+            )
         } else {
             None
         };
@@ -1716,7 +1749,7 @@ impl LocalBackend {
         }))
     }
 
-    async fn tool_cypher(&self, args: &Value) -> Result<Value> {
+    async fn tool_cypher(&mut self, args: &Value) -> Result<Value> {
         let cypher = args.get("query").and_then(|v| v.as_str()).ok_or_else(|| {
             McpError::InvalidArguments {
                 tool: "cypher".into(),
@@ -1730,12 +1763,15 @@ impl LocalBackend {
         }
 
         let repo_name = args.get("repo").and_then(|v| v.as_str());
-        let entry = self.resolve_repo(repo_name)?;
-        let db_path = std::path::Path::new(&entry.storage_path).join("db");
+        let storage = std::path::PathBuf::from(&self.resolve_repo(repo_name)?.storage_path);
+        self.load_cached_snapshot(&storage.join("graph.bin"))?;
+        let db_path = storage.join("db");
         let adapter = self.pool.get_or_open(&db_path).map_err(McpError::Db)?;
 
         let query_start = Instant::now();
-        let mut results = adapter.execute_query(cypher).map_err(McpError::Db)?;
+        let (mut results, total_rows) = adapter
+            .execute_query_with_total(cypher)
+            .map_err(McpError::Db)?;
         let duration = query_start.elapsed();
 
         if duration.as_secs() > 5 {
@@ -1746,7 +1782,6 @@ impl LocalBackend {
             );
         }
 
-        let total_rows = results.len();
         let truncated = total_rows > 1000;
         if truncated {
             tracing::warn!(
@@ -2241,29 +2276,9 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve `trace_file` against the repo root and require the canonical
-        // path to stay inside the repo. Without this, an MCP client could
-        // supply an arbitrary absolute path (or `..`-laden relative path) and
-        // exfiltrate any file the server can read.
-        let candidate = if std::path::Path::new(trace_file).is_absolute() {
-            std::path::PathBuf::from(trace_file)
-        } else {
-            repo_path.join(trace_file)
-        };
-        let canonical_trace = candidate
-            .canonicalize()
-            .map_err(|_| McpError::Internal(format!("Trace file not found: {}", trace_file)))?;
-        let canonical_repo = repo_path
-            .canonicalize()
-            .map_err(|e| McpError::Internal(format!("Failed to canonicalize repo path: {}", e)))?;
-        if !canonical_trace.starts_with(&canonical_repo) {
-            return Err(McpError::Internal(
-                "trace_file must be a path inside the repository".to_string(),
-            ));
-        }
-
-        let trace_content = std::fs::read_to_string(&canonical_trace)
-            .map_err(|e| McpError::Internal(format!("Failed to read trace file: {}", e)))?;
+        let (_, trace_content) =
+            code_explorer_core::source_read::read_source(&repo_path, trace_file, None)
+                .map_err(|e| McpError::Internal(format!("Failed to read trace file: {e}")))?;
 
         let steps = code_explorer_core::trace::parse_trace(&trace_content)
             .map_err(|e| McpError::Internal(format!("Failed to parse trace: {}", e)))?;
@@ -2297,28 +2312,16 @@ impl LocalBackend {
                             obj.insert("startLine".to_string(), json!(node.properties.start_line));
                             obj.insert("endLine".to_string(), json!(node.properties.end_line));
 
-                            // Path traversal guard: the graph node's file_path
-                            // comes from a snapshot that may contain `..`
-                            // segments (corrupted or hand-crafted), and we
-                            // mustn't let them escape the repo root and
-                            // exfiltrate arbitrary files into MCP responses.
-                            let full_path = repo_path.join(&node.properties.file_path);
-                            let source_safe = match (
-                                full_path.canonicalize().ok(),
-                                repo_path.canonicalize().ok(),
-                            ) {
-                                (Some(canon), Some(root)) => canon.starts_with(&root),
-                                _ => false,
-                            };
-                            if source_safe {
-                                if let (Some(start), Some(end)) =
-                                    (node.properties.start_line, node.properties.end_line)
-                                {
-                                    if let Some(source) =
-                                        code_explorer_core::trace::extract_source_lines(
-                                            &full_path, start, end,
-                                        )
-                                    {
+                            if let (Some(start), Some(end)) =
+                                (node.properties.start_line, node.properties.end_line)
+                            {
+                                if end >= start {
+                                    if let Some(source) = Self::read_code_snippet(
+                                        &repo_path,
+                                        &node.properties.file_path,
+                                        Some(start),
+                                        Some(end),
+                                    ) {
                                         obj.insert("sourceCode".to_string(), json!(source));
                                     }
                                 }
@@ -3020,14 +3023,35 @@ impl LocalBackend {
         std::fs::create_dir_all(&memory_dir)
             .map_err(|e| McpError::Internal(format!("Cannot create memory dir: {e}")))?;
 
-        // Generate filename from timestamp
+        // Reserve a distinct filename atomically, even across processes.
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let memory_file = memory_dir.join(format!("fact_{ts}.md"));
-
-        std::fs::write(&memory_file, fact)
+        let memory_file = (0u64..=u64::MAX)
+            .find_map(|suffix| {
+                use std::io::Write;
+                let path = memory_dir.join(format!("fact_{ts}_{suffix}.md"));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(mut file) => {
+                        let result = file.write_all(fact.as_bytes());
+                        drop(file);
+                        if let Err(error) = result {
+                            let _ = std::fs::remove_file(&path);
+                            Some(Err(error))
+                        } else {
+                            Some(Ok(path))
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => Some(Err(error)),
+                }
+            })
+            .ok_or_else(|| McpError::Internal("No memory filename available".into()))?
             .map_err(|e| McpError::Internal(format!("Cannot write memory: {e}")))?;
 
         Ok(json!({
@@ -3886,17 +3910,8 @@ fn scan_node_occurrences(
     if file_path.is_empty() {
         return Vec::new();
     }
-    let full = repo_path.join(file_path);
-    let Ok(canonical_repo) = repo_path.canonicalize() else {
-        return Vec::new();
-    };
-    let Ok(canonical_file) = full.canonicalize() else {
-        return Vec::new();
-    };
-    if !canonical_file.starts_with(&canonical_repo) {
-        return Vec::new();
-    }
-    let Ok(content) = std::fs::read_to_string(&canonical_file) else {
+    let Ok((_, content)) = code_explorer_core::source_read::read_source(repo_path, file_path, None)
+    else {
         return Vec::new();
     };
 
@@ -3931,7 +3946,7 @@ fn scan_repo_for_identifier(
     repo_path: &std::path::Path,
     re: &regex::Regex,
     new_name: &str,
-    covered: &std::collections::HashSet<(String, u32)>,
+    covered: &std::collections::HashSet<(String, u32, u32)>,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let walker = ignore::WalkBuilder::new(repo_path)
@@ -3977,19 +3992,20 @@ fn scan_repo_for_identifier(
                 continue;
             }
         }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
-        };
         let rel = match path.strip_prefix(repo_path) {
             Ok(p) => p.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
         };
+        let Ok((_, content)) = code_explorer_core::source_read::read_source(repo_path, &rel, None)
+        else {
+            continue;
+        };
         for (idx, line) in content.lines().enumerate() {
             let line_no = (idx + 1) as u32;
-            if covered.contains(&(rel.clone(), line_no)) {
-                continue;
-            }
-            if let Some(m) = re.find_iter(line).next() {
+            for m in re.find_iter(line) {
+                if covered.contains(&(rel.clone(), line_no, (m.start() + 1) as u32)) {
+                    continue;
+                }
                 out.push(json!({
                     "file": rel,
                     "line": line_no,
@@ -4026,79 +4042,47 @@ fn truncate_snippet(s: &str, max: usize) -> String {
 /// Apply graph_edits (high-confidence) to disk. Reads each file once,
 /// patches all edits for it, then writes back. Returns per-file counts.
 fn apply_edits_to_disk(repo_path: &std::path::Path, edits: &[Value]) -> std::io::Result<Value> {
-    use std::collections::BTreeMap;
-    // Group by file; sort edits bottom-up so offsets stay valid as we patch.
-    let mut by_file: BTreeMap<String, Vec<(u32, u32, String, String)>> = BTreeMap::new();
-    for e in edits {
-        let Some(file) = e.get("file").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(line) = e.get("line").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let Some(col) = e.get("col").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let Some(old) = e.get("old_text").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(new) = e.get("new_text").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        by_file.entry(file.to_string()).or_default().push((
-            line as u32,
-            col as u32,
-            old.to_string(),
-            new.to_string(),
-        ));
-    }
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid rename edit");
+    let edits: Vec<_> = edits
+        .iter()
+        .map(|e| {
+            Ok(code_explorer_core::rename::Edit {
+                file: e
+                    .get("file")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+                line: e
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(invalid)?,
+                col: e
+                    .get("col")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(invalid)?,
+                old_text: e
+                    .get("old_text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+                new_text: e
+                    .get("new_text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+            })
+        })
+        .collect::<std::io::Result<_>>()?;
+    let applied = code_explorer_core::rename::apply(&edits, |file| {
+        code_explorer_core::source_read::read_source(repo_path, file, None)
+            .map_err(std::io::Error::other)
+    })?;
 
-    let mut applied_per_file: Vec<Value> = Vec::new();
-    let canonical_repo = repo_path.canonicalize()?;
-    for (file, mut edits) in by_file {
-        edits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-        let full = repo_path.join(&file);
-        // Path traversal guard — skip if canonicalize fails or path escapes repo
-        let canonical = match full.canonicalize() {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        if !canonical.starts_with(&canonical_repo) {
-            continue;
-        }
-        let content = std::fs::read_to_string(&canonical)?;
-        let mut lines: Vec<String> = content.lines().map(String::from).collect();
-        let mut applied = 0u32;
-        for (line_no, col, old, new) in &edits {
-            let idx = (*line_no as usize).saturating_sub(1);
-            if idx >= lines.len() {
-                continue;
-            }
-            let col_idx = (*col as usize).saturating_sub(1);
-            let line = &lines[idx];
-            let end = col_idx + old.len();
-            if end <= line.len()
-                && line.is_char_boundary(col_idx)
-                && line.is_char_boundary(end)
-                && &line[col_idx..end] == old
-            {
-                let mut patched = String::with_capacity(line.len() + new.len());
-                patched.push_str(&line[..col_idx]);
-                patched.push_str(new);
-                patched.push_str(&line[end..]);
-                lines[idx] = patched;
-                applied += 1;
-            }
-        }
-        // Preserve trailing newline if it was present.
-        let mut new_content = lines.join("\n");
-        if content.ends_with('\n') {
-            new_content.push('\n');
-        }
-        std::fs::write(&canonical, new_content)?;
-        applied_per_file.push(json!({"file": file, "applied": applied}));
-    }
-    Ok(json!({"files": applied_per_file}))
+    Ok(
+        json!({"files": applied.iter().map(|(file, count)| json!({"file": file, "applied": count})).collect::<Vec<_>>()}),
+    )
 }
 
 fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static str {
@@ -4118,6 +4102,306 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn memory_saves_in_one_second_do_not_overwrite() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut backend = super::LocalBackend::new();
+        let storage = repo.path().join(".codeexplorer");
+        backend.registry.push(super::RegistryEntry {
+            name: "fixture".into(),
+            path: repo.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let second = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        for _ in 0..3 {
+            let before = second();
+            backend
+                .tool_save_memory(&serde_json::json!({"repo":"fixture", "fact":"first"}))
+                .await
+                .unwrap();
+            backend
+                .tool_save_memory(&serde_json::json!({"repo":"fixture", "fact":"second"}))
+                .await
+                .unwrap();
+            if before != second() {
+                std::fs::remove_dir_all(storage.join("memory")).unwrap();
+                continue;
+            }
+            let mut facts = std::fs::read_dir(storage.join("memory"))
+                .unwrap()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .collect::<Vec<_>>();
+            facts.sort();
+            assert_eq!(facts, ["first", "second"]);
+            return;
+        }
+        panic!("could not perform two writes within one second");
+    }
+    #[test]
+    fn duplicate_repo_names_require_id_or_path() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("A").join("projet");
+        let second = root.path().join("B").join("projet");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let mut backend = super::LocalBackend::new();
+        for path in [&first, &second] {
+            backend.registry.push(super::RegistryEntry {
+                name: "projet".into(),
+                path: path.display().to_string(),
+                storage_path: path.join(".codeexplorer").display().to_string(),
+                indexed_at: String::new(),
+                last_commit: String::new(),
+                stats: None,
+            });
+        }
+        let error = backend
+            .resolve_repo(Some("projet"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Ambiguous")
+                && error.contains(&first.display().to_string())
+                && error.contains(&second.display().to_string()),
+            "{error}"
+        );
+        for entry in &backend.registry {
+            let id = code_explorer_core::storage::repo_manager::registry_entry_id(entry);
+            assert_eq!(backend.resolve_repo(Some(&id)).unwrap().path, entry.path);
+            assert_eq!(
+                backend.resolve_repo(Some(&entry.path)).unwrap().path,
+                entry.path
+            );
+        }
+    }
+    #[tokio::test]
+    async fn cypher_reports_total_and_truncation_at_boundary() {
+        for count in [999usize, 1000, 1001] {
+            let repo = tempfile::tempdir().unwrap();
+            let storage = repo.path().join(".codeexplorer");
+            let mut graph = super::KnowledgeGraph::new();
+            for i in 0..count {
+                graph.add_node(super::tests::test_node(
+                    &format!("id:{i}"),
+                    super::NodeLabel::Function,
+                    &format!("name{i}"),
+                    "fixture.rs",
+                ));
+            }
+            code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+            let mut backend = super::LocalBackend::new();
+            backend.registry.push(super::RegistryEntry {
+                name: "fixture".into(),
+                path: repo.path().display().to_string(),
+                storage_path: storage.display().to_string(),
+                indexed_at: String::new(),
+                last_commit: String::new(),
+                stats: None,
+            });
+            let result = backend.tool_cypher(&serde_json::json!({"repo":"fixture", "query":"MATCH (n:Function) RETURN n.name"})).await.unwrap();
+            assert_eq!(result["_meta"]["totalRows"], count);
+            assert_eq!(result["_meta"]["rowCount"], count.min(1000));
+            assert_eq!(result["_meta"]["truncated"], count > 1000);
+        }
+    }
+    #[tokio::test]
+    async fn cypher_refreshes_after_snapshot_replacement() {
+        let repo = tempfile::tempdir().unwrap();
+        let storage = repo.path().join(".codeexplorer");
+        let snapshot = storage.join("graph.bin");
+        let mut first = super::KnowledgeGraph::new();
+        first.add_node(super::tests::test_node(
+            "old",
+            super::NodeLabel::Function,
+            "old_name",
+            "a.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&first, &snapshot).unwrap();
+        let mut backend = super::LocalBackend::new();
+        backend.registry.push(super::RegistryEntry {
+            name: "fixture".into(),
+            path: repo.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let args =
+            serde_json::json!({"repo":"fixture", "query":"MATCH (n:Function) RETURN n.name"});
+        assert!(backend
+            .tool_cypher(&args)
+            .await
+            .unwrap()
+            .to_string()
+            .contains("old_name"));
+        let mut second = super::KnowledgeGraph::new();
+        second.add_node(super::tests::test_node(
+            "new",
+            super::NodeLabel::Function,
+            "new_different_name",
+            "a.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&second, &snapshot).unwrap();
+        let result = backend.tool_cypher(&args).await.unwrap().to_string();
+        assert!(
+            result.contains("new_different_name") && !result.contains("old_name"),
+            "{result}"
+        );
+    }
+    #[test]
+    fn rename_scan_refuses_symlinks_when_creation_is_available() {
+        let repo = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.rs"), "Foo\n").unwrap();
+        let link = repo.path().join("alias.rs");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(outside.path().join("outside.rs"), &link);
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(outside.path().join("outside.rs"), &link);
+        #[cfg(not(any(unix, windows)))]
+        let created: std::io::Result<()> = Err(std::io::Error::other("unsupported platform"));
+        if let Err(error) = created {
+            eprintln!("symlink creation unavailable: {error}");
+            return;
+        }
+        let re = regex::Regex::new("Foo").unwrap();
+        assert!(
+            super::scan_repo_for_identifier(repo.path(), &re, "Bar", &Default::default())
+                .is_empty()
+        );
+        let mut node =
+            super::tests::test_node("alias", super::NodeLabel::Function, "Foo", "alias.rs");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        assert!(super::scan_node_occurrences(repo.path(), &node, &re, "Bar").is_empty());
+    }
+    #[test]
+    fn rename_scan_refuses_sensitive_and_oversized_files() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join(".env"), "Foo\n").unwrap();
+        std::fs::write(
+            repo.path().join("large.rs"),
+            format!("Foo\n{}", "x".repeat(1024 * 1024)),
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("ok.rs"), "Foo\n").unwrap();
+        let re = regex::Regex::new("Foo").unwrap();
+        let edits = super::scan_repo_for_identifier(repo.path(), &re, "Bar", &Default::default());
+        assert_eq!(
+            edits
+                .iter()
+                .map(|e| e["file"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["ok.rs"]
+        );
+        let mut node = super::tests::test_node("secret", super::NodeLabel::Function, "Foo", ".env");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        assert!(super::scan_node_occurrences(repo.path(), &node, &re, "Bar").is_empty());
+    }
+
+    #[tokio::test]
+    async fn trace_refuses_sensitive_and_oversized_inputs_and_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = super::KnowledgeGraph::new();
+        let mut node = super::tests::test_node("target", super::NodeLabel::Function, "Foo", ".env");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        graph.add_node(node);
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        std::fs::write(temp.path().join(".env"), r#"[{"method":"Foo"}]"#).unwrap();
+        std::fs::write(temp.path().join("trace.json"), r#"[{"method":"Foo"}]"#).unwrap();
+        std::fs::write(
+            temp.path().join("large.json"),
+            format!(
+                "[{{\"method\":\"Foo\",\"padding\":\"{}\"}}]",
+                "x".repeat(1024 * 1024)
+            ),
+        )
+        .unwrap();
+        let mut backend = super::LocalBackend::new();
+        backend.registry.push(super::RegistryEntry {
+            name: "repo".into(),
+            path: temp.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for path in [".env", "large.json"] {
+            assert!(
+                backend
+                    .tool_analyze_execution_trace(
+                        &serde_json::json!({"repo":"repo", "trace_file":path})
+                    )
+                    .await
+                    .is_err(),
+                "{path}"
+            );
+        }
+        let result = backend
+            .tool_analyze_execution_trace(
+                &serde_json::json!({"repo":"repo", "trace_file":"trace.json"}),
+            )
+            .await
+            .unwrap();
+        assert!(!result.to_string().contains("sourceCode"));
+        let absolute = temp.path().join("trace.json");
+        assert!(backend
+            .tool_analyze_execution_trace(
+                &serde_json::json!({"repo":"repo", "trace_file":absolute.to_str().unwrap()})
+            )
+            .await
+            .is_ok());
+    }
+    #[test]
+    fn rename_multiple_occurrences_preserve_crlf_and_validate_before_write() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("a.rs"), "é old old\r\n").unwrap();
+        let edit = |file, col| serde_json::json!({"file":file,"line":1,"col":col,"old_text":"old","new_text":"new"});
+        assert!(
+            super::apply_edits_to_disk(repo.path(), &[edit("a.rs", 4), edit("missing.rs", 1)])
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(repo.path().join("a.rs")).unwrap(),
+            "é old old\r\n".as_bytes()
+        );
+        super::apply_edits_to_disk(repo.path(), &[edit("a.rs", 4), edit("a.rs", 8)]).unwrap();
+        assert_eq!(
+            std::fs::read(repo.path().join("a.rs")).unwrap(),
+            "é new new\r\n".as_bytes()
+        );
+    }
+
+    #[test]
+    fn rename_text_search_keeps_each_uncovered_column() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("a.rs"), "old old old\r\n").unwrap();
+        let covered = std::collections::HashSet::from([("a.rs".to_string(), 1, 1)]);
+        let edits = super::scan_repo_for_identifier(
+            repo.path(),
+            &regex::Regex::new("old").unwrap(),
+            "new",
+            &covered,
+        );
+        assert_eq!(
+            edits
+                .iter()
+                .map(|e| e["col"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [5, 9]
+        );
+    }
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
 
@@ -4247,6 +4531,25 @@ mod tests {
             last_commit: String::new(),
             stats: None,
         });
+        for (tool, args) in [
+            ("context", json!({"repo":"freshness", "name":"hello"})),
+            ("impact", json!({"repo":"freshness", "target":"hello"})),
+            (
+                "cypher",
+                json!({"repo":"freshness", "query":"MATCH (n:Function) RETURN n.name"}),
+            ),
+        ] {
+            assert!(
+                backend.call_tool(tool, &args).await.unwrap()["_meta"]["staleWarning"].is_null()
+            );
+            std::fs::write(&source, "fn hello() { changed(); }\n").unwrap();
+            let result = backend.call_tool(tool, &args).await.unwrap();
+            assert!(
+                result["_meta"]["staleWarning"].as_str().is_some(),
+                "{tool}: {result}"
+            );
+            std::fs::write(&source, "fn hello() {}\n").unwrap();
+        }
         for grouped in [true, false] {
             let args = json!({"repo":"freshness", "query":"hello", "group_by_process":grouped});
             assert!(
@@ -5036,7 +5339,9 @@ mod tests {
             third.path
         );
         backend.default_repo = None;
-        backend.current_dir = Some(dir.clone());
+        // The temporary directory may itself be inside an indexed checkout.
+        // Disable cwd selection when testing ambiguous registry fallback.
+        backend.current_dir = None;
         assert!(backend.resolve_repo(None).is_err());
         backend.registry = vec![other.clone()];
         assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);

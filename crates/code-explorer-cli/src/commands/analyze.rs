@@ -126,8 +126,15 @@ pub async fn run(
         .flatten();
         let entries =
             code_explorer_ingest::phases::structure::walk_repository_with(&repo_path, &exclusions)?;
-        let current_manifest =
+        let mut current_manifest =
             code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
+        let docs =
+            code_explorer_ingest::phases::docs::walk_documents_with(&repo_path, &exclusions)?;
+        if include_docs.unwrap_or_else(|| {
+            code_explorer_ingest::phases::docs::should_index_docs(entries.len(), docs.len())
+        }) {
+            code_explorer_ingest::manifest::add_documents(&mut current_manifest, &repo_path, &docs);
+        }
         let same_sources = old_manifest.as_ref().is_some_and(|old| {
             code_explorer_ingest::manifest::diff_manifests(old, &current_manifest).is_empty()
         });
@@ -288,8 +295,15 @@ pub async fn run(
                     &repo_path,
                     &exclusions,
                 )?;
-                let manifest =
+                let mut manifest =
                     code_explorer_ingest::manifest::build_manifest_from_entries(&file_entries);
+                if result.doc_stats.documents > 0 {
+                    let docs = code_explorer_ingest::phases::docs::walk_documents_with(
+                        &repo_path,
+                        &exclusions,
+                    )?;
+                    code_explorer_ingest::manifest::add_documents(&mut manifest, &repo_path, &docs);
+                }
                 let manifest_file =
                     code_explorer_ingest::manifest::manifest_path(&storage_paths.storage_path);
                 code_explorer_ingest::manifest::save_manifest(&manifest, &manifest_file)?;

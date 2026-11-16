@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,7 @@ LICENSE_NAME = re.compile(
 PRIMARY_LICENSE_NAME = re.compile(r'^(?:licen[cs]es?|copying|unlicense)(?:[._-]|$)', re.I)
 INVENTORY = 'licenses/inventory.json'
 NOTICES = 'THIRD-PARTY-NOTICES'
+CARGO_EXCLUDED = 'licenses/cargo-excluded.json'
 
 
 def digest(path):
@@ -143,7 +145,9 @@ def input_paths():
     return sorted(set(['Cargo.toml', 'Cargo.lock', 'LICENSE', 'chat-ui/LICENSE',
                        '.github/workflows/release.yml', 'scripts/release-licenses.py',
                        'scripts/package-release.py', 'scripts/package-windows-export.py',
-                       'docs/RELEASE-LICENSES.md',
+                       'docs/RELEASE-LICENSES.md', '.cargo/config.toml', CARGO_EXCLUDED,
+                       'scripts/prepare-release-binary.py',
+                       'scripts/build-release.py', 'scripts/release-paths.py',
                        'crates/code-explorer-output/build.rs',
                        'crates/code-explorer-output/assets/mermaid/package.json',
                        'crates/code-explorer-output/assets/mermaid/LICENSE',
@@ -151,6 +155,117 @@ def input_paths():
                        'crates/code-explorer-desktop/ui/package-lock.json',
                        'export-runtime/package-lock.json'] +
                       [path.relative_to(ROOT).as_posix() for path in (ROOT / 'crates').glob('*/Cargo.toml')]))
+
+
+def cargo_lock_packages():
+    """Lire les identités du Cargo.lock généré, sans imposer tomllib à --check.
+
+    Cargo écrit ces quatre champs en chaînes simples compatibles JSON.
+    Les dépendances sont résolues par cargo tree pendant --generate ; ici la
+    partition composants/exclusions doit couvrir exactement le verrou externe.
+    """
+    text = (ROOT / 'Cargo.lock').read_text(encoding='utf-8')
+    packages = {}
+    for block in re.split(r'(?m)^\[\[package\]\]\s*$', text)[1:]:
+        fields = {}
+        for name in ['name', 'version', 'source', 'checksum']:
+            values = re.findall(r'^' + name + r' = ("[^\n]*")$', block, re.M)
+            if len(values) > 1 or (name in ['name', 'version'] and not values):
+                raise ValueError('Identité de paquet Cargo.lock invalide')
+            if values:
+                fields[name] = json.loads(values[0])
+        if 'source' in fields:
+            key = (fields['name'], fields['version'])
+            if key in packages or 'checksum' not in fields:
+                raise ValueError('Paquet Cargo.lock ambigu ou sans empreinte')
+            packages[key] = fields['checksum']
+    if not packages:
+        raise ValueError('Cargo.lock sans paquet externe')
+    return packages
+
+
+def npm_closure(packages, start):
+    seen = set()
+    pending = list(start)
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        package = packages[path]
+        for name in {**package.get('dependencies', {}), **package.get('optionalDependencies', {})}:
+            parent = path
+            while True:
+                candidate = f'{parent}/node_modules/{name}' if parent else f'node_modules/{name}'
+                if candidate in packages:
+                    pending.append(candidate)
+                    break
+                if not parent:
+                    raise ValueError(f'Dépendance npm introuvable : {name}')
+                parent = parent.rpartition('/node_modules/')[0] if '/node_modules/' in parent else ''
+    return seen
+
+
+def check_components(components):
+    cargo = {}
+    npm = {}
+    native = []
+    for component in components:
+        ecosystem = component['ecosystem']
+        if ecosystem == 'cargo':
+            key = (component['name'], component['version'])
+            if key in cargo:
+                raise ValueError(f'Composant Cargo dupliqué : {key}')
+            cargo[key] = component['crate_sha256']
+        elif ecosystem == 'npm':
+            key = (component['lock'], component['lock_path'])
+            if key in npm:
+                raise ValueError(f'Composant npm dupliqué : {key}')
+            npm[key] = component
+        elif ecosystem == 'native':
+            native.append(component)
+        else:
+            raise ValueError(f'Écosystème inconnu : {ecosystem}')
+
+    exclusions = json.loads((ROOT / CARGO_EXCLUDED).read_text(encoding='utf-8'))
+    if exclusions['schema'] != 1:
+        raise ValueError('Schéma des exclusions Cargo invalide')
+    excluded = {(p['name'], p['version']): p['checksum'] for p in exclusions['packages']}
+    if (len(excluded) != len(exclusions['packages']) or cargo.keys() & excluded.keys()
+            or {**cargo, **excluded} != cargo_lock_packages()):
+        raise ValueError('Composants Cargo incomplets ou différents du verrou et de ses exclusions explicites')
+
+    expected_npm = set()
+    for lock_path, start, scope in [
+            ('crates/code-explorer-desktop/ui/package-lock.json', 'mermaid', 'mermaid-bundle'),
+            ('export-runtime/package-lock.json', 'playwright', 'export-runtime-npm')]:
+        packages = json.loads((ROOT / lock_path).read_text(encoding='utf-8'))['packages']
+        for path in npm_closure(packages, ['node_modules/' + start]):
+            key = (lock_path, path)
+            expected_npm.add(key)
+            package = packages[path]
+            component = npm.get(key, {})
+            expected = {'name': path.split('node_modules/')[-1], 'version': package['version'],
+                        'source': package['resolved'], 'integrity': package['integrity'], 'scope': scope}
+            if any(component.get(field) != value for field, value in expected.items()):
+                raise ValueError(f'Composant npm absent ou différent du verrou : {path}')
+    if set(npm) != expected_npm:
+        raise ValueError('Composants npm excédentaires')
+    if (len(native) != len(TARGETS) or sorted(c['targets'] for c in native) != sorted([t] for t in TARGETS)
+            or any(c['name'] != 'onnxruntime-prebuilt' or c['version'] != '1.24.2' for c in native)):
+        raise ValueError('Composants natifs ONNX incomplets ou inattendus')
+
+
+def notice_blocks(notices):
+    blocks = {}
+    parts = re.split(r'^===== TEXT ([0-9a-f]{64})\n', notices, flags=re.M)
+    for key, body in zip(parts[1::2], parts[2::2]):
+        # Le générateur normalise chaque texte, puis ajoute une ligne séparatrice.
+        text = body.rstrip() + '\n'
+        if key in blocks or not body.strip() or hashlib.sha256(text.encode()).hexdigest() != key:
+            raise ValueError(f'Texte de licence vide, dupliqué ou différent de sa clé : {key}')
+        blocks[key] = text
+    return blocks
 
 
 def check():
@@ -164,23 +279,52 @@ def check():
             raise ValueError(f'Inventaire de licences périmé : {name}')
     if digest(ROOT / NOTICES) != inventory['notices_sha256']:
         raise ValueError(f'{NOTICES} incomplet ou modifié ; régénérer l’inventaire')
-    notices = (ROOT / NOTICES).read_text(encoding='utf-8')
+    check_components(inventory['components'])
+    blocks = notice_blocks((ROOT / NOTICES).read_text(encoding='utf-8'))
+    referenced = set()
     for component in inventory['components']:
         if choose(component['license']) != component['selected']:
             raise ValueError(f'Sélection de licence invalide : {component["name"]}')
         if not component['documents']:
             raise ValueError(f'Notice absente : {component["name"]}')
         for document in component['documents']:
-            if f'TEXT {document["sha256"]}\n' not in notices:
+            referenced.add(document['sha256'])
+            if document['sha256'] not in blocks:
                 raise ValueError(f'Texte de licence absent : {component["name"]}')
+    if referenced != set(blocks):
+        raise ValueError('Blocs de texte sans composant dans l’inventaire')
     reserves = sum(bool(c.get('review_required')) for c in inventory['components'])
-    print(f'Inventaire cohérent : {len(inventory["components"])} composants ; 3 cibles ; entrées et notices SHA-256 identiques ; {reserves} réserves à relire')
+    print(f'Inventaire cohérent : {len(inventory["components"])} composants ; 3 cibles ; composants comparés aux verrous ; {len(blocks)} blocs SHA-256 vérifiés ; {reserves} réserves à relire')
     return inventory
 
 
 def legal_files():
     check()
     return ['LICENSE', NOTICES, INVENTORY, 'docs/RELEASE-LICENSES.md']
+
+
+def check_binary(binary, path_policy=None):
+    """Refuser les chemins personnels, même à cheval sur deux blocs de lecture."""
+    with binary.open('rb') as stream:
+        check_binary_stream(stream, path_policy)
+
+
+def check_binary_stream(stream, path_policy=None):
+    import runpy
+
+    paths = runpy.run_path(str(ROOT / 'scripts/release-paths.py'))
+    policies = [paths['build_paths'](ROOT)]
+    if path_policy is not None:
+        policies.append(paths['load_policy'](path_policy))
+    patterns = [paths['guard_patterns'](policy) for policy in policies]
+    overlap = max(item[2] for item in patterns)
+    tail = b''
+    while chunk := stream.read(1 << 20):
+        data = tail + chunk
+        normalized = data.replace(b'\\', b'/').lower()
+        if any(path.search(normalized) or marker.search(normalized) for path, marker, _ in patterns):
+            raise ValueError('Chemin ou marqueur personnel dans le binaire ; reconstruire avec le remappage release')
+        tail = data[-overlap:]
 
 
 def extra_legal(payloads, manifest=None):
@@ -204,7 +348,19 @@ def extra_legal(payloads, manifest=None):
             raise ValueError(f'Empreinte différente de l’inventaire : {path}')
         license = record.get('license')
         if license in ['LGPL-2.1-only', 'LGPL-2.1-or-later', 'LGPL-3.0-only', 'LGPL-3.0-or-later']:
-            if not record.get('separate_library') or Path(path).suffix.lower() not in ['.dll', '.so', '.dylib', '.exe']:
+            separate = record.get('separate_library')
+            if not isinstance(separate, dict):
+                raise ValueError(f'LGPL sans bibliothèque séparée documentée : {path}')
+            source = separate.get('source')
+            source = source if isinstance(source, dict) else {}
+            url = source.get('url', '')
+            url = urllib.parse.urlsplit(url) if isinstance(url, str) else urllib.parse.urlsplit('')
+            replacement = separate.get('replacement')
+            if (separate.get('file') != path or Path(path).suffix.lower() not in ['.dll', '.so', '.dylib', '.exe']
+                    or url.scheme != 'https' or not url.netloc
+                    or not isinstance(source.get('sha256'), str)
+                    or not re.fullmatch(r'[0-9a-f]{64}', source['sha256'])
+                    or not isinstance(replacement, str) or not replacement.strip()):
                 raise ValueError(f'LGPL sans bibliothèque séparée documentée : {path}')
             selected = license
         else:
@@ -256,6 +412,14 @@ def generate(cache):
         for name, version in re.findall(r'^([\w-]+) v([^\s]+)', tree, re.M):
             if packages[(name, version)]['source']:
                 selected.setdefault((name, version), []).append(target)
+    exclusions = {'schema': 1,
+                  'selection': 'Outside the default CLI normal/build closure generated by cargo tree on the inventory host.',
+                  'packages': [{'name': name, 'version': version, 'checksum': checksum}
+                               for (name, version), checksum in sorted(cargo_lock_packages().items())
+                               if (name, version) not in selected]}
+    (ROOT / CARGO_EXCLUDED).parent.mkdir(exist_ok=True)
+    (ROOT / CARGO_EXCLUDED).write_text(json.dumps(exclusions, ensure_ascii=False, indent=2) + '\n',
+                                      encoding='utf-8', newline='\n')
     for (name, version), targets in sorted(selected.items()):
         package = packages[(name, version)]
         base = Path(package['manifest_path']).parent
@@ -318,31 +482,10 @@ def generate(cache):
     lock_path = 'crates/code-explorer-desktop/ui/package-lock.json'
     lock = json.loads((ROOT / lock_path).read_text(encoding='utf-8'))['packages']
 
-    def closure(packages, start):
-        seen = set()
-        pending = list(start)
-        while pending:
-            path = pending.pop()
-            if path in seen:
-                continue
-            seen.add(path)
-            package = packages[path]
-            for name in {**package.get('dependencies', {}), **package.get('optionalDependencies', {})}:
-                parent = path
-                while True:
-                    candidate = f'{parent}/node_modules/{name}' if parent else f'node_modules/{name}'
-                    if candidate in packages:
-                        pending.append(candidate)
-                        break
-                    if not parent:
-                        raise ValueError(f'Dépendance npm introuvable : {name}')
-                    parent = parent.rpartition('/node_modules/')[0] if '/node_modules/' in parent else ''
-        return seen
-
-    npm_sets = [(lock_path, lock, closure(lock, ['node_modules/mermaid']), 'mermaid-bundle')]
+    npm_sets = [(lock_path, lock, npm_closure(lock, ['node_modules/mermaid']), 'mermaid-bundle')]
     runtime_path = 'export-runtime/package-lock.json'
     runtime = json.loads((ROOT / runtime_path).read_text(encoding='utf-8'))['packages']
-    npm_sets.append((runtime_path, runtime, closure(runtime, ['node_modules/playwright']), 'export-runtime-npm'))
+    npm_sets.append((runtime_path, runtime, npm_closure(runtime, ['node_modules/playwright']), 'export-runtime-npm'))
     for source_lock, packages, paths, scope in npm_sets:
         for path in sorted(paths):
             package = packages[path]

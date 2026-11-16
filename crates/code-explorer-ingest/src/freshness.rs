@@ -119,7 +119,6 @@ fn source_change_count_at(
     count_all: bool,
 ) -> Option<usize> {
     use crate::{manifest, phases::structure};
-    use code_explorer_core::config::exclusions::ExclusionRules;
     let storage = repo_manager::get_storage_path(repo_path);
     let manifest_file = manifest::manifest_path(&storage);
     let stamp = std::fs::metadata(&manifest_file)
@@ -141,21 +140,25 @@ fn source_change_count_at(
         .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
     let rules = saved
         .as_ref()
-        .and_then(|saved| {
-            let options = &saved["source_options"];
-            let patterns: Vec<_> = options["exclude_patterns"]
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
-            let includes: Vec<_> = options["include_patterns"]
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
-            Some(ExclusionRules::from_parts(false, &patterns, &includes))
-        })
-        .unwrap_or_else(|| ExclusionRules::for_repo(repo_path));
+        .map(|options| structure::saved_exclusion_rules(repo_path, options))
+        .unwrap_or_else(|| {
+            code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path)
+        });
+    let docs = crate::phases::docs::walk_documents_with(repo_path, &rules).ok()?;
+    let code_count = structure::walk_repository_with(repo_path, &rules)
+        .ok()?
+        .len();
+    let track_documents = saved
+        .as_ref()
+        .and_then(|s| s["source_options"]["include_docs"].as_bool())
+        .unwrap_or_else(|| {
+            (saved.as_ref().is_none_or(|s| s["source_options"].is_null())
+                && old
+                    .files
+                    .keys()
+                    .any(|p| crate::phases::docs::DocKind::from_path(p).is_some()))
+                || crate::phases::docs::should_index_docs(code_count, docs.len())
+        });
     // Boolean callers stop at the first difference; status counts the whole
     // scope. Use the indexer's filters/decoding and check removals at the end.
     let mut seen = 0usize;
@@ -175,9 +178,15 @@ fn source_change_count_at(
         let Ok(metadata) = entry.metadata() else {
             return None;
         };
+        let is_document =
+            track_documents && crate::phases::docs::DocKind::from_path(&relative).is_some();
         if metadata.len() > 2 * 1024 * 1024
-            || crate::phases::file_type::detect_language_for_path(path, &relative).is_none()
+            || (!is_document
+                && crate::phases::file_type::detect_language_for_path(path, &relative).is_none())
         {
+            continue;
+        }
+        if is_document && std::fs::read_to_string(path).is_err() {
             continue;
         }
         let Some(previous) = old.files.get(&relative) else {
@@ -192,10 +201,13 @@ fn source_change_count_at(
         if verified.files.get(&relative) == Some(&current) {
             continue;
         }
-        let Ok(content) = code_explorer_core::storage::text::read_text(path) else {
-            return None;
+        let hash = if is_document {
+            manifest::compute_hash(path).ok()?
+        } else {
+            let content = code_explorer_core::storage::text::read_text(path).ok()?;
+            manifest::compute_hash_from_content(&content)
         };
-        if manifest::compute_hash_from_content(&content) != previous.hash {
+        if hash != previous.hash {
             changed += 1;
             if !count_all {
                 return Some(changed);

@@ -33,7 +33,7 @@ enum LlmBackend<'a> {
     },
 }
 
-pub async fn run(question: &str, path: Option<&str>) -> Result<()> {
+pub async fn run(question: &str, path: Option<&str>, allow_writes: bool) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
     } else {
@@ -46,11 +46,12 @@ pub async fn run(question: &str, path: Option<&str>) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to initialize MCP backend: {}", e))?;
     let backend = Arc::new(TokioMutex::new(backend));
 
-    let (answer, top_nodes) = ask_question_with_tools(
+    let (answer, top_nodes) = ask_question_with_tool_policy(
         question,
         &repo_path,
         backend,
         None,
+        allow_writes,
         Some(Box::new(|delta| {
             if let StreamEvent::Delta(text) = delta {
                 print!("{}", text);
@@ -378,7 +379,7 @@ pub enum StreamEvent {
 pub type ToolStreamCallback = Box<dyn Fn(StreamEvent) + Send + Sync>;
 
 /// Maximum LLM ↔ tool-loop round-trips before we force a final answer.
-/// Patrice's empirical observation on the desktop chat: lookup-style
+/// Observed behavior on the desktop chat: lookup-style
 /// questions converge in 1-2; architectural traces sometimes need 5-6;
 /// 8 leaves headroom without letting a runaway loop burn the token budget.
 const MAX_TOOL_ITERATIONS: usize = 8;
@@ -392,6 +393,28 @@ pub async fn ask_question_with_tools(
     repo_path: &Path,
     mcp_backend: Arc<TokioMutex<LocalBackend>>,
     tool_repo_label: Option<&str>,
+    stream_cb: Option<ToolStreamCallback>,
+) -> Result<(
+    String,
+    Vec<(code_explorer_core::graph::types::GraphNode, f64)>,
+)> {
+    ask_question_with_tool_policy(
+        question,
+        repo_path,
+        mcp_backend,
+        tool_repo_label,
+        false,
+        stream_cb,
+    )
+    .await
+}
+
+async fn ask_question_with_tool_policy(
+    question: &str,
+    repo_path: &Path,
+    mcp_backend: Arc<TokioMutex<LocalBackend>>,
+    tool_repo_label: Option<&str>,
+    allow_writes: bool,
     stream_cb: Option<ToolStreamCallback>,
 ) -> Result<(
     String,
@@ -507,7 +530,12 @@ pub async fn ask_question_with_tools(
 
     let tools: Vec<Value> = code_explorer_mcp::tools::definitions::tool_definitions()
         .into_iter()
-        .filter(|t| !local_openai_compat || is_local_tool_name(t.name))
+        .filter(|t| tool_allowed_for_ask(t.name, allow_writes))
+        .filter(|t| {
+            !local_openai_compat
+                || is_local_tool_name(t.name)
+                || (allow_writes && is_mutating_tool(t.name))
+        })
         .map(|t| {
             json!({
                 "type": "function",
@@ -635,10 +663,7 @@ pub async fn ask_question_with_tools(
                         });
                     }
 
-                    let result = {
-                        let mut backend_guard = mcp_backend.lock().await;
-                        backend_guard.call_tool(&tc.name, &args).await
-                    };
+                    let result = dispatch_tool(&mcp_backend, &tc.name, &args, allow_writes).await;
                     let (success, result_str) = match result {
                         Ok(v) => (true, v.to_string()),
                         Err(e) => (false, format!("{{\"error\":\"{}\"}}", e)),
@@ -795,10 +820,7 @@ pub async fn ask_question_with_tools(
                         });
                     }
 
-                    let result = {
-                        let mut backend_guard = mcp_backend.lock().await;
-                        backend_guard.call_tool(&name, &args).await
-                    };
+                    let result = dispatch_tool(&mcp_backend, &name, &args, allow_writes).await;
                     let (success, result_str) = match result {
                         Ok(v) => (true, v.to_string()),
                         Err(e) => (false, format!("{{\"error\":\"{}\"}}", e)),
@@ -899,6 +921,53 @@ fn truncation_note(max_tokens: u32) -> String {
 
 const LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS: usize = 8_000;
 const CHATGPT_RESPONSES_TOOL_RESULT_MAX_CHARS: usize = 12_000;
+
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(name, "rename" | "save_memory")
+}
+
+fn tool_allowed_for_ask(name: &str, allow_writes: bool) -> bool {
+    matches!(
+        name,
+        "list_repos"
+            | "query"
+            | "context"
+            | "impact"
+            | "detect_changes"
+            | "cypher"
+            | "hotspots"
+            | "coupling"
+            | "ownership"
+            | "coverage"
+            | "diagram"
+            | "report"
+            | "search_processes"
+            | "analyze_execution_trace"
+            | "search_code"
+            | "read_file"
+            | "get_insights"
+            | "find_cycles"
+            | "find_similar_code"
+            | "list_todos"
+            | "get_complexity"
+            | "list_endpoints"
+            | "list_db_tables"
+            | "list_env_vars"
+            | "get_endpoint_handler"
+    ) || (allow_writes && is_mutating_tool(name))
+}
+
+async fn dispatch_tool(
+    backend: &Arc<TokioMutex<LocalBackend>>,
+    name: &str,
+    args: &Value,
+    allow_writes: bool,
+) -> std::result::Result<Value, code_explorer_mcp::error::McpError> {
+    if !tool_allowed_for_ask(name, allow_writes) {
+        return Err(code_explorer_mcp::error::McpError::InvalidArguments { tool: name.into(), reason: "Tool unavailable in read-only ask mode; explicitly enable writes to use mutation tools".into() });
+    }
+    backend.lock().await.call_tool(name, args).await
+}
 
 fn force_tool_repo(args: &mut Value, repo_label: &str) {
     if let Some(obj) = args.as_object_mut() {
@@ -1191,6 +1260,75 @@ mod tests {
         assert!(!is_local_tool_name("context"));
         assert!(!is_local_tool_name("list_endpoints"));
         assert!(!is_local_tool_name("rename"));
+        assert!(!super::tool_allowed_for_ask("rename", false));
+        assert!(!super::tool_allowed_for_ask("save_memory", false));
+        assert!(super::tool_allowed_for_ask("rename", true));
+        assert!(super::tool_allowed_for_ask("save_memory", true));
+        assert!(!super::tool_allowed_for_ask("future_write_tool", true));
+    }
+
+    #[tokio::test]
+    async fn ask_rejects_model_requested_mutations_at_dispatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let backend = std::sync::Arc::new(tokio::sync::Mutex::new(
+            code_explorer_mcp::backend::local::LocalBackend::with_registry_path(
+                temp.path().join("registry.json"),
+            ),
+        ));
+        for (name, args) in [
+            (
+                "rename",
+                serde_json::json!({"target":"Foo", "new_name":"Bar", "dry_run":false}),
+            ),
+            ("save_memory", serde_json::json!({})),
+            ("future_write_tool", serde_json::json!({})),
+        ] {
+            let error = super::dispatch_tool(&backend, name, &args, false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("read-only"), "{name}: {error}");
+        }
+        assert!(
+            super::dispatch_tool(&backend, "list_repos", &serde_json::json!({}), false)
+                .await
+                .is_ok()
+        );
+        assert!(
+            super::dispatch_tool(&backend, "future_write_tool", &serde_json::json!({}), true)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_explicit_write_opt_in_allows_synthetic_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let meta = code_explorer_core::storage::repo_manager::RepoMeta {
+            repo_path: temp.path().display().to_string(),
+            last_commit: String::new(),
+            indexed_at: String::new(),
+            stats: None,
+            schema_version: None,
+        };
+        code_explorer_core::storage::repo_manager::save_meta(&storage, &meta).unwrap();
+        let backend = std::sync::Arc::new(tokio::sync::Mutex::new(
+            code_explorer_mcp::backend::local::LocalBackend::with_registry_path(
+                temp.path().join("registry.json"),
+            ),
+        ));
+        let args = serde_json::json!({"repo": temp.path().to_str().unwrap(), "fact":"synthetic fact", "scope":"project"});
+        assert!(super::dispatch_tool(&backend, "save_memory", &args, false)
+            .await
+            .is_err());
+        assert!(!storage.join("memory").exists());
+        assert!(super::dispatch_tool(&backend, "save_memory", &args, true)
+            .await
+            .is_ok());
+        assert_eq!(
+            std::fs::read_dir(storage.join("memory")).unwrap().count(),
+            1
+        );
     }
 
     #[test]

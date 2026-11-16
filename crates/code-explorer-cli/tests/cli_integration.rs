@@ -1419,9 +1419,10 @@ fn test_stale_index_warning() {
     assert_success(&explorer(&["analyze", "--force", "."]), "reindex");
     check(false, false);
     fs::write(repo.join("o.rs"), "fn zzz(){}\nfn old_fn(){}\n").unwrap();
-    assert!(code_explorer_core::storage::git::has_uncommitted_changes(
-        &repo
-    ));
+    assert_eq!(
+        code_explorer_core::storage::git::has_uncommitted_changes(&repo),
+        Some(true)
+    );
     check(true, true);
     assert_success(&explorer(&["analyze", "."]), "index dirty sources");
     check(false, false);

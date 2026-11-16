@@ -130,3 +130,76 @@ fn missing_manifest_is_not_reported_fresh() {
     assert_eq!(value["up_to_date"], false, "{text}");
     assert!(value["changed_source_files"].is_null(), "{text}");
 }
+
+#[test]
+fn documents_participate_in_freshness_and_normal_reanalysis() {
+    let f = Fixture::new();
+    f.write("guide.md", "# OriginalTitle\n\nSynthetic text.\n");
+    f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    f.status(0);
+    f.write("guide.md", "# UpdatedTitle\n\nSynthetic text changed.\n");
+    f.status(1);
+    let output = f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    assert!(
+        !output.contains("already indexed and up-to-date"),
+        "{output}"
+    );
+    f.status(0);
+    let text = f.run(&["query", "UpdatedTitle", "--compact"]);
+    assert!(text.contains("UpdatedTitle"), "{text}");
+    fs::remove_file(f.0.path().join("guide.md")).unwrap();
+    f.status(1);
+    f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    f.status(0);
+    f.write("new.md", "# ReaddedTitle\n");
+    f.status(1);
+    f.run(&["analyze", ".", "--include-docs", "--skip-git"]);
+    f.status(0);
+    let text = f.run(&["query", "ReaddedTitle", "--compact"]);
+    assert!(text.contains("ReaddedTitle"), "{text}");
+}
+
+#[test]
+fn git_status_ignores_foreign_environment_and_reports_unknown() {
+    let f = Fixture::new();
+    let clean: serde_json::Value = serde_json::from_str(&f.run(&["status", "--json"])).unwrap();
+    assert_eq!(clean["dirty_working_tree"], false);
+    f.write("new.ts", "export function new_fixture() {}\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+        .args(["status", "--json"])
+        .current_dir(f.0.path())
+        .env("CODE_EXPLORER_HOME", f.0.path().join("home"))
+        .env("GIT_DIR", f.0.path().join("missing-git-dir"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["dirty_working_tree"], true, "{status}");
+    let no_git = tempfile::tempdir().unwrap();
+    let storage = no_git.path().join(".codeexplorer");
+    code_explorer_core::storage::repo_manager::save_meta(
+        &storage,
+        &code_explorer_core::storage::repo_manager::RepoMeta {
+            repo_path: no_git.path().display().to_string(),
+            last_commit: "unknown".into(),
+            indexed_at: String::new(),
+            stats: None,
+            schema_version: None,
+        },
+    )
+    .unwrap();
+    code_explorer_db::snapshot::save_snapshot(
+        &code_explorer_core::graph::KnowledgeGraph::new(),
+        &storage.join("graph.bin"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+        .args(["status", "--json"])
+        .current_dir(no_git.path())
+        .env("CODE_EXPLORER_HOME", no_git.path().join("home"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(status["dirty_working_tree"].is_null(), "{status}");
+}

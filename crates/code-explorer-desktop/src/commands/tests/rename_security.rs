@@ -119,3 +119,98 @@ fn rename_scan_and_apply_enforce_same_source_boundary() {
         "old\n"
     );
 }
+
+#[test]
+fn rename_applies_all_occurrences_and_preserves_crlf() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("source.rs"), "é old old\r\n// stable\r\n").unwrap();
+    let mut first = edit("source.rs");
+    first.col = 4;
+    let mut second = edit("source.rs");
+    second.col = 8;
+    apply(&repo.0, &[first, second]).unwrap();
+    assert_eq!(
+        std::fs::read(repo.0.join("source.rs")).unwrap(),
+        "é new new\r\n// stable\r\n".as_bytes()
+    );
+}
+
+#[test]
+fn rename_validates_all_files_before_writing() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("a.rs"), "old\n").unwrap();
+    assert!(apply(&repo.0, &[edit("a.rs"), edit("missing.rs")]).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("a.rs")).unwrap(),
+        "old\n"
+    );
+}
+
+#[test]
+fn rename_text_search_keeps_each_uncovered_column() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("source.rs"), "old old old\r\n").unwrap();
+    let covered = HashSet::from([("source.rs".to_string(), 1, 1)]);
+    let edits = walk_repo(&repo.0, &regex::Regex::new("old").unwrap(), "new", &covered);
+    assert_eq!(edits.iter().map(|e| e.col).collect::<Vec<_>>(), [5, 9]);
+}
+
+fn homonym_graph(repo: &Repo) -> code_explorer_core::graph::KnowledgeGraph {
+    let mut graph = code_explorer_core::graph::KnowledgeGraph::new();
+    for (id, name, path) in [
+        ("id:a", "Foo", "a.rs"),
+        ("id:b", "Foo", "b.rs"),
+        ("id:c", "foo", "c.rs"),
+    ] {
+        std::fs::write(repo.0.join(path), format!("fn {name}() {{}}\n")).unwrap();
+        graph.add_node(GraphNode {
+            id: id.into(),
+            label: NodeLabel::Function,
+            properties: NodeProperties {
+                name: name.into(),
+                file_path: path.into(),
+                start_line: Some(1),
+                end_line: Some(1),
+                ..Default::default()
+            },
+        });
+    }
+    graph
+}
+
+#[test]
+fn rename_ambiguous_homonyms_do_not_modify_files() {
+    let repo = Repo::new();
+    let graph = homonym_graph(&repo);
+    assert!(rename_in_graph(&graph, &repo.0, "Foo", "Bar", false).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("a.rs")).unwrap(),
+        "fn Foo() {}\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("b.rs")).unwrap(),
+        "fn Foo() {}\n"
+    );
+}
+
+#[test]
+fn rename_exact_id_uses_resolved_name_and_respects_case() {
+    let repo = Repo::new();
+    let graph = homonym_graph(&repo);
+    let result = rename_in_graph(&graph, &repo.0, "id:a", "Bar", false).unwrap();
+    assert_eq!(result.graph_edits.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("a.rs")).unwrap(),
+        "fn Bar() {}\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("b.rs")).unwrap(),
+        "fn Foo() {}\n"
+    );
+    let result = rename_in_graph(&graph, &repo.0, "foo", "baz", false).unwrap();
+    assert_eq!(result.graph_edits.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("c.rs")).unwrap(),
+        "fn baz() {}\n"
+    );
+}
