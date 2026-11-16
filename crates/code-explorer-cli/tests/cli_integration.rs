@@ -262,13 +262,28 @@ fn cli_report_help() {
 #[test]
 fn cli_config_test_without_config() {
     // An absent configuration fails the check with an actionable message.
+    // Override every home candidate used by the loader, without changing the
+    // process-wide environment (other tests run in parallel).
+    let home = tempfile::tempdir().expect("failed to create isolated config home");
     let output = code_explorer()
         .args(["config", "test"])
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("HOMEDRIVE")
+        .env_remove("HOMEPATH")
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("CODE_EXPLORER_HOME", home.path())
         .output()
         .expect("failed to run code-explorer config test");
     assert!(
         !output.status.success(),
         "missing configuration must fail the connection check"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("No LLM config found"),
+        "must report an absent config, not a parse or network error: {output:?}"
     );
 }
 
