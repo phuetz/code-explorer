@@ -28,6 +28,28 @@ def load(name):
 
 
 class LicenseReview(unittest.TestCase):
+    def test_macos_onnx_objective_cpp_diagnostics_are_remapped(self):
+        preparation = load('prepare-release-binary')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            policy = folder / 'paths.json'
+            policy.write_text(json.dumps({'schema': 1, 'remaps': [
+                {'from': '/Users/runner', 'to': '/user'}], 'markers': ['private-name']}))
+            prefix = b'/Users/runner/'
+            name = b'work/ort-artifacts/ort-artifacts/onnxruntime/onnxruntime/core/providers/coreml/model/model.mm'
+            source = b'header\0' + prefix + name + b'\0tail'
+            binary, output = folder / 'binary', folder / 'portable'
+            binary.write_bytes(source)
+            preparation.prepare(binary, output, policy)
+            result = output.read_bytes()
+            self.assertEqual(len(result), len(source))
+            self.assertEqual(result, source.replace(prefix, b'/user/' + b'/' * (len(prefix) - len(b'/user/'))))
+            self.assertNotIn(prefix, result)
+            binary.write_bytes(prefix + b'private-name.mm\0')
+            with self.assertRaises(ValueError):
+                preparation.prepare(binary, folder / 'refused', policy)
+            self.assertFalse((folder / 'refused').exists())
+
     def test_native_diagnostic_preparation_is_narrow_and_preserves_input(self):
         preparation = load('prepare-release-binary')
         with tempfile.TemporaryDirectory() as folder:

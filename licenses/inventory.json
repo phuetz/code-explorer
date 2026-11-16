@@ -35,7 +35,7 @@
     "scripts/build-release.py": "6cf433c76b26d424bcbaa378387b9e095d1cc34a4456530f4126104c7cf76fd7",
     "scripts/package-release.py": "59d2fe452d639fa518b71436c6619728f5ae44f1b5ec0e713e1484ee3e10d7ba",
     "scripts/package-windows-export.py": "08d5f5421676029523a73a394b4b58626eb4922a2289e6eb571ca2ac32928dba",
-    "scripts/prepare-release-binary.py": "8e819e4f8741f57c06d855e9db34bc916fd708988315254ec3116e5c9089721c",
+    "scripts/prepare-release-binary.py": "19b89fdaacef7f209559205cc42a694b69726f858231707f67992c70270f9408",
     "scripts/release-licenses.py": "ec4305b6c94c5a19e99f0e3d24fa0c56608e4807f25f136f85f0b0253f221ff5",
     "scripts/release-paths.py": "661b7ed5a34b712dfd4a1bebd510959261a1da7714d0a0453e988bc2bcfc42fe"
   },

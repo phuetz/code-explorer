@@ -36,7 +36,7 @@ def prepare(binary, output, path_policy=None):
     for prefix, target in mappings:
         for part in prepared.split(prefix)[1:]:
             suffix, delimiter, _ = part.partition(b'\0')
-            if not delimiter or not re.fullmatch(rb'[A-Za-z0-9_./+\\-]+\.(?:c|cc|cpp|h|hpp|inc|rs)', suffix):
+            if not delimiter or not re.fullmatch(rb'[A-Za-z0-9_./+\\-]+\.(?:c|cc|cpp|mm|h|hpp|inc|rs)', suffix):
                 raise ValueError('Préfixe natif hors nom de source connu terminé par NUL ; examen nécessaire')
         count += prepared.count(prefix)
         prepared = prepared.replace(prefix, target)
