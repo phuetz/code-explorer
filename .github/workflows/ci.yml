@@ -22,6 +22,7 @@ jobs:
 
       - name: Publication privacy guard
         run: |
+          python3 scripts/check-versions.py
           python3 scripts/check-publication.py --self-test --network-only
           python3 -m unittest discover -s scripts -p 'test_*publication.py'
 
