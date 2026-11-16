@@ -228,7 +228,23 @@ pub fn incremental_update(
         })
         .collect();
 
-    if !entries_to_parse.is_empty() {
+    let code_changed = changes.iter().any(|change| {
+        let path = match change {
+            FileChange::Added(path) | FileChange::Modified(path) | FileChange::Removed(path) => {
+                path
+            }
+        };
+        Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                code_explorer_core::config::languages::SupportedLanguage::from_extension(&format!(
+                    ".{ext}"
+                ))
+                .is_some()
+            })
+    });
+    if code_changed {
         // Create temporary copies for structure + parse
         let parse_entries: Vec<FileEntry> = entries_to_parse.iter().map(|e| (*e).clone()).collect();
 
@@ -243,7 +259,7 @@ pub fn incremental_update(
         phases::structure::create_structure_nodes_with(graph, &parse_entries, &manifests);
 
         // Parse AST
-        let extracted = phases::parsing::parse_files(graph, &parse_entries, None)?;
+        phases::parsing::parse_files(graph, &parse_entries, None)?;
 
         result.nodes_added = count_graph_nodes_for_files(graph, &parse_entries);
 
@@ -251,17 +267,48 @@ pub fn incremental_update(
         let mut symbol_table = SymbolTable::new();
         phases::parsing::build_symbol_table(graph, &mut symbol_table);
 
-        // Re-run import resolution for changed files only
+        // Re-extract unchanged callers as well: deleting a changed target also
+        // deletes incoming edges, so changed-file extraction alone loses them.
+        // Parse into a temporary graph to preserve existing node properties.
+        let resolution_entries: Vec<FileEntry> = file_entries
+            .iter()
+            .filter(|e| !excluded.contains(&e.path))
+            .cloned()
+            .collect();
+        let mut extraction_graph = KnowledgeGraph::new();
+        let extracted =
+            phases::parsing::parse_files(&mut extraction_graph, &resolution_entries, None)?;
+
+        // Drop old derived relations before rebuilding, including relations
+        // whose previous resolution is no longer valid after a change.
+        let stale_edges: Vec<String> = graph
+            .iter_relationships()
+            .filter(|r| {
+                matches!(
+                    r.rel_type,
+                    code_explorer_core::graph::types::RelationshipType::Calls
+                        | code_explorer_core::graph::types::RelationshipType::Imports
+                        | code_explorer_core::graph::types::RelationshipType::Extends
+                        | code_explorer_core::graph::types::RelationshipType::Implements
+                )
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        for id in stale_edges {
+            graph.remove_relationship(&id);
+        }
+
+        // Resolve the entire repository against the updated graph.
         let (import_map, named_import_map, re_export_map, package_map, module_alias_map) =
             phases::imports::resolve_imports(
                 graph,
                 repo_path,
-                &parse_entries,
+                &resolution_entries,
                 &extracted,
                 &symbol_table,
             )?;
 
-        // Re-run call resolution for changed files
+        // Re-run call resolution for all files.
         phases::calls::resolve_calls(
             graph,
             &extracted,
@@ -271,11 +318,11 @@ pub fn incremental_update(
             &re_export_map,
             &package_map,
             &module_alias_map,
-            &file_entries,
+            &resolution_entries,
             repo_path,
         )?;
 
-        // Re-run heritage processing for changed files
+        // Re-run heritage processing for all files.
         phases::heritage::process_heritage(
             graph,
             &extracted,
@@ -537,6 +584,60 @@ mod watch_engine_tests {
             .iter_nodes()
             .map(|n| n.properties.file_path.clone())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn unchanged_caller_retains_call_after_callee_changes() {
+        use code_explorer_core::graph::types::RelationshipType;
+        let sandbox = Sandbox::new("incoming-call");
+        sandbox.write("value.ts", "export function value() { return 1; }\n");
+        sandbox.write(
+            "client.ts",
+            "import { value } from './value';\nexport function run() { return value(); }\n",
+        );
+        let opts = || crate::pipeline::PipelineOptions {
+            skip_git: true,
+            ..Default::default()
+        };
+        let mut graph = crate::pipeline::run_pipeline(&sandbox.root, None, opts())
+            .await
+            .unwrap()
+            .graph;
+        let files = phases::structure::walk_repository(&sandbox.root).unwrap();
+        manifest::save_manifest(
+            &manifest::build_manifest_from_entries(&files),
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        let calls = |g: &KnowledgeGraph| -> HashSet<(String, String)> {
+            g.iter_relationships()
+                .filter(|r| r.rel_type == RelationshipType::Calls)
+                .map(|r| (r.source_id.clone(), r.target_id.clone()))
+                .collect()
+        };
+        assert!(calls(&graph).contains(&(
+            "Function:client.ts:run".into(),
+            "Function:value.ts:value".into()
+        )));
+        sandbox.write("value.ts", "export function value() { return 2; }\n");
+        let update = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        let full = crate::pipeline::run_pipeline(&sandbox.root, None, opts())
+            .await
+            .unwrap()
+            .graph;
+        assert_eq!(calls(&graph), calls(&full));
+        manifest::save_manifest(
+            &update.new_manifest,
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        sandbox.remove("value.ts");
+        incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        let full = crate::pipeline::run_pipeline(&sandbox.root, None, opts())
+            .await
+            .unwrap()
+            .graph;
+        assert_eq!(calls(&graph), calls(&full));
     }
 
     #[test]
