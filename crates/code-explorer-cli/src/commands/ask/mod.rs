@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex as TokioMutex;
 
 use code_explorer_core::llm as core_llm;
+use code_explorer_core::llm::compat;
 use code_explorer_db::snapshot;
 use code_explorer_mcp::backend::local::LocalBackend;
 
@@ -32,7 +33,7 @@ enum LlmBackend<'a> {
     },
 }
 
-pub async fn run(question: &str, path: Option<&str>) -> Result<()> {
+pub async fn run(question: &str, path: Option<&str>, allow_writes: bool) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
     } else {
@@ -45,11 +46,12 @@ pub async fn run(question: &str, path: Option<&str>) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to initialize MCP backend: {}", e))?;
     let backend = Arc::new(TokioMutex::new(backend));
 
-    let (answer, top_nodes) = ask_question_with_tools(
+    let (answer, top_nodes) = ask_question_with_tool_policy(
         question,
         &repo_path,
         backend,
         None,
+        allow_writes,
         Some(Box::new(|delta| {
             if let StreamEvent::Delta(text) = delta {
                 print!("{}", text);
@@ -88,7 +90,10 @@ pub fn ask_question(
     question: &str,
     path: Option<&str>,
     stream_cb: Option<StreamCallback>,
-) -> Result<(String, Vec<(code_explorer_core::graph::types::GraphNode, f64)>)> {
+) -> Result<(
+    String,
+    Vec<(code_explorer_core::graph::types::GraphNode, f64)>,
+)> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
     } else {
@@ -231,13 +236,15 @@ pub fn ask_question(
     ];
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+    let max_tokens =
+        compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
-        "max_tokens": config.max_tokens,
-        "temperature": 0.3,
+        "max_tokens": max_tokens,
         "stream": stream_cb.is_some()
     });
+    config.apply_temperature(&mut body, 0.3);
 
     let effort = config.reasoning_effort.trim().to_lowercase();
     if !effort.is_empty() && effort != "none" {
@@ -248,6 +255,7 @@ pub fn ask_question(
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
 
+    code_explorer_core::llm::sanitize_llm_payload(&mut body);
     let mut request = client.post(&url).json(&body);
     if !config.api_key.is_empty() {
         request = request.header("Authorization", format!("Bearer {}", config.api_key));
@@ -255,12 +263,22 @@ pub fn ask_question(
 
     let response = request.send()?;
     if !response.status().is_success() {
-        return Err(anyhow::anyhow!("LLM error: {}", response.status()));
+        let status = response.status();
+        let body_text = response.text().unwrap_or_default();
+        return Err(anyhow::anyhow!(compat::format_api_error(
+            status.as_u16(),
+            status.canonical_reason().unwrap_or(""),
+            &body_text,
+            &config.model,
+            &[&config.api_key],
+            1_200,
+        )));
     }
 
     use std::io::{BufRead, BufReader};
 
     let mut full_answer = String::new();
+    let mut finish_reason: Option<String> = None;
     let reader = BufReader::new(response);
     for line in reader.lines() {
         let line = line?;
@@ -269,6 +287,9 @@ pub fn ask_question(
                 break;
             }
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
+                if let Some(reason) = compat::finish_reason(&json) {
+                    finish_reason = Some(reason.to_string());
+                }
                 if let Some(delta) = json
                     .get("choices")
                     .and_then(|c| c.get(0))
@@ -294,8 +315,28 @@ pub fn ask_question(
                 {
                     full_answer.push_str(content);
                 }
+                if let Some(reason) = compat::finish_reason(&json) {
+                    finish_reason = Some(reason.to_string());
+                }
             }
         }
+    }
+
+    // An answer without any text is an error, never an empty success; a cut
+    // answer says so.
+    if full_answer.trim().is_empty() {
+        return Err(anyhow::anyhow!(compat::empty_response_error(
+            &config.model,
+            finish_reason.as_deref(),
+            Some(max_tokens),
+        )));
+    }
+    if finish_reason.as_deref() == Some("length") {
+        let note = truncation_note(max_tokens);
+        if let Some(cb) = &stream_cb {
+            cb(&note);
+        }
+        full_answer.push_str(&note);
     }
 
     let top_nodes_vec = top_nodes.iter().map(|(n, s)| ((*n).clone(), *s)).collect();
@@ -338,7 +379,7 @@ pub enum StreamEvent {
 pub type ToolStreamCallback = Box<dyn Fn(StreamEvent) + Send + Sync>;
 
 /// Maximum LLM ↔ tool-loop round-trips before we force a final answer.
-/// Patrice's empirical observation on the desktop chat: lookup-style
+/// Observed behavior on the desktop chat: lookup-style
 /// questions converge in 1-2; architectural traces sometimes need 5-6;
 /// 8 leaves headroom without letting a runaway loop burn the token budget.
 const MAX_TOOL_ITERATIONS: usize = 8;
@@ -353,10 +394,36 @@ pub async fn ask_question_with_tools(
     mcp_backend: Arc<TokioMutex<LocalBackend>>,
     tool_repo_label: Option<&str>,
     stream_cb: Option<ToolStreamCallback>,
-) -> Result<(String, Vec<(code_explorer_core::graph::types::GraphNode, f64)>)> {
+) -> Result<(
+    String,
+    Vec<(code_explorer_core::graph::types::GraphNode, f64)>,
+)> {
+    ask_question_with_tool_policy(
+        question,
+        repo_path,
+        mcp_backend,
+        tool_repo_label,
+        false,
+        stream_cb,
+    )
+    .await
+}
+
+async fn ask_question_with_tool_policy(
+    question: &str,
+    repo_path: &Path,
+    mcp_backend: Arc<TokioMutex<LocalBackend>>,
+    tool_repo_label: Option<&str>,
+    allow_writes: bool,
+    stream_cb: Option<ToolStreamCallback>,
+) -> Result<(
+    String,
+    Vec<(code_explorer_core::graph::types::GraphNode, f64)>,
+)> {
     // ── Phase 1: bootstrap context (same logic as legacy ask_question) ───
-    let config = super::generate::load_llm_config()
-        .ok_or_else(|| anyhow::anyhow!("No LLM configured. Create ~/.codeexplorer/chat-config.json"))?;
+    let config = super::generate::load_llm_config().ok_or_else(|| {
+        anyhow::anyhow!("No LLM configured. Create ~/.codeexplorer/chat-config.json")
+    })?;
     let local_openai_compat = !config.provider.eq_ignore_ascii_case("chatgpt")
         && should_compact_openai_compat_tool_results(&config.provider, &config.base_url);
 
@@ -463,7 +530,12 @@ pub async fn ask_question_with_tools(
 
     let tools: Vec<Value> = code_explorer_mcp::tools::definitions::tool_definitions()
         .into_iter()
-        .filter(|t| !local_openai_compat || is_local_tool_name(t.name))
+        .filter(|t| tool_allowed_for_ask(t.name, allow_writes))
+        .filter(|t| {
+            !local_openai_compat
+                || is_local_tool_name(t.name)
+                || (allow_writes && is_mutating_tool(t.name))
+        })
         .map(|t| {
             json!({
                 "type": "function",
@@ -525,6 +597,9 @@ pub async fn ask_question_with_tools(
 
     // ── Phase 3: tool loop ────────────────────────────────────────────────
     let mut total_tool_calls = 0usize;
+    let mut last_finish_reason: Option<String> = None;
+    let max_tokens =
+        compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
     let mut successful_tool_calls = 0usize;
     let mut failed_tool_calls: Vec<String> = Vec::new();
 
@@ -588,10 +663,7 @@ pub async fn ask_question_with_tools(
                         });
                     }
 
-                    let result = {
-                        let mut backend_guard = mcp_backend.lock().await;
-                        backend_guard.call_tool(&tc.name, &args).await
-                    };
+                    let result = dispatch_tool(&mcp_backend, &tc.name, &args, allow_writes).await;
                     let (success, result_str) = match result {
                         Ok(v) => (true, v.to_string()),
                         Err(e) => (false, format!("{{\"error\":\"{}\"}}", e)),
@@ -655,15 +727,16 @@ pub async fn ask_question_with_tools(
                     "messages": messages,
                     "tools": tools,
                     "tool_choice": "auto",
-                    "max_tokens": config.max_tokens,
-                    "temperature": 0.3,
+                    "max_tokens": max_tokens,
                     "stream": false,
                 });
+                config.apply_temperature(&mut body, 0.3);
                 let effort = config.reasoning_effort.trim().to_lowercase();
                 if !effort.is_empty() && effort != "none" {
                     body["reasoning_effort"] = Value::String(effort);
                 }
 
+                code_explorer_core::llm::sanitize_llm_payload(&mut body);
                 let mut request = client.post(&url).json(&body);
                 if !key.is_empty() {
                     request = request.header("Authorization", format!("Bearer {}", key));
@@ -675,11 +748,14 @@ pub async fn ask_question_with_tools(
                 if !response.status().is_success() {
                     let status = response.status();
                     let body_text = response.text().await.unwrap_or_default();
-                    return Err(anyhow::anyhow!(
-                        "LLM error: {} {}",
-                        status,
-                        sanitize_llm_error_body(&body_text, key)
-                    ));
+                    return Err(anyhow::anyhow!(compat::format_api_error(
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or(""),
+                        &body_text,
+                        &config.model,
+                        &[key],
+                        MAX_ERROR_BODY_CHARS,
+                    )));
                 }
                 let resp: Value = response.json().await?;
 
@@ -694,10 +770,18 @@ pub async fn ask_question_with_tools(
                     .unwrap_or("stop")
                     .to_string();
 
+                last_finish_reason = Some(finish_reason.clone());
                 if !content.is_empty() {
                     full_answer.push_str(content);
                     if let Some(cb) = stream_cb.as_ref() {
                         cb(StreamEvent::Delta(content.to_string()));
+                    }
+                    if finish_reason == "length" {
+                        let note = truncation_note(max_tokens);
+                        full_answer.push_str(&note);
+                        if let Some(cb) = stream_cb.as_ref() {
+                            cb(StreamEvent::Delta(note));
+                        }
                     }
                 }
 
@@ -736,10 +820,7 @@ pub async fn ask_question_with_tools(
                         });
                     }
 
-                    let result = {
-                        let mut backend_guard = mcp_backend.lock().await;
-                        backend_guard.call_tool(&name, &args).await
-                    };
+                    let result = dispatch_tool(&mcp_backend, &name, &args, allow_writes).await;
                     let (success, result_str) = match result {
                         Ok(v) => (true, v.to_string()),
                         Err(e) => (false, format!("{{\"error\":\"{}\"}}", e)),
@@ -773,6 +854,16 @@ pub async fn ask_question_with_tools(
                 }
             }
         }
+    }
+
+    if full_answer.trim().is_empty() && total_tool_calls == 0 {
+        // No tool ran and no text came back (e.g. adaptive thinking spent the
+        // whole max_tokens): an error naming finish_reason, not an empty success.
+        return Err(anyhow::anyhow!(compat::empty_response_error(
+            &config.model,
+            last_finish_reason.as_deref(),
+            Some(max_tokens),
+        )));
     }
 
     if full_answer.trim().is_empty() {
@@ -819,13 +910,64 @@ fn empty_answer_diagnostic(
     message
 }
 
-fn sanitize_llm_error_body(body: &str, api_key: &str) -> String {
-    const MAX_ERROR_BODY_CHARS: usize = 1_200;
-    core_llm::sanitize_llm_error_body(body, &[api_key], MAX_ERROR_BODY_CHARS)
+const MAX_ERROR_BODY_CHARS: usize = 1_200;
+
+/// Appended to an answer the provider cut at the output budget.
+fn truncation_note(max_tokens: u32) -> String {
+    format!(
+        "\n\n> ⚠ Réponse tronquée (finish_reason=length) : max_tokens ({max_tokens}) atteint — augmenter max_tokens dans chat-config.json."
+    )
 }
 
 const LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS: usize = 8_000;
 const CHATGPT_RESPONSES_TOOL_RESULT_MAX_CHARS: usize = 12_000;
+
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(name, "rename" | "save_memory")
+}
+
+fn tool_allowed_for_ask(name: &str, allow_writes: bool) -> bool {
+    matches!(
+        name,
+        "list_repos"
+            | "query"
+            | "context"
+            | "impact"
+            | "detect_changes"
+            | "cypher"
+            | "hotspots"
+            | "coupling"
+            | "ownership"
+            | "coverage"
+            | "diagram"
+            | "report"
+            | "search_processes"
+            | "analyze_execution_trace"
+            | "search_code"
+            | "read_file"
+            | "get_insights"
+            | "find_cycles"
+            | "find_similar_code"
+            | "list_todos"
+            | "get_complexity"
+            | "list_endpoints"
+            | "list_db_tables"
+            | "list_env_vars"
+            | "get_endpoint_handler"
+    ) || (allow_writes && is_mutating_tool(name))
+}
+
+async fn dispatch_tool(
+    backend: &Arc<TokioMutex<LocalBackend>>,
+    name: &str,
+    args: &Value,
+    allow_writes: bool,
+) -> std::result::Result<Value, code_explorer_mcp::error::McpError> {
+    if !tool_allowed_for_ask(name, allow_writes) {
+        return Err(code_explorer_mcp::error::McpError::InvalidArguments { tool: name.into(), reason: "Tool unavailable in read-only ask mode; explicitly enable writes to use mutation tools".into() });
+    }
+    backend.lock().await.call_tool(name, args).await
+}
 
 fn force_tool_repo(args: &mut Value, repo_label: &str) {
     if let Some(obj) = args.as_object_mut() {
@@ -999,16 +1141,20 @@ mod tests {
     use super::{
         build_local_tool_loop_system_prompt, build_tool_loop_system_prompt,
         build_user_context_message, compact_tool_result_for_local_model, empty_answer_diagnostic,
-        final_answer_prompt, force_tool_repo, is_local_tool_name, sanitize_llm_error_body,
-        searchable_question_terms, should_compact_openai_compat_tool_results,
-        CHATGPT_RESPONSES_TOOL_RESULT_MAX_CHARS, LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS,
+        final_answer_prompt, force_tool_repo, is_local_tool_name, searchable_question_terms,
+        should_compact_openai_compat_tool_results, CHATGPT_RESPONSES_TOOL_RESULT_MAX_CHARS,
+        LOCAL_OPENAI_COMPAT_TOOL_RESULT_MAX_CHARS,
     };
 
     #[test]
-    fn sanitize_llm_error_body_redacts_configured_api_key() {
-        let sanitized = sanitize_llm_error_body(
+    fn llm_error_redacts_configured_api_key() {
+        let sanitized = code_explorer_core::llm::compat::format_api_error(
+            400,
+            "Bad Request",
             r#"{"error":"bad key sk-test-secret in request"}"#,
-            "sk-test-secret",
+            "m",
+            &["sk-test-secret"],
+            super::MAX_ERROR_BODY_CHARS,
         );
 
         assert!(!sanitized.contains("sk-test-secret"));
@@ -1114,6 +1260,75 @@ mod tests {
         assert!(!is_local_tool_name("context"));
         assert!(!is_local_tool_name("list_endpoints"));
         assert!(!is_local_tool_name("rename"));
+        assert!(!super::tool_allowed_for_ask("rename", false));
+        assert!(!super::tool_allowed_for_ask("save_memory", false));
+        assert!(super::tool_allowed_for_ask("rename", true));
+        assert!(super::tool_allowed_for_ask("save_memory", true));
+        assert!(!super::tool_allowed_for_ask("future_write_tool", true));
+    }
+
+    #[tokio::test]
+    async fn ask_rejects_model_requested_mutations_at_dispatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let backend = std::sync::Arc::new(tokio::sync::Mutex::new(
+            code_explorer_mcp::backend::local::LocalBackend::with_registry_path(
+                temp.path().join("registry.json"),
+            ),
+        ));
+        for (name, args) in [
+            (
+                "rename",
+                serde_json::json!({"target":"Foo", "new_name":"Bar", "dry_run":false}),
+            ),
+            ("save_memory", serde_json::json!({})),
+            ("future_write_tool", serde_json::json!({})),
+        ] {
+            let error = super::dispatch_tool(&backend, name, &args, false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("read-only"), "{name}: {error}");
+        }
+        assert!(
+            super::dispatch_tool(&backend, "list_repos", &serde_json::json!({}), false)
+                .await
+                .is_ok()
+        );
+        assert!(
+            super::dispatch_tool(&backend, "future_write_tool", &serde_json::json!({}), true)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_explicit_write_opt_in_allows_synthetic_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let meta = code_explorer_core::storage::repo_manager::RepoMeta {
+            repo_path: temp.path().display().to_string(),
+            last_commit: String::new(),
+            indexed_at: String::new(),
+            stats: None,
+            schema_version: None,
+        };
+        code_explorer_core::storage::repo_manager::save_meta(&storage, &meta).unwrap();
+        let backend = std::sync::Arc::new(tokio::sync::Mutex::new(
+            code_explorer_mcp::backend::local::LocalBackend::with_registry_path(
+                temp.path().join("registry.json"),
+            ),
+        ));
+        let args = serde_json::json!({"repo": temp.path().to_str().unwrap(), "fact":"synthetic fact", "scope":"project"});
+        assert!(super::dispatch_tool(&backend, "save_memory", &args, false)
+            .await
+            .is_err());
+        assert!(!storage.join("memory").exists());
+        assert!(super::dispatch_tool(&backend, "save_memory", &args, true)
+            .await
+            .is_ok());
+        assert_eq!(
+            std::fs::read_dir(storage.join("memory")).unwrap().count(),
+            1
+        );
     }
 
     #[test]

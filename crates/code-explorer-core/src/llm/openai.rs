@@ -4,10 +4,27 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use super::{
-    sanitize_llm_error_body, LlmProvider, LlmResponseChunk, LlmStream, Message, ToolCall,
-    ToolDefinition,
+use super::compat::{
+    apply_temperature, effective_max_tokens, empty_response_error, format_api_error,
+    is_retryable_status,
 };
+use super::{LlmProvider, LlmResponseChunk, LlmStream, Message, ToolCall, ToolDefinition};
+
+/// Failure of one streaming attempt. `retryable` is false for failures that
+/// cannot change by trying again (401 key refused, 404 unknown model, 400…).
+struct AttemptError {
+    message: String,
+    retryable: bool,
+}
+
+impl AttemptError {
+    fn transient(message: String) -> Self {
+        Self {
+            message,
+            retryable: true,
+        }
+    }
+}
 
 pub struct OpenAILlmProvider {
     client: Client,
@@ -16,6 +33,10 @@ pub struct OpenAILlmProvider {
     model: String,
     max_tokens: u32,
     reasoning_effort: String,
+    /// Sampling temperature explicitly chosen by the user. `None` means "do
+    /// not send one" for Claude (5.x answers 400) and the historical 0.3 for
+    /// the other providers.
+    temperature: Option<f64>,
 }
 
 /// Per-model-family defaults for `(max_tokens, reasoning_effort)`.
@@ -84,7 +105,15 @@ impl OpenAILlmProvider {
             model,
             max_tokens,
             reasoning_effort,
+            temperature: None,
         })
+    }
+
+    /// Sampling temperature explicitly set by the user (never defaulted for
+    /// Claude).
+    pub fn with_temperature(mut self, temperature: Option<f64>) -> Self {
+        self.temperature = temperature;
+        self
     }
 
     /// Returns true when we're talking to a Gemini model via the OpenAI
@@ -152,8 +181,12 @@ impl LlmProvider for OpenAILlmProvider {
             match self.try_stream_once(messages, tools, effort).await {
                 Ok(stream) => return Ok(stream),
                 Err(e) => {
-                    tracing::warn!("LLM stream attempt {} failed: {}", attempt + 1, e);
-                    last_err = Some(e);
+                    tracing::warn!("LLM stream attempt {} failed: {}", attempt + 1, e.message);
+                    let retryable = e.retryable;
+                    last_err = Some(e.message);
+                    if !retryable {
+                        break;
+                    }
                 }
             }
         }
@@ -172,16 +205,22 @@ impl OpenAILlmProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
         effort: &str,
-    ) -> Result<LlmStream, String> {
+    ) -> Result<LlmStream, AttemptError> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
 
         let mut body = serde_json::json!({
             "model": self.model,
             "messages": messages,
-            "max_tokens": self.max_tokens,
-            "temperature": 0.3,
+            "max_tokens": effective_max_tokens(&self.base_url, &self.model, self.max_tokens),
             "stream": true,
         });
+        apply_temperature(
+            &mut body,
+            &self.base_url,
+            &self.model,
+            self.temperature,
+            0.3,
+        );
 
         if !tools.is_empty() {
             body["tools"] = serde_json::json!(tools);
@@ -222,16 +261,22 @@ impl OpenAILlmProvider {
         let response = request
             .send()
             .await
-            .map_err(|e| format!("LLM API request failed: {}", e))?;
+            .map_err(|e| AttemptError::transient(format!("LLM API request failed: {}", e)))?;
 
         let status = response.status();
         if !status.is_success() {
             let error_text = response.text().await.unwrap_or_default();
-            return Err(format!(
-                "LLM API error ({}): {}",
-                status,
-                sanitize_llm_error_body(&error_text, &[&self.api_key], 300)
-            ));
+            return Err(AttemptError {
+                message: format_api_error(
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or(""),
+                    &error_text,
+                    &self.model,
+                    &[&self.api_key],
+                    300,
+                ),
+                retryable: is_retryable_status(status.as_u16()),
+            });
         }
 
         // Drain the SSE stream eagerly so we can detect an empty response
@@ -249,12 +294,17 @@ impl OpenAILlmProvider {
             std::collections::HashMap::new();
         let mut drained: Vec<LlmResponseChunk> = Vec::new();
         let mut total_text_len: usize = 0;
+        let mut finish_reason: Option<String> = None;
         const MAX_LINE_BUFFER: usize = 1_048_576;
 
         while let Some(chunk_result) = stream.next().await {
-            let chunk = chunk_result.map_err(|e| format!("Stream error: {}", e))?;
+            let chunk = chunk_result
+                .map_err(|e| AttemptError::transient(format!("Stream error: {}", e)))?;
             if byte_buffer.len() + chunk.len() > MAX_LINE_BUFFER {
-                return Err("SSE stream partial line exceeded 1MB — aborting".to_string());
+                return Err(AttemptError {
+                    message: "SSE stream partial line exceeded 1MB — aborting".to_string(),
+                    retryable: false,
+                });
             }
             byte_buffer.extend_from_slice(&chunk);
 
@@ -290,6 +340,9 @@ impl OpenAILlmProvider {
                 let Some(choice) = choices.first() else {
                     continue;
                 };
+                if let Some(reason) = choice["finish_reason"].as_str() {
+                    finish_reason = Some(reason.to_string());
+                }
                 let delta = &choice["delta"];
 
                 // P4 — skip thought-only chunks. Gemini 3.x emits chunks
@@ -365,10 +418,33 @@ impl OpenAILlmProvider {
         // Empty-stream detection: both visible text AND tool_calls missing.
         // Signal the outer retry loop by returning Err.
         if total_text_len == 0 && collected_tool_calls.is_empty() {
-            return Err(format!(
-                "Empty stream (no text, no tool_calls) — model={}, effort={}",
-                self.model, effort
-            ));
+            return Err(AttemptError::transient(format!(
+                "{} (effort={})",
+                empty_response_error(
+                    &self.model,
+                    finish_reason.as_deref(),
+                    Some(effective_max_tokens(
+                        &self.base_url,
+                        &self.model,
+                        self.max_tokens
+                    )),
+                ),
+                effort
+            )));
+        }
+
+        // `finish_reason: length` with some text: the answer is cut. Say so
+        // instead of presenting a truncated answer as complete.
+        if finish_reason.as_deref() == Some("length") {
+            tracing::warn!(
+                "LLM answer truncated (finish_reason=length) — model={}, max_tokens={}",
+                self.model,
+                effective_max_tokens(&self.base_url, &self.model, self.max_tokens)
+            );
+            drained.push(LlmResponseChunk::Truncated(format!(
+                "finish_reason=length : la réponse a atteint max_tokens ({}) et est tronquée",
+                effective_max_tokens(&self.base_url, &self.model, self.max_tokens)
+            )));
         }
 
         for tc in collected_tool_calls {
@@ -438,5 +514,74 @@ mod tests {
     fn retry_efforts_preserve_explicit_none() {
         assert_eq!(retry_efforts_for("none"), ["none", "none", "none"]);
         assert_eq!(retry_efforts_for("medium"), ["medium", "low", "low"]);
+    }
+}
+
+#[cfg(test)]
+mod review_transport {
+    use super::*;
+    use crate::llm::Role;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn tool_secrets_are_absent_from_real_http_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let (body_start, length) = loop {
+                let mut buf = [0; 4096];
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&buf[..read]);
+                if let Some(start) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..start]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap();
+                    break (start + 4, length);
+                }
+            };
+            while bytes.len() < body_start + length {
+                let mut buf = [0; 4096];
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&buf[..read]);
+            }
+            let response =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"control\"}}]}\n\ndata: [DONE]\n\n";
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+            String::from_utf8(bytes[body_start..body_start + length].to_vec()).unwrap()
+        });
+        let provider = OpenAILlmProvider {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base_url: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            model: "control".into(),
+            max_tokens: 32,
+            temperature: None,
+            reasoning_effort: "none".into(),
+        };
+        let message = Message {
+            role: Role::Tool,
+            content: Some("SECRET=hunter2\nfn control() {}".into()),
+            tool_calls: None,
+            tool_call_id: Some("call".into()),
+            name: Some("read_file".into()),
+        };
+        let _stream = provider
+            .try_stream_once(&[message], &[], "none")
+            .await
+            .unwrap_or_else(|_| panic!("the local fixture must return a stream"));
+        let payload = server.await.unwrap();
+        assert!(!payload.contains("hunter2"), "{payload}");
+        assert!(payload.contains("fn control()"));
+        eprintln!("LLM-CAPTURE secret=false control=true");
     }
 }

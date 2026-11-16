@@ -326,7 +326,7 @@ pub fn detect_csproj_components(graph: &mut KnowledgeGraph, repo_path: &std::pat
             continue;
         }
 
-        let content = match std::fs::read_to_string(path) {
+        let content = match code_explorer_core::storage::text::read_text(path) {
             Ok(c) => c,
             Err(_) => continue,
         };

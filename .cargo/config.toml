@@ -1,0 +1,2 @@
+# Release builds use scripts/build-release.py: it maps complete, host-specific
+# roots. Mapping only /home/ or /data/ would retain usernames and checkout names.

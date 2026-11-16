@@ -55,9 +55,7 @@ pub fn hint_for(tool_name: &str) -> &'static str {
              also frequently modified, or `coupling` to find related files."
         }
         "coverage" => {
-            "Review dead code candidates (methods with 0 incoming calls). \
-             Use `context` on a dead method to verify it's truly unused. \
-             Use `diagram` to visualize call chains around covered methods."
+            "Review static liveness reasons and framework/API entry points. Zero incoming calls means unknown usage, not removable code. Instrumentation coverage does not measure runtime execution."
         }
         "diagram" => {
             "The Mermaid diagram can be rendered in any Markdown viewer. \
@@ -67,7 +65,7 @@ pub fn hint_for(tool_name: &str) -> &'static str {
         "report" => {
             "Review the health grade and focus on the worst metrics. \
              Use `hotspots` for file-level churn detail, `coupling` for \
-             hidden dependencies, and `coverage` for dead code."
+             hidden dependencies, and `coverage` for static usage evidence."
         }
         "search_processes" => {
             "Use the process IDs/names to ask for a focused explanation, \
@@ -88,19 +86,14 @@ pub fn hint_for(tool_name: &str) -> &'static str {
              for their dependency graph, or `search_code` to find related code."
         }
         "get_insights" => {
-            "Review the enrichment data. High complexity or dead code flags may \
-             indicate refactoring targets. Use `impact` to check blast radius \
-             before making changes."
+            "Review liveness provenance and call confidence. Unknown usage and absent instrumentation cannot prove that code is unused. Use `impact` before making changes."
         }
         "save_memory" => {
             "Fact saved. This will be available in future sessions. Use `search_code` \
              or `context` to continue exploring the codebase."
         }
         "find_cycles" => {
-            "Review the detected cycles — short 2-node cycles are often design \
-             smells (mutual imports), while long cycles usually indicate a \
-             missing abstraction. Use `context` on any node to see its neighbors \
-             or `impact` to gauge the blast radius of breaking the loop."
+            "These are static strongly connected components. Inspect each edge's provenance, confidence and possible interface dispatch. Sorted members are not an execution path; component size does not prove runtime risk or a removable dependency."
         }
         "find_similar_code" => {
             "Review each clone cluster and consider extracting the shared \

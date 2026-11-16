@@ -48,7 +48,7 @@ pub async fn run(
     max_tokens: usize,
     no_token_type_ids: bool,
 ) -> Result<()> {
-    let repo_path = resolve_repo_path(repo)?;
+    let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
     let storage = repo_manager::get_storage_paths(&repo_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
     if !snap.exists() {
@@ -236,14 +236,4 @@ fn is_build_artifact(file_path: &str) -> bool {
         ".codeexplorer/",
     ];
     ARTIFACT_MARKERS.iter().any(|m| lower.contains(m))
-}
-
-fn resolve_repo_path(repo: Option<&str>) -> Result<PathBuf> {
-    match repo {
-        Some(r) => {
-            let p = Path::new(r);
-            Ok(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
-        }
-        None => Ok(std::env::current_dir()?),
-    }
 }

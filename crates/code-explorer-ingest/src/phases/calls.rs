@@ -7,6 +7,7 @@ use code_explorer_core::id::generate_id;
 use code_explorer_core::resolution::context::ResolutionContext;
 use code_explorer_core::resolution::types::*;
 use code_explorer_core::symbol::SymbolTable;
+use code_explorer_core::test_paths::crosses_into_tests;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::sync::Arc;
@@ -15,31 +16,6 @@ use tree_sitter::{Node, Parser};
 use crate::phases::parsing::{CallForm, ExtractedCall, ExtractedData};
 use crate::type_env::TypeEnvironment;
 use crate::IngestError;
-
-// Pattern 1: Field declarations like "LetterService letterService = null;"
-static FIELD_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(
-        r"(?:private|protected|public|internal)?\s*([A-Z]\w+(?:Service|Repository|Manager|Helper|Provider|Client|Handler))\s+(\w+)\s*[=;]"
-    ).expect("FIELD_RE must compile")
-});
-
-// Pattern 2: Constructor DI params like "public Foo(ILetterService letterService)"
-static CLASS_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?:public|internal|private)?\s*(?:partial\s+)?class\s+(\w+)")
-        .expect("CLASS_RE must compile")
-});
-
-// Pattern 3: C# 'using' statement: using (var x = new LetterService(...))
-static USING_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"using\s*\(\s*(?:var|[A-Z]\w+)\s+(\w+)\s*=\s*new\s+([A-Z]\w+)\s*\(")
-        .expect("USING_RE must compile")
-});
-
-// Pattern 4: Local variable instantiation: var x = new SomeService(...)
-static LOCAL_NEW_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?:var|[A-Z]\w+)\s+(\w+)\s*=\s*new\s+([A-Z]\w+)\s*[\(\{]")
-        .expect("LOCAL_NEW_RE must compile")
-});
 
 static TS_EXPLICIT_TYPE_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -211,76 +187,6 @@ struct TsScopeRange {
 struct TsBoundMethodAlias {
     receiver_name: String,
     member_name: String,
-}
-
-/// Build a map of (file_path, field_name) → interface_type from constructor parameters.
-/// Scans .cs files for class constructors with DI-injected parameters.
-fn build_field_type_map(
-    file_entries: &[crate::phases::structure::FileEntry],
-) -> HashMap<(String, String), String> {
-    let mut map = HashMap::new();
-    let mut class_count = 0u32;
-
-    for file in file_entries {
-        if !file.path.ends_with(".cs") {
-            continue;
-        }
-        let fp = file.path.clone();
-
-        // Extract field declarations (legacy ASP.NET pattern without DI)
-        for cap in FIELD_RE.captures_iter(&file.content) {
-            if let (Some(type_name), Some(field_name)) = (cap.get(1), cap.get(2)) {
-                let type_name = type_name.as_str().to_string();
-                let field_name = field_name.as_str().to_string();
-                map.insert((fp.clone(), field_name.clone()), type_name.clone());
-                // Also with _ prefix
-                map.insert((fp.clone(), format!("_{}", field_name)), type_name.clone());
-                class_count += 1;
-            }
-        }
-
-        // Extract constructor DI params (modern pattern)
-        for cap in CLASS_RE.captures_iter(&file.content) {
-            if let Some(class_name) = cap.get(1) {
-                let deps =
-                    code_explorer_lang::route_extractors::csharp::extract_constructor_dependencies(
-                        &file.content,
-                        class_name.as_str(),
-                    );
-                for (iface_type, param_name) in deps {
-                    map.insert((fp.clone(), param_name.clone()), iface_type.clone());
-                    map.insert((fp.clone(), format!("_{}", param_name)), iface_type.clone());
-                }
-            }
-        }
-
-        // Extract 'using' pattern: using (var svc = new LetterService(...))
-        for cap in USING_RE.captures_iter(&file.content) {
-            if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
-                map.insert(
-                    (fp.clone(), var_name.as_str().to_string()),
-                    type_name.as_str().to_string(),
-                );
-            }
-        }
-
-        // Extract local instantiation: var x = new SomeService(...)
-        for cap in LOCAL_NEW_RE.captures_iter(&file.content) {
-            if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
-                map.insert(
-                    (fp.clone(), var_name.as_str().to_string()),
-                    type_name.as_str().to_string(),
-                );
-            }
-        }
-    }
-
-    tracing::debug!(
-        "Built field type map: {} entries from {} classes with DI",
-        map.len(),
-        class_count
-    );
-    map
 }
 
 fn build_ts_type_envs(
@@ -901,8 +807,9 @@ pub fn resolve_calls(
         module_alias_map,
     );
 
-    // Build field→type map for receiver-aware resolution (C# DI)
-    let field_type_map = build_field_type_map(file_entries);
+    let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
+    let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
+    let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
     let ts_external_imported_type_names = build_ts_external_imported_type_names(extracted);
     let (ts_type_envs, ts_callable_parameter_names, ts_opaque_local_callable_names, ts_scopes) =
         build_ts_type_envs(file_entries, &ts_external_imported_type_names);
@@ -961,6 +868,42 @@ pub fn resolve_calls(
     for call in &extracted.calls {
         ctx.enable_cache(&call.file_path);
         let evidence = call_site_evidence(call, &content_by_path, &mut line_offsets, graph);
+
+        if call.file_path.ends_with(".go") {
+            let (candidates, confidence, reason) = go_index.resolve(call, symbol_table, graph);
+            let candidates: Vec<_> = candidates
+                .into_iter()
+                .filter(|d| !crosses_into_tests(&call.file_path, &d.file_path))
+                .collect();
+            if candidates.len() == 1 {
+                let target = &candidates[0];
+                let edge_id = format!("calls_{}_{}", call.source_id, target.node_id);
+                if graph.get_relationship(&edge_id).is_none() {
+                    graph.add_relationship(GraphRelationship {
+                        id: edge_id,
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence,
+                        reason: format!("{reason} @ {evidence}"),
+                        step: None,
+                    });
+                    edge_count += 1;
+                }
+            } else if call.receiver_name.is_some() || candidates.len() > 1 {
+                note_ambiguous_call(
+                    graph,
+                    &call.source_id,
+                    &call.file_path,
+                    &format!(
+                        "{reason}:{} ({} candidates) @ {evidence}",
+                        call.called_name,
+                        candidates.len()
+                    ),
+                );
+            }
+            continue;
+        }
 
         if call.file_path.ends_with(".rs") {
             let content = content_by_path
@@ -1118,103 +1061,110 @@ pub fn resolve_calls(
             }
         }
 
-        // Tier 0: Field-type-aware resolution for C# files
-        // If the call has a receiver (e.g., _letterService.CreateLetter()),
-        // look up the receiver's type from the field map and resolve the method
-        // in that specific service type's file.
-        if call.file_path.ends_with(".cs") {
-            if let Some(ref receiver) = call.receiver_name {
-                // Look up the specific receiver's type from the field map
-                if let Some(svc_type) =
-                    field_type_map.get(&(call.file_path.clone(), receiver.clone()))
-                {
-                    if let Some(candidates) = symbol_table.lookup_global(&call.called_name) {
-                        let impl_name = svc_type.strip_prefix('I').unwrap_or(svc_type);
-                        let target = candidates.iter().find(|def| {
-                            (def.symbol_type == NodeLabel::Method
-                                || def.symbol_type == NodeLabel::Function)
-                                && (def.file_path.contains(impl_name)
-                                    || def
-                                        .owner_id
-                                        .as_deref()
-                                        .map(|o| o.contains(impl_name))
-                                        .unwrap_or(false))
-                        });
-
-                        if let Some(target_def) = target {
-                            let edge_id =
-                                format!("calls_di_{}_{}", call.source_id, target_def.node_id);
-                            if graph.get_relationship(&edge_id).is_none() {
-                                graph.add_relationship(GraphRelationship {
-                                    id: edge_id,
-                                    source_id: call.source_id.clone(),
-                                    target_id: target_def.node_id.clone(),
-                                    rel_type: RelationshipType::Calls,
-                                    confidence: 0.85,
-                                    reason: format!(
-                                        "field-type:{}:{} @ {evidence}",
-                                        receiver, call.called_name
-                                    ),
-                                    step: None,
-                                });
-                                edge_count += 1;
-                                receiver_resolved += 1;
-                            }
-                            continue;
-                        }
-                    }
+        if call.file_path.ends_with(".py") && call.receiver_name.is_some() {
+            let receiver = call.receiver_name.as_deref().unwrap();
+            if let Some(module) = module_alias_map
+                .get(&call.file_path)
+                .and_then(|aliases| aliases.get(receiver))
+            {
+                // A lexically shadowed module binding is not evidence for an
+                // imported function. Never fall back to a global homonym.
+                let targets = if python_index.module_binding_visible(call) {
+                    ctx.resolve_module_export(module, &call.called_name, &mut HashSet::new())
+                } else {
+                    Vec::new()
+                };
+                if targets.len() == 1 {
+                    let target = &targets[0];
+                    graph.add_relationship(GraphRelationship {
+                        id: format!("calls_python_module_{}_{}", call.source_id, target.node_id),
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.95,
+                        reason: format!(
+                            "python-module-export:{receiver}.{} @ {evidence}",
+                            call.called_name
+                        ),
+                        step: None,
+                    });
+                    edge_count += 1;
+                } else {
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!(
+                            "unresolved-python-module-export:{receiver}.{} ({} candidates)",
+                            call.called_name,
+                            targets.len()
+                        ),
+                    );
                 }
+                continue;
+            }
+            if let Some(targets) = python_index.resolve(call, graph) {
+                for target in targets {
+                    graph.add_relationship(GraphRelationship {
+                        id: format!("calls_python_{}_{}", call.source_id, target),
+                        source_id: call.source_id.clone(),
+                        target_id: target,
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.9,
+                        reason: format!(
+                            "python-receiver-type:{} @ {evidence}",
+                            call.receiver_name.as_deref().unwrap_or("")
+                        ),
+                        step: None,
+                    });
+                    edge_count += 1;
+                }
+                continue;
             }
         }
 
-        // Tier 0.5: Static method calls — receiver is a class name, not a field/variable
-        // e.g., BulkLetterRules.LetterGenerationProcess(...)
         if call.file_path.ends_with(".cs") {
-            if let Some(ref receiver) = call.receiver_name {
-                // Check if the receiver matches a known Class/Struct name
-                if let Some(class_defs) = symbol_table.lookup_global(receiver) {
-                    let class_files: Vec<&str> = class_defs
-                        .iter()
-                        .filter(|d| matches!(d.symbol_type, NodeLabel::Class | NodeLabel::Struct))
-                        .map(|d| d.file_path.as_str())
-                        .collect();
-
-                    if !class_files.is_empty() {
-                        if let Some(method_defs) = symbol_table.lookup_global(&call.called_name) {
-                            let target = method_defs.iter().find(|d| {
-                                matches!(
-                                    d.symbol_type,
-                                    NodeLabel::Method
-                                        | NodeLabel::Function
-                                        | NodeLabel::Constructor
-                                ) && class_files.contains(&d.file_path.as_str())
-                            });
-                            if let Some(target_def) = target {
-                                let edge_id = format!(
-                                    "calls_static_{}_{}",
-                                    call.source_id, target_def.node_id
-                                );
-                                if graph.get_relationship(&edge_id).is_none() {
-                                    graph.add_relationship(GraphRelationship {
-                                        id: edge_id,
-                                        source_id: call.source_id.clone(),
-                                        target_id: target_def.node_id.clone(),
-                                        rel_type: RelationshipType::Calls,
-                                        confidence: 0.80,
-                                        reason: format!(
-                                            "static-call:{}::{} @ {evidence}",
-                                            receiver, call.called_name
-                                        ),
-                                        step: None,
-                                    });
-                                    edge_count += 1;
-                                    receiver_resolved += 1;
+            if let Some((targets, ambiguous)) = csharp_index.resolve(call) {
+                if ambiguous {
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!(
+                            "{}: {} viable overloads on the declared type",
+                            call.called_name,
+                            targets.len()
+                        ),
+                    );
+                }
+                let (type_evidence, type_confidence) = csharp_index.call_evidence(call);
+                for target in targets {
+                    if graph.get_node(&target).is_none() {
+                        continue;
+                    }
+                    let id = format!("calls_csharp_{}_{}", call.source_id, target);
+                    if graph.get_relationship(&id).is_none() {
+                        graph.add_relationship(GraphRelationship {
+                            id,
+                            source_id: call.source_id.clone(),
+                            target_id: target,
+                            rel_type: RelationshipType::Calls,
+                            confidence: if ambiguous { 0.65 } else { type_confidence },
+                            reason: format!(
+                                "{} @ {evidence}",
+                                if ambiguous {
+                                    "csharp-overload-candidate"
+                                } else {
+                                    &type_evidence
                                 }
-                                continue;
-                            }
-                        }
+                            ),
+                            step: None,
+                        });
+                        edge_count += 1;
+                        receiver_resolved += 1;
                     }
                 }
+                continue;
             }
         }
 
@@ -1502,8 +1452,14 @@ pub fn resolve_calls(
             continue;
         }
 
-        // Tiers 1-3: Standard resolution
-        if let Some(resolved) = ctx.resolve(&call.called_name, &call.file_path) {
+        // Tiers 1-3: Standard resolution. A member name (`this.x()`) may be a
+        // same-file property; a free call or `new X()` reads a lexical binding.
+        let resolved = if matches!(call.call_form, CallForm::Member) {
+            ctx.resolve(&call.called_name, &call.file_path)
+        } else {
+            ctx.resolve_lexical(&call.called_name, &call.file_path)
+        };
+        if let Some(resolved) = resolved {
             if should_skip_ts_global_fallback(call, &resolved, &ts_global_fallback_blocked_names) {
                 continue;
             }
@@ -1522,6 +1478,39 @@ pub fn resolve_calls(
             );
 
             if let Some(target_def) = target {
+                if call.file_path.ends_with(".py") {
+                    let member = target_def.owner_id.is_some();
+                    if member {
+                        note_ambiguous_call(
+                            graph,
+                            &call.source_id,
+                            &call.file_path,
+                            &format!(
+                                "unresolved-python-bound-member-without-type:{}",
+                                call.called_name
+                            ),
+                        );
+                        continue;
+                    }
+                    if let Some(receiver) = &call.receiver_name {
+                        if !python_index.module_receiver(
+                            &call.file_path,
+                            receiver,
+                            &target_def.file_path,
+                        ) {
+                            note_ambiguous_call(
+                                graph,
+                                &call.source_id,
+                                &call.file_path,
+                                &format!(
+                                    "unresolved-python-receiver:{receiver}.{}",
+                                    call.called_name
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                }
                 let edge_id = format!("calls_{}_{}", call.source_id, target_def.node_id);
                 // Skip if this exact edge already exists
                 if graph.get_relationship(&edge_id).is_none() {
@@ -1618,6 +1607,31 @@ pub fn repoint_orphan_call_sources(graph: &mut KnowledgeGraph) -> usize {
         fixed += 1;
     }
     fixed
+}
+
+/// Safety net: remove any `CALLS` edge from production code into test code,
+/// whatever resolution tier produced it (see [`crosses_into_tests`]). A
+/// missing edge is less harmful than a call the code does not make, drawn in
+/// the architecture and sequence diagrams. Returns the number removed.
+pub fn drop_calls_into_tests(graph: &mut KnowledgeGraph) -> usize {
+    let doomed: Vec<String> = graph
+        .iter_relationships()
+        .filter(|r| r.rel_type == RelationshipType::Calls)
+        .filter(
+            |r| match (graph.get_node(&r.source_id), graph.get_node(&r.target_id)) {
+                (Some(src), Some(dst)) => {
+                    !code_explorer_core::test_paths::is_test_symbol(&src.properties)
+                        && code_explorer_core::test_paths::is_test_symbol(&dst.properties)
+                }
+                _ => false,
+            },
+        )
+        .map(|r| r.id.clone())
+        .collect();
+    for id in &doomed {
+        graph.remove_relationship(id);
+    }
+    doomed.len()
 }
 
 /// `"{Label}:{filepath}:{name}"` -> `Some("File:{filepath}")` (filepath = everything
@@ -1763,7 +1777,8 @@ fn resolve_ts_exported_object_member_call_target(
         &call.called_name,
         &mut HashSet::new(),
     )?;
-    let resolved = ctx.resolve(&local_name, &source_file)?;
+    // `{ run: execute }` reads the identifier `execute` in its module.
+    let resolved = ctx.resolve_lexical(&local_name, &source_file)?;
     let target_def = select_call_target(
         call,
         &resolved,
@@ -1901,6 +1916,7 @@ fn select_call_target<'a>(
     let mut candidates: Vec<_> = resolved
         .candidates
         .iter()
+        .filter(|candidate| !crosses_into_tests(&call.file_path, &candidate.file_path))
         .filter(|candidate| {
             !should_skip_ts_call_candidate(
                 call,

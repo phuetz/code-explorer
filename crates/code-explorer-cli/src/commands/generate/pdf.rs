@@ -5,13 +5,14 @@
 //! - **Knowledge graph**: reads docs from `.codeexplorer/docs/`, same pipeline as `generate docx`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{bail, Context, Result};
+use code_explorer_core::documentation_dir::DocumentationDir;
 use colored::Colorize;
 use tracing::info;
 
 use super::markdown::{html_escape, markdown_to_html};
+use crate::commands::doc_lang::{self, tr};
 
 // ─── Embedded print-pdf.js ────────────────────────────────────────────────
 const PRINT_PDF_JS: &str = include_str!("print-pdf.js");
@@ -24,18 +25,25 @@ pub(super) fn generate_pdf_from_docs(
     output_path: &Path,
     project_name: &str,
 ) -> Result<()> {
-    let md_files = collect_md_from_docs_dir(docs_dir)?;
+    let mut md_files = collect_md_from_docs_dir(docs_dir)?;
+    for (_, _, content) in &mut md_files {
+        *content = code_explorer_output::docx::without_page_navigation(content).to_string();
+    }
     if md_files.is_empty() {
         bail!("No Markdown files found in {}", docs_dir.display());
     }
 
-    let metadata = PdfMetadata {
-        title: project_name.to_string(),
-        subtitle: "Documentation Technique et Fonctionnelle".to_string(),
-        version: String::new(),
-        date: chrono_date(),
-        author: String::new(),
-    };
+    let metadata = PdfMetadata::documentation(
+        project_name.to_string(),
+        tr(
+            "Documentation technique et fonctionnelle",
+            "Technical and Functional Documentation",
+        )
+        .to_string(),
+        String::new(),
+        chrono_date(),
+        String::new(),
+    );
 
     generate_pdf(&md_files, output_path, &metadata)
 }
@@ -45,8 +53,18 @@ pub(super) fn generate_pdf_from_input(input_path: &Path, output_path: &Path) -> 
     let md_files = if input_path.is_dir() {
         collect_md_from_directory(input_path)?
     } else {
-        let content = std::fs::read_to_string(input_path)
-            .with_context(|| format!("Cannot read {}", input_path.display()))?;
+        let parent = input_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let docs = DocumentationDir::open(parent)?;
+        let filename = input_path.file_name().context("Missing input filename")?;
+        let content = docs.read_text(Path::new(filename))?.with_context(|| {
+            format!(
+                "Refusing missing, linked or non-regular input {}",
+                input_path.display()
+            )
+        })?;
         let name = input_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -65,6 +83,54 @@ pub(super) fn generate_pdf_from_input(input_path: &Path, output_path: &Path) -> 
     generate_pdf(&md_files, output_path, &metadata)
 }
 
+// ─── Standalone documents (audit report) ──────────────────────────────────
+
+/// Cover data of a standalone document.
+pub(crate) struct StandaloneDoc<'a> {
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub version: &'a str,
+    pub date: &'a str,
+    pub author: &'a str,
+    /// Small label above the title on the cover.
+    pub brand: &'a str,
+    /// Stylesheet appended after the corporate one.
+    pub extra_css: &'a str,
+}
+
+/// Markdown → ONE self-contained, printable HTML file: cover page, table of
+/// contents, the corporate print stylesheet, no external resource and no
+/// script (mermaid is not loaded).
+pub(crate) fn render_standalone_html(md: &str, doc: &StandaloneDoc<'_>) -> String {
+    let metadata = PdfMetadata {
+        title: doc.title.to_string(),
+        subtitle: doc.subtitle.to_string(),
+        version: doc.version.to_string(),
+        date: doc.date.to_string(),
+        author: doc.author.to_string(),
+        brand: doc.brand.to_string(),
+        diagrams: false,
+        extra_css: doc.extra_css.to_string(),
+    };
+    let body = markdown_to_html(&sanitize_pdf_markdown(md));
+    let mut counter = 0u32;
+    let (body, toc_entries) = inject_heading_ids_and_collect(&body, &mut counter);
+    build_full_html(&metadata, &build_toc_html(&toc_entries), &body)
+}
+
+/// Print a standalone HTML document to PDF with the same Playwright/Chromium
+/// pipeline as `generate pdf`.
+pub(crate) fn print_html_to_pdf(html: &str, output_path: &Path) -> Result<()> {
+    // print-pdf.js waits for a mermaid-ready flag; a document without
+    // diagrams sets it itself so the wait is not spent.
+    let ready = "<script>window.__codeExplorerMermaidReady = true;</script>\n</body>";
+    let printable = html.replacen("</body>", ready, 1);
+    let work_dir = private_work_dir()?;
+    let html_path = work_dir.join("audit.html");
+    write_private_temp(&html_path, printable.as_bytes())?;
+    run_playwright(&html_path, output_path)
+}
+
 // ─── Core pipeline ────────────────────────────────────────────────────────
 
 struct PdfMetadata {
@@ -73,6 +139,34 @@ struct PdfMetadata {
     version: String,
     date: String,
     author: String,
+    /// Small label above the title on the cover ("DOCUMENTATION", "AUDIT"…).
+    brand: String,
+    /// Load local mermaid and bootstrap. Off for documents that must not
+    /// fetch anything, like the audit report.
+    diagrams: bool,
+    /// Extra stylesheet appended after the corporate one.
+    extra_css: String,
+}
+
+impl PdfMetadata {
+    fn documentation(
+        title: String,
+        subtitle: String,
+        version: String,
+        date: String,
+        author: String,
+    ) -> Self {
+        Self {
+            title,
+            subtitle,
+            version,
+            date,
+            author,
+            brand: "DOCUMENTATION".to_string(),
+            diagrams: true,
+            extra_css: String::new(),
+        }
+    }
 }
 
 /// Main pipeline: Markdown files → HTML → Playwright → PDF.
@@ -109,21 +203,21 @@ fn generate_pdf(
 
     // Step 3: Build the complete HTML document
     let toc_html = build_toc_html(&toc_entries);
-    let html = build_full_html(metadata, &toc_html, &full_body);
+    let mut html = build_full_html(metadata, &toc_html, &full_body);
+    if metadata.diagrams {
+        let script = local_mermaid_script()?;
+        html = html.replacen(LOCAL_MERMAID_MARKER, &script, 1);
+    }
 
     // Step 4: Write HTML to temp file
-    let temp_dir = std::env::temp_dir();
-    let html_path = temp_dir.join("code-explorer-pdf-temp.html");
-    std::fs::write(&html_path, &html)
-        .with_context(|| format!("Cannot write temp HTML to {}", html_path.display()))?;
+    let work_dir = private_work_dir()?;
+    let html_path = work_dir.join("code-explorer-pdf-temp.html");
+    write_private_temp(&html_path, html.as_bytes())?;
 
     info!("Wrote intermediate HTML to {}", html_path.display());
 
     // Step 5: Run Playwright to convert HTML → PDF
     let result = run_playwright(&html_path, output_path);
-
-    // Step 6: Cleanup temp file
-    let _ = std::fs::remove_file(&html_path);
 
     result?;
 
@@ -148,65 +242,69 @@ fn generate_pdf(
 
 /// Collect .md files from a directory, sorted by filename.
 fn collect_md_from_directory(dir: &Path) -> Result<Vec<(String, String, String)>> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "md"))
-        .collect();
-    entries.sort();
+    collect_directory(&DocumentationDir::open(dir)?, dir)
+}
 
+fn collect_directory(
+    docs: &DocumentationDir,
+    display: &Path,
+) -> Result<Vec<(String, String, String)>> {
     let mut files = Vec::new();
-    for path in entries {
-        let content = std::fs::read_to_string(&path)?;
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("doc")
-            .to_string();
-        files.push((name, path.display().to_string(), content));
+    for filename in docs.names(Path::new("."))? {
+        let path = Path::new(&filename);
+        if path.extension().is_some_and(|ext| ext == "md") {
+            if let Some(content) = docs.read_text(path)? {
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("doc")
+                    .to_string();
+                files.push((name, display.join(path).display().to_string(), content));
+            }
+        }
     }
     Ok(files)
 }
 
-/// Collect .md files from a .codeexplorer/docs directory using _index.json if present.
+/// One retained root for both the index and every page it names. An untrusted
+/// index never gets to replace the root with an absolute or parent path.
 fn collect_md_from_docs_dir(docs_dir: &Path) -> Result<Vec<(String, String, String)>> {
-    let index_path = docs_dir.join("_index.json");
-    if index_path.exists() {
-        // Use index for ordering
-        let index_content = std::fs::read_to_string(&index_path)?;
+    let docs = DocumentationDir::open(docs_dir)?;
+    if let Some(index_content) = docs.read_text(Path::new("_index.json"))? {
         let index: serde_json::Value = serde_json::from_str(&index_content)?;
         let mut files = Vec::new();
         if let Some(pages) = index.get("pages").and_then(|p| p.as_array()) {
-            collect_pages_recursive(docs_dir, pages, &mut files)?;
+            collect_pages_recursive(&docs, docs_dir, pages, &mut files)?;
         }
         if !files.is_empty() {
             return Ok(files);
         }
     }
-    // Fallback: alphabetical
-    collect_md_from_directory(docs_dir)
+    collect_directory(&docs, docs_dir)
 }
 
 fn collect_pages_recursive(
-    docs_dir: &Path,
+    docs: &DocumentationDir,
+    display: &Path,
     pages: &[serde_json::Value],
     out: &mut Vec<(String, String, String)>,
 ) -> Result<()> {
     for page in pages {
         if let Some(path_str) = page.get("path").and_then(|p| p.as_str()) {
-            let md_path = docs_dir.join(path_str);
-            if md_path.exists() {
-                let content = std::fs::read_to_string(&md_path)?;
-                let id = page
-                    .get("id")
-                    .and_then(|i| i.as_str())
-                    .unwrap_or(path_str)
-                    .to_string();
-                out.push((id, md_path.display().to_string(), content));
+            let path = Path::new(path_str);
+            if path.extension().is_some_and(|ext| ext == "md") {
+                if let Some(content) = docs.read_text(path)? {
+                    let id = page
+                        .get("id")
+                        .and_then(|i| i.as_str())
+                        .unwrap_or(path_str)
+                        .to_string();
+                    out.push((id, display.join(path).display().to_string(), content));
+                }
             }
         }
         if let Some(children) = page.get("children").and_then(|c| c.as_array()) {
-            collect_pages_recursive(docs_dir, children, out)?;
+            collect_pages_recursive(docs, display, children, out)?;
         }
     }
     Ok(())
@@ -251,16 +349,10 @@ fn extract_metadata(content: &str) -> PdfMetadata {
     }
 
     if title.is_empty() {
-        title = "Document".to_string();
+        title = tr("Document", "Document").to_string();
     }
 
-    PdfMetadata {
-        title,
-        subtitle,
-        version,
-        date,
-        author,
-    }
+    PdfMetadata::documentation(title, subtitle, version, date, author)
 }
 
 /// Extract the value cell from a table row like `| **Key** | Value |`.
@@ -280,23 +372,11 @@ fn extract_table_value(row: &str) -> String {
 }
 
 fn sanitize_pdf_markdown(content: &str) -> String {
-    content
-        .replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FE0F}'], "")
+    content.replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FE0F}'], "")
 }
 
 fn chrono_date() -> String {
-    // Simple date without chrono dependency
-    let now = std::time::SystemTime::now();
-    let since_epoch = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let days = since_epoch.as_secs() / 86400;
-    // Approximate date calculation (good enough for display)
-    let year = 1970 + (days / 365);
-    let remaining = days % 365;
-    let month = remaining / 30 + 1;
-    let day = remaining % 30 + 1;
-    format!("{:02}/{:02}/{}", day.min(28), month.min(12), year)
+    crate::commands::local_render::document_date()
 }
 
 // ─── Heading IDs and TOC ──────────────────────────────────────────────────
@@ -417,7 +497,10 @@ fn slugify(text: &str, counter: u32) -> String {
 }
 
 fn build_toc_html(entries: &[TocEntry]) -> String {
-    let mut html = String::from("<nav class=\"toc\">\n<h2>TABLE DES MATI\u{00C8}RES</h2>\n<ul>\n");
+    let mut html = format!(
+        "<nav class=\"toc\">\n<h2>{}</h2>\n<ul>\n",
+        tr("TABLE DES MATI\u{00C8}RES", "TABLE OF CONTENTS")
+    );
     for entry in entries {
         // Only include h1, h2, h3 in TOC (not h4 — too deep)
         if entry.level > 3 {
@@ -445,6 +528,12 @@ fn build_toc_html(entries: &[TocEntry]) -> String {
 // ─── HTML template ────────────────────────────────────────────────────────
 
 fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> String {
+    let diagrams = metadata.diagrams
+        && (body_html.contains("language-mermaid") || body_html.contains("language-mmd"));
+    // Only the generator's rendering scripts are allowed in printable content.
+    let script_re =
+        regex::Regex::new(r"(?is)<script\b[^>]*>.*?</script\s*>").expect("script filter");
+    let body_html = script_re.replace_all(body_html, "");
     let version_line = if metadata.version.is_empty() {
         String::new()
     } else {
@@ -466,25 +555,26 @@ fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> S
 
     format!(
         r#"<!DOCTYPE html>
-<html lang="fr">
+<html lang="{lang}">
 <head>
   <meta charset="UTF-8">
   <title>{title}</title>
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  {mermaid_script}
   <style>
 {css}
+{extra_css}
   </style>
 </head>
 <body data-document-profile="technical-book">
 
   <!-- Cover page -->
   <div class="cover-page">
-    <div class="cover-brand">DOCUMENTATION</div>
+    <div class="cover-brand">{brand}</div>
     <div class="cover-title">{title}</div>
     <div class="cover-subtitle">{subtitle}</div>
     {version_line}
     {author_line}
-    <div class="cover-footer">G&eacute;n&eacute;r&eacute; par Code Explorer</div>
+    <div class="cover-footer">{generated_by}</div>
   </div>
 
   <!-- Table of contents -->
@@ -495,19 +585,41 @@ fn build_full_html(metadata: &PdfMetadata, toc_html: &str, body_html: &str) -> S
     {body_html}
   </div>
 
-  <script>
-{mermaid_bootstrap}
-  </script>
+  {mermaid_bootstrap}
 </body>
 </html>"#,
+        lang = doc_lang::current().code(),
+        generated_by = html_escape(tr("Généré par Code Explorer", "Generated by Code Explorer")),
         title = html_escape(&metadata.title),
         subtitle = html_escape(&metadata.subtitle),
-        css = CSS_CORPORATE,
+        css = CSS_CORPORATE.replace(
+            "/*__MERMAID_ERROR_TEXT__*/",
+            &serde_json::to_string(tr(
+                "Diagramme Mermaid non rendu dans cet environnement. Source ci-dessous.",
+                "Mermaid diagram not rendered in this environment. Source below.",
+            ))
+            .unwrap_or_default(),
+        ),
         version_line = version_line,
         author_line = author_line,
         toc_html = toc_html,
         body_html = body_html,
-        mermaid_bootstrap = MERMAID_BOOTSTRAP_JS,
+        brand = html_escape(&metadata.brand),
+        extra_css = metadata.extra_css,
+        mermaid_script = if diagrams { LOCAL_MERMAID_MARKER } else { "" },
+        mermaid_bootstrap = if diagrams {
+            format!(
+                "<script>\n{}\n  </script>",
+                MERMAID_BOOTSTRAP_JS
+                    .replace(
+                        "/*__MERMAID_INIT__*/",
+                        crate::commands::render_engine::MERMAID_INIT_JS
+                    )
+                    .replace("/*__MERMAID_LABELS__*/", &mermaid_labels_json())
+            )
+        } else {
+            String::new()
+        },
     )
 }
 
@@ -684,12 +796,12 @@ const CSS_CORPORATE: &str = r#"
       background: #003366;
       color: white;
       font-weight: 600;
-      padding: 8px 10px;
+      padding: 7px 7px;
       text-align: left;
       border: 1px solid #002244;
     }
     td {
-      padding: 6px 10px;
+      padding: 5px 7px;
       border: 1px solid #ccc;
       vertical-align: top;
     }
@@ -739,6 +851,13 @@ const CSS_CORPORATE: &str = r#"
       border-radius: 2px;
       font-size: 9pt;
     }
+    /* Long paths wrap inside their cell (preferably after a `/`, see
+       `<wbr>` in markdown.rs) instead of pushing the table past the right
+       margin, where print clips them. */
+    td code {
+      font-size: 8.5pt;
+      overflow-wrap: anywhere;
+    }
 
     /* ─── Mermaid diagrams ──────────────────────────────────── */
     .mermaid,
@@ -755,6 +874,12 @@ const CSS_CORPORATE: &str = r#"
       background: #fafbfc;
       border: 1px solid #e8e8e8;
       border-radius: 4px;
+    }
+    /* A diagram taller than the printable area is scaled down on its own so
+       its figure stays on one page, instead of being cut across pages. */
+    .mermaid svg {
+      height: auto;
+      max-height: 20cm;
     }
     .mermaid-caption {
       color: #0f766e;
@@ -784,7 +909,7 @@ const CSS_CORPORATE: &str = r#"
       min-height: 32px;
     }
     .mermaid-error .mermaid::before {
-      content: "Diagramme Mermaid non rendu dans cet environnement. Source ci-dessous.";
+      content: /*__MERMAID_ERROR_TEXT__*/;
     }
 
     /* ─── Lists ─────────────────────────────────────────────── */
@@ -883,12 +1008,15 @@ const CSS_CORPORATE: &str = r#"
       h1 { break-before: page; }
       table { break-inside: auto; }
       tr { break-inside: avoid; }
+      summary { list-style: none; cursor: default; }
+      summary::-webkit-details-marker { display: none; }
+      .mermaid-figure:not(.mermaid-error) .mermaid-source { display: none; }
     }
 "#;
 
 const MERMAID_BOOTSTRAP_JS: &str = r#"
     (function () {
-      window.__code-explorerMermaidReady = false;
+      window.__codeExplorerMermaidReady = false;
 
       function createCodeBlock(source) {
         var pre = document.createElement('pre');
@@ -906,15 +1034,17 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
         }
       }
 
+      var LABELS = /*__MERMAID_LABELS__*/;
+
       function diagramLabel(source) {
         var text = source.trim();
-        if (text.indexOf('sequenceDiagram') === 0) return 'Diagramme de séquence';
-        if (text.indexOf('classDiagram') === 0) return 'Diagramme de classes';
-        if (text.indexOf('erDiagram') === 0) return 'Diagramme entité-relation';
-        if (text.indexOf('journey') === 0) return 'Parcours utilisateur';
-        if (text.indexOf('gantt') === 0) return 'Planning';
-        if (text.indexOf('flowchart') === 0 || text.indexOf('graph ') === 0) return 'Diagramme de flux';
-        return 'Diagramme Mermaid';
+        if (text.indexOf('sequenceDiagram') === 0) return LABELS.sequence;
+        if (text.indexOf('classDiagram') === 0) return LABELS.classes;
+        if (text.indexOf('erDiagram') === 0) return LABELS.er;
+        if (text.indexOf('journey') === 0) return LABELS.journey;
+        if (text.indexOf('gantt') === 0) return LABELS.gantt;
+        if (text.indexOf('flowchart') === 0 || text.indexOf('graph ') === 0) return LABELS.flow;
+        return LABELS.other;
       }
 
       document.querySelectorAll('pre code.language-mermaid, pre code.language-mmd').forEach(function (block) {
@@ -933,7 +1063,7 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
         var details = document.createElement('details');
         details.className = 'mermaid-source';
         var summary = document.createElement('summary');
-        summary.textContent = 'Source Mermaid';
+        summary.textContent = LABELS.source;
         details.appendChild(summary);
         details.appendChild(createCodeBlock(source));
 
@@ -947,13 +1077,15 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
 
       if (!window.mermaid) {
         document.querySelectorAll('.mermaid-figure').forEach(revealSource);
-        window.__code-explorerMermaidReady = true;
+        window.__codeExplorerMermaidReady = true;
         return;
       }
 
       window.mermaid.initialize({
         theme: 'base',
         startOnLoad: false,
+        deterministicIds: true,
+        deterministicIDSeed: 'code-explorer',
         securityLevel: 'strict',
         themeVariables: {
           primaryColor: '#e0f2fe',
@@ -971,120 +1103,119 @@ const MERMAID_BOOTSTRAP_JS: &str = r#"
           document.querySelectorAll('.mermaid-figure').forEach(revealSource);
         })
         .finally(function () {
-          window.__code-explorerMermaidReady = true;
+          window.__codeExplorerMermaidReady = true;
         });
     })();
 "#;
 
+/// Captions of the Mermaid figures, in the document language (read by
+/// `MERMAID_BOOTSTRAP_JS`).
+fn mermaid_labels_json() -> String {
+    serde_json::json!({
+        "sequence": tr("Diagramme de séquence", "Sequence diagram"),
+        "classes": tr("Diagramme de classes", "Class diagram"),
+        "er": tr("Diagramme entité-relation", "Entity-relationship diagram"),
+        "journey": tr("Parcours utilisateur", "User journey"),
+        "gantt": tr("Planning", "Schedule"),
+        "flow": tr("Diagramme de flux", "Flow diagram"),
+        "other": tr("Diagramme", "Diagram"),
+        "source": tr("Source Mermaid", "Mermaid source"),
+    })
+    .to_string()
+}
+
 // ─── Playwright orchestration ─────────────────────────────────────────────
 
-fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
-    // Write the bundled print-pdf.js to a temp file
-    let temp_dir = std::env::temp_dir();
-    let js_path = temp_dir.join("code-explorer-print-pdf.js");
-    std::fs::write(&js_path, PRINT_PDF_JS)
-        .with_context(|| "Cannot write print-pdf.js to temp directory")?;
-
-    // Find node and global node_modules
-    let node = find_node()?;
-    let node_path = find_global_node_modules();
-
-    println!("{} Running Playwright (Chromium headless)...", ">>".blue());
-
-    let mut cmd = Command::new(&node);
-    cmd.arg(js_path.to_str().unwrap_or(""))
-        .arg(html_path.to_str().unwrap_or(""))
-        .arg(output_path.to_str().unwrap_or(""));
-
-    // Set NODE_PATH so globally installed playwright can be found
-    if let Some(ref np) = node_path {
-        cmd.env("NODE_PATH", np);
+/// A fresh, owner-only (`0700`) directory under the system temp dir. The files
+/// that Node executes or Chromium renders used to live at fixed names directly
+/// in `/tmp`, where another local account could plant or swap them.
+struct PrivateWorkDir(PathBuf);
+impl std::ops::Deref for PrivateWorkDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
     }
-
-    let output = cmd
-        .output()
-        .with_context(|| format!("Failed to run: {} print-pdf.js", node))?;
-
-    // Cleanup JS temp file
-    let _ = std::fs::remove_file(&js_path);
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    if !stdout.is_empty() {
-        info!("Playwright stdout: {}", stdout.trim());
-        println!("   {}", stdout.trim());
+}
+impl AsRef<Path> for PrivateWorkDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
     }
-
-    if !output.status.success() {
-        let err_msg = if stderr.contains("Cannot find module 'playwright'") {
-            format!(
-                "Playwright is not installed. Run:\n  npm install -g playwright\n  npx playwright install chromium\n\nOriginal error: {}",
-                stderr.trim()
-            )
-        } else if stderr.contains("Executable doesn't exist")
-            || stderr.contains("browserType.launch")
-        {
-            format!(
-                "Chromium browser not installed for Playwright. Run:\n  npx playwright install chromium\n\nOriginal error: {}",
-                stderr.trim()
-            )
-        } else {
-            format!(
-                "Playwright failed (exit {}): {}",
-                output.status,
-                stderr.trim()
-            )
-        };
-        bail!("{}", err_msg);
+}
+impl Drop for PrivateWorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
 
+fn write_private_temp(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("Cannot create {}", path.display()))?;
+    file.write_all(bytes)?;
     Ok(())
 }
 
-fn find_node() -> Result<String> {
-    // Try 'node' in PATH
-    let check = if cfg!(windows) {
-        Command::new("where").arg("node").output()
-    } else {
-        Command::new("which").arg("node").output()
-    };
+const LOCAL_MERMAID_MARKER: &str = "<!-- CODE_EXPLORER_LOCAL_MERMAID -->";
 
-    match check {
-        Ok(output) if output.status.success() => Ok("node".to_string()),
-        _ => {
-            // On Windows, try common paths
-            if cfg!(windows) {
-                let common_paths = [
-                    r"C:\Program Files\nodejs\node.exe",
-                    r"C:\Program Files (x86)\nodejs\node.exe",
-                ];
-                for path in &common_paths {
-                    if Path::new(path).exists() {
-                        return Ok(path.to_string());
-                    }
-                }
-            }
-            bail!(
-                "Node.js not found. PDF generation requires Node.js.\n\
-                 Install from: https://nodejs.org/\n\
-                 Then install Playwright: npm install -g playwright && npx playwright install chromium"
-            )
-        }
+fn local_mermaid_script() -> Result<String> {
+    let js = if let Some(path) = std::env::var_os("CODE_EXPLORER_MERMAID_JS") {
+        std::fs::read_to_string(path)?
+    } else {
+        code_explorer_output::assets::MERMAID_JS.to_string()
+    };
+    if js.to_ascii_lowercase().contains("</script") {
+        bail!("Local Mermaid contains an unsafe HTML script terminator");
     }
+    Ok(format!("<script>\n{js}\n</script>"))
 }
 
-/// Discover the global node_modules directory for NODE_PATH.
-fn find_global_node_modules() -> Option<String> {
-    let npm_cmd = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    let output = Command::new(npm_cmd).args(["root", "-g"]).output().ok()?;
-    if output.status.success() {
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !path.is_empty() && Path::new(&path).exists() {
-            return Some(path);
-        }
+fn private_work_dir() -> Result<PrivateWorkDir> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let dir =
+        std::env::temp_dir().join(format!("code-explorer-pdf-{}-{nanos}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    None
+    builder
+        .create(&dir)
+        .with_context(|| format!("Cannot create private temp dir {}", dir.display()))?;
+    Ok(PrivateWorkDir(dir))
+}
+
+fn run_playwright(html_path: &Path, output_path: &Path) -> Result<()> {
+    use code_explorer_output::local_render::{
+        describe_playwright_failure, run_node_script, WorkDir,
+    };
+    let work = WorkDir::new("code-explorer-pdf-script")?;
+    println!("{} Running Playwright (Chromium headless)...", ">>".blue());
+    let output = run_node_script(
+        &work,
+        "print-pdf.js",
+        PRINT_PDF_JS,
+        &[html_path.as_os_str(), output_path.as_os_str()],
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.trim().is_empty() {
+        println!("   {}", stdout.trim());
+    }
+    if !output.status.success() {
+        bail!("{}", describe_playwright_failure(&output));
+    }
+    Ok(())
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────
@@ -1092,6 +1223,98 @@ fn find_global_node_modules() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    #[cfg(unix)]
+    fn assert_collection_is_confined(case: &str) {
+        use std::{fs, os::unix::fs::symlink};
+        let root = private_work_dir().unwrap();
+        let docs = root.join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("legit.md"), "# Legitimate\nCONTROL-IN-DOCS").unwrap();
+        let outside = root.join("outside.md");
+        fs::write(&outside, "# Secret\nCANARY-SYMLINK-BODY").unwrap();
+        let path = match case {
+            "absolute" => outside.to_string_lossy().into_owned(),
+            "parent" => "../outside.md".into(),
+            "hardlink" => {
+                fs::hard_link(&outside, docs.join("leak.md")).unwrap();
+                "leak.md".into()
+            }
+            _ => {
+                symlink(&outside, docs.join("leak.md")).unwrap();
+                "leak.md".into()
+            }
+        };
+        if case != "directory" {
+            let index = serde_json::json!({"pages": [
+                {"id":"leak", "path":path},
+                {"id":"legit", "path":"legit.md"}
+            ]});
+            if case == "index-link" {
+                fs::write(root.join("outside-index.json"), index.to_string()).unwrap();
+                symlink(root.join("outside-index.json"), docs.join("_index.json")).unwrap();
+            } else {
+                fs::write(docs.join("_index.json"), index.to_string()).unwrap();
+            }
+        }
+        let result = if case == "directory" {
+            collect_md_from_directory(&docs)
+        } else {
+            collect_md_from_docs_dir(&docs)
+        };
+        fs::remove_dir_all(root).unwrap();
+        let files = result.unwrap();
+        assert!(files.iter().any(|f| f.2.contains("CONTROL-IN-DOCS")));
+        assert!(
+            files.iter().all(|f| !f.2.contains("CANARY-SYMLINK-BODY")),
+            "{case}: copied a file outside docs: {files:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pdf_directory_never_reads_symlink_body() {
+        assert_collection_is_confined("directory");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_absolute_path() {
+        assert_collection_is_confined("absolute");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_parent_path() {
+        assert_collection_is_confined("parent");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_symlink_body() {
+        assert_collection_is_confined("symlink");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_reads_hardlink_body() {
+        assert_collection_is_confined("hardlink");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pdf_index_never_follows_index_link() {
+        assert_collection_is_confined("index-link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_work_dir_is_fresh_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = private_work_dir().unwrap();
+        let b = private_work_dir().unwrap();
+        assert_ne!(a.as_ref(), b.as_ref());
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+        assert_eq!(mode, 0o700);
+    }
 
     #[test]
     fn test_extract_metadata_from_sfd() {
@@ -1144,6 +1367,20 @@ mod tests {
     }
 
     #[test]
+    fn review_printable_html_strips_scripts_from_body() {
+        let html = build_full_html(
+            &extract_metadata("# Fixture"),
+            "",
+            "<p>Safe</p><script>INVALID_BODY_SCRIPT()</script>",
+        );
+        assert!(!html.contains("INVALID_BODY_SCRIPT"));
+        assert!(
+            !html.contains("<script"),
+            "No Mermaid => no rendering script necessary"
+        );
+    }
+
+    #[test]
     fn test_build_toc_html() {
         let entries = vec![
             TocEntry {
@@ -1193,13 +1430,13 @@ mod tests {
 
     #[test]
     fn test_build_full_html_uses_safe_mermaid_bootstrap() {
-        let metadata = PdfMetadata {
-            title: "Doc".into(),
-            subtitle: "Sub".into(),
-            version: String::new(),
-            date: "01/01/2026".into(),
-            author: String::new(),
-        };
+        let metadata = PdfMetadata::documentation(
+            "Doc".into(),
+            "Sub".into(),
+            String::new(),
+            "01/01/2026".into(),
+            String::new(),
+        );
         let html = build_full_html(
             &metadata,
             "",
@@ -1207,11 +1444,122 @@ mod tests {
         );
 
         assert!(html.contains("securityLevel: 'strict'"));
-        assert!(html.contains("__code-explorerMermaidReady"));
+        assert!(html.contains("__codeExplorerMermaidReady"));
         assert!(html.contains("mermaid-source"));
         assert!(html.contains("data-document-profile=\"technical-book\""));
         assert!(html.contains("diagramLabel"));
         assert!(html.contains("theme: 'base'"));
         assert!(html.contains("print-color-adjust: exact"));
+    }
+
+    /// Review 2026-10-08 (I4, second entry point): the CLI renderer must not
+    /// read local files or reach arbitrary hosts when the document carries
+    /// markup. Needs Node + Playwright + Chromium: runs only when
+    /// `CODE_EXPLORER_TEST_NODE_PATH` points at a `node_modules` with
+    /// `playwright` (otherwise it skips).
+    #[test]
+    fn cli_pdf_renderer_cannot_read_local_files_or_reach_other_hosts() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let Some(node_path) = std::env::var_os("CODE_EXPLORER_TEST_NODE_PATH") else {
+            eprintln!(
+                "skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright"
+            );
+            return;
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-cli-pdf-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "CANARY-SECRET-FICHIER-LOCAL-12345").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (hits2, stop2) = (hits.clone(), stop.clone());
+        let server = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                if let Ok((mut conn, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = conn.read(&mut buf);
+                    hits2.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+
+        let html_path = dir.join("attack.html");
+        std::fs::write(
+            &html_path,
+            format!(
+                "<html><body><h1>Rapport</h1>\
+                 <div><iframe src=\"file://{}\" width=\"900\" height=\"120\"></iframe></div>\
+                 <img src=\"http://127.0.0.1:{port}/beacon.png\">\
+                 <script>fetch('http://127.0.0.1:{port}/exfil').catch(()=>{{}});\
+                 try {{ new WebSocket('ws://127.0.0.1:{port}/ws'); }} catch (e) {{}}</script>\
+                 </body></html>",
+                secret.display()
+            ),
+        )
+        .unwrap();
+        let js_path = dir.join("print-pdf.js");
+        std::fs::write(&js_path, PRINT_PDF_JS).unwrap();
+        let pdf_path = dir.join("out.pdf");
+
+        let output = Command::new("node")
+            .arg(&js_path)
+            .arg(&html_path)
+            .arg(&pdf_path)
+            .env("NODE_PATH", node_path)
+            .output()
+            .expect("node must be installed when CODE_EXPLORER_TEST_NODE_PATH is set");
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let pdf = std::fs::read(&pdf_path).unwrap_or_default();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            output.status.success() && pdf.starts_with(b"%PDF"),
+            "le rendu légitime doit réussir: {stdout} {stderr}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "le rendu a émis des requêtes réseau"
+        );
+        if let Ok(mut child) = Command::new("pdftotext")
+            .args(["-", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(&pdf).unwrap();
+            let text =
+                String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).to_string();
+            assert!(
+                !text.contains("CANARY-SECRET"),
+                "fichier local dans le PDF: {text}"
+            );
+            assert!(
+                text.contains("Rapport"),
+                "le rapport doit être rendu: {text}"
+            );
+        }
     }
 }

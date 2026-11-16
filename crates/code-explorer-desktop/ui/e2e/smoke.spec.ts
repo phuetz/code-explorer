@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test.describe("Code Explorer desktop UI smoke", () => {
   test("loads the welcome screen in browser mode", async ({ page }) => {
@@ -34,7 +34,7 @@ test.describe("Code Explorer desktop UI smoke", () => {
     ).toBeVisible();
   });
 
-  test("chat mode shows the assistant setup guard when no API key is configured", async ({
+  test("chat mode exposes configuration when no API key is configured", async ({
     page,
   }) => {
     await page.goto("/");
@@ -43,7 +43,7 @@ test.describe("Code Explorer desktop UI smoke", () => {
     await page.keyboard.press("Control+3");
 
     await expect(
-      page.getByRole("heading", { name: /Configure AI Assistant/i }),
+      page.getByRole("button", { name: /Open chat AI settings/i }),
     ).toBeVisible();
   });
 

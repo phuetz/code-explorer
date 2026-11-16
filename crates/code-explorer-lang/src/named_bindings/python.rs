@@ -58,13 +58,18 @@ pub fn extract(import_text: &str) -> Option<Vec<NamedBinding>> {
 
     // `import numpy as np` (module alias)
     if let Some(rest) = text.strip_prefix("import ") {
-        if let Some(as_pos) = rest.find(" as ") {
-            let module = rest[..as_pos].trim();
-            let alias = rest[as_pos + 4..].trim();
-            if !module.is_empty() && !alias.is_empty() {
-                return Some(vec![NamedBinding::module_alias(alias, module)]);
-            }
-        }
+        let bindings: Vec<_> = rest
+            .split(',')
+            .filter_map(|part| {
+                let (module, alias) = part
+                    .trim()
+                    .split_once(" as ")
+                    .unwrap_or((part.trim(), part.trim()));
+                (!module.is_empty() && !alias.is_empty())
+                    .then(|| NamedBinding::module_alias(alias.trim(), module.trim()))
+            })
+            .collect();
+        return (!bindings.is_empty()).then_some(bindings);
     }
 
     None

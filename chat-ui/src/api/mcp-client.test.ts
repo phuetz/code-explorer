@@ -13,7 +13,7 @@ describe('MCPClient errors', () => {
     );
 
     await expect(new MCPClient('http://127.0.0.1:3010').listRepos()).rejects.toThrow(
-      /list_repos: HTTP 502 Bad Gateway.*http:\/\/127\.0\.0\.1:3010.*code-explorer\.cmd doctor.*Bad Gateway/
+      /list_repos: HTTP 502 Bad Gateway.*serve-chat.*http:\/\/127\.0\.0\.1:3010.*Bad Gateway/
     );
   });
 
@@ -25,7 +25,7 @@ describe('MCPClient errors', () => {
           new Response(
             [
               'provider failed',
-              'Authorization: Bearer sk-proj-1234567890abcdef',
+              'Authorization: Bearer sk-proj-example-credential',
               'api_key=AIzaSyD9exampleKeySecret1234567890',
               'refresh_token=ya29.refreshTokenSecret1234567890',
             ].join('\n'),
@@ -44,7 +44,7 @@ describe('MCPClient errors', () => {
     expect(message).toContain('Bearer [redacted]');
     expect(message).toContain('[redacted-google-key]');
     expect(message).toContain('refresh_token=[redacted-google-token]');
-    expect(message).not.toContain('sk-proj-1234567890abcdef');
+    expect(message).not.toContain('sk-proj-example-credential');
     expect(message).not.toContain('AIzaSyD9exampleKeySecret1234567890');
     expect(message).not.toContain('ya29.refreshTokenSecret1234567890');
   });
@@ -58,7 +58,7 @@ describe('MCPClient errors', () => {
     );
 
     await expect(new MCPClient('').llmConfig()).rejects.toThrow(
-      /llm_config: serveur Code Explorer injoignable via le proxy Vite courant.*VITE_MCP_URL.*code-explorer\.cmd doctor.*Failed to fetch/
+      /llm_config: serveur Code Explorer injoignable via le serveur de cette page.*serve-chat.*Failed to fetch/
     );
   });
 
@@ -356,5 +356,44 @@ describe('MCPClient errors', () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain('/api/repos/repo%20sample/source?');
     expect(String(fetchMock.mock.calls[0][0])).toContain('path=src%2FApp.tsx');
     expect(String(fetchMock.mock.calls[2][0])).toContain('node_id=Method%3Asrc%2FApp.tsx%3AApp');
+  });
+});
+
+describe('MCPClient HTTP token', () => {
+  async function sentToken(client: MCPClient): Promise<string | null> {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ repos: [] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await client.listRepos();
+    return new Headers(fetchMock.mock.calls[0][1]?.headers).get('Authorization');
+  }
+  afterEach(() => {
+    window.localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the server token stored in the browser (serve requires one by default)', async () => {
+    window.localStorage.setItem('code-explorer.httpToken', 'stored-token');
+    expect(await sentToken(new MCPClient('http://127.0.0.1:3010'))).toBe('Bearer stored-token');
+  });
+
+  it('takes the token from the #token= fragment, stores it and clears the address bar', async () => {
+    window.history.replaceState(null, '', '/#token=frag-token');
+    expect(await sentToken(new MCPClient('http://127.0.0.1:3010'))).toBe('Bearer frag-token');
+    expect(window.localStorage.getItem('code-explorer.httpToken')).toBe('frag-token');
+    expect(window.location.hash).toBe('');
+    expect(await sentToken(new MCPClient('http://127.0.0.1:3010'))).toBe('Bearer frag-token');
+  });
+
+  it('prefers an explicit token and sends it as a Bearer header', async () => {
+    window.localStorage.setItem('code-explorer.httpToken', 'stored-token');
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('[]', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new MCPClient('http://127.0.0.1:3010', 'explicit-token').listRepos().catch(() => undefined);
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer explicit-token');
+    vi.unstubAllGlobals();
   });
 });

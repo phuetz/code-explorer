@@ -31,6 +31,13 @@ function readyLlm(): LlmConfigState {
 }
 
 describe('ChatExports', () => {
+  it('offers printable HTML instead of an unsupported native PDF in server mode', () => {
+    const llm = readyLlm();
+    llm.config!.serverManaged = true;
+    render(<ChatExports llm={llm} />);
+    expect(screen.queryByRole('button', { name:/PDF natif/i })).toBeNull();
+    expect(screen.getByRole('button', { name:/HTML imprimable/i })).toBeTruthy();
+  });
   afterEach(() => {
     vi.restoreAllMocks();
   });

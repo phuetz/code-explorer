@@ -10,6 +10,7 @@ use code_explorer_core::storage::{git, repo_manager};
 /// What the caller asked to keep out of (or back into) the walk.
 #[derive(Debug, Default, Clone)]
 pub struct WalkOptions {
+    pub include_generated: bool,
     /// `--exclude` patterns.
     pub exclude: Vec<String>,
     /// `--include` patterns; they win over every exclusion.
@@ -18,6 +19,9 @@ pub struct WalkOptions {
     pub no_default_excludes: bool,
     /// `--max-files`: refuse a repository bigger than this. 0 disables.
     pub max_files: usize,
+    /// `--include-third-party` / `--include-file` / `--exclude-file`: what the
+    /// dead-code analysis does with third-party files (those a lexical hint marks).
+    pub third_party: super::third_party::ThirdPartyArgs,
 }
 
 impl WalkOptions {
@@ -49,11 +53,35 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let repo_path = Path::new(path)
         .canonicalize()
-        .unwrap_or_else(|_| Path::new(path).to_path_buf());
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "Cannot open repository directory '{path}': {error}. Check that the path exists and is accessible, then run `code-explorer analyze <directory>`."
+            )
+        })?;
+    if !repo_path.is_dir() {
+        anyhow::bail!(
+            "Repository path '{}' is not a directory. Choose the folder containing your source files, for example: code-explorer analyze .",
+            repo_path.display()
+        );
+    }
 
     println!("Indexing repository: {}", repo_path.display());
+    // Refuse a `.codeexplorer` that is a link before the pipeline reads the
+    // manifest or writes anything next to it.
+    repo_manager::ensure_storage_not_linked(&repo_manager::get_storage_path(&repo_path))?;
 
     let exclusions = walk.resolve(&repo_path);
+    let include_generated = walk.include_generated || walk.third_party.include_third_party;
+    let source_options = serde_json::json!({
+        "include_generated": include_generated,
+        "third_party": format!("{:?}", walk.third_party),
+        "include_file": walk.third_party.include_file,
+        "exclude_file": walk.third_party.exclude_file,
+        "exclusions": format!("{exclusions:?}"),
+        "exclude_patterns": exclusions.patterns(),
+        "include_patterns": exclusions.includes(),
+        "include_docs": include_docs,
+    });
     if exclusions.is_empty() {
         println!("Exclusions:  none (--no-default-excludes)");
     } else {
@@ -80,10 +108,45 @@ pub async fn run(
         );
     }
 
-    // Check if already indexed
+    // Reuse an index only when both its revision and source contents still match.
+    // A dirty tree, an older HEAD or an interrupted run must be refreshable
+    // without requiring the caller to know about --force.
     if !force && !incremental && repo_manager::has_index(&repo_path) {
-        println!("Repository already indexed. Use --force to re-index.");
-        return Ok(());
+        let storage = repo_manager::get_storage_path(&repo_path);
+        let meta = repo_manager::load_meta(&storage)?;
+        let head = git::current_commit(&repo_path);
+        let same_revision = meta
+            .as_ref()
+            .zip(head.as_ref())
+            .is_some_and(|(meta, head)| meta.last_commit == *head);
+        let old_manifest = code_explorer_ingest::manifest::load_manifest(
+            &code_explorer_ingest::manifest::manifest_path(&storage),
+        )
+        .ok()
+        .flatten();
+        let entries =
+            code_explorer_ingest::phases::structure::walk_repository_with(&repo_path, &exclusions)?;
+        let mut current_manifest =
+            code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
+        let docs =
+            code_explorer_ingest::phases::docs::walk_documents_with(&repo_path, &exclusions)?;
+        if include_docs.unwrap_or_else(|| {
+            code_explorer_ingest::phases::docs::should_index_docs(entries.len(), docs.len())
+        }) {
+            code_explorer_ingest::manifest::add_documents(&mut current_manifest, &repo_path, &docs);
+        }
+        let same_sources = old_manifest.as_ref().is_some_and(|old| {
+            code_explorer_ingest::manifest::diff_manifests(old, &current_manifest).is_empty()
+        });
+        let same_options = std::fs::read(storage.join("analyze.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .is_some_and(|saved| saved["source_options"] == source_options);
+        if same_revision && same_sources && same_options {
+            println!("Repository already indexed and up-to-date.");
+            return Ok(());
+        }
+        println!("Refreshing the existing index (revision or working tree changed).");
     }
 
     if incremental && !force {
@@ -119,14 +182,16 @@ pub async fn run(
     let llm_config = if llm_enrich {
         match super::generate::load_llm_config() {
             Some(cfg) => {
-                let mut enrich_cfg = code_explorer_ingest::phases::llm_enrichment::LlmEnrichmentConfig {
-                    base_url: cfg.base_url,
-                    api_key: cfg.api_key,
-                    model: cfg.model,
-                    max_tokens: cfg.max_tokens,
-                    reasoning_effort: cfg.reasoning_effort,
-                    ..Default::default()
-                };
+                let mut enrich_cfg =
+                    code_explorer_ingest::phases::llm_enrichment::LlmEnrichmentConfig {
+                        base_url: cfg.base_url,
+                        api_key: cfg.api_key,
+                        model: cfg.model,
+                        max_tokens: cfg.max_tokens,
+                        reasoning_effort: cfg.reasoning_effort,
+                        temperature: cfg.temperature,
+                        ..Default::default()
+                    };
                 if let Some(budget) = llm_token_budget {
                     enrich_cfg.token_budget = budget;
                 }
@@ -155,6 +220,8 @@ pub async fn run(
         llm_enrich: llm_config,
         include_docs,
         exclusions: Some(exclusions.clone()),
+        third_party: walk.third_party.policy(&repo_path)?,
+        include_generated,
     };
 
     let result = code_explorer_ingest::pipeline::run_pipeline(&repo_path, Some(tx), options).await;
@@ -165,34 +232,7 @@ pub async fn run(
 
     match result {
         Ok(result) => {
-            println!("\nIndexing complete!");
-            println!("  Files:       {}", result.total_file_count);
-            println!("  Parsed:      {}", result.parsed_files);
-            println!("  Nodes:       {}", result.graph.node_count());
-            println!("  Edges:       {}", result.graph.relationship_count());
-            if result.doc_stats.documents > 0 {
-                println!(
-                    "  Documents:   {} ({} headings, {} internal links)",
-                    result.doc_stats.documents,
-                    result.doc_stats.headings,
-                    result.doc_stats.links_resolved
-                );
-            }
-            println!("  Communities: {}", result.community_count);
-            println!("  Processes:   {}", result.process_count);
-            println!(
-                "  Duration:    {:.2}s ({} ms)",
-                result.total_duration_ms as f64 / 1000.0,
-                result.total_duration_ms
-            );
-            if !result.phase_timings.is_empty() {
-                println!("  Phase breakdown:");
-                for pt in &result.phase_timings {
-                    println!("    {:<18} {:>7} ms", pt.name, pt.duration_ms);
-                }
-            }
-
-            // Save metadata
+            // Prepare metadata; publish it after persistence succeeds.
             let commit = git::current_commit(&repo_path).unwrap_or_else(|| "unknown".to_string());
             let meta = repo_manager::RepoMeta {
                 repo_path: repo_path.display().to_string(),
@@ -200,6 +240,7 @@ pub async fn run(
                 indexed_at: chrono_now(),
                 schema_version: None,
                 stats: Some(repo_manager::RepoStats {
+                    excluded_sources: result.excluded_sources.clone(),
                     files: Some(result.total_file_count),
                     nodes: Some(result.graph.node_count()),
                     edges: Some(result.graph.relationship_count()),
@@ -212,18 +253,6 @@ pub async fn run(
             };
 
             let storage_paths = repo_manager::get_storage_paths(&repo_path);
-            repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
-            std::fs::write(storage_paths.storage_path.join("analyze.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "parsed_files": result.parsed_files,
-                    "total_files": result.total_file_count,
-                    "duration_ms": result.total_duration_ms,
-                    "fallback_reason": result.incremental_fallback,
-                    "resolution_scope": "repository",
-                    "local_enrichments": result.local_enrichments
-                }))?)?;
-            repo_manager::register_repo(&repo_path, &meta)?;
-
             // Persist the detailed performance metrics (per-phase breakdown + throughput).
             {
                 let secs = result.total_duration_ms as f64 / 1000.0;
@@ -266,8 +295,15 @@ pub async fn run(
                     &repo_path,
                     &exclusions,
                 )?;
-                let manifest =
+                let mut manifest =
                     code_explorer_ingest::manifest::build_manifest_from_entries(&file_entries);
+                if result.doc_stats.documents > 0 {
+                    let docs = code_explorer_ingest::phases::docs::walk_documents_with(
+                        &repo_path,
+                        &exclusions,
+                    )?;
+                    code_explorer_ingest::manifest::add_documents(&mut manifest, &repo_path, &docs);
+                }
                 let manifest_file =
                     code_explorer_ingest::manifest::manifest_path(&storage_paths.storage_path);
                 code_explorer_ingest::manifest::save_manifest(&manifest, &manifest_file)?;
@@ -279,7 +315,11 @@ pub async fn run(
             let csv_start = std::time::Instant::now();
             let csv_dir = storage_paths.storage_path.join("csv");
             std::fs::create_dir_all(&csv_dir)?;
-            code_explorer_db::csv_generator::generate_all_csvs(&result.graph, &repo_path, &csv_dir)?;
+            code_explorer_db::csv_generator::generate_all_csvs(
+                &result.graph,
+                &repo_path,
+                &csv_dir,
+            )?;
             println!("  CSVs saved ({} ms)", csv_start.elapsed().as_millis());
 
             // Load CSVs into KuzuDB (when the kuzu-backend feature is enabled)
@@ -292,6 +332,51 @@ pub async fn run(
                 db.bulk_load_csv(&csv_dir)?;
                 db.close()?;
                 println!("  KuzuDB loaded successfully.");
+            }
+
+            std::fs::write(
+                storage_paths.storage_path.join("analyze.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "parsed_files": result.parsed_files,
+                    "total_files": result.total_file_count,
+                    "duration_ms": result.total_duration_ms,
+                    "fallback_reason": result.incremental_fallback,
+                    "resolution_scope": "repository",
+                    "local_enrichments": result.local_enrichments,
+                    "source_options": source_options
+                }))?,
+            )?;
+            repo_manager::register_repo(&repo_path, &meta)?;
+            // Publish freshness only after all required persistence succeeds.
+            repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
+
+            // Print summary
+            println!("\nIndexing complete!");
+            println!("  Files:       {}", result.total_file_count);
+            println!("  Parsed:      {}", result.parsed_files);
+            println!("  Nodes:       {}", result.graph.node_count());
+            super::utils::warn_if_no_symbols(&result.graph);
+            println!("  Edges:       {}", result.graph.relationship_count());
+            if result.doc_stats.documents > 0 {
+                println!(
+                    "  Documents:   {} ({} headings, {} internal links)",
+                    result.doc_stats.documents,
+                    result.doc_stats.headings,
+                    result.doc_stats.links_resolved
+                );
+            }
+            println!("  Communities: {}", result.community_count);
+            println!("  Processes:   {}", result.process_count);
+            println!(
+                "  Duration:    {:.2}s ({} ms)",
+                result.total_duration_ms as f64 / 1000.0,
+                result.total_duration_ms
+            );
+            if !result.phase_timings.is_empty() {
+                println!("  Phase breakdown:");
+                for pt in &result.phase_timings {
+                    println!("    {:<18} {:>7} ms", pt.name, pt.duration_ms);
+                }
             }
 
             println!("  Done! Run 'code-explorer mcp' to start the MCP server.");
@@ -357,9 +442,7 @@ fn over_budget_message(
     let suggestion: Vec<String> = largest
         .iter()
         .filter(|d| {
-            d.path != "."
-                && d.candidates > 0
-                && dominant.map_or(true, |dom| dom.path != d.path)
+            d.path != "." && d.candidates > 0 && dominant.map_or(true, |dom| dom.path != d.path)
         })
         .take(3)
         .map(|d| format!("--exclude {}", d.path))
@@ -416,7 +499,7 @@ mod tests {
     #[test]
     fn defaults_are_on_without_flags() {
         let rules = WalkOptions::default().resolve(Path::new("/nonexistent-repo"));
-        assert!(rules.is_excluded("node_modules/react/index.js"));
+        assert!(rules.is_excluded("target/debug/build.rs"));
         assert!(rules.is_excluded("_archive/old.ts"));
         assert!(!rules.is_excluded("src/app.ts"));
     }
@@ -440,7 +523,7 @@ mod tests {
             ..Default::default()
         };
         let rules = opts.resolve(Path::new("/nonexistent-repo"));
-        assert!(rules.is_excluded("node_modules/react/index.js"));
+        assert!(rules.is_excluded("target/debug/build.rs"));
         assert!(rules.is_excluded("vendor/lib.php"));
         assert!(rules.is_excluded("tests/fixtures/big.ts"));
     }
@@ -453,7 +536,7 @@ mod tests {
         };
         let rules = opts.resolve(Path::new("/nonexistent-repo"));
         assert!(!rules.is_excluded("build/generated/app.ts"));
-        assert!(rules.is_excluded("node_modules/react/index.js"));
+        assert!(rules.is_excluded("target/debug/build.rs"));
     }
 
     #[test]
@@ -463,10 +546,30 @@ mod tests {
             candidates: 61_234,
             walked: 70_000,
             dirs: vec![
-                DirTally { path: "node_modules".into(), candidates: 41_200, walked: 48_000, bytes: 2_200_000_000 },
-                DirTally { path: "_archive".into(), candidates: 15_000, walked: 15_500, bytes: 14_000_000 },
-                DirTally { path: "src".into(), candidates: 5_000, walked: 6_000, bytes: 30_000_000 },
-                DirTally { path: ".".into(), candidates: 34, walked: 500, bytes: 900_000 },
+                DirTally {
+                    path: "node_modules".into(),
+                    candidates: 41_200,
+                    walked: 48_000,
+                    bytes: 2_200_000_000,
+                },
+                DirTally {
+                    path: "_archive".into(),
+                    candidates: 15_000,
+                    walked: 15_500,
+                    bytes: 14_000_000,
+                },
+                DirTally {
+                    path: "src".into(),
+                    candidates: 5_000,
+                    walked: 6_000,
+                    bytes: 30_000_000,
+                },
+                DirTally {
+                    path: ".".into(),
+                    candidates: 34,
+                    walked: 500,
+                    bytes: 900_000,
+                },
             ],
         };
         let msg = over_budget_message(Path::new("/repo"), &scan, 50_000);
@@ -492,9 +595,24 @@ mod tests {
             candidates: 5_525,
             walked: 7_003,
             dirs: vec![
-                DirTally { path: "src".into(), candidates: 5_342, walked: 5_394, bytes: 64_000_000 },
-                DirTally { path: "e2e".into(), candidates: 82, walked: 106, bytes: 664_000 },
-                DirTally { path: "scripts".into(), candidates: 38, walked: 103, bytes: 621_000 },
+                DirTally {
+                    path: "src".into(),
+                    candidates: 5_342,
+                    walked: 5_394,
+                    bytes: 64_000_000,
+                },
+                DirTally {
+                    path: "e2e".into(),
+                    candidates: 82,
+                    walked: 106,
+                    bytes: 664_000,
+                },
+                DirTally {
+                    path: "scripts".into(),
+                    candidates: 38,
+                    walked: 103,
+                    bytes: 621_000,
+                },
             ],
         };
         let msg = over_budget_message(Path::new("/repo"), &scan, 1);
@@ -503,7 +621,10 @@ mod tests {
             msg.contains("'src' alone holds 5342 of the 5525 candidates"),
             "the message must name the dominant directory:\n{msg}"
         );
-        assert!(!msg.contains("--exclude src"), "never suggest excluding it:\n{msg}");
+        assert!(
+            !msg.contains("--exclude src"),
+            "never suggest excluding it:\n{msg}"
+        );
         assert!(msg.contains("--exclude e2e --exclude scripts"));
         assert!(
             msg.contains("Raise the ceiling — this repository really is that big"),
@@ -515,7 +636,11 @@ mod tests {
     #[test]
     fn over_budget_message_survives_a_repository_with_no_subdirectory() {
         use code_explorer_ingest::phases::structure::CandidateScan;
-        let scan = CandidateScan { candidates: 10, walked: 10, dirs: Vec::new() };
+        let scan = CandidateScan {
+            candidates: 10,
+            walked: 10,
+            dirs: Vec::new(),
+        };
         let msg = over_budget_message(Path::new("/repo"), &scan, 5);
         assert!(msg.contains("--exclude <directory>"));
         assert!(!msg.contains("Largest directories"));
@@ -524,7 +649,7 @@ mod tests {
     #[test]
     fn describe_truncates_the_long_default_list() {
         let line = describe(&ExclusionRules::with_defaults());
-        assert!(line.contains("node_modules"));
+        assert!(line.contains("target"));
         assert!(line.contains("more"));
     }
 }

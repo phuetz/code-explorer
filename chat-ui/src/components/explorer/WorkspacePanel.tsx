@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Braces,
@@ -366,9 +366,12 @@ function SourceExplorer({
   const [treeState, setTreeState] = useState<{
     repo: string | null;
     files: FileTreeNode[];
+    nextOffset?: number | null;
     error: string | null;
   }>({ repo: null, files: [], error: null });
   const [filter, setFilter] = useState('');
+  const fileRequestVersion = useRef(0);
+  const [loadingMoreFiles, setLoadingMoreFiles] = useState(false);
   const [showRelatedOnly, setShowRelatedOnly] = useState(false);
   const [manuallyExpandedPaths, setManuallyExpandedPaths] = useState<Set<string>>(new Set());
   const [manuallyCollapsedPaths, setManuallyCollapsedPaths] = useState<Set<string>>(new Set());
@@ -390,21 +393,22 @@ function SourceExplorer({
   const treeLoading = treeState.repo !== repo;
   const treeError = treeLoading ? null : treeState.error;
   const treeReady = !treeLoading && !treeError;
+  const treeComplete = treeReady && treeState.nextOffset == null && !filter;
   const indexedSourcePaths = useMemo(() => collectFilePathSet(treeState.files), [treeState.files]);
   const verifiedRelatedSourceGroups = useMemo(
-    () => filterExistingSourceGroups(relatedSourceGroups, indexedSourcePaths, treeReady),
-    [indexedSourcePaths, relatedSourceGroups, treeReady]
+    () => filterExistingSourceGroups(relatedSourceGroups, indexedSourcePaths, treeComplete),
+    [indexedSourcePaths, relatedSourceGroups, treeComplete]
   );
   const rejectedRelatedSourceGroups = useMemo(
-    () => filterMissingSourceGroups(relatedSourceGroups, indexedSourcePaths, treeReady),
-    [indexedSourcePaths, relatedSourceGroups, treeReady]
+    () => filterMissingSourceGroups(relatedSourceGroups, indexedSourcePaths, treeComplete),
+    [indexedSourcePaths, relatedSourceGroups, treeComplete]
   );
   const verifiedHighlightedSourcePaths = useMemo(
-    () => filterExistingPathSet(highlightedSourcePaths, indexedSourcePaths, treeReady),
-    [highlightedSourcePaths, indexedSourcePaths, treeReady]
+    () => filterExistingPathSet(highlightedSourcePaths, indexedSourcePaths, treeComplete),
+    [highlightedSourcePaths, indexedSourcePaths, treeComplete]
   );
   const activePathMissing =
-    !!activePath && treeReady && !indexedSourcePaths.has(normalizePath(activePath));
+    !!activePath && treeComplete && !indexedSourcePaths.has(normalizePath(activePath));
   const sourcePathToLoad = activePath && treeReady && !activePathMissing ? activePath : null;
   const activeTargetKey = sourcePathToLoad
     ? `${repo}:${sourcePathToLoad}:${activeStartLine ?? ''}:${activeEndLine ?? ''}`
@@ -417,10 +421,12 @@ function SourceExplorer({
 
   useEffect(() => {
     let alive = true;
+    fileRequestVersion.current += 1;
+    setLoadingMoreFiles(false);
     void mcpClient
-      .fileTree(repo)
-      .then((files) => {
-        if (alive) setTreeState({ repo, files, error: null });
+      .filePage(repo, { q: filter })
+      .then((page) => {
+        if (alive) setTreeState({ repo, ...page, error: null });
       })
       .catch((error) => {
         if (alive) {
@@ -434,7 +440,21 @@ function SourceExplorer({
     return () => {
       alive = false;
     };
-  }, [repo]);
+  }, [repo, filter]);
+
+  const loadMoreFiles = async () => {
+    if (treeState.nextOffset == null || loadingMoreFiles) return;
+    const version = fileRequestVersion.current;
+    setLoadingMoreFiles(true);
+    try {
+      const page = await mcpClient.filePage(repo, { offset: treeState.nextOffset, q: filter });
+      if (version === fileRequestVersion.current) setTreeState((current) => ({ ...current, files: mergeFileTrees(current.files, page.files), nextOffset: page.nextOffset }));
+    } catch (error) {
+      if (version === fileRequestVersion.current) setTreeState((current) => ({ ...current, error: String(error) }));
+    } finally {
+      if (version === fileRequestVersion.current) setLoadingMoreFiles(false);
+    }
+  };
 
   useEffect(() => {
     if (!sourcePathToLoad || !activeTargetKey) return;
@@ -713,6 +733,7 @@ function SourceExplorer({
               onOpenFile={(path) => void openFile(path)}
             />
           )}
+          {treeState.nextOffset != null && <button className="m-2 rounded border px-3 py-1 text-xs" disabled={loadingMoreFiles} onClick={() => void loadMoreFiles()}>Charger plus de fichiers</button>}
         </div>
         <div className="min-h-0 overflow-hidden">
           {sourceLoading ? (
@@ -1335,6 +1356,15 @@ function SourceGraphInsights({
       )}
     </div>
   );
+}
+
+function mergeFileTrees(first: FileTreeNode[], next: FileTreeNode[]): FileTreeNode[] {
+  const nodes = new Map(first.map((node) => [node.path, node]));
+  for (const node of next) {
+    const previous = nodes.get(node.path);
+    nodes.set(node.path, previous?.isDir ? { ...node, children: mergeFileTrees(previous.children, node.children) } : node);
+  }
+  return [...nodes.values()];
 }
 
 function FileTree({

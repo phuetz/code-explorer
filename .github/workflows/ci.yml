@@ -16,11 +16,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Publication privacy guard
+        run: |
+          python3 scripts/check-versions.py
+          python3 scripts/check-publication.py --self-test --network-only
+          python3 -m unittest discover -s scripts -p 'test_*publication.py'
+
+      # The Rust output crate embeds the existing locked Mermaid dependency.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
+
+      - name: Prepare embedded Mermaid
+        working-directory: crates/code-explorer-desktop/ui
+        run: npm ci --ignore-scripts
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Mermaid sandbox regression
+        run: node --test crates/code-explorer-output/tests/render-mermaid.test.cjs
 
       - name: cargo check
         run: cargo check --workspace --exclude code-explorer-desktop
@@ -39,9 +63,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The Rust output crate embeds the existing locked Mermaid dependency.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
+
+      - name: Prepare embedded Mermaid
+        working-directory: crates/code-explorer-desktop/ui
+        run: npm ci --ignore-scripts
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Windows launcher syntax
+        run: python -m unittest discover -s scripts -p test_windows_launchers.py
 
       - name: cargo test
         run: cargo test --workspace --exclude code-explorer-desktop
@@ -54,7 +96,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: crates/code-explorer-desktop/ui/package-lock.json
 
@@ -91,7 +133,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: npm audit
         working-directory: crates/code-explorer-desktop/ui

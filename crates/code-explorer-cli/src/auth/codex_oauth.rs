@@ -723,7 +723,7 @@ mod tests {
         let tokens = OauthTokens {
             id_token: unsigned_jwt(json!({
                 "https://api.openai.com/profile": {
-                    "email": "patrice@example.com"
+                    "email": "user@example.com"
                 },
                 "https://api.openai.com/auth": {
                     "chatgpt_account_id": "acct_123",
@@ -740,7 +740,7 @@ mod tests {
 
         assert_eq!(auth.access_token, "access-token");
         assert_eq!(auth.account_id.as_deref(), Some("acct_123"));
-        assert_eq!(auth.email.as_deref(), Some("patrice@example.com"));
+        assert_eq!(auth.email.as_deref(), Some("user@example.com"));
         assert_eq!(auth.plan_type.as_deref(), Some("plus"));
         assert!(auth.is_fedramp);
     }

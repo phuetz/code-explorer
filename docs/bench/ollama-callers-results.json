@@ -1,0 +1,38 @@
+{
+  "corpus_commit": "36a6e994d2f6c4ab94b3555185154d069e5dba87",
+  "encoding": "o200k_base",
+  "official_release_0_2_1": {
+    "encoding": "o200k_base",
+    "files": 26,
+    "grep_lines": 58,
+    "tokens": {
+      "ce-cli": 403,
+      "ce-mcp": 2071,
+      "grep": 1100,
+      "files": 153705
+    },
+    "oracle": {
+      "call_sites": 56,
+      "calling_functions": 48,
+      "missing": [],
+      "extra": []
+    }
+  },
+  "launch_candidate": {
+    "encoding": "o200k_base",
+    "files": 26,
+    "grep_lines": 58,
+    "tokens": {
+      "ce-cli": 1890,
+      "ce-mcp": 3739,
+      "grep": 1100,
+      "files": 153705
+    },
+    "oracle": {
+      "call_sites": 56,
+      "calling_functions": 48,
+      "missing": [],
+      "extra": []
+    }
+  }
+}

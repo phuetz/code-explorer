@@ -13,9 +13,13 @@ use code_explorer_core::graph::KnowledgeGraph;
 
 use super::utils::*;
 
-pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<()> {
-    let wiki_dir = repo_path.join("wiki");
-    std::fs::create_dir_all(&wiki_dir)?;
+/// Writes pages directly into `wiki_dir`; the caller safely publishes the tree.
+pub(super) fn generate_wiki(
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    wiki_dir: &Path,
+) -> Result<()> {
+    std::fs::create_dir_all(wiki_dir)?;
 
     let communities = collect_communities(graph);
     let edge_map = build_edge_map(graph);
@@ -31,7 +35,15 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
     let mut used_filenames_wiki: HashSet<String> = HashSet::new();
 
     for info in communities.values() {
-        let base = sanitize_filename(&info.label);
+        let label = if info.label.trim().is_empty() || info.label.eq_ignore_ascii_case("unnamed") {
+            repo_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("repository")
+        } else {
+            &info.label
+        };
+        let base = sanitize_filename(label);
         let filename = if used_filenames_wiki.contains(&base) {
             let mut candidate = base.clone();
             let mut counter = 2;
@@ -48,7 +60,8 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
         let mut f = std::fs::File::create(&out_path)?;
 
         debug!("Processing community: {}", info.label);
-        writeln!(f, "# {}", info.label)?;
+        writeln!(f, "# {}", label)?;
+        writeln!(f, "\n<!-- GNX:LEAD -->")?;
         writeln!(f)?;
         if let Some(desc) = &info.description {
             writeln!(f, "{desc}")?;
@@ -63,6 +76,7 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
         let member_set: HashSet<&str> = info.member_ids.iter().map(|s| s.as_str()).collect();
 
         writeln!(f, "## Members")?;
+        writeln!(f, "<!-- GNX:INTRO:members -->")?;
         writeln!(f)?;
         writeln!(f, "| Symbol | Type | File | Lines |")?;
         writeln!(f, "|--------|------|------|-------|")?;
@@ -117,6 +131,7 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
 
         if !internal_calls.is_empty() {
             writeln!(f, "## Internal Calls")?;
+            writeln!(f, "<!-- GNX:INTRO:internal-calls -->")?;
             writeln!(f)?;
             for (src, tgt) in &internal_calls {
                 writeln!(f, "- `{src}` -> `{tgt}`")?;
@@ -126,6 +141,7 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
 
         if !external_deps.is_empty() {
             writeln!(f, "## External Dependencies")?;
+            writeln!(f, "<!-- GNX:INTRO:external-dependencies -->")?;
             writeln!(f)?;
             for (src, tgt) in &external_deps {
                 writeln!(f, "- `{src}` -> `{tgt}`")?;
@@ -136,6 +152,7 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
         // Files
         if !files_set.is_empty() {
             writeln!(f, "## Files")?;
+            writeln!(f, "<!-- GNX:INTRO:files -->")?;
             writeln!(f)?;
             for file_path in &files_set {
                 writeln!(f, "- `{file_path}`")?;
@@ -143,7 +160,8 @@ pub(super) fn generate_wiki(graph: &KnowledgeGraph, repo_path: &Path) -> Result<
             writeln!(f)?;
         }
 
-        println!("  {} wiki/{filename}.md", "OK".green(),);
+        writeln!(f, "<!-- GNX:CLOSING -->")?;
+        println!("  {} {filename}.md", "OK".green());
     }
 
     info!("Documentation generated: {} pages", communities.len());

@@ -353,11 +353,21 @@ pub struct ChatConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
+    /// Optional in the saved file (a config without it used to be rejected).
+    #[serde(default = "default_chat_max_tokens")]
     pub max_tokens: u32,
     /// Reasoning effort level for models that support thinking (e.g. Gemini).
     /// Values: "none", "low", "medium", "high". Empty or "none" means disabled.
     #[serde(default)]
     pub reasoning_effort: String,
+    /// Sampling temperature, sent ONLY when set here. Claude 5.x refuses the
+    /// parameter (400 "deprecated"), so there is no imposed default for it.
+    #[serde(default)]
+    pub temperature: Option<f64>,
+}
+
+fn default_chat_max_tokens() -> u32 {
+    4096
 }
 
 impl Default for ChatConfig {
@@ -367,8 +377,9 @@ impl Default for ChatConfig {
             api_key: String::new(),
             base_url: "http://localhost:11434/v1".to_string(),
             model: "llama3.2".to_string(),
-            max_tokens: 4096,
+            max_tokens: default_chat_max_tokens(),
             reasoning_effort: String::new(),
+            temperature: None,
         }
     }
 }

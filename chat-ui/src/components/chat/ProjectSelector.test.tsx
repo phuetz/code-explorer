@@ -177,7 +177,7 @@ describe('ProjectSelector', () => {
 
     expect(screen.queryByText('Erreur')).toBeNull();
     expect(screen.getByText(/Aucun projet indexé/i)).toBeTruthy();
-    expect(screen.getByText(/code-explorer\.cmd analyze -Repo/i)).toBeTruthy();
+    expect(screen.getByText(/code-explorer analyze/i)).toBeTruthy();
   });
 
   it('copies actionable diagnostics when the backend project list fails', async () => {
@@ -205,7 +205,7 @@ describe('ProjectSelector', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     const diagnostic = writeText.mock.calls[0][0];
     expect(diagnostic).toContain('list_repos: HTTP 502 Bad Gateway');
-    expect(diagnostic).toContain('.\\code-explorer.cmd doctor');
-    expect(diagnostic).toContain('.\\code-explorer.cmd chat -RestartBackend');
+    expect(diagnostic).toContain('code-explorer status');
+    expect(diagnostic).toContain('code-explorer serve-chat --repo <chemin-indexé>');
   });
 });

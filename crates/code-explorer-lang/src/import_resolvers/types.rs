@@ -111,6 +111,16 @@ impl SuffixIndex {
     }
 }
 
+/// One package of a JS workspace, keyed later by its `package.json` `name`.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspacePackage {
+    /// Directory relative to the repository, `/`-separated, empty at the root.
+    pub dir: String,
+    /// Export subpath (`""` for the package root) → candidate files, repo-relative.
+    /// Source rewrites come before the published `dist/` path.
+    pub entries: HashMap<String, Vec<String>>,
+}
+
 /// Language-specific import configurations.
 #[derive(Debug, Default)]
 pub struct ImportConfigs {
@@ -122,6 +132,9 @@ pub struct ImportConfigs {
     pub go_module: Option<String>,
     /// PHP: composer.json PSR-4 autoload mappings
     pub php_autoload: Option<HashMap<String, String>>,
+    /// JS workspace packages by `package.json` name. A name that occurs twice
+    /// is absent: picking one would bind the wrong package.
+    pub workspace_packages: HashMap<String, WorkspacePackage>,
 }
 
 /// Common file extensions to try when resolving imports.

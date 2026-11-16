@@ -2,12 +2,19 @@
 
 use std::path::PathBuf;
 
-use colored::Colorize;
+use super::third_party::{GitFilter, ThirdPartyArgs};
 use code_explorer_git::coupling::analyze_coupling;
 use code_explorer_output::terminal::TerminalFormatter;
 use code_explorer_output::traits::OutputFormatter;
+use colored::Colorize;
 
-pub fn run(min_shared: u32, path: Option<&str>, json: bool) -> anyhow::Result<()> {
+pub fn run(
+    min_shared: u32,
+    since_days: u32,
+    path: Option<&str>,
+    json: bool,
+    third_party: &ThirdPartyArgs,
+) -> anyhow::Result<()> {
     let repo_path = match path {
         Some(p) => PathBuf::from(p)
             .canonicalize()
@@ -15,8 +22,19 @@ pub fn run(min_shared: u32, path: Option<&str>, json: bool) -> anyhow::Result<()
         None => std::env::current_dir()?,
     };
 
-    let couplings = analyze_coupling(&repo_path, min_shared, Some(180))
+    let mut couplings = analyze_coupling(&repo_path, min_shared, Some(since_days))
         .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let filter = GitFilter::new(&repo_path, &third_party.policy(&repo_path)?);
+    couplings.retain(|c| filter.keeps(&c.file_a) && filter.keeps(&c.file_b));
+
+    if !filter.included() {
+        // stderr: the JSON array on stdout keeps its shape.
+        eprintln!(
+            "{} {} fichiers tiers exclus (option --include-third-party pour les inclure)",
+            "Info:".cyan().bold(),
+            filter.excluded_paths.get()
+        );
+    }
 
     if couplings.is_empty() {
         if json {

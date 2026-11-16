@@ -10,8 +10,8 @@ Code Explorer is licensed under the [Business Source License 1.1](LICENSE). By c
 
 ### Prerequisites
 
-- **Rust** 1.75+ (`rustup` recommended)
-- **Node.js** 20+ (for the desktop app frontend)
+- **Rust** 1.88+ (`rustup` recommended)
+- **Node.js** 22.12+ (for the desktop app frontend)
 - **git** (for git analytics features)
 
 ### Build
@@ -24,18 +24,18 @@ cd code-explorer
 # Build the CLI
 cargo build -p code-explorer-cli
 
-# Build everything
-cargo build --workspace
+# Check all engine and CLI crates
+cargo build --workspace --exclude code-explorer-desktop
 
 # Build the desktop app frontend
-cd crates/code-explorer-desktop/ui && npm install && npm run build && cd ../../..
+cd crates/code-explorer-desktop/ui && npm ci && npm run build
 ```
 
 ### Test
 
 ```bash
 # Run all tests
-cargo test --workspace
+cargo test --workspace --exclude code-explorer-desktop
 
 # Run tests for a specific crate
 cargo test -p code-explorer-ingest
@@ -44,7 +44,7 @@ cargo test -p code-explorer-ingest
 cargo test -p code-explorer-cli --test cli_integration
 
 # Clippy (lint)
-cargo clippy --workspace
+cargo clippy --workspace --exclude code-explorer-desktop
 
 # TypeScript check
 cd crates/code-explorer-desktop/ui && npx tsc --noEmit
@@ -52,25 +52,36 @@ cd crates/code-explorer-desktop/ui && npx tsc --noEmit
 
 ## Project Structure
 
-14 crates in `crates/`, organized in layers:
+12 active crates in `crates/`, organized in layers:
 
 | Layer | Crate | Role |
 |-------|-------|------|
 | **Binary** | `code-explorer-cli` | CLI tool |
 | **Desktop** | `code-explorer-desktop` | Tauri v2 + React 19 app |
-| **Protocol** | `code-explorer-mcp` | MCP server (30 tools) |
+| **Protocol** | `code-explorer-mcp` | MCP server (7 tools by default; 30 with `--all-tools --sfd-tools`) |
 | **Analytics** | `code-explorer-git` | Git history analysis |
 | **Search** | `code-explorer-search` | BM25 + semantic search |
 | **Storage** | `code-explorer-db` | Database adapter |
-| **Pipeline** | `code-explorer-ingest` | 6-phase ingestion |
+| **Pipeline** | `code-explorer-ingest` | 7 static phases plus optional enrichment (phase 8) |
+| **Output** | `code-explorer-output` | HTML, Markdown, DOCX, PDF and vault exports |
+| **Query** | `code-explorer-query` | Graph query execution |
+| **Documents** | `code-explorer-rag` | Document ingestion and graph anchoring |
 | **Language** | `code-explorer-lang` | 14 tree-sitter providers |
 | **Core** | `code-explorer-core` | Types, graph, config |
 
-See [CLAUDE.md](CLAUDE.md) for detailed architecture documentation.
+The numbered pipeline in `pipeline.rs` runs structure (including optional prose),
+parsing, imports, calls, heritage and framework/schema/config passes, community
+and process detection, then dead-code classification. Optional provider-backed
+enrichment is phase 8. Git analytics and index publication run around this pipeline.
+
+The crates are distributed together through source and binary releases;
+`publish = false` prevents accidental individual crates.io publication.
+See [CLAUDE.md](CLAUDE.md) for detailed architecture documentation and
+[BUILDING-COLD.md](docs/BUILDING-COLD.md) for the Tauri sidecar prerequisites.
 
 ## Code Style
 
-- **Rust**: Follow `cargo clippy` recommendations. No `unwrap()` in production code.
+- **Rust**: Follow `cargo clippy` recommendations. Prefer error propagation in production code; document invariants that justify `unwrap()` or `expect()`.
 - **TypeScript**: Follow `tsc --strict`. Use functional components with hooks.
 - **Commits**: Use conventional commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`).
 - **No dead code**: Remove unused functions, variables, and imports.
@@ -88,6 +99,6 @@ See [CLAUDE.md](CLAUDE.md) for detailed architecture documentation.
 
 1. Fork and create a feature branch
 2. Write tests for new functionality
-3. Ensure `cargo test --workspace` passes
-4. Ensure `cargo clippy --workspace` has no warnings
+3. Ensure `cargo test --workspace --exclude code-explorer-desktop` passes
+4. Run `cargo clippy --workspace --exclude code-explorer-desktop`; CI reports existing warnings without `-D warnings`
 5. Submit PR with a clear description

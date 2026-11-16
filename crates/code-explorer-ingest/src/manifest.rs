@@ -102,6 +102,22 @@ pub fn build_manifest_from_entries(
     manifest
 }
 
+/// Add readable documents using the same byte hashes as incremental updates.
+pub fn add_documents(
+    manifest: &mut FileManifest,
+    repo: &Path,
+    docs: &[crate::phases::docs::DocEntry],
+) {
+    for doc in docs {
+        let path = repo.join(&doc.path);
+        if std::fs::read_to_string(&path).is_ok() {
+            if let Ok(digest) = build_digest(&path) {
+                manifest.files.insert(doc.path.clone(), digest);
+            }
+        }
+    }
+}
+
 fn build_digest(abs_path: &Path) -> io::Result<FileDigest> {
     let metadata = fs::metadata(abs_path)?;
     let modified = metadata
@@ -172,6 +188,7 @@ pub fn diff_manifests(old: &FileManifest, new: &FileManifest) -> Vec<FileChange>
 /// produces a half-written `manifest.json` — readers always observe
 /// either the previous good manifest or the new one.
 pub fn save_manifest(manifest: &FileManifest, path: &Path) -> io::Result<()> {
+    code_explorer_core::storage::repo_manager::ensure_storage_not_linked(path)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

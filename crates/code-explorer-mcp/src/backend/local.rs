@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
-use code_explorer_core::impact::{analyze_impact, ImpactNode};
+use code_explorer_core::impact::{analyze_impact_with_options, ImpactNode, ImpactOptions};
 use code_explorer_core::storage::repo_manager::{self, registry_entry_id, RegistryEntry};
 use code_explorer_db::inmemory::cypher::GraphIndexes;
 use code_explorer_db::inmemory::fts::{fts_result_to_json, FtsIndex, FtsResult};
@@ -28,9 +28,16 @@ use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
 
 use crate::error::{McpError, Result};
 use crate::hints;
+use code_explorer_core::symbol::selection::select_symbol;
 
 /// Local MCP backend: manages connections and dispatches tool calls.
 pub struct LocalBackend {
+    /// HTTP chat mode never follows the global registry or discovers other repos.
+    scoped: bool,
+    default_repo: Option<String>,
+    current_dir: Option<PathBuf>,
+    sfd_tools: bool,
+    all_tools: bool,
     pool: ConnectionPool,
     registry: Vec<RegistryEntry>,
     /// Registry file this backend mirrors. Overridable so tests (and embedders)
@@ -51,6 +58,17 @@ pub struct LocalBackend {
     indexes_cache: HashMap<PathBuf, Arc<GraphIndexes>>,
     /// Cached full-text search index, built lazily.
     fts_cache: HashMap<PathBuf, Arc<FtsIndex>>,
+    browse_cache: HashMap<PathBuf, Arc<BrowseIndex>>,
+    /// Sources already compared with each repository's manifest, so repeated
+    /// queries on a clean index only stat files instead of re-hashing them.
+    verified_sources: HashMap<PathBuf, code_explorer_ingest::freshness::VerifiedSources>,
+}
+
+#[derive(Default)]
+struct BrowseIndex {
+    files: Arc<Vec<String>>,
+    processes: HashMap<String, Vec<(String, Option<u32>)>>,
+    step_counts: HashMap<String, u32>,
 }
 
 /// Cheap disk fingerprint (length + mtime) used to detect a file replaced
@@ -146,6 +164,11 @@ impl LocalBackend {
     /// Create a backend bound to an explicit registry file.
     pub fn with_registry_path(registry_path: PathBuf) -> Self {
         Self {
+            scoped: false,
+            default_repo: None,
+            current_dir: None,
+            sfd_tools: false,
+            all_tools: false,
             pool: ConnectionPool::new(),
             registry: Vec::new(),
             registry_path,
@@ -155,7 +178,133 @@ impl LocalBackend {
             snapshot_fingerprints: HashMap::new(),
             indexes_cache: HashMap::new(),
             fts_cache: HashMap::new(),
+            browse_cache: HashMap::new(),
+            verified_sources: HashMap::new(),
         }
+    }
+
+    /// Explicit default for a stdio MCP session; per-call `repo` still wins.
+    pub fn with_default_repo(mut self, repo: String) -> Self {
+        self.default_repo = Some(repo);
+        self
+    }
+
+    /// Capture the launch directory once, without changing process-wide cwd.
+    pub fn use_current_repo(&mut self) {
+        self.current_dir = std::env::current_dir().ok();
+    }
+
+    pub fn with_sfd_tools(mut self, enabled: bool) -> Self {
+        self.sfd_tools = enabled;
+        self
+    }
+
+    /// Opt into the full catalog for MCP clients. Internal consumers keep direct dispatch.
+    pub fn with_all_tools(mut self, enabled: bool) -> Self {
+        self.all_tools = enabled;
+        self
+    }
+
+    pub fn all_tools_enabled(&self) -> bool {
+        self.all_tools
+    }
+
+    pub fn sfd_tools_enabled(&self) -> bool {
+        self.sfd_tools
+    }
+
+    /// MCP publication and dispatch share both the selected profile and scope.
+    /// Internal chat/desktop consumers still use their direct tool surface.
+    pub fn mcp_tool_allowed(&self, name: &str) -> bool {
+        self.tool_allowed(name)
+            && crate::tools::definitions::tool_enabled(name, self.sfd_tools, self.all_tools)
+    }
+
+    pub fn mcp_tools_list(&self) -> Value {
+        let mut catalogue =
+            crate::tools::definitions::tools_list_json_for_profile(self.sfd_tools, self.all_tools);
+        if let Some(tools) = catalogue["tools"].as_array_mut() {
+            tools.retain(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(|name| self.mcp_tool_allowed(name))
+            });
+        }
+        catalogue
+    }
+
+    pub fn for_repo(path: &std::path::Path) -> Result<Self> {
+        let entry = entry_from_disk(&path.to_string_lossy())
+            .filter(index_is_present)
+            .ok_or_else(|| {
+                McpError::RepoNotFound(
+                    "Run code-explorer analyze on the selected repository first".into(),
+                )
+            })?;
+        let mut backend = Self::new();
+        backend.scoped = true;
+        backend.registry = vec![entry];
+        Ok(backend)
+    }
+
+    /// In web chat, only indexed files may be read (never .env, index or Git internals).
+    pub fn check_source_access(&mut self, repo: &str, path: &str) -> Result<()> {
+        if !self.scoped {
+            return Ok(());
+        }
+        let denied = || McpError::InvalidArguments {
+            tool: "source".into(),
+            reason: "Source unavailable in chat scope".into(),
+        };
+        let normalized = path.replace('\\', "/");
+        let entry = self.resolve_repo(Some(repo))?.clone();
+        let root = std::path::Path::new(&entry.path)
+            .canonicalize()
+            .map_err(|_| denied())?;
+        let canonical = root
+            .join(&normalized)
+            .canonicalize()
+            .map_err(|_| denied())?;
+        let relative = canonical.strip_prefix(&root).map_err(|_| denied())?;
+        let resolved = relative.to_string_lossy().replace('\\', "/");
+        let graph = self
+            .load_cached_snapshot(&std::path::Path::new(&entry.storage_path).join("graph.bin"))?;
+        for candidate in [&normalized, &resolved] {
+            if candidate.starts_with('/')
+                || candidate.contains(':')
+                || candidate.split('/').any(|part| {
+                    matches!(part, ".." | ".git" | ".codeexplorer" | ".env")
+                        || part.starts_with(".env.")
+                })
+            {
+                return Err(denied());
+            }
+            let indexed = graph
+                .nodes_by_file(candidate)
+                .or_else(|| graph.nodes_by_file(&candidate.replace('/', "\\")))
+                .is_some_and(|nodes| !nodes.is_empty());
+            if !indexed {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tool_allowed(&self, name: &str) -> bool {
+        !self.scoped
+            || matches!(
+                name,
+                "list_repos"
+                    | "query"
+                    | "context"
+                    | "impact"
+                    | "search_code"
+                    | "read_file"
+                    | "cypher"
+                    | "get_complexity"
+                    | "find_cycles"
+                    | "list_endpoints"
+            )
     }
 
     fn invalidate_snapshot_caches(&mut self, key: &std::path::Path) {
@@ -163,6 +312,10 @@ impl LocalBackend {
         self.snapshot_fingerprints.remove(key);
         self.indexes_cache.remove(key);
         self.fts_cache.remove(key);
+        self.browse_cache.remove(key);
+        if let Some(storage) = key.parent() {
+            let _ = self.pool.disconnect(&storage.join("db"));
+        }
     }
 
     /// Load a snapshot from disk, returning a cached `Arc<KnowledgeGraph>` if already loaded.
@@ -197,9 +350,7 @@ impl LocalBackend {
                 Ok(graph) => graph,
                 Err(error) => {
                     self.invalidate_snapshot_caches(&key);
-                    return Err(McpError::Internal(format!(
-                        "Failed to load graph: {error}"
-                    )));
+                    return Err(McpError::Internal(format!("Failed to load graph: {error}")));
                 }
             };
             let loaded_fingerprint = match FileFingerprint::read(snap_path) {
@@ -258,6 +409,43 @@ impl LocalBackend {
         Ok((graph, indexes, fts))
     }
 
+    fn browse_index(&mut self, path: &std::path::Path, graph: &KnowledgeGraph) -> Arc<BrowseIndex> {
+        self.browse_cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let mut browse = BrowseIndex::default();
+                let mut files: Vec<String> = graph
+                    .iter_nodes()
+                    .filter(|n| n.label == NodeLabel::File)
+                    .map(|n| n.properties.file_path.replace('\\', "/"))
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                files.sort();
+                files.dedup();
+                browse.files = Arc::new(files);
+                for rel in graph
+                    .iter_relationships()
+                    .filter(|r| r.rel_type == RelationshipType::StepInProcess)
+                {
+                    browse
+                        .processes
+                        .entry(rel.source_id.clone())
+                        .or_default()
+                        .push((rel.target_id.clone(), rel.step));
+                    *browse.step_counts.entry(rel.target_id.clone()).or_default() += 1;
+                }
+                Arc::new(browse)
+            })
+            .clone()
+    }
+
+    pub fn indexed_file_paths(&mut self, repo: &str) -> Result<Arc<Vec<String>>> {
+        let entry = self.resolve_repo(Some(repo))?;
+        let path = PathBuf::from(&entry.storage_path).join("graph.bin");
+        let graph = self.load_cached_snapshot(&path)?;
+        Ok(self.browse_index(&path, &graph).files.clone())
+    }
+
     /// Resolve an indexed repository and return cached graph/search indexes for it.
     ///
     /// This is used by the HTTP REST transport for browser-native read-only
@@ -290,7 +478,15 @@ impl LocalBackend {
             "description": p.description,
             "enrichedBy": p.enriched_by,
             "complexity": p.complexity,
-            "isDeadCandidate": p.is_dead_candidate,
+            "isDeadCandidate": if p.liveness_status.is_some() { p.is_dead_candidate } else { None },
+            "livenessStatus": p.liveness_status.as_deref().unwrap_or("unknown"),
+            "livenessReason": p.liveness_reason.as_deref().unwrap_or(if matches!(node.label, NodeLabel::Function | NodeLabel::Method) {
+                "no liveness provenance recorded; reindex to assess static references"
+            } else {
+                "liveness is not assessed for this symbol kind"
+            }),
+            "runtimeCoverage": "unknown",
+            "traceEvidence": "static-instrumentation-only",
             "isTraced": p.is_traced,
             "traceCallCount": p.trace_call_count,
             "entryPointScore": p.entry_point_score,
@@ -313,13 +509,8 @@ impl LocalBackend {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Option<String> {
-        let full_path = repo_path.join(file_path);
-        let canonical_repo = repo_path.canonicalize().ok()?;
-        let canonical_file = full_path.canonicalize().ok()?;
-        if !canonical_file.starts_with(&canonical_repo) {
-            return None;
-        }
-        let content = std::fs::read_to_string(&canonical_file).ok()?;
+        let (_, content) =
+            code_explorer_core::source_read::read_source(repo_path, file_path, None).ok()?;
         let lines: Vec<&str> = content.lines().collect();
         let s = start.unwrap_or(1).saturating_sub(1) as usize;
         if s >= lines.len() {
@@ -331,6 +522,9 @@ impl LocalBackend {
 
     /// Initialize the backend: load the global registry and discover repos.
     pub fn init(&mut self) -> Result<()> {
+        if self.scoped {
+            return Ok(());
+        }
         self.follow_registry_file = true;
         self.reload_registry()?;
         info!(
@@ -395,6 +589,20 @@ impl LocalBackend {
     pub fn resolve_repo(&self, repo: Option<&str>) -> Result<RegistryEntry> {
         match repo {
             None => {
+                if !self.scoped {
+                    if let Some(repo) = &self.default_repo {
+                        return self.resolve_repo(Some(repo));
+                    }
+                    if let Some(cwd) = &self.current_dir {
+                        for path in cwd.ancestors() {
+                            if let Some(entry) =
+                                entry_from_disk(&path.to_string_lossy()).filter(index_is_present)
+                            {
+                                return Ok(entry);
+                            }
+                        }
+                    }
+                }
                 if self.registry.len() == 1 {
                     Ok(self.registry[0].clone())
                 } else if self.registry.is_empty() {
@@ -412,8 +620,13 @@ impl LocalBackend {
                 }
             }
             Some(name_or_path) => {
-                if let Some(entry) = self.lookup_registry(name_or_path) {
+                if let Some(entry) = self.lookup_registry(name_or_path)? {
                     return Ok(entry.clone());
+                }
+                if self.scoped {
+                    return Err(McpError::RepoNotFound(
+                        "Repository outside the chat scope".into(),
+                    ));
                 }
                 // The argument names a directory that carries its own index but
                 // is missing from the registry (registry lost or written under a
@@ -433,7 +646,7 @@ impl LocalBackend {
     }
 
     /// Match a repo argument against the in-memory registry.
-    fn lookup_registry(&self, name_or_path: &str) -> Option<&RegistryEntry> {
+    fn lookup_registry(&self, name_or_path: &str) -> Result<Option<&RegistryEntry>> {
         let lookup_key = normalize_repo_lookup_key(name_or_path);
         let matches_key = |e: &RegistryEntry, key: &str| -> bool {
             if registry_entry_id(e) == key {
@@ -453,18 +666,41 @@ impl LocalBackend {
             !key.contains('/') && path_key.ends_with(&format!("/{}", key))
         };
 
-        if let Some(entry) = self.registry.iter().find(|e| matches_key(e, &lookup_key)) {
-            return Some(entry);
-        }
+        let mut matches: Vec<_> = self
+            .registry
+            .iter()
+            .filter(|e| matches_key(e, &lookup_key))
+            .collect();
 
         // Second pass on canonical paths: `.`/`..` segments, trailing slashes,
         // symlinked parents and relative arguments all name the same repo but
         // never match the raw string stored in the registry.
-        let canonical_key = canonical_lookup_key(name_or_path)?;
-        self.registry.iter().find(|e| {
-            matches_key(e, &canonical_key)
-                || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
-        })
+        if matches.is_empty() {
+            if let Some(canonical_key) = canonical_lookup_key(name_or_path) {
+                matches = self
+                    .registry
+                    .iter()
+                    .filter(|e| {
+                        matches_key(e, &canonical_key)
+                            || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
+                    })
+                    .collect();
+            }
+        }
+        if matches.len() > 1 {
+            let choices = matches
+                .iter()
+                .map(|entry| format!("{} ({})", registry_entry_id(entry), entry.path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(McpError::InvalidArguments {
+                tool: "resolve_repo".into(),
+                reason: format!(
+                    "Ambiguous repository '{name_or_path}'; use an ID or full path: {choices}"
+                ),
+            });
+        }
+        Ok(matches.into_iter().next())
     }
 
     /// Build the actionable "repository not found" error: what was looked up,
@@ -523,9 +759,18 @@ impl LocalBackend {
 
     /// Dispatch a tool call by name with the given arguments.
     pub async fn call_tool(&mut self, name: &str, args: &Value) -> Result<Value> {
+        if !self.tool_allowed(name) {
+            return Err(McpError::InvalidArguments {
+                tool: name.into(),
+                reason: "Tool unavailable in read-only chat mode".into(),
+            });
+        }
+        if crate::tools::definitions::is_sfd_tool(name) && !self.sfd_tools {
+            return Err(McpError::UnknownTool(name.to_string()));
+        }
         // Pick up repositories indexed since the server started (defect D1).
         self.refresh_registry_if_changed();
-        match name {
+        let mut response = match name {
             "list_repos" => self.tool_list_repos(),
             "query" => self.tool_query(args).await,
             "context" => self.tool_context(args).await,
@@ -560,7 +805,62 @@ impl LocalBackend {
             "write_sfd_draft" => self.tool_write_sfd_draft(args).await,
             "validate_sfd" => self.tool_validate_sfd(args).await,
             _ => Err(McpError::UnknownTool(name.to_string())),
+        }?;
+        if matches!(
+            name,
+            "query"
+                | "context"
+                | "impact"
+                | "detect_changes"
+                | "rename"
+                | "cypher"
+                | "coverage"
+                | "diagram"
+                | "report"
+                | "search_processes"
+                | "analyze_execution_trace"
+                | "search_code"
+                | "read_file"
+                | "get_insights"
+                | "find_cycles"
+                | "find_similar_code"
+                | "list_todos"
+                | "get_complexity"
+                | "list_endpoints"
+                | "list_db_tables"
+                | "list_env_vars"
+                | "get_endpoint_handler"
+        ) {
+            let entry = self.resolve_repo(args.get("repo").and_then(Value::as_str))?;
+            let path = std::path::Path::new(&entry.path);
+            let head = code_explorer_core::storage::git::current_commit(path);
+            let commit_changed = head.as_ref().is_some_and(|head| {
+                head != &entry.last_commit
+                    && !code_explorer_ingest::freshness::only_agent_integration_committed(
+                        path,
+                        &entry.last_commit,
+                        head,
+                    )
+            });
+            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
+                path,
+                self.verified_sources.entry(path.to_path_buf()).or_default(),
+            );
+            let warning = (commit_changed || dirty).then(|| {
+                format!(
+                    "index perime (commit {}, HEAD {}{})",
+                    entry.last_commit,
+                    head.as_deref().unwrap_or("unknown"),
+                    if dirty {
+                        "; sources modifiees depuis indexation"
+                    } else {
+                        ""
+                    }
+                )
+            });
+            response["_meta"]["staleWarning"] = json!(warning);
         }
+        Ok(response)
     }
 
     // ─── Tool Implementations ───────────────────────────────────────
@@ -588,10 +888,13 @@ impl LocalBackend {
                 let mut obj = json!({
                     "id": registry_entry_id(e),
                     "name": e.name,
-                    "path": e.path,
+                    "pathExposed": !self.scoped,
                     "indexedAt": e.indexed_at,
                     "lastCommit": e.last_commit,
                 });
+                if !self.scoped {
+                    obj["path"] = json!(e.path);
+                }
                 if let Some(stats) = &e.stats {
                     obj["stats"] = serde_json::to_value(stats).unwrap_or_default();
                 }
@@ -629,6 +932,12 @@ impl LocalBackend {
                 reason: "Missing required 'query' parameter".into(),
             }
         })?;
+        if query_text.trim().is_empty() {
+            return Err(McpError::InvalidArguments {
+                tool: "query".into(),
+                reason: "Search query cannot be empty. Provide a symbol or search terms.".into(),
+            });
+        }
 
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let limit = clamp_limit(
@@ -660,7 +969,7 @@ impl LocalBackend {
                 }],
                 "_meta": {
                     "hint": hints::hint_for("query"),
-                    "resultCount": results.len()
+                    "resultCount": results.len(),
                 }
             }));
         }
@@ -671,20 +980,9 @@ impl LocalBackend {
         let mut process_symbols: Vec<Value> = Vec::new();
         let mut definitions: Vec<Value> = Vec::new();
 
-        // Pre-index: node_id → Vec<(process_id, step_index)>
-        let mut symbol_to_processes: HashMap<String, Vec<(String, Option<u32>)>> = HashMap::new();
-        let mut process_step_counts: HashMap<String, u32> = HashMap::new();
-        for rel in graph.iter_relationships() {
-            if rel.rel_type == RelationshipType::StepInProcess {
-                symbol_to_processes
-                    .entry(rel.source_id.clone())
-                    .or_default()
-                    .push((rel.target_id.clone(), rel.step));
-                *process_step_counts
-                    .entry(rel.target_id.clone())
-                    .or_insert(0) += 1;
-            }
-        }
+        let browse = self.browse_index(&snap_path, &graph);
+        let symbol_to_processes = &browse.processes;
+        let process_step_counts = &browse.step_counts;
 
         for r in &results {
             let base = fts_result_to_json(r);
@@ -756,6 +1054,13 @@ impl LocalBackend {
             }
         })?;
 
+        let exclude_tests = args
+            .get("exclude_tests")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_excluded = |n: &code_explorer_core::graph::types::GraphNode| {
+            exclude_tests && code_explorer_core::test_paths::is_test_symbol(&n.properties)
+        };
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let uid = args.get("uid").and_then(|v| v.as_str());
         let file_filter = args.get("file").and_then(|v| v.as_str());
@@ -773,25 +1078,13 @@ impl LocalBackend {
         let query_start = Instant::now();
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve the target node id. Priority: explicit uid → exact name
-        // (+ optional file filter) → case-insensitive exact name.
-        let node_id: Option<String> = if let Some(uid_val) = uid {
-            graph.get_node(uid_val).map(|n| n.id.clone())
-        } else {
-            let name_lower = name.to_lowercase();
-            graph
-                .iter_nodes()
-                .find(|n| {
-                    let name_match =
-                        n.properties.name == name || n.properties.name.to_lowercase() == name_lower;
-                    let file_match = match file_filter {
-                        Some(f) => n.properties.file_path == f,
-                        None => true,
-                    };
-                    name_match && file_match
-                })
-                .map(|n| n.id.clone())
-        };
+        let node_id = code_explorer_core::symbol::selection::select_symbol_with_test_filter(
+            &graph,
+            uid.unwrap_or(name),
+            file_filter,
+            exclude_tests,
+        )?
+        .map(|n| n.id.clone());
 
         let Some(node_id) = node_id else {
             let duration = query_start.elapsed();
@@ -816,6 +1109,13 @@ impl LocalBackend {
         let mut outgoing: Vec<Value> = Vec::new();
         let mut incoming: Vec<Value> = Vec::new();
         for rel in graph.iter_relationships() {
+            if exclude_tests
+                && [&rel.source_id, &rel.target_id]
+                    .iter()
+                    .any(|id| graph.get_node(id).is_some_and(&is_excluded))
+            {
+                continue;
+            }
             let rel_type = rel.rel_type.as_str();
             if rel.source_id == node_id && outgoing_seen.insert((rel_type, rel.target_id.clone())) {
                 let target_name = graph
@@ -826,6 +1126,8 @@ impl LocalBackend {
                     "rel": rel_type,
                     "target": target_name,
                     "targetId": rel.target_id,
+                    "confidence": rel.confidence,
+                    "reason": rel.reason,
                 }));
             }
             if rel.target_id == node_id && incoming_seen.insert((rel_type, rel.source_id.clone())) {
@@ -837,6 +1139,8 @@ impl LocalBackend {
                     "rel": rel_type,
                     "source": source_name,
                     "sourceId": rel.source_id,
+                    "confidence": rel.confidence,
+                    "reason": rel.reason,
                 }));
             }
         }
@@ -869,9 +1173,14 @@ impl LocalBackend {
             "filePath": p.file_path,
             "startLine": p.start_line,
             "endLine": p.end_line,
+            "livenessStatus":p.liveness_status.as_deref().unwrap_or("unknown"),
+            "livenessReason": if exclude_tests { None } else { p.liveness_reason.as_ref() },
         });
 
-        let enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
+        let mut enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
+        if exclude_tests {
+            enrichment["livenessReason"] = Value::Null;
+        }
         let duration = query_start.elapsed();
         if duration.as_secs() > 5 {
             tracing::warn!(
@@ -881,10 +1190,23 @@ impl LocalBackend {
             );
         }
 
+        let dispatches_to: Vec<_> = graph.iter_relationships().filter(|r| r.target_id == node_id && r.rel_type == RelationshipType::Implements)
+                .filter(|r| graph.get_node(&r.source_id).is_some_and(|n| n.label == NodeLabel::Method && !is_excluded(n)))
+                .map(|r| {
+                    let owners: Vec<_> = graph.iter_relationships().filter(|owner| owner.target_id == r.source_id && owner.rel_type == RelationshipType::HasMethod)
+                        .map(|owner| owner.source_id.as_str()).collect();
+                    let registrations: Vec<_> = graph.iter_relationships().filter(|di| owners.contains(&di.target_id.as_str()) && di.rel_type == RelationshipType::DependsOn)
+                        .filter_map(|di| graph.get_node(&di.source_id)).filter(|n| n.properties.framework.as_deref() == Some("aspnet-di") && !is_excluded(n))
+                        .map(|n| json!({"id":n.id,"filePath":n.properties.file_path,"startLine":n.properties.start_line})).collect();
+                    json!({"targetId":r.source_id,"confidence":r.confidence,"reason":r.reason,
+                        "kind":"structural-dispatch-candidate", "diRegistrations":registrations})
+                }).collect();
+
         let results = vec![json!({
             "n": node_json,
             "outgoing": outgoing,
             "incoming": incoming,
+            "dispatchesTo": dispatches_to,
         })];
 
         Ok(json!({
@@ -908,6 +1230,17 @@ impl LocalBackend {
             }
         })?;
 
+        if target.trim().is_empty() {
+            return Err(McpError::InvalidArguments {
+                tool: "impact".into(),
+                reason: "Impact target cannot be empty. Provide a symbol name or ID.".into(),
+            });
+        }
+
+        let exclude_tests = args
+            .get("exclude_tests")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let direction = args
             .get("direction")
@@ -924,8 +1257,27 @@ impl LocalBackend {
             std::path::Path::new(&entry.storage_path).join("graph.bin")
         };
         let graph = self.load_cached_snapshot(&snap_path)?;
-        let impact = analyze_impact(graph.as_ref(), target, max_depth)
-            .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found in graph", target)))?;
+        let target_node = code_explorer_core::symbol::selection::select_symbol_with_test_filter(
+            &graph,
+            target,
+            None,
+            exclude_tests,
+        )?
+        .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
+        let expand_owners = args
+            .get("expand_owners")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let impact = analyze_impact_with_options(
+            graph.as_ref(),
+            &target_node.id,
+            max_depth,
+            ImpactOptions {
+                expand_owners,
+                exclude_tests,
+            },
+        )
+        .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found in graph", target)))?;
 
         let format_rows = |rows: &[ImpactNode]| -> Vec<Value> {
             rows.iter()
@@ -973,6 +1325,7 @@ impl LocalBackend {
                 "target": target,
                 "direction": direction,
                 "maxDepth": max_depth,
+                "expandOwners": expand_owners,
                 "matchedTargetId": impact.target.id,
                 "counts": {
                     "upstream": impact.upstream.total(),
@@ -1216,6 +1569,13 @@ impl LocalBackend {
                 reason: "Missing required 'new_name' parameter".into(),
             })?;
 
+        if !code_explorer_core::symbol::is_valid_replacement_name(new_name) {
+            return Err(McpError::InvalidArguments {
+                tool: "rename".into(),
+                reason: "new_name must be a single valid identifier, without whitespace or source syntax".into(),
+            });
+        }
+
         // dry_run defaults to true — the tool never mutates files unless the
         // caller explicitly opts in. Apply path is intentionally deferred;
         // agents should feed the returned patches to their editor.
@@ -1235,19 +1595,10 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve target nodes by id, then by exact name (case-insensitive).
-        let target_lower = target.to_lowercase();
-        let target_ids: std::collections::HashSet<String> = graph
-            .iter_nodes()
-            .filter(|n| n.id == target || n.properties.name.to_lowercase() == target_lower)
-            .map(|n| n.id.clone())
-            .collect();
-
-        if target_ids.is_empty() {
-            return Err(McpError::Internal(format!(
-                "Symbol '{target}' not found in graph"
-            )));
-        }
+        let target_node = select_symbol(&graph, target, None)?
+            .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
+        let target_ids = std::collections::HashSet::from([target_node.id.clone()]);
+        let target = target_node.properties.name.as_str();
 
         // Collect source node ids of every edge pointing AT the target.
         // We restrict to edges that semantically imply a textual name use.
@@ -1274,7 +1625,7 @@ impl LocalBackend {
         // `graph_edits` = token occurrences inside a node whose relationship
         // to the target is graph-confirmed. Confidence 0.9–1.0.
         let mut graph_edits: Vec<Value> = Vec::new();
-        let mut covered: std::collections::HashSet<(String, u32)> =
+        let mut covered: std::collections::HashSet<(String, u32, u32)> =
             std::collections::HashSet::new();
 
         let word_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(target))).ok();
@@ -1290,6 +1641,7 @@ impl LocalBackend {
                                 .unwrap_or("")
                                 .to_string(),
                             edit.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                            edit.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                         );
                         if covered.insert(key) {
                             let mut ed = edit;
@@ -1319,6 +1671,7 @@ impl LocalBackend {
                             .unwrap_or("")
                             .to_string(),
                         edit.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                        edit.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                     );
                     if covered.insert(key) {
                         let mut ed = edit;
@@ -1348,7 +1701,10 @@ impl LocalBackend {
         // Apply phase: only when dry_run=false AND every edit is high-confidence.
         // Never auto-apply text_search_edits — they require human review.
         let applied = if !dry_run && !graph_edits.is_empty() {
-            apply_edits_to_disk(&repo_path, &graph_edits).ok()
+            Some(
+                apply_edits_to_disk(&repo_path, &graph_edits)
+                    .map_err(|e| McpError::Internal(format!("rename failed: {e}")))?,
+            )
         } else {
             None
         };
@@ -1393,7 +1749,7 @@ impl LocalBackend {
         }))
     }
 
-    async fn tool_cypher(&self, args: &Value) -> Result<Value> {
+    async fn tool_cypher(&mut self, args: &Value) -> Result<Value> {
         let cypher = args.get("query").and_then(|v| v.as_str()).ok_or_else(|| {
             McpError::InvalidArguments {
                 tool: "cypher".into(),
@@ -1407,12 +1763,15 @@ impl LocalBackend {
         }
 
         let repo_name = args.get("repo").and_then(|v| v.as_str());
-        let entry = self.resolve_repo(repo_name)?;
-        let db_path = std::path::Path::new(&entry.storage_path).join("db");
+        let storage = std::path::PathBuf::from(&self.resolve_repo(repo_name)?.storage_path);
+        self.load_cached_snapshot(&storage.join("graph.bin"))?;
+        let db_path = storage.join("db");
         let adapter = self.pool.get_or_open(&db_path).map_err(McpError::Db)?;
 
         let query_start = Instant::now();
-        let mut results = adapter.execute_query(cypher).map_err(McpError::Db)?;
+        let (mut results, total_rows) = adapter
+            .execute_query_with_total(cypher)
+            .map_err(McpError::Db)?;
         let duration = query_start.elapsed();
 
         if duration.as_secs() > 5 {
@@ -1423,7 +1782,6 @@ impl LocalBackend {
             );
         }
 
-        let total_rows = results.len();
         let truncated = total_rows > 1000;
         if truncated {
             tracing::warn!(
@@ -1461,11 +1819,14 @@ impl LocalBackend {
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
 
-        let mut hotspots = match code_explorer_git::hotspots::analyze_hotspots(repo_path, since_days) {
-            Ok(hotspots) => hotspots,
-            Err(HotspotError::NotGitRepo(_)) => return Err(git_history_required_error("hotspots")),
-            Err(e) => return Err(McpError::Internal(e.to_string())),
-        };
+        let mut hotspots =
+            match code_explorer_git::hotspots::analyze_hotspots(repo_path, since_days) {
+                Ok(hotspots) => hotspots,
+                Err(HotspotError::NotGitRepo(_)) => {
+                    return Err(git_history_required_error("hotspots"))
+                }
+                Err(e) => return Err(McpError::Internal(e.to_string())),
+            };
 
         hotspots.truncate(limit);
 
@@ -1586,13 +1947,11 @@ impl LocalBackend {
 
         let result = if let Some(target_name) = target {
             // Single class coverage
-            let target_lower = target_name.to_lowercase();
-            let class_node = graph.iter_nodes().find(|n| {
-                n.properties.name.to_lowercase() == target_lower
-                    && matches!(
-                        n.label,
-                        NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller
-                    )
+            let class_node = select_symbol(&graph, target_name, None)?.filter(|n| {
+                matches!(
+                    n.label,
+                    NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller
+                )
             });
 
             if let Some(cn) = class_node {
@@ -1613,10 +1972,10 @@ impl LocalBackend {
                 let dead = methods
                     .iter()
                     .filter(|mid| {
-                        graph
-                            .get_node(mid)
-                            .and_then(|n| n.properties.is_dead_candidate)
-                            .unwrap_or(false)
+                        graph.get_node(mid).is_some_and(|n| {
+                            n.properties.liveness_status.is_some()
+                                && n.properties.is_dead_candidate == Some(true)
+                        })
                     })
                     .count();
 
@@ -1625,6 +1984,9 @@ impl LocalBackend {
                     "totalMethods": total,
                     "tracedMethods": traced,
                     "deadCodeCandidates": dead,
+                    "unknownUsage": methods.iter().filter(|id| graph.get_node(id).is_some_and(|n| n.properties.liveness_status.as_deref().unwrap_or("unknown") == "unknown")).count(),
+                    "runtimeCoverage": "unknown", "traceEvidence": "static-instrumentation-only",
+                    "methods": methods.iter().filter_map(|id| graph.get_node(id)).map(|n| json!({"id":n.id,"name":n.properties.name,"livenessStatus":n.properties.liveness_status.as_deref().unwrap_or("unknown"),"livenessReason":n.properties.liveness_reason})).collect::<Vec<_>>(),
                     "coveragePct": if total > 0 { (traced as f64 / total as f64 * 100.0).round() } else { 0.0 }
                 })
             } else {
@@ -1645,13 +2007,18 @@ impl LocalBackend {
             // dead-code phase, which respects entry-point/test/interface exclusions.
             let dead = all_methods
                 .iter()
-                .filter(|n| n.properties.is_dead_candidate == Some(true))
+                .filter(|n| {
+                    n.properties.liveness_status.is_some()
+                        && n.properties.is_dead_candidate == Some(true)
+                })
                 .count();
 
             json!({
                 "totalMethods": total,
                 "tracedMethods": traced,
                 "deadCodeCandidates": dead,
+                "unknownUsage": all_methods.iter().filter(|n| n.properties.liveness_status.as_deref().unwrap_or("unknown") == "unknown").count(),
+                "runtimeCoverage": "unknown", "traceEvidence": "static-instrumentation-only",
                 "coveragePct": if total > 0 { (traced as f64 / total as f64 * 100.0).round() } else { 0.0 }
             })
         };
@@ -1702,23 +2069,8 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Find the target symbol
-        let target_lower = target.to_lowercase();
-        let mut candidates: Vec<_> = graph
-            .iter_nodes()
-            .filter(|n| n.properties.name.to_lowercase() == target_lower)
-            .collect();
-        candidates.sort_by_key(|n| match n.label {
-            NodeLabel::Controller => 0,
-            NodeLabel::Class => 1,
-            NodeLabel::Service => 2,
-            NodeLabel::Interface => 3,
-            _ => 10,
-        });
-
-        let start_node = candidates
-            .first()
-            .ok_or_else(|| McpError::Internal(format!("Symbol '{}' not found", target)))?;
+        let start_node = select_symbol(&graph, target, None)?
+            .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
 
         // Generate simple flowchart showing calls from this symbol's methods
         let mut lines = Vec::new();
@@ -1829,10 +2181,12 @@ impl LocalBackend {
         };
 
         // Git analytics
-        let hotspots = code_explorer_git::hotspots::analyze_hotspots(repo_path, 90).unwrap_or_default();
-        let couplings =
-            code_explorer_git::coupling::analyze_coupling(repo_path, 3, Some(180)).unwrap_or_default();
-        let ownerships = code_explorer_git::ownership::analyze_ownership(repo_path).unwrap_or_default();
+        let hotspots =
+            code_explorer_git::hotspots::analyze_hotspots(repo_path, 90).unwrap_or_default();
+        let couplings = code_explorer_git::coupling::analyze_coupling(repo_path, 3, Some(180))
+            .unwrap_or_default();
+        let ownerships =
+            code_explorer_git::ownership::analyze_ownership(repo_path).unwrap_or_default();
 
         // Compute health score (0-100); healthy projects score ~85-95
         let mut score: f64 = 100.0;
@@ -1922,29 +2276,9 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve `trace_file` against the repo root and require the canonical
-        // path to stay inside the repo. Without this, an MCP client could
-        // supply an arbitrary absolute path (or `..`-laden relative path) and
-        // exfiltrate any file the server can read.
-        let candidate = if std::path::Path::new(trace_file).is_absolute() {
-            std::path::PathBuf::from(trace_file)
-        } else {
-            repo_path.join(trace_file)
-        };
-        let canonical_trace = candidate
-            .canonicalize()
-            .map_err(|_| McpError::Internal(format!("Trace file not found: {}", trace_file)))?;
-        let canonical_repo = repo_path
-            .canonicalize()
-            .map_err(|e| McpError::Internal(format!("Failed to canonicalize repo path: {}", e)))?;
-        if !canonical_trace.starts_with(&canonical_repo) {
-            return Err(McpError::Internal(
-                "trace_file must be a path inside the repository".to_string(),
-            ));
-        }
-
-        let trace_content = std::fs::read_to_string(&canonical_trace)
-            .map_err(|e| McpError::Internal(format!("Failed to read trace file: {}", e)))?;
+        let (_, trace_content) =
+            code_explorer_core::source_read::read_source(&repo_path, trace_file, None)
+                .map_err(|e| McpError::Internal(format!("Failed to read trace file: {e}")))?;
 
         let steps = code_explorer_core::trace::parse_trace(&trace_content)
             .map_err(|e| McpError::Internal(format!("Failed to parse trace: {}", e)))?;
@@ -1978,25 +2312,15 @@ impl LocalBackend {
                             obj.insert("startLine".to_string(), json!(node.properties.start_line));
                             obj.insert("endLine".to_string(), json!(node.properties.end_line));
 
-                            // Path traversal guard: the graph node's file_path
-                            // comes from a snapshot that may contain `..`
-                            // segments (corrupted or hand-crafted), and we
-                            // mustn't let them escape the repo root and
-                            // exfiltrate arbitrary files into MCP responses.
-                            let full_path = repo_path.join(&node.properties.file_path);
-                            let source_safe = match (
-                                full_path.canonicalize().ok(),
-                                repo_path.canonicalize().ok(),
-                            ) {
-                                (Some(canon), Some(root)) => canon.starts_with(&root),
-                                _ => false,
-                            };
-                            if source_safe {
-                                if let (Some(start), Some(end)) =
-                                    (node.properties.start_line, node.properties.end_line)
-                                {
-                                    if let Some(source) = code_explorer_core::trace::extract_source_lines(
-                                        &full_path, start, end,
+                            if let (Some(start), Some(end)) =
+                                (node.properties.start_line, node.properties.end_line)
+                            {
+                                if end >= start {
+                                    if let Some(source) = Self::read_code_snippet(
+                                        &repo_path,
+                                        &node.properties.file_path,
+                                        Some(start),
+                                        Some(end),
                                     ) {
                                         obj.insert("sourceCode".to_string(), json!(source));
                                     }
@@ -2126,7 +2450,6 @@ impl LocalBackend {
         }))
     }
 
-
     // ─── New Tools ─────────────────────────────────────────────────
 
     async fn tool_search_code(&mut self, args: &Value) -> Result<Value> {
@@ -2137,6 +2460,12 @@ impl LocalBackend {
                 tool: "search_code".into(),
                 reason: "Missing required 'query' parameter".into(),
             })?;
+        if query_str.trim().is_empty() {
+            return Err(McpError::InvalidArguments {
+                tool: "search_code".into(),
+                reason: "Search query cannot be empty. Provide a symbol or search terms.".into(),
+            });
+        }
         let repo_name = args["repo"].as_str();
         let limit = clamp_limit(args["limit"].as_u64(), 8, 20);
         // Post-retrieval LLM reranking (opt-in). Requires ~/.codeexplorer/chat-config.json.
@@ -2145,6 +2474,12 @@ impl LocalBackend {
             .get("rerank")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        if self.scoped && rerank {
+            return Err(McpError::InvalidArguments {
+                tool: "search_code".into(),
+                reason: "Personal reranker is unavailable in chat scope".into(),
+            });
+        }
         // Hybrid BM25 + semantic RRF fusion (opt-in). Requires `code-explorer embed`
         // to have populated .codeexplorer/embeddings.bin + embeddings.meta.json.
         let hybrid_mode = args
@@ -2185,6 +2520,12 @@ impl LocalBackend {
                 continue;
             }
             if let Some(node) = graph.get_node(&hit.node_id) {
+                if self
+                    .check_source_access(&entry.path, &node.properties.file_path)
+                    .is_err()
+                {
+                    continue;
+                }
                 let snippet = Self::read_code_snippet(
                     &repo_path,
                     &node.properties.file_path,
@@ -2194,8 +2535,10 @@ impl LocalBackend {
                         .or(node.properties.start_line.map(|s| s + 50)),
                 );
 
-                let callers = Self::collect_neighbors(&graph, &indexes.incoming, &hit.node_id, 5);
-                let callees = Self::collect_neighbors(&graph, &indexes.outgoing, &hit.node_id, 5);
+                let (callers, callers_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.incoming, &hit.node_id, 5);
+                let (callees, callees_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &hit.node_id, 5);
 
                 results.push(json!({
                     "nodeId": hit.node_id,
@@ -2206,7 +2549,11 @@ impl LocalBackend {
                     "endLine": node.properties.end_line,
                     "score": hit.score,
                     "snippet": snippet,
+                    "callers_total": callers_total,
+                    "callers_truncated": callers_total > callers.len(),
                     "callers": callers,
+                    "callees_total": callees_total,
+                    "callees_truncated": callees_total > callees.len(),
                     "callees": callees,
                     "enrichment": Self::collect_enrichment_for_node(&graph, &hit.node_id),
                 }));
@@ -2224,6 +2571,12 @@ impl LocalBackend {
                 }
                 if node.properties.name.to_lowercase().contains(&query_lower) {
                     seen.insert(node.id.clone());
+                    if self
+                        .check_source_access(&entry.path, &node.properties.file_path)
+                        .is_err()
+                    {
+                        continue;
+                    }
                     let snippet = Self::read_code_snippet(
                         &repo_path,
                         &node.properties.file_path,
@@ -2232,6 +2585,10 @@ impl LocalBackend {
                             .end_line
                             .or(node.properties.start_line.map(|s| s + 50)),
                     );
+                    let (callers, callers_total) =
+                        Self::collect_neighbors_with_total(&graph, &indexes.incoming, &node.id, 5);
+                    let (callees, callees_total) =
+                        Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &node.id, 5);
                     results.push(json!({
                         "nodeId": node.id,
                         "name": node.properties.name,
@@ -2240,9 +2597,49 @@ impl LocalBackend {
                         "startLine": node.properties.start_line,
                         "endLine": node.properties.end_line,
                         "score": 0.0,
+                        "callers_total": callers_total,
+                        "callers_truncated": callers_total > callers.len(),
+                        "callers": callers,
+                        "callees_total": callees_total,
+                        "callees_truncated": callees_total > callees.len(),
+                        "callees": callees,
                         "snippet": snippet,
                         "enrichment": Self::collect_enrichment_for_node(&graph, &node.id),
                     }));
+                }
+            }
+        }
+
+        // Literal fallback only when symbol retrieval found nothing. Reuse the
+        // bounded reader and access checks: no filesystem-wide scan, secrets,
+        // or symlinks escaping the repository. Sort paths for stable limits.
+        if results.is_empty() {
+            let paths: std::collections::BTreeSet<_> = graph
+                .iter_nodes()
+                .filter(|node| node.label == NodeLabel::File)
+                .map(|node| node.properties.file_path.as_str())
+                .collect();
+            'files: for path in paths {
+                if self.check_source_access(&entry.path, path).is_err() {
+                    continue;
+                }
+                let Some(content) =
+                    Self::read_code_snippet(&repo_path, path, Some(1), Some(u32::MAX))
+                else {
+                    continue;
+                };
+                for (line, text) in content.lines().enumerate() {
+                    if text.contains(query_str) {
+                        results.push(json!({
+                            "name": path, "label": "File", "filePath": path,
+                            "startLine": line + 1, "endLine": line + 1,
+                            "snippet": text.chars().take(2000).collect::<String>(),
+                            "matchType": "literal", "score": 0.0,
+                        }));
+                        if results.len() >= limit {
+                            break 'files;
+                        }
+                    }
                 }
             }
         }
@@ -2404,7 +2801,8 @@ impl LocalBackend {
             .collect();
 
         let api_key = (!config.api_key.is_empty()).then_some(config.api_key);
-        let reranker = LlmReranker::new(config.base_url, config.model, api_key);
+        let reranker = LlmReranker::new(config.base_url, config.model, api_key)
+            .with_temperature(config.temperature);
         let q = query_str.to_string();
         let reranked =
             match tokio::task::spawn_blocking(move || reranker.rerank(&q, candidates)).await {
@@ -2450,13 +2848,15 @@ impl LocalBackend {
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::PathBuf::from(&entry.path);
 
+        self.check_source_access(&entry.path, file_path)?;
         // Read file content
         let content = Self::read_code_snippet(&repo_path, file_path, start_line, end_line)
             .ok_or_else(|| McpError::Internal(format!("Cannot read file: {file_path}")))?;
 
         // Load graph for symbol annotations
-        let snap_path =
-            code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(&entry.storage_path));
+        let snap_path = code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(
+            &entry.storage_path,
+        ));
         let graph = self.load_cached_snapshot(&snap_path)?;
 
         // Find symbols defined in this file
@@ -2524,27 +2924,15 @@ impl LocalBackend {
         let repo_name = args["repo"].as_str();
 
         let entry = self.resolve_repo(repo_name)?;
-        let snap_path =
-            code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(&entry.storage_path));
+        let snap_path = code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(
+            &entry.storage_path,
+        ));
         let (graph, indexes, _fts) = self.load_cached_indexes(&snap_path)?;
 
-        // Try exact node ID first, then name match
-        let node_id = if graph.get_node(symbol).is_some() {
-            symbol.to_string()
-        } else {
-            // Search by name
-            let sym_lower = symbol.to_lowercase();
-            graph
-                .iter_nodes()
-                .find(|n| n.properties.name.to_lowercase() == sym_lower)
-                .or_else(|| {
-                    graph
-                        .iter_nodes()
-                        .find(|n| n.properties.name.to_lowercase().contains(&sym_lower))
-                })
-                .map(|n| n.id.clone())
-                .ok_or_else(|| McpError::Internal(format!("Symbol not found: {symbol}")))?
-        };
+        let node_id = select_symbol(&graph, symbol, None)?
+            .ok_or_else(|| McpError::Internal(format!("Symbol not found: {symbol}")))?
+            .id
+            .clone();
 
         let node = graph
             .get_node(&node_id)
@@ -2635,14 +3023,35 @@ impl LocalBackend {
         std::fs::create_dir_all(&memory_dir)
             .map_err(|e| McpError::Internal(format!("Cannot create memory dir: {e}")))?;
 
-        // Generate filename from timestamp
+        // Reserve a distinct filename atomically, even across processes.
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let memory_file = memory_dir.join(format!("fact_{ts}.md"));
-
-        std::fs::write(&memory_file, fact)
+        let memory_file = (0u64..=u64::MAX)
+            .find_map(|suffix| {
+                use std::io::Write;
+                let path = memory_dir.join(format!("fact_{ts}_{suffix}.md"));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(mut file) => {
+                        let result = file.write_all(fact.as_bytes());
+                        drop(file);
+                        if let Err(error) = result {
+                            let _ = std::fs::remove_file(&path);
+                            Some(Err(error))
+                        } else {
+                            Some(Ok(path))
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => Some(Err(error)),
+                }
+            })
+            .ok_or_else(|| McpError::Internal("No memory filename available".into()))?
             .map_err(|e| McpError::Internal(format!("Cannot write memory: {e}")))?;
 
         Ok(json!({
@@ -2682,6 +3091,7 @@ impl LocalBackend {
         let graph = self.load_cached_snapshot(&snap_path)?;
 
         let mut cycles = find_cycles(&graph, scope);
+        let total_cycles = cycles.len();
         cycles.truncate(limit);
         let results: Vec<Value> = cycles
             .iter()
@@ -2696,7 +3106,8 @@ impl LocalBackend {
             "_meta": {
                 "hint": hints::hint_for("find_cycles"),
                 "scope": scope_str,
-                "resultCount": results.len(),
+                "resultCount": results.len(), "totalCount":total_cycles, "truncated": total_cycles > results.len(),
+                "interpretation":"Static SCCs, including possible interface dispatch; not runtime execution paths or deletion advice.",
             }
         }))
     }
@@ -3140,6 +3551,33 @@ impl LocalBackend {
         }))
     }
 
+    /// Count the same call-neighbor entries that can appear in the preview.
+    /// Structural edges and unresolved nodes are not callers/callees.
+    fn collect_neighbors_with_total(
+        graph: &KnowledgeGraph,
+        adjacency: &HashMap<String, Vec<(String, RelationshipType)>>,
+        node_id: &str,
+        limit: usize,
+    ) -> (Vec<Value>, usize) {
+        let total = adjacency.get(node_id).map_or(0, |edges| {
+            edges
+                .iter()
+                .filter(|(id, rt)| {
+                    matches!(
+                        rt,
+                        RelationshipType::Calls
+                            | RelationshipType::CallsAction
+                            | RelationshipType::CallsService
+                    ) && graph.get_node(id).is_some()
+                })
+                .count()
+        });
+        (
+            Self::collect_neighbors(graph, adjacency, node_id, limit),
+            total,
+        )
+    }
+
     /// Collect neighbor names from an adjacency list (incoming or outgoing).
     fn collect_neighbors(
         graph: &KnowledgeGraph,
@@ -3156,14 +3594,11 @@ impl LocalBackend {
                         matches!(
                             rt,
                             RelationshipType::Calls
-                                | RelationshipType::Uses
-                                | RelationshipType::Imports
-                                | RelationshipType::DependsOn
-                                | RelationshipType::HasMethod
-                                | RelationshipType::HasAction
+                                | RelationshipType::CallsAction
                                 | RelationshipType::CallsService
                         )
                     })
+                    .filter(|(nid, _)| graph.get_node(nid).is_some())
                     .take(limit)
                     .filter_map(|(nid, rt)| {
                         graph.get_node(nid).map(|n| {
@@ -3172,6 +3607,12 @@ impl LocalBackend {
                                 "name": n.properties.name,
                                 "label": format!("{:?}", n.label),
                                 "relType": format!("{:?}", rt),
+                                "edges": graph.iter_relationships().filter(|r| r.rel_type == *rt
+                                    && ((r.source_id == node_id && r.target_id == *nid) || (r.target_id == node_id && r.source_id == *nid)))
+                                    .map(|r| json!({"sourceId":r.source_id,"targetId":r.target_id,"confidence":r.confidence,"reason":r.reason})).collect::<Vec<_>>(),
+                                "filePath": n.properties.file_path,
+                                "startLine": n.properties.start_line,
+                                "endLine": n.properties.end_line,
                             })
                         })
                     })
@@ -3240,12 +3681,13 @@ impl LocalBackend {
             })?;
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let written = code_explorer_rag::sfd::write_draft(repo_path, page, content).map_err(|e| {
-            McpError::InvalidArguments {
-                tool: "write_sfd_draft".into(),
-                reason: e.to_string(),
-            }
-        })?;
+        let written =
+            code_explorer_rag::sfd::write_draft(repo_path, page, content).map_err(|e| {
+                McpError::InvalidArguments {
+                    tool: "write_sfd_draft".into(),
+                    reason: e.to_string(),
+                }
+            })?;
         let summary = format!(
             "Draft written: {} ({} bytes). Call `validate_sfd` with `path: \"_drafts\"` \
              to lint it before promotion.",
@@ -3386,9 +3828,8 @@ impl Default for LocalBackend {
 /// Parse `git diff --unified=0 HEAD` into `Vec<(file, Vec<(start_line, end_line)>)>`.
 /// Each range is inclusive and uses the NEW line numbering.
 fn collect_git_diff_hunks(repo_path: &std::path::Path) -> Vec<(String, Vec<(u32, u32)>)> {
-    let output = std::process::Command::new("git")
+    let output = code_explorer_core::storage::git::command(repo_path)
         .args(["diff", "--unified=0", "HEAD"])
-        .current_dir(repo_path)
         .output();
     let stdout = match output {
         Ok(out) if out.status.success() => out.stdout,
@@ -3439,9 +3880,8 @@ fn parse_diff_hunks(text: &str) -> Vec<(String, Vec<(u32, u32)>)> {
 }
 
 fn collect_git_untracked(repo_path: &std::path::Path) -> Vec<String> {
-    let out = std::process::Command::new("git")
+    let out = code_explorer_core::storage::git::command(repo_path)
         .args(["ls-files", "--others", "--exclude-standard"])
-        .current_dir(repo_path)
         .output();
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
@@ -3470,17 +3910,8 @@ fn scan_node_occurrences(
     if file_path.is_empty() {
         return Vec::new();
     }
-    let full = repo_path.join(file_path);
-    let Ok(canonical_repo) = repo_path.canonicalize() else {
-        return Vec::new();
-    };
-    let Ok(canonical_file) = full.canonicalize() else {
-        return Vec::new();
-    };
-    if !canonical_file.starts_with(&canonical_repo) {
-        return Vec::new();
-    }
-    let Ok(content) = std::fs::read_to_string(&canonical_file) else {
+    let Ok((_, content)) = code_explorer_core::source_read::read_source(repo_path, file_path, None)
+    else {
         return Vec::new();
     };
 
@@ -3515,7 +3946,7 @@ fn scan_repo_for_identifier(
     repo_path: &std::path::Path,
     re: &regex::Regex,
     new_name: &str,
-    covered: &std::collections::HashSet<(String, u32)>,
+    covered: &std::collections::HashSet<(String, u32, u32)>,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let walker = ignore::WalkBuilder::new(repo_path)
@@ -3561,19 +3992,20 @@ fn scan_repo_for_identifier(
                 continue;
             }
         }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
-        };
         let rel = match path.strip_prefix(repo_path) {
             Ok(p) => p.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
         };
+        let Ok((_, content)) = code_explorer_core::source_read::read_source(repo_path, &rel, None)
+        else {
+            continue;
+        };
         for (idx, line) in content.lines().enumerate() {
             let line_no = (idx + 1) as u32;
-            if covered.contains(&(rel.clone(), line_no)) {
-                continue;
-            }
-            if let Some(m) = re.find_iter(line).next() {
+            for m in re.find_iter(line) {
+                if covered.contains(&(rel.clone(), line_no, (m.start() + 1) as u32)) {
+                    continue;
+                }
                 out.push(json!({
                     "file": rel,
                     "line": line_no,
@@ -3610,79 +4042,47 @@ fn truncate_snippet(s: &str, max: usize) -> String {
 /// Apply graph_edits (high-confidence) to disk. Reads each file once,
 /// patches all edits for it, then writes back. Returns per-file counts.
 fn apply_edits_to_disk(repo_path: &std::path::Path, edits: &[Value]) -> std::io::Result<Value> {
-    use std::collections::BTreeMap;
-    // Group by file; sort edits bottom-up so offsets stay valid as we patch.
-    let mut by_file: BTreeMap<String, Vec<(u32, u32, String, String)>> = BTreeMap::new();
-    for e in edits {
-        let Some(file) = e.get("file").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(line) = e.get("line").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let Some(col) = e.get("col").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let Some(old) = e.get("old_text").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(new) = e.get("new_text").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        by_file.entry(file.to_string()).or_default().push((
-            line as u32,
-            col as u32,
-            old.to_string(),
-            new.to_string(),
-        ));
-    }
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid rename edit");
+    let edits: Vec<_> = edits
+        .iter()
+        .map(|e| {
+            Ok(code_explorer_core::rename::Edit {
+                file: e
+                    .get("file")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+                line: e
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(invalid)?,
+                col: e
+                    .get("col")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(invalid)?,
+                old_text: e
+                    .get("old_text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+                new_text: e
+                    .get("new_text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+            })
+        })
+        .collect::<std::io::Result<_>>()?;
+    let applied = code_explorer_core::rename::apply(&edits, |file| {
+        code_explorer_core::source_read::read_source(repo_path, file, None)
+            .map_err(std::io::Error::other)
+    })?;
 
-    let mut applied_per_file: Vec<Value> = Vec::new();
-    let canonical_repo = repo_path.canonicalize()?;
-    for (file, mut edits) in by_file {
-        edits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-        let full = repo_path.join(&file);
-        // Path traversal guard — skip if canonicalize fails or path escapes repo
-        let canonical = match full.canonicalize() {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        if !canonical.starts_with(&canonical_repo) {
-            continue;
-        }
-        let content = std::fs::read_to_string(&canonical)?;
-        let mut lines: Vec<String> = content.lines().map(String::from).collect();
-        let mut applied = 0u32;
-        for (line_no, col, old, new) in &edits {
-            let idx = (*line_no as usize).saturating_sub(1);
-            if idx >= lines.len() {
-                continue;
-            }
-            let col_idx = (*col as usize).saturating_sub(1);
-            let line = &lines[idx];
-            let end = col_idx + old.len();
-            if end <= line.len()
-                && line.is_char_boundary(col_idx)
-                && line.is_char_boundary(end)
-                && &line[col_idx..end] == old
-            {
-                let mut patched = String::with_capacity(line.len() + new.len());
-                patched.push_str(&line[..col_idx]);
-                patched.push_str(new);
-                patched.push_str(&line[end..]);
-                lines[idx] = patched;
-                applied += 1;
-            }
-        }
-        // Preserve trailing newline if it was present.
-        let mut new_content = lines.join("\n");
-        if content.ends_with('\n') {
-            new_content.push('\n');
-        }
-        std::fs::write(&canonical, new_content)?;
-        applied_per_file.push(json!({"file": file, "applied": applied}));
-    }
-    Ok(json!({"files": applied_per_file}))
+    Ok(
+        json!({"files": applied.iter().map(|(file, count)| json!({"file": file, "applied": count})).collect::<Vec<_>>()}),
+    )
 }
 
 fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static str {
@@ -3702,8 +4102,373 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn memory_saves_in_one_second_do_not_overwrite() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut backend = super::LocalBackend::new();
+        let storage = repo.path().join(".codeexplorer");
+        backend.registry.push(super::RegistryEntry {
+            name: "fixture".into(),
+            path: repo.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let second = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        for _ in 0..3 {
+            let before = second();
+            backend
+                .tool_save_memory(&serde_json::json!({"repo":"fixture", "fact":"first"}))
+                .await
+                .unwrap();
+            backend
+                .tool_save_memory(&serde_json::json!({"repo":"fixture", "fact":"second"}))
+                .await
+                .unwrap();
+            if before != second() {
+                std::fs::remove_dir_all(storage.join("memory")).unwrap();
+                continue;
+            }
+            let mut facts = std::fs::read_dir(storage.join("memory"))
+                .unwrap()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .collect::<Vec<_>>();
+            facts.sort();
+            assert_eq!(facts, ["first", "second"]);
+            return;
+        }
+        panic!("could not perform two writes within one second");
+    }
+    #[test]
+    fn duplicate_repo_names_require_id_or_path() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("A").join("projet");
+        let second = root.path().join("B").join("projet");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let mut backend = super::LocalBackend::new();
+        for path in [&first, &second] {
+            backend.registry.push(super::RegistryEntry {
+                name: "projet".into(),
+                path: path.display().to_string(),
+                storage_path: path.join(".codeexplorer").display().to_string(),
+                indexed_at: String::new(),
+                last_commit: String::new(),
+                stats: None,
+            });
+        }
+        let error = backend
+            .resolve_repo(Some("projet"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Ambiguous")
+                && error.contains(&first.display().to_string())
+                && error.contains(&second.display().to_string()),
+            "{error}"
+        );
+        for entry in &backend.registry {
+            let id = code_explorer_core::storage::repo_manager::registry_entry_id(entry);
+            assert_eq!(backend.resolve_repo(Some(&id)).unwrap().path, entry.path);
+            assert_eq!(
+                backend.resolve_repo(Some(&entry.path)).unwrap().path,
+                entry.path
+            );
+        }
+    }
+    #[tokio::test]
+    async fn cypher_reports_total_and_truncation_at_boundary() {
+        for count in [999usize, 1000, 1001] {
+            let repo = tempfile::tempdir().unwrap();
+            let storage = repo.path().join(".codeexplorer");
+            let mut graph = super::KnowledgeGraph::new();
+            for i in 0..count {
+                graph.add_node(super::tests::test_node(
+                    &format!("id:{i}"),
+                    super::NodeLabel::Function,
+                    &format!("name{i}"),
+                    "fixture.rs",
+                ));
+            }
+            code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+            let mut backend = super::LocalBackend::new();
+            backend.registry.push(super::RegistryEntry {
+                name: "fixture".into(),
+                path: repo.path().display().to_string(),
+                storage_path: storage.display().to_string(),
+                indexed_at: String::new(),
+                last_commit: String::new(),
+                stats: None,
+            });
+            let result = backend.tool_cypher(&serde_json::json!({"repo":"fixture", "query":"MATCH (n:Function) RETURN n.name"})).await.unwrap();
+            assert_eq!(result["_meta"]["totalRows"], count);
+            assert_eq!(result["_meta"]["rowCount"], count.min(1000));
+            assert_eq!(result["_meta"]["truncated"], count > 1000);
+        }
+    }
+    #[tokio::test]
+    async fn cypher_refreshes_after_snapshot_replacement() {
+        let repo = tempfile::tempdir().unwrap();
+        let storage = repo.path().join(".codeexplorer");
+        let snapshot = storage.join("graph.bin");
+        let mut first = super::KnowledgeGraph::new();
+        first.add_node(super::tests::test_node(
+            "old",
+            super::NodeLabel::Function,
+            "old_name",
+            "a.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&first, &snapshot).unwrap();
+        let mut backend = super::LocalBackend::new();
+        backend.registry.push(super::RegistryEntry {
+            name: "fixture".into(),
+            path: repo.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let args =
+            serde_json::json!({"repo":"fixture", "query":"MATCH (n:Function) RETURN n.name"});
+        assert!(backend
+            .tool_cypher(&args)
+            .await
+            .unwrap()
+            .to_string()
+            .contains("old_name"));
+        let mut second = super::KnowledgeGraph::new();
+        second.add_node(super::tests::test_node(
+            "new",
+            super::NodeLabel::Function,
+            "new_different_name",
+            "a.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&second, &snapshot).unwrap();
+        let result = backend.tool_cypher(&args).await.unwrap().to_string();
+        assert!(
+            result.contains("new_different_name") && !result.contains("old_name"),
+            "{result}"
+        );
+    }
+    #[test]
+    fn rename_scan_refuses_symlinks_when_creation_is_available() {
+        let repo = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.rs"), "Foo\n").unwrap();
+        let link = repo.path().join("alias.rs");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(outside.path().join("outside.rs"), &link);
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(outside.path().join("outside.rs"), &link);
+        #[cfg(not(any(unix, windows)))]
+        let created: std::io::Result<()> = Err(std::io::Error::other("unsupported platform"));
+        if let Err(error) = created {
+            eprintln!("symlink creation unavailable: {error}");
+            return;
+        }
+        let re = regex::Regex::new("Foo").unwrap();
+        assert!(
+            super::scan_repo_for_identifier(repo.path(), &re, "Bar", &Default::default())
+                .is_empty()
+        );
+        let mut node =
+            super::tests::test_node("alias", super::NodeLabel::Function, "Foo", "alias.rs");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        assert!(super::scan_node_occurrences(repo.path(), &node, &re, "Bar").is_empty());
+    }
+    #[test]
+    fn rename_scan_refuses_sensitive_and_oversized_files() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join(".env"), "Foo\n").unwrap();
+        std::fs::write(
+            repo.path().join("large.rs"),
+            format!("Foo\n{}", "x".repeat(1024 * 1024)),
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("ok.rs"), "Foo\n").unwrap();
+        let re = regex::Regex::new("Foo").unwrap();
+        let edits = super::scan_repo_for_identifier(repo.path(), &re, "Bar", &Default::default());
+        assert_eq!(
+            edits
+                .iter()
+                .map(|e| e["file"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["ok.rs"]
+        );
+        let mut node = super::tests::test_node("secret", super::NodeLabel::Function, "Foo", ".env");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        assert!(super::scan_node_occurrences(repo.path(), &node, &re, "Bar").is_empty());
+    }
+
+    #[tokio::test]
+    async fn trace_refuses_sensitive_and_oversized_inputs_and_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = super::KnowledgeGraph::new();
+        let mut node = super::tests::test_node("target", super::NodeLabel::Function, "Foo", ".env");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        graph.add_node(node);
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        std::fs::write(temp.path().join(".env"), r#"[{"method":"Foo"}]"#).unwrap();
+        std::fs::write(temp.path().join("trace.json"), r#"[{"method":"Foo"}]"#).unwrap();
+        std::fs::write(
+            temp.path().join("large.json"),
+            format!(
+                "[{{\"method\":\"Foo\",\"padding\":\"{}\"}}]",
+                "x".repeat(1024 * 1024)
+            ),
+        )
+        .unwrap();
+        let mut backend = super::LocalBackend::new();
+        backend.registry.push(super::RegistryEntry {
+            name: "repo".into(),
+            path: temp.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for path in [".env", "large.json"] {
+            assert!(
+                backend
+                    .tool_analyze_execution_trace(
+                        &serde_json::json!({"repo":"repo", "trace_file":path})
+                    )
+                    .await
+                    .is_err(),
+                "{path}"
+            );
+        }
+        let result = backend
+            .tool_analyze_execution_trace(
+                &serde_json::json!({"repo":"repo", "trace_file":"trace.json"}),
+            )
+            .await
+            .unwrap();
+        assert!(!result.to_string().contains("sourceCode"));
+        let absolute = temp.path().join("trace.json");
+        assert!(backend
+            .tool_analyze_execution_trace(
+                &serde_json::json!({"repo":"repo", "trace_file":absolute.to_str().unwrap()})
+            )
+            .await
+            .is_ok());
+    }
+    #[test]
+    fn rename_multiple_occurrences_preserve_crlf_and_validate_before_write() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("a.rs"), "é old old\r\n").unwrap();
+        let edit = |file, col| serde_json::json!({"file":file,"line":1,"col":col,"old_text":"old","new_text":"new"});
+        assert!(
+            super::apply_edits_to_disk(repo.path(), &[edit("a.rs", 4), edit("missing.rs", 1)])
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(repo.path().join("a.rs")).unwrap(),
+            "é old old\r\n".as_bytes()
+        );
+        super::apply_edits_to_disk(repo.path(), &[edit("a.rs", 4), edit("a.rs", 8)]).unwrap();
+        assert_eq!(
+            std::fs::read(repo.path().join("a.rs")).unwrap(),
+            "é new new\r\n".as_bytes()
+        );
+    }
+
+    #[test]
+    fn rename_text_search_keeps_each_uncovered_column() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("a.rs"), "old old old\r\n").unwrap();
+        let covered = std::collections::HashSet::from([("a.rs".to_string(), 1, 1)]);
+        let edits = super::scan_repo_for_identifier(
+            repo.path(),
+            &regex::Regex::new("old").unwrap(),
+            "new",
+            &covered,
+        );
+        assert_eq!(
+            edits
+                .iter()
+                .map(|e| e["col"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [5, 9]
+        );
+    }
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
+
+    #[tokio::test]
+    async fn query_rejects_blank_text_before_resolving_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = LocalBackend::with_registry_path(dir.path().join("registry.json"));
+        for query in ["", "   ", "\t\n", "\u{2003}"] {
+            let error = backend
+                .tool_query(&json!({ "query": query }))
+                .await
+                .unwrap_err();
+            assert_eq!(error.error_code(), -32602, "{error}");
+            assert_eq!(error.slug(), "INVALID_ARGUMENTS");
+            assert!(matches!(
+                error,
+                McpError::InvalidArguments { tool, reason }
+                    if tool == "query"
+                        && reason.contains("Search query cannot be empty")
+                        && reason.contains("symbol or search terms")
+            ));
+        }
+        assert!(!dir.path().join("registry.json").exists());
+    }
+
+    #[tokio::test]
+    async fn essential_tools_reject_blank_arguments_before_repository_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = LocalBackend::with_registry_path(dir.path().join("registry.json"));
+        for value in ["", "   ", "\t\n", "\u{2003}"] {
+            for (tool, arg) in [("search_code", "query"), ("impact", "target")] {
+                let args = json!({arg: value});
+                let result = match tool {
+                    "search_code" => backend.tool_search_code(&args).await,
+                    _ => backend.tool_impact(&args).await,
+                };
+                let error = result.unwrap_err();
+                assert_eq!(error.error_code(), -32602, "{tool}: {error}");
+                assert_eq!(error.slug(), "INVALID_ARGUMENTS");
+            }
+        }
+        assert!(!dir.path().join("registry.json").exists());
+    }
+
+    #[test]
+    fn call_neighbors_exclude_class_ownership_and_imports() {
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("class", NodeLabel::Class, "Flask", "src/app.py"));
+        graph.add_node(test_node(
+            "caller",
+            NodeLabel::Function,
+            "wsgi_app",
+            "src/app.py",
+        ));
+        let adjacency = HashMap::from([(
+            "target".into(),
+            vec![
+                ("class".into(), RelationshipType::HasMethod),
+                ("class".into(), RelationshipType::Imports),
+                ("caller".into(), RelationshipType::Calls),
+            ],
+        )]);
+        let neighbors = LocalBackend::collect_neighbors(&graph, &adjacency, "target", 10);
+        assert_eq!(neighbors.len(), 1);
+        assert_eq!(neighbors[0]["name"], "wsgi_app");
+        assert_eq!(neighbors[0]["filePath"], "src/app.py");
+    }
 
     fn test_node(id: &str, label: NodeLabel, name: &str, file_path: &str) -> GraphNode {
         GraphNode {
@@ -3732,6 +4497,370 @@ mod tests {
             reason: "test".to_string(),
             step: None,
         }
+    }
+
+    #[tokio::test]
+    async fn query_warns_about_uncommitted_indexed_source_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let source = repo.join("sample.rs");
+        std::fs::write(&source, "fn hello() {}\n").unwrap();
+        let storage = repo.join(".codeexplorer");
+        std::fs::create_dir_all(&storage).unwrap();
+        let entries = code_explorer_ingest::phases::structure::walk_repository(repo).unwrap();
+        let manifest = code_explorer_ingest::manifest::build_manifest_from_entries(&entries);
+        code_explorer_ingest::manifest::save_manifest(
+            &manifest,
+            &code_explorer_ingest::manifest::manifest_path(&storage),
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node(
+            "hello",
+            NodeLabel::Function,
+            "hello",
+            "sample.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "freshness".into(),
+            path: repo.display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for (tool, args) in [
+            ("context", json!({"repo":"freshness", "name":"hello"})),
+            ("impact", json!({"repo":"freshness", "target":"hello"})),
+            (
+                "cypher",
+                json!({"repo":"freshness", "query":"MATCH (n:Function) RETURN n.name"}),
+            ),
+        ] {
+            assert!(
+                backend.call_tool(tool, &args).await.unwrap()["_meta"]["staleWarning"].is_null()
+            );
+            std::fs::write(&source, "fn hello() { changed(); }\n").unwrap();
+            let result = backend.call_tool(tool, &args).await.unwrap();
+            assert!(
+                result["_meta"]["staleWarning"].as_str().is_some(),
+                "{tool}: {result}"
+            );
+            std::fs::write(&source, "fn hello() {}\n").unwrap();
+        }
+        for grouped in [true, false] {
+            let args = json!({"repo":"freshness", "query":"hello", "group_by_process":grouped});
+            assert!(
+                backend.call_tool("query", &args).await.unwrap()["_meta"]["staleWarning"].is_null()
+            );
+            std::fs::write(&source, "fn hello() { changed(); }\n").unwrap();
+            let result = backend.call_tool("query", &args).await.unwrap();
+            assert!(
+                result["_meta"]["staleWarning"]
+                    .as_str()
+                    .unwrap()
+                    .contains("sources modifiees"),
+                "{result}"
+            );
+            std::fs::write(&source, "fn hello() {}\n").unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn symbol_tools_share_exact_identity_and_report_every_ambiguity() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for (id, label, name, path) in [
+            ("upper", NodeLabel::Function, "IsFQDN", "src/check.ts"),
+            ("lower", NodeLabel::Function, "isFQDN", "src/check.ts"),
+            ("prod", NodeLabel::Class, "Basket", "src/Basket.cs"),
+            ("test", NodeLabel::Class, "Basket", "tests/Basket.cs"),
+        ] {
+            graph.add_node(test_node(id, label, name, path));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "symbols".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for tool in [
+            "context",
+            "impact",
+            "rename",
+            "coverage",
+            "diagram",
+            "get_insights",
+        ] {
+            let result = backend.call_tool(tool, &json!({"repo":"symbols", "name":"Basket", "target":"Basket", "symbol":"Basket", "new_name":"Cart"})).await;
+            let error = result.expect_err(tool);
+            assert_eq!(error.slug(), "AMBIGUOUS_SYMBOL", "{tool}: {error}");
+            assert_eq!(
+                error.error_data()["candidates"].as_array().unwrap().len(),
+                2,
+                "{tool}"
+            );
+        }
+        let result = backend
+            .call_tool(
+                "context",
+                &json!({"repo":"symbols", "name":"isFQDN", "file":"src/check.ts"}),
+            )
+            .await
+            .unwrap();
+        let rows: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows[0]["n"]["id"], "lower");
+        let result = backend
+            .call_tool(
+                "context",
+                &json!({"repo":"symbols", "name":"Basket", "uid":"prod"}),
+            )
+            .await
+            .unwrap();
+        let rows: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows[0]["n"]["id"], "prod");
+    }
+
+    #[tokio::test]
+    async fn regression_search_code_finds_literal_in_indexed_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        std::fs::write(
+            temp.path().join("checks.ts"),
+            "export function check() {\n  throw new Error('adresse non publique refusée');\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join("unindexed.ts"),
+            "adresse non publique refusée",
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("file", NodeLabel::File, "checks.ts", "checks.ts"));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "literal".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let result = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"literal", "query":"adresse non publique refusée"}),
+            )
+            .await
+            .unwrap();
+        let rows: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(rows[0]["filePath"], "checks.ts");
+        assert_eq!(rows[0]["startLine"], 2);
+        assert!(rows[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("adresse non publique refusée"));
+    }
+
+    #[tokio::test]
+    async fn regression_search_code_reports_neighbor_totals() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        // Function uses FTS; Const exercises the name-contains fallback.
+        for (id, label, name) in [
+            ("hub", NodeLabel::Function, "regressionhub"),
+            ("fallback", NodeLabel::Const, "regressionfallback"),
+            ("empty", NodeLabel::Function, "regressionempty"),
+        ] {
+            graph.add_node(test_node(id, label, name, "src/app.rs"));
+        }
+        for i in 0..8 {
+            let id = format!("caller{i}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "src/app.rs"));
+            for target in ["hub", "fallback"] {
+                let kind = [
+                    RelationshipType::Calls,
+                    RelationshipType::CallsAction,
+                    RelationshipType::CallsService,
+                ][i % 3];
+                graph.add_relationship(test_rel(&format!("{target}{i}"), &id, target, kind));
+            }
+        }
+        // Exactly five callees: not truncated. Non-call relationships don't count.
+        for i in 0..5 {
+            for source in ["hub", "fallback"] {
+                graph.add_relationship(test_rel(
+                    &format!("out{source}{i}"),
+                    source,
+                    &format!("caller{i}"),
+                    RelationshipType::Calls,
+                ));
+            }
+        }
+        graph.add_relationship(test_rel(
+            "not-a-call",
+            "empty",
+            "hub",
+            RelationshipType::Imports,
+        ));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "regression".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for (query, total) in [
+            ("regressionhub", 8),
+            ("regressionfallback", 8),
+            ("regressionempty", 0),
+        ] {
+            let result = backend
+                .call_tool("search_code", &json!({"repo":"regression", "query":query}))
+                .await
+                .unwrap();
+            let rows: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let hit = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["name"] == query)
+                .unwrap();
+            assert_eq!(hit["callers_total"], total, "{query}: {hit}");
+            assert_eq!(
+                hit["callers"].as_array().unwrap().len(),
+                total.min(5) as usize
+            );
+            assert_eq!(hit["callers_truncated"], total > 5);
+            assert_eq!(hit["callees_total"], if total == 0 { 0 } else { 5 });
+            assert_eq!(hit["callees_truncated"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_exclude_tests_mcp_filters_graph_and_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for (id, name, path, inline) in [
+            ("target", "process_order", "src/app.rs", false),
+            ("prod", "prod_entry", "src/app.rs", false),
+            ("test", "external_test", "tests/app.rs", false),
+            ("inline", "inline_test", "src/app.rs", true),
+            ("hop", "two_hop_test", "src/app.rs", true),
+            ("leaf", "leaf", "src/app.rs", false),
+        ] {
+            let mut n = test_node(id, NodeLabel::Function, name, path);
+            n.properties.is_test = inline.then_some(true);
+            graph.add_node(n);
+        }
+        for (id, source, target) in [
+            ("a", "prod", "target"),
+            ("b", "test", "target"),
+            ("c", "inline", "target"),
+            ("d", "hop", "prod"),
+            ("e", "target", "leaf"),
+        ] {
+            graph.add_relationship(test_rel(id, source, target, RelationshipType::Calls));
+        }
+        // Production must not be reachable through an excluded test bridge.
+        graph.add_relationship(test_rel("bridge", "leaf", "test", RelationshipType::Calls));
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "regression".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for tool in ["context", "impact"] {
+            let mut args = json!({"repo":"regression", "name":"process_order", "target":"process_order", "direction":"upstream"});
+            let plain = backend.call_tool(tool, &args).await.unwrap();
+            args["exclude_tests"] = json!(false);
+            let explicit = backend.call_tool(tool, &args).await.unwrap();
+            assert_eq!(
+                plain["content"], explicit["content"],
+                "default output bytes must stay identical"
+            );
+            assert!(plain["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("external_test"));
+            args["exclude_tests"] = json!(true);
+            let filtered = backend.call_tool(tool, &args).await.unwrap();
+            let text = filtered["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("prod_entry"), "{text}");
+            for name in ["external_test", "inline_test", "two_hop_test"] {
+                assert!(!text.contains(name), "{tool} leaked {name}: {text}");
+            }
+            if tool == "impact" {
+                assert!(!text.contains("leaf"), "test bridge must be pruned: {text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_impact_mcp_owner_expansion_opt_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for (id, label) in [
+            ("owner", NodeLabel::Class),
+            ("method", NodeLabel::Method),
+            ("direct", NodeLabel::Function),
+            ("consumer", NodeLabel::Function),
+        ] {
+            graph.add_node(test_node(id, label, id, "src/app.ts"));
+        }
+        for (id, source, target, kind) in [
+            ("a", "owner", "method", RelationshipType::HasMethod),
+            ("b", "direct", "method", RelationshipType::Calls),
+            ("c", "consumer", "owner", RelationshipType::Calls),
+        ] {
+            graph.add_relationship(test_rel(id, source, target, kind));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "regression".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let mut args = json!({"repo":"regression","target":"method","direction":"upstream"});
+        let plain = backend.call_tool("impact", &args).await.unwrap();
+        assert!(!plain["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("consumer"));
+        assert_eq!(plain["_meta"]["expandOwners"], false);
+        args["expand_owners"] = json!(true);
+        let expanded = backend.call_tool("impact", &args).await.unwrap();
+        assert!(expanded["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("consumer"));
     }
 
     #[test]
@@ -4185,6 +5314,46 @@ mod tests {
     }
 
     #[test]
+    fn first_hour_default_repo_priorities_and_scope() {
+        let dir = sandbox("default-repo");
+        let project = dir.join("project");
+        std::fs::create_dir_all(project.join("subdir")).unwrap();
+        write_index_meta(&project);
+        std::fs::write(project.join(".codeexplorer/graph.bin"), b"{}").unwrap();
+        let other = entry_for(&dir.join("other"));
+        let third = entry_for(&dir.join("third"));
+        let mut backend = LocalBackend::with_registry_path(dir.join("registry.json"));
+        backend.registry = vec![entry_for(&project), other.clone(), third.clone()];
+        // Simulate a captured launch cwd without changing the process cwd.
+        backend.current_dir = Some(project.join("subdir"));
+        assert_eq!(
+            std::path::Path::new(&backend.resolve_repo(None).unwrap().path)
+                .canonicalize()
+                .unwrap(),
+            project.canonicalize().unwrap()
+        );
+        backend = backend.with_default_repo("other".into());
+        assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
+        assert_eq!(
+            backend.resolve_repo(Some("third")).unwrap().path,
+            third.path
+        );
+        backend.default_repo = None;
+        // The temporary directory may itself be inside an indexed checkout.
+        // Disable cwd selection when testing ambiguous registry fallback.
+        backend.current_dir = None;
+        assert!(backend.resolve_repo(None).is_err());
+        backend.registry = vec![other.clone()];
+        assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
+        // Web chat keeps its existing single-repository boundary.
+        backend.scoped = true;
+        backend.current_dir = Some(project);
+        backend.default_repo = Some(third.path);
+        assert_eq!(backend.resolve_repo(None).unwrap().path, other.path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn test_resolve_repo_empty() {
         let backend = LocalBackend::new();
         let result = backend.resolve_repo(None);
@@ -4337,6 +5506,7 @@ mod tests {
                     "repo": "test-impact",
                     "target": "executePlan",
                     "direction": "both",
+                    "expand_owners": true,
                     "max_depth": 5
                 }),
             )
@@ -4355,6 +5525,12 @@ mod tests {
         assert_eq!(result["_meta"]["counts"]["upstream"], 2);
         assert_eq!(result["_meta"]["counts"]["downstream"], 2);
         assert_eq!(result["_meta"]["counts"]["total"], 4);
+        let narrow = backend.call_tool("impact", &json!({
+            "repo": "test-impact", "target": "executePlan", "direction": "both", "expand_owners": false
+        })).await.unwrap();
+        assert_eq!(narrow["_meta"]["counts"]["upstream"], 0);
+        assert_eq!(narrow["_meta"]["counts"]["downstream"], 2);
+        assert_eq!(narrow["_meta"]["expandOwners"], false);
 
         std::fs::remove_dir_all(repo_dir).unwrap();
     }
@@ -4549,5 +5725,49 @@ index 1111111..2222222 100644
     fn test_truncate_snippet() {
         assert_eq!(truncate_snippet("  hello  ", 10), "hello");
         assert_eq!(truncate_snippet("abcdef", 3), "abc…");
+    }
+    #[tokio::test]
+    async fn rename_rejects_code_injection_before_resolving_repo() {
+        let mut backend = LocalBackend::new();
+        for name in [
+            "Bar();\nmalicious()",
+            "Bar;evil",
+            "../Bar",
+            " Bar",
+            "Bar ",
+            "",
+            "Bar/*x*/",
+            "123Bar",
+        ] {
+            let err = backend
+                .tool_rename(&json!({"target":"Foo", "new_name":name, "dry_run":false}))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, McpError::InvalidArguments { .. }),
+                "{name:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_file_keeps_secret_files_out_of_model_evidence() {
+        let repo = std::env::temp_dir().join(format!(
+            "ce-sensitive-read-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join(".env"), "SECRET=hunter2").unwrap();
+        std::fs::write(repo.join("control.rs"), "fn control() {}").unwrap();
+        assert!(LocalBackend::read_code_snippet(&repo, ".env", None, None).is_none());
+        assert!(
+            LocalBackend::read_code_snippet(&repo, "control.rs", None, None)
+                .unwrap()
+                .contains("control")
+        );
+        std::fs::remove_dir_all(repo).unwrap();
     }
 }

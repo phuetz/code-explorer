@@ -5,12 +5,13 @@
 //! parse args, call the lib, write the JSON sidecar, print to stdout, and
 //! set the exit code so CI pipelines can fail-fast on RED issues.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use colored::Colorize;
 
-use code_explorer_rag::validator::validate;
+use code_explorer_core::documentation_dir::DocumentationDir;
+use code_explorer_rag::validator::validate_confined;
 pub use code_explorer_rag::validator::{Severity, ValidationReport};
 
 pub fn run(repo_path: Option<&str>, docs_dir_override: Option<&str>, json: bool) -> Result<()> {
@@ -22,26 +23,32 @@ pub fn run(repo_path: Option<&str>, docs_dir_override: Option<&str>, json: bool)
     // generated docs tree, not just the canonical `.codeexplorer/docs/` location.
     // Useful right after `code-explorer generate docx --output-dir <livrables>` to
     // gate delivery on the actual artefact, not the source dir.
+    // The paths given by the user are resolved once; below them, the docs tree
+    // (which the repository may supply) is read and written without following
+    // any link.
+    let repo = repo.canonicalize().unwrap_or(repo);
     let docs_dir = match docs_dir_override {
-        Some(d) => PathBuf::from(d),
+        Some(d) => PathBuf::from(d)
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(d)),
         None => repo.join(".codeexplorer").join("docs"),
     };
+    code_explorer_core::storage::repo_manager::ensure_storage_not_linked(&docs_dir)?;
 
-    let report = validate(&docs_dir, &repo.display().to_string())?;
+    let report = validate_confined(&docs_dir, &repo.display().to_string())?;
 
     // Persist a JSON sidecar for CI / scripted consumption.
-    let meta_dir = docs_dir.join("_meta");
-    std::fs::create_dir_all(&meta_dir).ok();
-    let json_path = meta_dir.join("validation.json");
+    let json_path = docs_dir.join("_meta").join("validation.json");
     let json_str = serde_json::to_string_pretty(&report)?;
-    std::fs::write(&json_path, &json_str)?;
+    DocumentationDir::open(&docs_dir)
+        .and_then(|docs| docs.write_file(Path::new("_meta/validation.json"), json_str.as_bytes()))
+        .with_context(|| format!("Cannot write {}", json_path.display()))?;
 
     if json {
         println!("{}", json_str);
-        return Ok(());
+    } else {
+        print_console_report(&report, &json_path);
     }
-
-    print_console_report(&report, &json_path);
 
     // Exit non-zero if any RED issue: lets CI / shell pipelines fail-fast.
     if report.red_count > 0 {

@@ -2,8 +2,12 @@
 
 use code_explorer_core::storage::repo_manager;
 
-pub fn run() -> anyhow::Result<()> {
+pub fn run(json: bool) -> anyhow::Result<()> {
     let entries = repo_manager::read_registry()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+        return Ok(());
+    }
 
     if entries.is_empty() {
         println!("No repositories indexed yet.");

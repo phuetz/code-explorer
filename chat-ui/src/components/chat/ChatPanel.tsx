@@ -8,6 +8,7 @@ import { BackendStatus } from './BackendStatus';
 import { SfdDraftsPanel } from './SfdDraftsPanel';
 import { WorkDocumentsPanel } from './WorkDocumentsPanel';
 import { ChatExports } from './ChatExports';
+import { ServerSettings } from './ServerSettings';
 import { LlmStatus } from './LlmStatus';
 import { SystemDiagnostics } from './SystemDiagnostics';
 import { QuickOpen } from './QuickOpen';
@@ -23,6 +24,7 @@ import {
   type WorkspaceTab,
 } from '../explorer/WorkspacePanel';
 import { currentSessionSourceGroups } from '../../utils/analysis-snapshots';
+import { extractSourceReferences } from '../../utils/source-references';
 import type {
   SourceReference,
   SourceReferenceGroup,
@@ -88,13 +90,17 @@ export function ChatPanel() {
     sourceValidationState === 'pending'
       ? 'sources en vérification'
       : sourceValidationState === 'ready'
-        ? 'sources validées'
+        ? 'chemins présents dans l’index'
         : 'sources non vérifiées';
   const workQuestionCount = workDocuments.reduce(
     (count, document) => count + document.questions.length,
     0
   );
 
+  const sourcePathsKey = [...new Set([
+    ...relatedSourceGroups.map((group) => group.path),
+    ...workDocuments.filter((document) => document.repo === selectedRepo).flatMap((document) => document.questions.flatMap((question) => extractSourceReferences(question.answer ?? '').map((reference) => reference.path))),
+  ])].sort().join('\n');
   useEffect(() => {
     let alive = true;
     if (!selectedRepo) {
@@ -114,11 +120,11 @@ export function ChatPanel() {
           : { repo: selectedRepo, paths: null, error: null }
       );
     });
-    void mcpClient
-      .fileTree(selectedRepo)
+    // Only check paths actually cited in this conversation.
+    void Promise.all(sourcePathsKey.split('\n').filter(Boolean).map((path) => mcpClient.fileTree(selectedRepo, path)))
       .then((files) => {
         if (alive) {
-          setSourceIndex({ repo: selectedRepo, paths: collectFilePathSet(files), error: null });
+          setSourceIndex({ repo: selectedRepo, paths: collectFilePathSet(files.flat()), error: null });
         }
       })
       .catch((error) => {
@@ -133,7 +139,7 @@ export function ChatPanel() {
     return () => {
       alive = false;
     };
-  }, [selectedRepo]);
+  }, [selectedRepo, sourcePathsKey]);
 
   const openSourceReference = useCallback(
     (reference: SourceReference) => {
@@ -247,8 +253,8 @@ export function ChatPanel() {
           <div className="ml-auto flex items-center gap-2">
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <BackendStatus />
-            <LlmStatus llm={llm} />
-            <SystemDiagnostics />
+            {llm.config?.serverManaged ? <ServerSettings llm={llm} /> : <LlmStatus llm={llm} />}
+            {!llm.config?.serverManaged && <SystemDiagnostics />}
             <ChatExports llm={llm} />
             <ProjectSelector />
             <button
@@ -293,40 +299,42 @@ export function ChatPanel() {
               )}
               <span className="sr-only">{sourceValidationLabel}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setSfdOpen(!isSfdOpen)}
-              className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
-                isSfdOpen ? 'control-button-active' : ''
-              }`}
-              aria-pressed={isSfdOpen}
-              aria-label={isSfdOpen ? 'Fermer le panneau SFD' : 'Ouvrir le panneau SFD'}
-            >
-              <FileText className="h-3.5 w-3.5" aria-hidden />
-              <span className="hidden sm:inline">SFD</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkDocumentsOpen(!isWorkDocumentsOpen)}
-              className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
-                isWorkDocumentsOpen ? 'control-button-active' : ''
-              }`}
-              aria-pressed={isWorkDocumentsOpen}
-              aria-label={
-                isWorkDocumentsOpen
-                  ? 'Fermer l’atelier Word DOCX'
-                  : 'Ouvrir l’atelier Word DOCX'
-              }
-              title="Atelier Word DOCX: importer un document, extraire les questions, générer les réponses"
-            >
-              <FileQuestion className="h-3.5 w-3.5" aria-hidden />
-              <span className="hidden sm:inline">Word DOCX</span>
-              {workQuestionCount > 0 && (
-                <span className="related-source-header-count rounded px-1 text-[10px] tabular-nums">
-                  {workQuestionCount}
-                </span>
-              )}
-            </button>
+            {!llm.config?.serverManaged && (
+              <button
+                type="button"
+                onClick={() => setSfdOpen(!isSfdOpen)}
+                className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
+                  isSfdOpen ? 'control-button-active' : ''
+                }`}
+                aria-pressed={isSfdOpen}
+                aria-label={isSfdOpen ? 'Fermer le panneau SFD' : 'Ouvrir le panneau SFD'}
+              >
+                <FileText className="h-3.5 w-3.5" aria-hidden />
+                <span className="hidden sm:inline">SFD</span>
+              </button>
+            )}
+            {!llm.config?.serverManaged && (
+              <button
+                type="button"
+                onClick={() => setWorkDocumentsOpen(!isWorkDocumentsOpen)}
+                className={`control-button flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
+                  isWorkDocumentsOpen ? 'control-button-active' : ''
+                }`}
+                aria-pressed={isWorkDocumentsOpen}
+                aria-label={
+                  isWorkDocumentsOpen ? 'Fermer l’atelier Word DOCX' : 'Ouvrir l’atelier Word DOCX'
+                }
+                title="Atelier Word DOCX: importer un document, extraire les questions, générer les réponses"
+              >
+                <FileQuestion className="h-3.5 w-3.5" aria-hidden />
+                <span className="hidden sm:inline">Word DOCX</span>
+                {workQuestionCount > 0 && (
+                  <span className="related-source-header-count rounded px-1 text-[10px] tabular-nums">
+                    {workQuestionCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </header>
         <div

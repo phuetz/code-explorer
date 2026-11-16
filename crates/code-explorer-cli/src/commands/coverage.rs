@@ -5,10 +5,16 @@ use colored::Colorize;
 use std::collections::HashMap;
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
-use code_explorer_core::symbol::selection::find_symbols;
+use code_explorer_core::symbol::selection::select_symbol;
 use code_explorer_db::snapshot;
 
-pub fn run(target: Option<&str>, path: Option<&str>, json: bool, trace: bool) -> Result<()> {
+pub fn run(
+    target: Option<&str>,
+    path: Option<&str>,
+    json: bool,
+    trace: bool,
+    third_party_args: &super::third_party::ThirdPartyArgs,
+) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
     } else {
@@ -26,8 +32,11 @@ pub fn run(target: Option<&str>, path: Option<&str>, json: bool, trace: bool) ->
         return Ok(());
     }
 
-    let graph = snapshot::load_snapshot(&snap_path)
+    let mut graph = snapshot::load_snapshot(&snap_path)
         .map_err(|e| anyhow::anyhow!("Failed to load graph: {}", e))?;
+    // Dead-code flags are recomputed for the requested setting: vendored,
+    // minified and generated files are left out unless asked for.
+    let third_party = super::third_party::apply(&mut graph, &third_party_args.policy(&repo_path)?);
 
     // Build incoming Calls index: method_id -> set of caller IDs
     let mut incoming_calls: HashMap<String, Vec<String>> = HashMap::new();
@@ -72,7 +81,14 @@ pub fn run(target: Option<&str>, path: Option<&str>, json: bool, trace: bool) ->
         }
     } else {
         // Global mode
-        run_global(&graph, &incoming_calls, &class_methods, &method_class, json)
+        run_global(
+            &graph,
+            &incoming_calls,
+            &class_methods,
+            &method_class,
+            json,
+            &third_party,
+        )
     }
 }
 
@@ -85,9 +101,14 @@ fn run_single_class(
     json: bool,
 ) -> Result<()> {
     // Find the Class/Service node
-    let candidates: Vec<_> = find_symbols(graph, target_name)
+    let candidates: Vec<_> = select_symbol(graph, target_name, None)?
         .into_iter()
-        .filter(|n| matches!(n.label, NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller))
+        .filter(|n| {
+            matches!(
+                n.label,
+                NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller
+            )
+        })
         .collect();
 
     let class_node = match candidates.first() {
@@ -142,6 +163,16 @@ fn run_single_class(
                 is_traced,
                 external_callers,
                 is_entry_point,
+                liveness_status: method_node
+                    .properties
+                    .liveness_status
+                    .clone()
+                    .unwrap_or("unknown".into()),
+                liveness_reason: method_node
+                    .properties
+                    .liveness_reason
+                    .clone()
+                    .unwrap_or("legacy index; reindex for provenance".into()),
                 line: method_node.properties.start_line,
             });
         }
@@ -164,6 +195,7 @@ fn run_global(
     class_methods: &HashMap<String, Vec<String>>,
     _method_class: &HashMap<String, String>,
     json: bool,
+    third_party: &super::third_party::ThirdPartySummary,
 ) -> Result<()> {
     // Collect all classes with their coverage stats
     let mut class_stats: Vec<ClassStats> = Vec::new();
@@ -200,7 +232,9 @@ fn run_global(
                     total_traced += 1;
                 }
                 // Use the pre-computed is_dead_candidate flag from the pipeline
-                if method_node.properties.is_dead_candidate.unwrap_or(false) {
+                if method_node.properties.liveness_status.is_some()
+                    && method_node.properties.is_dead_candidate.unwrap_or(false)
+                {
                     dead += 1;
                     total_dead += 1;
                 }
@@ -237,7 +271,15 @@ fn run_global(
             "totalMethods": total_methods,
             "totalTraced": total_traced,
             "totalDead": total_dead,
+            "runtimeCoverage":"unknown", "traceEvidence":"static-instrumentation-only",
+            "unknownUsage":graph.iter_nodes().filter(|n| matches!(n.label, NodeLabel::Function | NodeLabel::Method)
+                && n.properties.liveness_status.as_deref().unwrap_or("unknown") == "unknown").count(),
             "coveragePct": if total_methods > 0 { (total_traced as f64 / total_methods as f64) * 100.0 } else { 0.0 },
+            "thirdParty": {
+                "included": third_party.included,
+                "excludedFiles": third_party.excluded_count(),
+                "mention": third_party.mention(),
+            },
             "classes": class_stats.iter().map(|c| serde_json::json!({
                 "name": c.name,
                 "filePath": c.file_path,
@@ -250,8 +292,9 @@ fn run_global(
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         println!();
-        println!("{}", "Tracing Coverage & Dead Code Report".cyan().bold());
+        println!("{}", "Static Instrumentation & Usage Report".cyan().bold());
         println!("{}", "=".repeat(60).cyan());
+        println!("Static instrumentation only; runtime coverage is unknown. Zero callers does not prove dead code.");
         println!();
 
         let global_pct = if total_methods > 0 {
@@ -263,6 +306,7 @@ fn run_global(
             "  Global: {}/{} methods traced ({:.1}%), {} dead code candidates",
             total_traced, total_methods, global_pct, total_dead
         );
+        println!("  {}", third_party.mention());
         println!();
 
         // Show classes with worst coverage first (those with methods but 0% traced)
@@ -326,6 +370,8 @@ struct MethodInfo {
     is_traced: bool,
     external_callers: usize,
     is_entry_point: bool,
+    liveness_status: String,
+    liveness_reason: String,
     line: Option<u32>,
 }
 
@@ -337,11 +383,14 @@ struct ClassStats {
     dead_count: usize,
 }
 
-fn print_text_single(class_node: &code_explorer_core::graph::types::GraphNode, methods: &[MethodInfo]) {
+fn print_text_single(
+    class_node: &code_explorer_core::graph::types::GraphNode,
+    methods: &[MethodInfo],
+) {
     let traced_count = methods.iter().filter(|m| m.is_traced).count();
-    let dead_count = methods
+    let unknown_count = methods
         .iter()
-        .filter(|m| m.external_callers == 0 && !m.is_entry_point)
+        .filter(|m| m.liveness_status == "unknown")
         .count();
     let total = methods.len();
     let pct = if total > 0 {
@@ -389,16 +438,18 @@ fn print_text_single(class_node: &code_explorer_core::graph::types::GraphNode, m
         traced_count, total, pct
     );
 
-    if dead_count > 0 {
-        println!(
-            "  Dead code candidates: {} methods with 0 external callers",
-            dead_count
-        );
-    }
+    println!("  Static instrumentation only; runtime coverage is unknown.");
+    println!(
+        "  Unknown usage: {} methods; zero callers is not deletion evidence.",
+        unknown_count
+    );
     println!();
 }
 
-fn print_json_single(class_node: &code_explorer_core::graph::types::GraphNode, methods: &[MethodInfo]) {
+fn print_json_single(
+    class_node: &code_explorer_core::graph::types::GraphNode,
+    methods: &[MethodInfo],
+) {
     let traced_count = methods.iter().filter(|m| m.is_traced).count();
     let total = methods.len();
 
@@ -409,12 +460,15 @@ fn print_json_single(class_node: &code_explorer_core::graph::types::GraphNode, m
         "totalMethods": total,
         "tracedMethods": traced_count,
         "coveragePct": if total > 0 { (traced_count as f64 / total as f64) * 100.0 } else { 0.0 },
+        "runtimeCoverage": "unknown", "traceEvidence": "static-instrumentation-only",
+        "unknownUsage": methods.iter().filter(|m| m.liveness_status == "unknown").count(),
         "methods": methods.iter().map(|m| serde_json::json!({
             "name": m.name,
             "label": m.label,
             "isTraced": m.is_traced,
             "externalCallers": m.external_callers,
             "isEntryPoint": m.is_entry_point,
+            "livenessStatus": m.liveness_status, "livenessReason":m.liveness_reason,
             "line": m.line,
         })).collect::<Vec<_>>(),
     });
@@ -432,9 +486,14 @@ fn run_flow_trace(
     use std::collections::{BTreeMap, HashSet, VecDeque};
 
     // Find the Class/Service/Controller node
-    let candidates: Vec<_> = find_symbols(graph, target_name)
+    let candidates: Vec<_> = select_symbol(graph, target_name, None)?
         .into_iter()
-        .filter(|n| matches!(n.label, NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller))
+        .filter(|n| {
+            matches!(
+                n.label,
+                NodeLabel::Class | NodeLabel::Service | NodeLabel::Controller
+            )
+        })
         .collect();
 
     let start_node = match candidates.first() {

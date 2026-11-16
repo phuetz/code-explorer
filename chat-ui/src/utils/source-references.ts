@@ -13,7 +13,7 @@ export type SourceValidationState = 'pending' | 'ready' | 'unavailable';
 
 const SOURCE_REFERENCE_HASH = '#code-explorer-source';
 const SOURCE_REFERENCE_RE =
-  /(^|[\s([{"'`])((?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+\.(?:cshtml|csproj|config|razor|tsx|jsx|toml|swift|html|java|json|yaml|bat|cmd|css|cs|go|hpp|js|kt|md|php|ps1|py|rb|rs|sln|sql|ts|xml|yml|h))(?::(\d+)(?:-(\d+))?)?/g;
+  /(^|[\s([{"'`*])((?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:cshtml|csproj|config|razor|tsx|jsx|toml|swift|html|java|json|yaml|bat|cmd|css|cs|go|hpp|cpp|cxx|hh|c|js|kt|md|php|ps1|py|rb|rs|sln|sql|ts|xml|yml|h))(?![A-Za-z0-9_.-])(?::(\d+)(?:-(\d+))?)?/g;
 
 export function linkifySourceReferences(markdown: string): string {
   return markdown
@@ -21,8 +21,27 @@ export function linkifySourceReferences(markdown: string): string {
     .map((block) => {
       if (block.startsWith('```') || block.startsWith('~~~')) return block;
       return block
-        .split(/(`[^`\n]+`)/g)
-        .map((inline) => (inline.startsWith('`') ? inline : linkifySourceReferenceSegment(inline)))
+        .split(/(\[[^\]\n]+\]\([^)]+\)|`[^`\n]+`)/g)
+        .map((inline) => {
+          if (inline.startsWith('[')) {
+            const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(inline);
+            if (!link || /^(?:[a-z]+:|\/|#)/i.test(link[2])) return inline;
+            const target = link[2].replace(
+              /#L(\d+)(?:-L?(\d+))?$/,
+              (_, start: string, end?: string) => `:${start}${end ? `-${end}` : ''}`
+            );
+            const reference = extractSourceReferences(target)[0];
+            return reference ? `[${link[1]}](${buildSourceReferenceHref(reference)})` : inline;
+          }
+          if (!inline.startsWith('`')) return linkifySourceReferenceSegment(inline);
+          const value = inline.slice(1, -1);
+          const refs = extractSourceReferences(value);
+          return refs.length === 1 &&
+            value ===
+              `${refs[0].path}${refs[0].startLine ? `:${refs[0].startLine}${refs[0].endLine !== refs[0].startLine ? `-${refs[0].endLine}` : ''}` : ''}`
+            ? linkifySourceReferenceSegment(value)
+            : inline;
+        })
         .join('');
     })
     .join('');
@@ -84,7 +103,15 @@ export function parseSourceReferenceHref(href: string | undefined): SourceRefere
 function linkifySourceReferenceSegment(text: string): string {
   return text.replace(
     SOURCE_REFERENCE_RE,
-    (full, prefix: string, path: string, start?: string, end?: string, offset?: number, input?: string) => {
+    (
+      full,
+      prefix: string,
+      path: string,
+      start?: string,
+      end?: string,
+      offset?: number,
+      input?: string
+    ) => {
       if (prefix === '(' && typeof offset === 'number' && input?.[offset - 1] === ']') {
         return full;
       }
