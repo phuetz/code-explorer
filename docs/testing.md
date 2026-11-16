@@ -65,6 +65,11 @@ le chargement de Playwright et le lancement de Chromium. Les deux exports doiven
 échouer avec ce diagnostic précis (ou celui de Node.js absent). Ce test vérifie
 la décision réseau sans dépendre des namespaces Linux ni du bac à sable Chromium.
 
+Le serveur HTTP témoin de l'enrichissement wiki reste disponible pendant l'appel
+du CLI, puis est arrêté et joint même si aucune requête n'arrive. Ses connexions
+acceptées passent explicitement en mode bloquant, avec un délai de lecture de
+cinq secondes : sous Windows, elles héritent du mode non bloquant de l'écouteur.
+
 ## Rendu réel optionnel
 
 Les trois tests `reprise_docx_contains_rendered_mermaid_images`,
