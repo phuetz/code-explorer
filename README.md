@@ -124,6 +124,8 @@ Voir [le guide d’intégration](docs/agent-install.md).
 
 ## Ce que l’on peut vérifier
 
+Pour les tests Rust depuis des sources neuves, voir [Tester le projet](docs/testing.md).
+
 - Définitions et relations : `query`, `context`, `impact`, `cypher`.
 - Santé de l’index : `status` et `doctor . --json`.
 - Historique Git : `hotspots`, `coupling`, `ownership`, avec un vrai dépôt Git.
