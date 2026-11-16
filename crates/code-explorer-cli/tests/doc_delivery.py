@@ -393,7 +393,13 @@ class Delivery(unittest.TestCase):
         self.assertNotIn('DbContext',(out/'deployment.md').read_text())
 
     def test_reprise3_unreadable_declaration_is_reported_without_aborting(self):
-        config=self.repo/'Web.config';config.write_text('<configuration/>');config.chmod(0)
+        config=self.repo/'Web.config';config.write_text('<configuration/>')
+        locked=None
+        if os.name == 'nt':
+            import msvcrt
+            locked=config.open('r+b')
+            msvcrt.locking(locked.fileno(),msvcrt.LK_NBLCK,1)
+        else:config.chmod(0)
         try:
             with self.assertRaises(PermissionError):config.read_bytes()
             out=self.root/'unreadable';r=self.run_ce('generate','all','--path',str(self.repo),'-o',str(out))
@@ -402,7 +408,9 @@ class Delivery(unittest.TestCase):
                 text=(out/page).read_text();self.assertIn('Web.config',text)
                 self.assertIn('lecture impossible',text)
             for artifact in ['documentation.docx','documentation.pdf','index.html']:self.assertTrue((out/artifact).is_file())
-        finally:config.chmod(0o600)
+        finally:
+            if locked is not None:locked.close()
+            else:config.chmod(0o600)
 
     def test_reprise3_legacy_source_encodings_are_indexed_and_documented(self):
         fixtures={
