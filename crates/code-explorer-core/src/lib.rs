@@ -12,6 +12,7 @@ pub mod process_doc;
 pub mod resolution;
 pub mod rename;
 pub mod secret_store;
+pub mod source_read;
 pub mod storage;
 pub mod symbol;
 pub mod test_paths;

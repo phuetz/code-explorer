@@ -506,30 +506,8 @@ impl LocalBackend {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Option<String> {
-        if code_explorer_core::llm::is_sensitive_file(std::path::Path::new(file_path)) {
-            return None;
-        }
-        let full_path = repo_path.join(file_path);
-        let canonical_repo = repo_path.canonicalize().ok()?;
-        let canonical_file = full_path.canonicalize().ok()?;
-        if !canonical_file.starts_with(&canonical_repo)
-            || code_explorer_core::llm::is_sensitive_file(&canonical_file)
-        {
-            return None;
-        }
-        use std::io::Read;
-        let file = std::fs::File::open(&canonical_file).ok()?;
-        const MAX_SOURCE_BYTES: u64 = 1_048_576;
-        if file.metadata().ok()?.len() > MAX_SOURCE_BYTES {
-            return None;
-        }
-        let mut content = String::new();
-        file.take(MAX_SOURCE_BYTES + 1)
-            .read_to_string(&mut content)
-            .ok()?;
-        if content.len() as u64 > MAX_SOURCE_BYTES {
-            return None;
-        }
+        let (_, content) =
+            code_explorer_core::source_read::read_source(repo_path, file_path, None).ok()?;
         let lines: Vec<&str> = content.lines().collect();
         let s = start.unwrap_or(1).saturating_sub(1) as usize;
         if s >= lines.len() {
@@ -2246,29 +2224,9 @@ impl LocalBackend {
 
         let graph = self.load_cached_snapshot(&snap_path)?;
 
-        // Resolve `trace_file` against the repo root and require the canonical
-        // path to stay inside the repo. Without this, an MCP client could
-        // supply an arbitrary absolute path (or `..`-laden relative path) and
-        // exfiltrate any file the server can read.
-        let candidate = if std::path::Path::new(trace_file).is_absolute() {
-            std::path::PathBuf::from(trace_file)
-        } else {
-            repo_path.join(trace_file)
-        };
-        let canonical_trace = candidate
-            .canonicalize()
-            .map_err(|_| McpError::Internal(format!("Trace file not found: {}", trace_file)))?;
-        let canonical_repo = repo_path
-            .canonicalize()
-            .map_err(|e| McpError::Internal(format!("Failed to canonicalize repo path: {}", e)))?;
-        if !canonical_trace.starts_with(&canonical_repo) {
-            return Err(McpError::Internal(
-                "trace_file must be a path inside the repository".to_string(),
-            ));
-        }
-
-        let trace_content = std::fs::read_to_string(&canonical_trace)
-            .map_err(|e| McpError::Internal(format!("Failed to read trace file: {}", e)))?;
+        let (_, trace_content) =
+            code_explorer_core::source_read::read_source(&repo_path, trace_file, None)
+                .map_err(|e| McpError::Internal(format!("Failed to read trace file: {e}")))?;
 
         let steps = code_explorer_core::trace::parse_trace(&trace_content)
             .map_err(|e| McpError::Internal(format!("Failed to parse trace: {}", e)))?;
@@ -2302,28 +2260,16 @@ impl LocalBackend {
                             obj.insert("startLine".to_string(), json!(node.properties.start_line));
                             obj.insert("endLine".to_string(), json!(node.properties.end_line));
 
-                            // Path traversal guard: the graph node's file_path
-                            // comes from a snapshot that may contain `..`
-                            // segments (corrupted or hand-crafted), and we
-                            // mustn't let them escape the repo root and
-                            // exfiltrate arbitrary files into MCP responses.
-                            let full_path = repo_path.join(&node.properties.file_path);
-                            let source_safe = match (
-                                full_path.canonicalize().ok(),
-                                repo_path.canonicalize().ok(),
-                            ) {
-                                (Some(canon), Some(root)) => canon.starts_with(&root),
-                                _ => false,
-                            };
-                            if source_safe {
-                                if let (Some(start), Some(end)) =
-                                    (node.properties.start_line, node.properties.end_line)
-                                {
-                                    if let Some(source) =
-                                        code_explorer_core::trace::extract_source_lines(
-                                            &full_path, start, end,
-                                        )
-                                    {
+                            if let (Some(start), Some(end)) =
+                                (node.properties.start_line, node.properties.end_line)
+                            {
+                                if end >= start {
+                                    if let Some(source) = Self::read_code_snippet(
+                                        &repo_path,
+                                        &node.properties.file_path,
+                                        Some(start),
+                                        Some(end),
+                                    ) {
                                         obj.insert("sourceCode".to_string(), json!(source));
                                     }
                                 }
@@ -3891,17 +3837,8 @@ fn scan_node_occurrences(
     if file_path.is_empty() {
         return Vec::new();
     }
-    let full = repo_path.join(file_path);
-    let Ok(canonical_repo) = repo_path.canonicalize() else {
-        return Vec::new();
-    };
-    let Ok(canonical_file) = full.canonicalize() else {
-        return Vec::new();
-    };
-    if !canonical_file.starts_with(&canonical_repo) {
-        return Vec::new();
-    }
-    let Ok(content) = std::fs::read_to_string(&canonical_file) else {
+    let Ok((_, content)) = code_explorer_core::source_read::read_source(repo_path, file_path, None)
+    else {
         return Vec::new();
     };
 
@@ -3982,12 +3919,13 @@ fn scan_repo_for_identifier(
                 continue;
             }
         }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
-        };
         let rel = match path.strip_prefix(repo_path) {
             Ok(p) => p.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
+        };
+        let Ok((_, content)) = code_explorer_core::source_read::read_source(repo_path, &rel, None)
+        else {
+            continue;
         };
         for (idx, line) in content.lines().enumerate() {
             let line_no = (idx + 1) as u32;
@@ -4064,18 +4002,11 @@ fn apply_edits_to_disk(repo_path: &std::path::Path, edits: &[Value]) -> std::io:
             })
         })
         .collect::<std::io::Result<_>>()?;
-    let canonical_repo = repo_path.canonicalize()?;
     let applied = code_explorer_core::rename::apply(&edits, |file| {
-        let path = repo_path.join(file).canonicalize()?;
-        if !path.starts_with(&canonical_repo) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("path outside repository: {file}"),
-            ));
-        }
-        let content = std::fs::read_to_string(&path)?;
-        Ok((path, content))
+        code_explorer_core::source_read::read_source(repo_path, file, None)
+            .map_err(std::io::Error::other)
     })?;
+
     Ok(
         json!({"files": applied.iter().map(|(file, count)| json!({"file": file, "applied": count})).collect::<Vec<_>>()}),
     )
@@ -4098,6 +4029,113 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rename_scan_refuses_symlinks_when_creation_is_available() {
+        let repo = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.rs"), "Foo\n").unwrap();
+        let link = repo.path().join("alias.rs");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(outside.path().join("outside.rs"), &link);
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(outside.path().join("outside.rs"), &link);
+        #[cfg(not(any(unix, windows)))]
+        let created: std::io::Result<()> = Err(std::io::Error::other("unsupported platform"));
+        if let Err(error) = created {
+            eprintln!("symlink creation unavailable: {error}");
+            return;
+        }
+        let re = regex::Regex::new("Foo").unwrap();
+        assert!(
+            super::scan_repo_for_identifier(repo.path(), &re, "Bar", &Default::default())
+                .is_empty()
+        );
+        let mut node =
+            super::tests::test_node("alias", super::NodeLabel::Function, "Foo", "alias.rs");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        assert!(super::scan_node_occurrences(repo.path(), &node, &re, "Bar").is_empty());
+    }
+    #[test]
+    fn rename_scan_refuses_sensitive_and_oversized_files() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join(".env"), "Foo\n").unwrap();
+        std::fs::write(
+            repo.path().join("large.rs"),
+            format!("Foo\n{}", "x".repeat(1024 * 1024)),
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("ok.rs"), "Foo\n").unwrap();
+        let re = regex::Regex::new("Foo").unwrap();
+        let edits = super::scan_repo_for_identifier(repo.path(), &re, "Bar", &Default::default());
+        assert_eq!(
+            edits
+                .iter()
+                .map(|e| e["file"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["ok.rs"]
+        );
+        let mut node = super::tests::test_node("secret", super::NodeLabel::Function, "Foo", ".env");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        assert!(super::scan_node_occurrences(repo.path(), &node, &re, "Bar").is_empty());
+    }
+
+    #[tokio::test]
+    async fn trace_refuses_sensitive_and_oversized_inputs_and_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = super::KnowledgeGraph::new();
+        let mut node = super::tests::test_node("target", super::NodeLabel::Function, "Foo", ".env");
+        node.properties.start_line = Some(1);
+        node.properties.end_line = Some(1);
+        graph.add_node(node);
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        std::fs::write(temp.path().join(".env"), r#"[{"method":"Foo"}]"#).unwrap();
+        std::fs::write(temp.path().join("trace.json"), r#"[{"method":"Foo"}]"#).unwrap();
+        std::fs::write(
+            temp.path().join("large.json"),
+            format!(
+                "[{{\"method\":\"Foo\",\"padding\":\"{}\"}}]",
+                "x".repeat(1024 * 1024)
+            ),
+        )
+        .unwrap();
+        let mut backend = super::LocalBackend::new();
+        backend.registry.push(super::RegistryEntry {
+            name: "repo".into(),
+            path: temp.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for path in [".env", "large.json"] {
+            assert!(
+                backend
+                    .tool_analyze_execution_trace(
+                        &serde_json::json!({"repo":"repo", "trace_file":path})
+                    )
+                    .await
+                    .is_err(),
+                "{path}"
+            );
+        }
+        let result = backend
+            .tool_analyze_execution_trace(
+                &serde_json::json!({"repo":"repo", "trace_file":"trace.json"}),
+            )
+            .await
+            .unwrap();
+        assert!(!result.to_string().contains("sourceCode"));
+        let absolute = temp.path().join("trace.json");
+        assert!(backend
+            .tool_analyze_execution_trace(
+                &serde_json::json!({"repo":"repo", "trace_file":absolute.to_str().unwrap()})
+            )
+            .await
+            .is_ok());
+    }
     #[test]
     fn rename_multiple_occurrences_preserve_crlf_and_validate_before_write() {
         let repo = tempfile::tempdir().unwrap();
