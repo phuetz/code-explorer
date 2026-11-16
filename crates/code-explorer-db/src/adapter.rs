@@ -35,6 +35,13 @@ pub trait DatabaseBackend: Send + Sync {
     /// Execute a read-only Cypher query and return results as JSON rows.
     fn execute_query(&self, query: &str) -> Result<Vec<Value>>;
 
+    /// Return the rows and the count before any backend result limit.
+    fn execute_query_with_total(&self, query: &str) -> Result<(Vec<Value>, usize)> {
+        let rows = self.execute_query(query)?;
+        let total = rows.len();
+        Ok((rows, total))
+    }
+
     /// Close the connection and release resources.
     fn close(&mut self) -> Result<()>;
 
@@ -98,6 +105,11 @@ impl DbAdapter {
     /// `KuzuDbBackend::execute_query` passes the statement straight to the
     /// engine, so the guard must sit on the adapter every caller goes through.
     pub fn execute_query(&self, query: &str) -> Result<Vec<Value>> {
+        self.execute_query_with_total(query).map(|(rows, _)| rows)
+    }
+
+    /// Execute a read-only query while retaining its pre-truncation count.
+    pub fn execute_query_with_total(&self, query: &str) -> Result<(Vec<Value>, usize)> {
         if !crate::query::is_read_only_query(query) {
             return Err(DbError::QueryError {
                 query: query.chars().take(100).collect(),
@@ -105,7 +117,7 @@ impl DbAdapter {
                     .into(),
             });
         }
-        self.inner.execute_query(query)
+        self.inner.execute_query_with_total(query)
     }
 
     /// Close the connection.

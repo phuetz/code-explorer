@@ -1722,7 +1722,9 @@ impl LocalBackend {
         let adapter = self.pool.get_or_open(&db_path).map_err(McpError::Db)?;
 
         let query_start = Instant::now();
-        let mut results = adapter.execute_query(cypher).map_err(McpError::Db)?;
+        let (mut results, total_rows) = adapter
+            .execute_query_with_total(cypher)
+            .map_err(McpError::Db)?;
         let duration = query_start.elapsed();
 
         if duration.as_secs() > 5 {
@@ -1733,7 +1735,6 @@ impl LocalBackend {
             );
         }
 
-        let total_rows = results.len();
         let truncated = total_rows > 1000;
         if truncated {
             tracing::warn!(
@@ -4033,6 +4034,36 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn cypher_reports_total_and_truncation_at_boundary() {
+        for count in [999usize, 1000, 1001] {
+            let repo = tempfile::tempdir().unwrap();
+            let storage = repo.path().join(".codeexplorer");
+            let mut graph = super::KnowledgeGraph::new();
+            for i in 0..count {
+                graph.add_node(super::tests::test_node(
+                    &format!("id:{i}"),
+                    super::NodeLabel::Function,
+                    &format!("name{i}"),
+                    "fixture.rs",
+                ));
+            }
+            code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+            let mut backend = super::LocalBackend::new();
+            backend.registry.push(super::RegistryEntry {
+                name: "fixture".into(),
+                path: repo.path().display().to_string(),
+                storage_path: storage.display().to_string(),
+                indexed_at: String::new(),
+                last_commit: String::new(),
+                stats: None,
+            });
+            let result = backend.tool_cypher(&serde_json::json!({"repo":"fixture", "query":"MATCH (n:Function) RETURN n.name"})).await.unwrap();
+            assert_eq!(result["_meta"]["totalRows"], count);
+            assert_eq!(result["_meta"]["rowCount"], count.min(1000));
+            assert_eq!(result["_meta"]["truncated"], count > 1000);
+        }
+    }
     #[tokio::test]
     async fn cypher_refreshes_after_snapshot_replacement() {
         let repo = tempfile::tempdir().unwrap();

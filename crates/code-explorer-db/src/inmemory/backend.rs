@@ -140,6 +140,10 @@ impl DatabaseBackend for InMemoryBackend {
     }
 
     fn execute_query(&self, query: &str) -> Result<Vec<Value>> {
+        self.execute_query_with_total(query).map(|(rows, _)| rows)
+    }
+
+    fn execute_query_with_total(&self, query: &str) -> Result<(Vec<Value>, usize)> {
         if !crate::query::is_read_only_query(query) {
             return Err(DbError::QueryError {
                 query: query.to_string(),
@@ -174,7 +178,8 @@ impl DatabaseBackend for InMemoryBackend {
             );
         }
 
-        if results.len() > 1000 {
+        let total = results.len();
+        if total > 1000 {
             tracing::warn!(
                 total_rows = results.len(),
                 "Query returned {} results, truncating to 1000",
@@ -183,7 +188,7 @@ impl DatabaseBackend for InMemoryBackend {
             results.truncate(1000);
         }
 
-        Ok(results)
+        Ok((results, total))
     }
 
     fn close(&mut self) -> Result<()> {
