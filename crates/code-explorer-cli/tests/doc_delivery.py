@@ -38,11 +38,12 @@ class Delivery(unittest.TestCase):
         cmd = [BINARY]+list(args)
         if offline:
             bwrap=__import__('shutil').which('bwrap')
+            unshare=__import__('shutil').which('unshare')
             cut=[bwrap,'--dev-bind','/','/','--unshare-net','--'] if bwrap else None
             if cut and subprocess.run([*cut,'true'],capture_output=True).returncode == 0:
                 cmd=cut+cmd
-            elif subprocess.run(['unshare','-rn','true'],capture_output=True).returncode == 0:
-                cmd=['unshare','-rn']+cmd
+            elif unshare and subprocess.run([unshare,'-rn','true'],capture_output=True).returncode == 0:
+                cmd=[unshare,'-rn']+cmd
             else:
                 print('OS network namespace unavailable; testing offline context + local deny proxy', flush=True)
 
