@@ -313,6 +313,9 @@ impl LocalBackend {
         self.indexes_cache.remove(key);
         self.fts_cache.remove(key);
         self.browse_cache.remove(key);
+        if let Some(storage) = key.parent() {
+            let _ = self.pool.disconnect(&storage.join("db"));
+        }
     }
 
     /// Load a snapshot from disk, returning a cached `Arc<KnowledgeGraph>` if already loaded.
@@ -1699,7 +1702,7 @@ impl LocalBackend {
         }))
     }
 
-    async fn tool_cypher(&self, args: &Value) -> Result<Value> {
+    async fn tool_cypher(&mut self, args: &Value) -> Result<Value> {
         let cypher = args.get("query").and_then(|v| v.as_str()).ok_or_else(|| {
             McpError::InvalidArguments {
                 tool: "cypher".into(),
@@ -1713,8 +1716,9 @@ impl LocalBackend {
         }
 
         let repo_name = args.get("repo").and_then(|v| v.as_str());
-        let entry = self.resolve_repo(repo_name)?;
-        let db_path = std::path::Path::new(&entry.storage_path).join("db");
+        let storage = std::path::PathBuf::from(&self.resolve_repo(repo_name)?.storage_path);
+        self.load_cached_snapshot(&storage.join("graph.bin"))?;
+        let db_path = storage.join("db");
         let adapter = self.pool.get_or_open(&db_path).map_err(McpError::Db)?;
 
         let query_start = Instant::now();
@@ -4029,6 +4033,50 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn cypher_refreshes_after_snapshot_replacement() {
+        let repo = tempfile::tempdir().unwrap();
+        let storage = repo.path().join(".codeexplorer");
+        let snapshot = storage.join("graph.bin");
+        let mut first = super::KnowledgeGraph::new();
+        first.add_node(super::tests::test_node(
+            "old",
+            super::NodeLabel::Function,
+            "old_name",
+            "a.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&first, &snapshot).unwrap();
+        let mut backend = super::LocalBackend::new();
+        backend.registry.push(super::RegistryEntry {
+            name: "fixture".into(),
+            path: repo.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let args =
+            serde_json::json!({"repo":"fixture", "query":"MATCH (n:Function) RETURN n.name"});
+        assert!(backend
+            .tool_cypher(&args)
+            .await
+            .unwrap()
+            .to_string()
+            .contains("old_name"));
+        let mut second = super::KnowledgeGraph::new();
+        second.add_node(super::tests::test_node(
+            "new",
+            super::NodeLabel::Function,
+            "new_different_name",
+            "a.rs",
+        ));
+        code_explorer_db::snapshot::save_snapshot(&second, &snapshot).unwrap();
+        let result = backend.tool_cypher(&args).await.unwrap().to_string();
+        assert!(
+            result.contains("new_different_name") && !result.contains("old_name"),
+            "{result}"
+        );
+    }
     #[test]
     fn rename_scan_refuses_symlinks_when_creation_is_available() {
         let repo = tempfile::tempdir().unwrap();
