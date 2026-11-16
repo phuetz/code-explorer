@@ -2999,14 +2999,35 @@ impl LocalBackend {
         std::fs::create_dir_all(&memory_dir)
             .map_err(|e| McpError::Internal(format!("Cannot create memory dir: {e}")))?;
 
-        // Generate filename from timestamp
+        // Reserve a distinct filename atomically, even across processes.
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let memory_file = memory_dir.join(format!("fact_{ts}.md"));
-
-        std::fs::write(&memory_file, fact)
+        let memory_file = (0u64..=u64::MAX)
+            .find_map(|suffix| {
+                use std::io::Write;
+                let path = memory_dir.join(format!("fact_{ts}_{suffix}.md"));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(mut file) => {
+                        let result = file.write_all(fact.as_bytes());
+                        drop(file);
+                        if let Err(error) = result {
+                            let _ = std::fs::remove_file(&path);
+                            Some(Err(error))
+                        } else {
+                            Some(Ok(path))
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => Some(Err(error)),
+                }
+            })
+            .ok_or_else(|| McpError::Internal("No memory filename available".into()))?
             .map_err(|e| McpError::Internal(format!("Cannot write memory: {e}")))?;
 
         Ok(json!({
@@ -4057,6 +4078,49 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn memory_saves_in_one_second_do_not_overwrite() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut backend = super::LocalBackend::new();
+        let storage = repo.path().join(".codeexplorer");
+        backend.registry.push(super::RegistryEntry {
+            name: "fixture".into(),
+            path: repo.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let second = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        for _ in 0..3 {
+            let before = second();
+            backend
+                .tool_save_memory(&serde_json::json!({"repo":"fixture", "fact":"first"}))
+                .await
+                .unwrap();
+            backend
+                .tool_save_memory(&serde_json::json!({"repo":"fixture", "fact":"second"}))
+                .await
+                .unwrap();
+            if before != second() {
+                std::fs::remove_dir_all(storage.join("memory")).unwrap();
+                continue;
+            }
+            let mut facts = std::fs::read_dir(storage.join("memory"))
+                .unwrap()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .collect::<Vec<_>>();
+            facts.sort();
+            assert_eq!(facts, ["first", "second"]);
+            return;
+        }
+        panic!("could not perform two writes within one second");
+    }
     #[test]
     fn duplicate_repo_names_require_id_or_path() {
         let root = tempfile::tempdir().unwrap();
