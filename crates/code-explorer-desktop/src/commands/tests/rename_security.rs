@@ -154,3 +154,63 @@ fn rename_text_search_keeps_each_uncovered_column() {
     let edits = walk_repo(&repo.0, &regex::Regex::new("old").unwrap(), "new", &covered);
     assert_eq!(edits.iter().map(|e| e.col).collect::<Vec<_>>(), [5, 9]);
 }
+
+fn homonym_graph(repo: &Repo) -> code_explorer_core::graph::KnowledgeGraph {
+    let mut graph = code_explorer_core::graph::KnowledgeGraph::new();
+    for (id, name, path) in [
+        ("id:a", "Foo", "a.rs"),
+        ("id:b", "Foo", "b.rs"),
+        ("id:c", "foo", "c.rs"),
+    ] {
+        std::fs::write(repo.0.join(path), format!("fn {name}() {{}}\n")).unwrap();
+        graph.add_node(GraphNode {
+            id: id.into(),
+            label: NodeLabel::Function,
+            properties: NodeProperties {
+                name: name.into(),
+                file_path: path.into(),
+                start_line: Some(1),
+                end_line: Some(1),
+                ..Default::default()
+            },
+        });
+    }
+    graph
+}
+
+#[test]
+fn rename_ambiguous_homonyms_do_not_modify_files() {
+    let repo = Repo::new();
+    let graph = homonym_graph(&repo);
+    assert!(rename_in_graph(&graph, &repo.0, "Foo", "Bar", false).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("a.rs")).unwrap(),
+        "fn Foo() {}\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("b.rs")).unwrap(),
+        "fn Foo() {}\n"
+    );
+}
+
+#[test]
+fn rename_exact_id_uses_resolved_name_and_respects_case() {
+    let repo = Repo::new();
+    let graph = homonym_graph(&repo);
+    let result = rename_in_graph(&graph, &repo.0, "id:a", "Bar", false).unwrap();
+    assert_eq!(result.graph_edits.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("a.rs")).unwrap(),
+        "fn Bar() {}\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("b.rs")).unwrap(),
+        "fn Foo() {}\n"
+    );
+    let result = rename_in_graph(&graph, &repo.0, "foo", "baz", false).unwrap();
+    assert_eq!(result.graph_edits.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("c.rs")).unwrap(),
+        "fn baz() {}\n"
+    );
+}

@@ -41,16 +41,23 @@ pub async fn rename_run(
 
     let (graph, _idx, _fts, repo_path_str) = state.get_repo(None).await?;
     let repo_path = PathBuf::from(&repo_path_str);
+    rename_in_graph(&graph, &repo_path, target, new_name, dry_run)
+}
 
-    // ── Resolve target node ids ────────────────────────────────
-    let lower = target.to_lowercase();
-    let target_ids: HashSet<String> = graph
-        .iter_nodes()
-        .filter(|n| n.id == target || n.properties.name.to_lowercase() == lower)
-        .map(|n| n.id.clone())
-        .collect();
-    if target_ids.is_empty() {
-        return Err(format!("Symbol '{target}' not found in graph"));
+fn rename_in_graph(
+    graph: &code_explorer_core::graph::KnowledgeGraph,
+    repo_path: &std::path::Path,
+    target: &str,
+    new_name: &str,
+    dry_run: bool,
+) -> Result<RenameResult, String> {
+    let node = code_explorer_core::symbol::selection::select_symbol(graph, target, None)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Symbol '{target}' not found in graph"))?;
+    let target_ids = HashSet::from([node.id.clone()]);
+    let target = node.properties.name.as_str();
+    if target == new_name {
+        return Err("target and new_name are identical".into());
     }
 
     // ── Collect referencing source nodes ───────────────────────
