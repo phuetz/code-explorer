@@ -442,6 +442,9 @@ enum Commands {
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
+        /// Allow model-requested rename and memory writes without further confirmation
+        #[arg(long)]
+        allow_writes: bool,
     },
     /// Generate a combined code health report (hotspots + coupling + ownership + graph stats),
     /// or, with --audit / --format html, the consultant's audit report
@@ -913,7 +916,11 @@ async fn async_main() -> anyhow::Result<()> {
             json,
             third_party,
         } => commands::ownership_cmd::run(path.as_deref(), json, &third_party),
-        Commands::Ask { question, path } => commands::ask::run(&question, path.as_deref()).await,
+        Commands::Ask {
+            question,
+            path,
+            allow_writes,
+        } => commands::ask::run(&question, path.as_deref(), allow_writes).await,
         Commands::Report {
             path,
             json,
