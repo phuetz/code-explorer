@@ -109,7 +109,7 @@ def main():
     (depot / 'lib' / 'helpers.py').write_text('def greet(name):\n    return "Bonjour " + name\n', encoding='utf-8')
     exports = qa / 'Exports Windows'
     for name, command, contains in [
-        ('version', [cli, '--version'], ['0.3.0']),
+        ('version', [cli, '--version'], ['0.2.2']),
         ('index', [cli, 'analyze', str(depot), '--skip-git'], ['Files:', '3']),
         ('query', [cli, 'query', 'normalize_name', '--repo', str(depot)], ['names.py', 'normalize_name']),
         ('docx', [cli, 'generate', 'docx', '--path', str(depot), '--output-dir', str(exports)], ['Mermaid: 2/2']),

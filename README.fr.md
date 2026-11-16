@@ -1,6 +1,6 @@
 # Code Explorer
 
-Version 0.3.0 · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
+Version 0.2.2 · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
 
 Code Explorer construit une carte locale d’un dépôt : fichiers, symboles, imports,
 appels et héritage. Sa CLI et son serveur MCP permettent de chercher une définition,
