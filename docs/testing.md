@@ -16,7 +16,16 @@ cargo test --workspace --exclude code-explorer-desktop --locked --no-fail-fast
 `--workspace` seul sélectionne aussi l'application Tauri, même en présence de
 `default-members`. Cette application demande les SDK graphiques de la plateforme
 et un vrai sidecar CLI dans `crates/code-explorer-desktop/binaries/`, ignoré par
-Git. La préparation normale du paquet lance
+Git. Si ce sidecar manque, son `build.rs` émet maintenant un avertissement
+`Sidecar CLI absent`, avec le chemin correspondant à la cible Cargo et les deux
+commandes de récupération ci-dessous. Tauri conserve ensuite son contrôle normal
+des ressources : `cargo test --workspace --locked --no-fail-fast` échoue avec
+un diagnostic explicite, il ne devient pas une suite verte sans desktop préparé.
+C'est la voie « message clair » : aucun stub ni copie automatique n'est introduit
+dans les builds de développement ou les paquets publiés.
+
+Pour les tests des sources, utiliser la commande d'exclusion ci-dessus. Pour le
+desktop, la préparation normale du paquet lance
 `crates/code-explorer-desktop/scripts/prepare-sidecar.mjs` via le
 `beforeBuildCommand` Tauri ; pour préparer le sidecar séparément :
 
@@ -27,6 +36,21 @@ node crates/code-explorer-desktop/scripts/prepare-sidecar.mjs
 L'exclusion est limitée à la sélection des membres par défaut : le build et le
 paquet desktop gardent leur sidecar réel. Aucun binaire factice n'est créé et la
 CI conserve ses commandes existantes.
+
+Le diagnostic se vérifie sans compiler les dépendances GUI ou ONNX du desktop,
+avec Python 3.11 ou plus et la chaîne Rust du projet :
+
+```sh
+cargo fetch --locked
+python3 -m unittest discover -s scripts -p test_desktop_sidecar.py -v
+```
+
+Cette sonde temporaire sous `_qa/` compile le vrai `build.rs` avec la version
+de `tauri-build` du verrou Cargo et la configuration Tauri du produit. Elle
+exige l'erreur de ressource absente, les deux commandes de récupération et
+l'absence de binaire factice. Elle rejoue le script hôte avec les métadonnées
+de cible Linux et Windows et contrôle qu'une surcharge Tauri explicite reste
+acceptée. Elle ne remplace pas un build desktop complet ni une suite Linux.
 
 ## Configuration et réseau
 
