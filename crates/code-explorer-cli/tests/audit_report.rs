@@ -497,6 +497,9 @@ fn summary_report_without_git_history_gives_no_grade() {
     let audit = f.explorer_ok(&["report", "--path", &f.p(), "--audit", "--format", "json"]);
     let a: serde_json::Value = serde_json::from_str(&audit).unwrap();
     assert_eq!(a["meta"]["history"]["available"], false);
+    assert_eq!(a["meta"]["history"]["commits_total"], 0);
+    assert_eq!(a["meta"]["history"]["commits_in_window"], 0);
+    assert_eq!(a["meta"]["history"]["last_commit_date"], "");
     assert_eq!(a["hotspots"]["available"], false);
 }
 
