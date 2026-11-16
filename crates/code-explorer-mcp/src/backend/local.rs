@@ -620,7 +620,7 @@ impl LocalBackend {
                 }
             }
             Some(name_or_path) => {
-                if let Some(entry) = self.lookup_registry(name_or_path) {
+                if let Some(entry) = self.lookup_registry(name_or_path)? {
                     return Ok(entry.clone());
                 }
                 if self.scoped {
@@ -646,7 +646,7 @@ impl LocalBackend {
     }
 
     /// Match a repo argument against the in-memory registry.
-    fn lookup_registry(&self, name_or_path: &str) -> Option<&RegistryEntry> {
+    fn lookup_registry(&self, name_or_path: &str) -> Result<Option<&RegistryEntry>> {
         let lookup_key = normalize_repo_lookup_key(name_or_path);
         let matches_key = |e: &RegistryEntry, key: &str| -> bool {
             if registry_entry_id(e) == key {
@@ -666,18 +666,41 @@ impl LocalBackend {
             !key.contains('/') && path_key.ends_with(&format!("/{}", key))
         };
 
-        if let Some(entry) = self.registry.iter().find(|e| matches_key(e, &lookup_key)) {
-            return Some(entry);
-        }
+        let mut matches: Vec<_> = self
+            .registry
+            .iter()
+            .filter(|e| matches_key(e, &lookup_key))
+            .collect();
 
         // Second pass on canonical paths: `.`/`..` segments, trailing slashes,
         // symlinked parents and relative arguments all name the same repo but
         // never match the raw string stored in the registry.
-        let canonical_key = canonical_lookup_key(name_or_path)?;
-        self.registry.iter().find(|e| {
-            matches_key(e, &canonical_key)
-                || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
-        })
+        if matches.is_empty() {
+            if let Some(canonical_key) = canonical_lookup_key(name_or_path) {
+                matches = self
+                    .registry
+                    .iter()
+                    .filter(|e| {
+                        matches_key(e, &canonical_key)
+                            || canonical_lookup_key(&e.path).is_some_and(|k| k == canonical_key)
+                    })
+                    .collect();
+            }
+        }
+        if matches.len() > 1 {
+            let choices = matches
+                .iter()
+                .map(|entry| format!("{} ({})", registry_entry_id(entry), entry.path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(McpError::InvalidArguments {
+                tool: "resolve_repo".into(),
+                reason: format!(
+                    "Ambiguous repository '{name_or_path}'; use an ID or full path: {choices}"
+                ),
+            });
+        }
+        Ok(matches.into_iter().next())
     }
 
     /// Build the actionable "repository not found" error: what was looked up,
@@ -4034,6 +4057,43 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duplicate_repo_names_require_id_or_path() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("A").join("projet");
+        let second = root.path().join("B").join("projet");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let mut backend = super::LocalBackend::new();
+        for path in [&first, &second] {
+            backend.registry.push(super::RegistryEntry {
+                name: "projet".into(),
+                path: path.display().to_string(),
+                storage_path: path.join(".codeexplorer").display().to_string(),
+                indexed_at: String::new(),
+                last_commit: String::new(),
+                stats: None,
+            });
+        }
+        let error = backend
+            .resolve_repo(Some("projet"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Ambiguous")
+                && error.contains(&first.display().to_string())
+                && error.contains(&second.display().to_string()),
+            "{error}"
+        );
+        for entry in &backend.registry {
+            let id = code_explorer_core::storage::repo_manager::registry_entry_id(entry);
+            assert_eq!(backend.resolve_repo(Some(&id)).unwrap().path, entry.path);
+            assert_eq!(
+                backend.resolve_repo(Some(&entry.path)).unwrap().path,
+                entry.path
+            );
+        }
+    }
     #[tokio::test]
     async fn cypher_reports_total_and_truncation_at_boundary() {
         for count in [999usize, 1000, 1001] {
