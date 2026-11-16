@@ -119,7 +119,6 @@ fn source_change_count_at(
     count_all: bool,
 ) -> Option<usize> {
     use crate::{manifest, phases::structure};
-    use code_explorer_core::config::exclusions::ExclusionRules;
     let storage = repo_manager::get_storage_path(repo_path);
     let manifest_file = manifest::manifest_path(&storage);
     let stamp = std::fs::metadata(&manifest_file)
@@ -141,21 +140,10 @@ fn source_change_count_at(
         .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
     let rules = saved
         .as_ref()
-        .and_then(|saved| {
-            let options = &saved["source_options"];
-            let patterns: Vec<_> = options["exclude_patterns"]
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
-            let includes: Vec<_> = options["include_patterns"]
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
-            Some(ExclusionRules::from_parts(false, &patterns, &includes))
-        })
-        .unwrap_or_else(|| ExclusionRules::for_repo(repo_path));
+        .map(|options| structure::saved_exclusion_rules(repo_path, options))
+        .unwrap_or_else(|| {
+            code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path)
+        });
     let docs = crate::phases::docs::walk_documents_with(repo_path, &rules).ok()?;
     let code_count = structure::walk_repository_with(repo_path, &rules)
         .ok()?

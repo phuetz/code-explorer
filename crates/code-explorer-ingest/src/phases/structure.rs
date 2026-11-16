@@ -24,6 +24,30 @@ pub fn walk_repository(repo_path: &Path) -> Result<Vec<FileEntry>, crate::Ingest
     walk_repository_with(repo_path, &ExclusionRules::for_repo(repo_path))
 }
 
+/// Restore the exact walk rules saved by `analyze`, or use repository defaults
+/// for indexes written before those options were persisted.
+pub fn saved_exclusion_rules(
+    repo_path: &Path,
+    saved: &serde_json::Value,
+) -> code_explorer_core::config::exclusions::ExclusionRules {
+    use code_explorer_core::config::exclusions::ExclusionRules;
+    let options = &saved["source_options"];
+    let restored = || -> Option<ExclusionRules> {
+        let patterns: Vec<_> = options["exclude_patterns"]
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let includes: Vec<_> = options["include_patterns"]
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        Some(ExclusionRules::from_parts(false, &patterns, &includes))
+    };
+    restored().unwrap_or_else(|| ExclusionRules::for_repo(repo_path))
+}
+
 /// Build the walker every phase shares: `.gitignore` plus `rules`, with
 /// explicitly excluded directories **pruned** rather than filtered after the fact.
 pub fn build_walker(repo_path: &Path, rules: &ExclusionRules) -> ignore::Walk {

@@ -79,14 +79,14 @@ pub fn incremental_update(
         })?
         .unwrap_or_default();
 
-    // Step 2: Walk repository to discover current files
-    let file_entries = phases::structure::walk_repository(repo_path)?;
-
     let saved: serde_json::Value = std::fs::read(storage_path.join("analyze.json"))
         .ok()
         .and_then(|raw| serde_json::from_slice(&raw).ok())
         .unwrap_or_default();
-    let discovered_docs = docs_phase::walk_documents(repo_path)?;
+    let rules = phases::structure::saved_exclusion_rules(repo_path, &saved);
+    // Use the same saved options for code, documents and package manifests.
+    let file_entries = phases::structure::walk_repository_with(repo_path, &rules)?;
+    let discovered_docs = docs_phase::walk_documents_with(repo_path, &rules)?;
     let track_documents = saved["source_options"]["include_docs"]
         .as_bool()
         .unwrap_or_else(|| {
@@ -176,10 +176,7 @@ pub fn incremental_update(
         phase: "incremental".into(),
         message: e.to_string(),
     })?;
-    let manifests = phases::structure::scan_manifests(
-        repo_path,
-        &code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path),
-    );
+    let manifests = phases::structure::scan_manifests(repo_path, &rules);
     let changed_entries: Vec<_> = file_entries
         .iter()
         .filter(|e| affected_files.contains(&e.path))
@@ -243,10 +240,7 @@ pub fn incremental_update(
         let edges_before = graph.relationship_count();
 
         // Create file/folder structure nodes for new files
-        let manifests = phases::structure::scan_manifests(
-            repo_path,
-            &code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path),
-        );
+        let manifests = phases::structure::scan_manifests(repo_path, &rules);
         phases::structure::create_structure_nodes_with(graph, &parse_entries, &manifests);
 
         // Parse AST
@@ -798,6 +792,36 @@ mod watch_engine_tests {
         sandbox.write("src/main.rs", "fn main() { let x = 1; }\n");
         incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
         assert_eq!(links(&graph), 1);
+    }
+
+    #[test]
+    fn watch_keeps_saved_cli_exclusions() {
+        let sandbox = Sandbox::new("saved-exclusions");
+        sandbox.write("src/main.rs", "fn main() {}\n");
+        sandbox.write("skip/hidden.rs", "fn hidden() {}\n");
+        sandbox.write("skip/hidden.md", "# Hidden\n");
+        sandbox.write("keep/allowed.rs", "fn allowed() {}\n");
+        sandbox.write(".codeexplorer/analyze.json", r#"{"source_options":{"exclude_patterns":["skip","keep"],"include_patterns":["keep"],"include_docs":true}}"#);
+        let rules = code_explorer_core::config::exclusions::ExclusionRules::from_parts(
+            false,
+            &["skip", "keep"],
+            &["keep"],
+        );
+        let files = phases::structure::walk_repository_with(&sandbox.root, &rules).unwrap();
+        let mut graph = KnowledgeGraph::new();
+        phases::structure::create_structure_nodes(&mut graph, &files);
+        manifest::save_manifest(
+            &manifest::build_manifest_from_entries(&files),
+            &manifest::manifest_path(&sandbox.storage()),
+        )
+        .unwrap();
+        sandbox.write("src/main.rs", "fn main() { let n = 1; }\n");
+        let update = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+        assert_eq!(update.added, 0);
+        assert!(!paths_in_graph(&graph)
+            .iter()
+            .any(|p| p.starts_with("skip/")));
+        assert!(paths_in_graph(&graph).contains("keep/allowed.rs"));
     }
 
     #[test]
