@@ -121,8 +121,19 @@ class ExportRegressions(unittest.TestCase):
 
     def test_B10_authors_opt_in(self):
         repo = self.root / 'project'
-        shutil.copytree(os.environ['ExportRegressions_DOTNET_FIXTURE'],
-                        repo, ignore=shutil.ignore_patterns('.git', '.codeexplorer', 'bin', 'obj'))
+        fixture = os.environ.get('ExportRegressions_DOTNET_FIXTURE')
+        if fixture:
+            shutil.copytree(fixture, repo,
+                            ignore=shutil.ignore_patterns('.git', '.codeexplorer', 'bin', 'obj'))
+        else:
+            repo.mkdir()
+            (repo / 'names.py').write_text(
+                'def normalize_name(name):\n    return name.strip().lower()\n',
+                encoding='utf-8')
+            (repo / 'shop.py').write_text(
+                'from names import normalize_name\n\ndef find_product(name):\n'
+                '    return normalize_name(name)\n',
+                encoding='utf-8')
         for cmd in (['init', '-q'],
                     *(['add', str(path.relative_to(repo))]
                       for path in sorted(repo.rglob('*')) if path.is_file()),

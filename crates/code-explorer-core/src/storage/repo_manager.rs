@@ -455,8 +455,8 @@ pub fn save_metrics(
 ///    `~/.codeexplorer/` then resolves to the kit's own directory rather than
 ///    the operator's `%USERPROFILE%\.codeexplorer`.
 /// 2. **`USERPROFILE`** (Windows) / **`HOME`** (other) — standard user home.
-/// 3. A safe sentinel fallback (`C:\Users\Default` / `/tmp`) — should never
-///    actually be hit; protects against panics if the environment is empty.
+/// 3. The OS temporary directory on Windows, or `/tmp` on other platforms —
+///    protects against panics if the environment is empty.
 fn dirs_or_home() -> PathBuf {
     if let Ok(override_path) = std::env::var("CODE_EXPLORER_HOME") {
         let trimmed = override_path.trim();
@@ -468,7 +468,7 @@ fn dirs_or_home() -> PathBuf {
     {
         std::env::var("USERPROFILE")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("C:\\Users\\Default"))
+            .unwrap_or_else(|_| std::env::temp_dir())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -510,6 +510,33 @@ fn normalize_repo_id_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_windows_profile_uses_temporary_directory() {
+        const CHILD: &str = "CE_TEST_HOME_FALLBACK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(dirs_or_home(), std::env::temp_dir());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "storage::repo_manager::tests::missing_windows_profile_uses_temporary_directory",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove("CODE_EXPLORER_HOME")
+            .env_remove("USERPROFILE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     fn entry(path: &str) -> RegistryEntry {
         RegistryEntry {

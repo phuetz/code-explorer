@@ -361,7 +361,7 @@ describe('MCPClient errors', () => {
 
 describe('MCPClient HTTP token', () => {
   async function sentToken(client: MCPClient): Promise<string | null> {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(JSON.stringify({ repos: [] }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     await client.listRepos();
@@ -387,7 +387,7 @@ describe('MCPClient HTTP token', () => {
 
   it('prefers an explicit token and sends it as a Bearer header', async () => {
     window.localStorage.setItem('code-explorer.httpToken', 'stored-token');
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('[]', { status: 200 }));
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('[]', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
 
     await new MCPClient('http://127.0.0.1:3010', 'explicit-token').listRepos().catch(() => undefined);

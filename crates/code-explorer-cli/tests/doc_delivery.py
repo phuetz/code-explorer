@@ -38,11 +38,12 @@ class Delivery(unittest.TestCase):
         cmd = [BINARY]+list(args)
         if offline:
             bwrap=__import__('shutil').which('bwrap')
+            unshare=__import__('shutil').which('unshare')
             cut=[bwrap,'--dev-bind','/','/','--unshare-net','--'] if bwrap else None
             if cut and subprocess.run([*cut,'true'],capture_output=True).returncode == 0:
                 cmd=cut+cmd
-            elif subprocess.run(['unshare','-rn','true'],capture_output=True).returncode == 0:
-                cmd=['unshare','-rn']+cmd
+            elif unshare and subprocess.run([unshare,'-rn','true'],capture_output=True).returncode == 0:
+                cmd=[unshare,'-rn']+cmd
             else:
                 print('OS network namespace unavailable; testing offline context + local deny proxy', flush=True)
 
@@ -294,6 +295,8 @@ class Delivery(unittest.TestCase):
         self.assertGreater(len(files),20)
         stale=[]
         for p in files:
+            # Vendored Mermaid contains epoch constants, not generation dates.
+            if p.name == 'mermaid.min.js':continue
             payloads=[p.read_bytes()]
             if p.suffix=='.docx':
                 with zipfile.ZipFile(p) as z: payloads.extend(z.read(n) for n in z.namelist())
@@ -342,8 +345,17 @@ class Delivery(unittest.TestCase):
         import shutil
         actual_git=shutil.which('git');trace=self.root/'git-invocations.jsonl';shim=self.root/'git-shim';shim.mkdir()
         wrapper=shim/'git'
-        wrapper.write_text('#!/usr/bin/python3\nimport json,os,sys\nwith open('+repr(str(trace))+',"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nos.execv('+repr(actual_git)+',['+repr(actual_git)+']+sys.argv[1:])\n')
+        wrapper.write_text('#!/usr/bin/python3\nimport json,subprocess,sys\nwith open('+repr(str(trace))+',"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nraise SystemExit(subprocess.call(['+repr(actual_git)+']+sys.argv[1:]))\n',encoding='utf-8')
         wrapper.chmod(0o700)
+        if os.name == 'nt':
+            recorder=shim/'record-git.py';recorder.write_text(wrapper.read_text(),encoding='utf-8')
+            launcher=shim/'launcher.rs'
+            launcher.write_text('fn main() { let status = std::process::Command::new('
+                +json.dumps(sys.executable,ensure_ascii=False)+').arg('
+                +json.dumps(str(recorder),ensure_ascii=False)+')'
+                +'.args(std::env::args_os().skip(1)).status().expect("run Git recorder");'
+                +'std::process::exit(status.code().unwrap_or(1)); }',encoding='utf-8')
+            subprocess.run(['rustc',str(launcher),'-o',str(shim/'git.exe')],check=True,capture_output=True)
         for name,polluted in [('other cwd',False),('other cwd plus foreign Git environment',True)]:
             with self.subTest(case=name):
                 out=self.root/('scoped-'+str(polluted));runenv=dict(self.env)
@@ -358,7 +370,10 @@ class Delivery(unittest.TestCase):
                         self.assertIn('helper.py',text,page)
                 calls=[json.loads(line) for line in trace.read_text().splitlines()]
                 self.assertTrue(calls)
-                for args in calls:self.assertEqual(args[:2],['-C',str(audited.resolve())],'Git invocation not explicitly scoped to audited root')
+                for args in calls:
+                    self.assertEqual(args[0],'-C','Git invocation not explicitly scoped to audited root')
+                    self.assertTrue(pathlib.Path(args[1]).is_absolute())
+                    self.assertTrue(pathlib.Path(args[1]).samefile(audited))
                 trace.unlink()
                 print(f'Git scope: {name}, {len(calls)} commandes -C, trois pages limitées au client',flush=True)
 
@@ -392,7 +407,13 @@ class Delivery(unittest.TestCase):
         self.assertNotIn('DbContext',(out/'deployment.md').read_text())
 
     def test_reprise3_unreadable_declaration_is_reported_without_aborting(self):
-        config=self.repo/'Web.config';config.write_text('<configuration/>');config.chmod(0)
+        config=self.repo/'Web.config';config.write_text('<configuration/>')
+        locked=None
+        if os.name == 'nt':
+            import msvcrt
+            locked=config.open('r+b')
+            msvcrt.locking(locked.fileno(),msvcrt.LK_NBLCK,1)
+        else:config.chmod(0)
         try:
             with self.assertRaises(PermissionError):config.read_bytes()
             out=self.root/'unreadable';r=self.run_ce('generate','all','--path',str(self.repo),'-o',str(out))
@@ -401,7 +422,9 @@ class Delivery(unittest.TestCase):
                 text=(out/page).read_text();self.assertIn('Web.config',text)
                 self.assertIn('lecture impossible',text)
             for artifact in ['documentation.docx','documentation.pdf','index.html']:self.assertTrue((out/artifact).is_file())
-        finally:config.chmod(0o600)
+        finally:
+            if locked is not None:locked.close()
+            else:config.chmod(0o600)
 
     def test_reprise3_legacy_source_encodings_are_indexed_and_documented(self):
         fixtures={

@@ -917,7 +917,11 @@ mod tests {
         ] {
             let file = fe("app/urls.py", body, SupportedLanguage::Python);
             let eps = scan_file(&file);
-            assert_eq!(eps.len(), 2, "the empty root route must be counted:\n{body}");
+            assert_eq!(
+                eps.len(),
+                2,
+                "the empty root route must be counted:\n{body}"
+            );
             assert_eq!(eps[0].route, "");
             assert_eq!(eps[0].handler_hint.as_deref(), Some("views.home"));
             assert_eq!(eps[1].route, "login/");

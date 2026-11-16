@@ -29,7 +29,7 @@ source = ''
 if a.suite == 'workflow':
     security = ROOT / 'crates/code-explorer-desktop/src/security.rs'
     if security.exists():
-        source += '#[path = "' + str(security) + '"] mod security;\n'
+        source += '#[path = "' + security.as_posix() + '"] mod security;\n'
     source += function('crates/code-explorer-desktop/src/commands/workflows.rs', 'run_read_file')
     test_path = 'crates/code-explorer-desktop/src/commands/tests/workflow_read.rs'
 else:
@@ -42,7 +42,7 @@ else:
     for name in ['read_note_content']:
         if 'fn ' + name + '(' in text: source += function(main, name) + '\n'
     test_path = 'nexus-brain/src-tauri/src/security_tests.rs'
-source += '\n#[path = "' + str(ROOT / test_path) + '"] mod read_security_tests;\n'
+source += '\n#[path = "' + (ROOT / test_path).as_posix() + '"] mod read_security_tests;\n'
 qa = ROOT / '_qa'
 qa.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='desktop-security-', dir=qa) as temp:
