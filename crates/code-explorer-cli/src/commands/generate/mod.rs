@@ -132,9 +132,27 @@ pub fn run(
                 agent_skill::generate_agent_skill(&graph, &repo_path, out)
             })?
         }
-        TARGET_WIKI => publish_into_repo(&repo_path, |out| {
-            wiki::generate_wiki(&graph, &repo_path, out)
-        })?,
+        TARGET_WIKI => {
+            let wiki_dir = if output_dir.is_some() {
+                docs_dir.clone()
+            } else {
+                repo_path.join("wiki")
+            };
+            publish_generated_docs(&wiki_dir, false, |staged| {
+                wiki::generate_wiki(&graph, &repo_path, staged)
+            })?;
+            enrichment::run_enrichment_if_enabled(
+                enrich,
+                &graph,
+                &repo_path,
+                enrich_profile,
+                enrich_lang,
+                enrich_citations,
+                &wiki_dir,
+                retry_at,
+                &policy,
+            )?;
+        }
         TARGET_SKILLS => publish_into_repo(&repo_path, |out| {
             skills::generate_skills(&graph, &repo_path, out)
         })?,
@@ -404,7 +422,7 @@ pub fn run(
             publish_into_repo(&repo_path, |out| {
                 agents::generate_agents_md(&graph, &repo_path, out)?;
                 agent_skill::generate_agent_skill(&graph, &repo_path, out)?;
-                wiki::generate_wiki(&graph, &repo_path, out)?;
+                wiki::generate_wiki(&graph, &repo_path, &out.join("wiki"))?;
                 skills::generate_skills(&graph, &repo_path, out)
             })?;
             regenerate_docs(
