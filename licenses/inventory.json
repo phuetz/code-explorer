@@ -32,7 +32,7 @@
     "docs/RELEASE-LICENSES.md": "4811c739769372dc63dce5397421babf7867f1b1b3d71442c430df96d109a1e5",
     "export-runtime/package-lock.json": "f10c79f74c76af472fb7163f08624ab0256466176228017a3cd372d37ec29842",
     "licenses/cargo-excluded.json": "27dcd42717f35934d06f8859887f9c156e42a84d22624840742f70ea15b46a40",
-    "scripts/build-release.py": "6cf433c76b26d424bcbaa378387b9e095d1cc34a4456530f4126104c7cf76fd7",
+    "scripts/build-release.py": "e14307e2d77d6c3813d289509162ad20801e68da49f593ec7586b73564e91189",
     "scripts/package-release.py": "59d2fe452d639fa518b71436c6619728f5ae44f1b5ec0e713e1484ee3e10d7ba",
     "scripts/package-windows-export.py": "08d5f5421676029523a73a394b4b58626eb4922a2289e6eb571ca2ac32928dba",
     "scripts/prepare-release-binary.py": "f0b57393e50815a3f0a9699e9e8fa107e927c3b0ec1d4ad70955d9f7d9369b1b",

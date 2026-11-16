@@ -28,6 +28,38 @@ def load(name):
 
 
 class LicenseReview(unittest.TestCase):
+    def test_windows_cargo_directories_follow_target_and_profile(self):
+        builder = load('build-release')
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.dict(os.environ, {'CARGO_TARGET_DIR': folder}):
+                builder.prepare_cargo_directories('x86_64-pc-windows-msvc')
+                builder.prepare_cargo_directories(profile='debug')
+            for base in [Path(folder) / 'x86_64-pc-windows-msvc' / 'release', Path(folder) / 'debug']:
+                self.assertTrue((base / 'examples').is_dir())
+                self.assertTrue((base / 'deps').is_dir())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows build hook')
+    def test_release_builder_prepares_windows_directories_before_cargo(self):
+        builder = load('build-release')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            target_dir = folder / 'cargo-output'
+            def run(*args, **kwargs):
+                base = target_dir / 'x86_64-pc-windows-msvc' / 'release'
+                self.assertTrue((base / 'examples').is_dir())
+                self.assertTrue((base / 'deps').is_dir())
+            with patch.dict(os.environ, {'CARGO_TARGET_DIR': str(target_dir)}), patch('subprocess.run', side_effect=run):
+                builder.build(folder / 'paths.json', 'x86_64-pc-windows-msvc')
+
+    def test_windows_ci_prepares_native_directories_before_cargo_test(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
+        steps = workflow['jobs']['test']['steps']
+        prepare = next(i for i, step in enumerate(steps) if step.get('name') == 'Prepare Windows native runtime directories')
+        test = next(i for i, step in enumerate(steps) if step.get('name') == 'cargo test')
+        self.assertLess(prepare, test)
+        self.assertEqual(steps[prepare]['if'], "runner.os == 'Windows'")
+        self.assertIn("prepare_cargo_directories'](profile='debug')", steps[prepare]['run'])
+
     def test_macos_native_prefix_is_independent_of_builder_home(self):
         preparation = load('prepare-release-binary')
         with tempfile.TemporaryDirectory() as folder:
