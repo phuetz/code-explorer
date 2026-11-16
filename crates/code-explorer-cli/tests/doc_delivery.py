@@ -343,8 +343,17 @@ class Delivery(unittest.TestCase):
         import shutil
         actual_git=shutil.which('git');trace=self.root/'git-invocations.jsonl';shim=self.root/'git-shim';shim.mkdir()
         wrapper=shim/'git'
-        wrapper.write_text('#!/usr/bin/python3\nimport json,os,sys\nwith open('+repr(str(trace))+',"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nos.execv('+repr(actual_git)+',['+repr(actual_git)+']+sys.argv[1:])\n')
+        wrapper.write_text('#!/usr/bin/python3\nimport json,subprocess,sys\nwith open('+repr(str(trace))+',"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nraise SystemExit(subprocess.call(['+repr(actual_git)+']+sys.argv[1:]))\n',encoding='utf-8')
         wrapper.chmod(0o700)
+        if os.name == 'nt':
+            recorder=shim/'record-git.py';recorder.write_text(wrapper.read_text(),encoding='utf-8')
+            launcher=shim/'launcher.rs'
+            launcher.write_text('fn main() { let status = std::process::Command::new('
+                +json.dumps(sys.executable,ensure_ascii=False)+').arg('
+                +json.dumps(str(recorder),ensure_ascii=False)+')'
+                +'.args(std::env::args_os().skip(1)).status().expect("run Git recorder");'
+                +'std::process::exit(status.code().unwrap_or(1)); }',encoding='utf-8')
+            subprocess.run(['rustc',str(launcher),'-o',str(shim/'git.exe')],check=True,capture_output=True)
         for name,polluted in [('other cwd',False),('other cwd plus foreign Git environment',True)]:
             with self.subTest(case=name):
                 out=self.root/('scoped-'+str(polluted));runenv=dict(self.env)
@@ -359,7 +368,10 @@ class Delivery(unittest.TestCase):
                         self.assertIn('helper.py',text,page)
                 calls=[json.loads(line) for line in trace.read_text().splitlines()]
                 self.assertTrue(calls)
-                for args in calls:self.assertEqual(args[:2],['-C',str(audited.resolve())],'Git invocation not explicitly scoped to audited root')
+                for args in calls:
+                    self.assertEqual(args[0],'-C','Git invocation not explicitly scoped to audited root')
+                    self.assertTrue(pathlib.Path(args[1]).is_absolute())
+                    self.assertTrue(pathlib.Path(args[1]).samefile(audited))
                 trace.unlink()
                 print(f'Git scope: {name}, {len(calls)} commandes -C, trois pages limitées au client',flush=True)
 
