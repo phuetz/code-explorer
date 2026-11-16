@@ -1,7 +1,8 @@
 """Portable isolated-HOME regression checks for the public benchmark scripts."""
 import os
 from pathlib import Path
-import pwd
+if os.name != 'nt':
+    import pwd
 import runpy
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ class ReachedFixture(Exception):
     pass
 
 
+@unittest.skipIf(os.name == 'nt', 'Unix benchmark guards require pwd and /dev/shm')
 class IsolatedHomeTests(unittest.TestCase):
     def run_guard(self, script, home, expected, sandbox=None):
         module = runpy.run_path(str(Path(__file__).parent / script))

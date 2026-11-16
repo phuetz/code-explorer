@@ -123,7 +123,9 @@ class ExportRegressions(unittest.TestCase):
         repo = self.root / 'project'
         shutil.copytree(os.environ['ExportRegressions_DOTNET_FIXTURE'],
                         repo, ignore=shutil.ignore_patterns('.git', '.codeexplorer', 'bin', 'obj'))
-        for cmd in (['init', '-q'], ['add', '.'],
+        for cmd in (['init', '-q'],
+                    *(['add', str(path.relative_to(repo))]
+                      for path in sorted(repo.rglob('*')) if path.is_file()),
                     ['-c', 'user.name=ExportRegressions PRIVATE AUTHOR', '-c', 'user.email=j1@example.invalid', 'commit', '-qm', 'fixture']):
             subprocess.run(['git', '-C', str(repo), *cmd], check=True, capture_output=True)
         self.assertEqual(self.run_cli('analyze', str(repo)).returncode, 0)

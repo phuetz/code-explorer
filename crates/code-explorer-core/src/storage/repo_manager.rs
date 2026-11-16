@@ -330,6 +330,37 @@ pub fn has_index(repo_path: &Path) -> bool {
     paths.meta_path.is_file() && paths.storage_path.join("graph.bin").is_file()
 }
 
+/// Directory an index command should open for `start`.
+///
+/// Ancestors are visited from `start` upward. The first directory that
+/// already has an index wins. Otherwise the first directory that is its own
+/// Git root wins, and the walk stops: a nested clone without an index must
+/// not be reported as the parent's index. With neither, `start` is returned.
+///
+/// A Git root is a `.git` file, directory or symlink. Git itself is not
+/// spawned: a probe on every ancestor would be the wrong cost, and an empty
+/// `.git` marker is enough to fence a nested checkout.
+pub fn resolve_repo_root(start: &Path) -> PathBuf {
+    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    let mut current = start.clone();
+    loop {
+        if has_index(&current) {
+            return current;
+        }
+        if own_git_root(&current) {
+            return current;
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent.to_path_buf(),
+            _ => return start,
+        }
+    }
+}
+
+fn own_git_root(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".git")).is_ok()
+}
+
 /// Load metadata from an indexed repo.
 pub fn load_meta(storage_path: &Path) -> Result<Option<RepoMeta>> {
     let meta_path = storage_path.join("meta.json");

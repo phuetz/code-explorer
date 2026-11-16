@@ -15,7 +15,7 @@ walk filter: an excluded directory is *pruned*, never entered.
 
 ```
 dist  build  target  .next  .venv  venv  __pycache__
-coverage  .git  _archive  archive  obj  bin  packages  .nuget
+coverage  .git  _qa  _archive  archive  obj  bin  .nuget
 backup*  *.bak
 ```
 
@@ -23,8 +23,11 @@ A pattern matches a **whole path segment**, case-insensitively. An explicit
 `vendor` exclusion drops `web/vendor/library.js` and leaves `src/vendor_helper.ts`
 alone. `*` is the only wildcard.
 
-`obj`, `bin`, `packages` and `.nuget` were already hard-coded inside the
-walker; they now live in the same list as everything else.
+`obj`, `bin` and `.nuget` were already hard-coded inside the walker; they now
+live in the same list as everything else. `packages` is not in that list: the
+directory name is excluded only in a NuGet checkout, when a `packages.config`
+file is present or a `.nupkg` file sits under `packages/`. `_qa` is always
+excluded. This is the same list as `code-explorer analyze --help`.
 
 ## Changing it
 

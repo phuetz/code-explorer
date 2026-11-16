@@ -960,12 +960,122 @@ async fn run_reranker(query: &str, fts: &[FtsResult]) -> anyhow::Result<Vec<Cand
 }
 
 pub fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<PathBuf> {
-    match repo {
+    let start = match repo {
         Some(r) => {
             let p = Path::new(r);
-            Ok(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
         }
-        None => Ok(std::env::current_dir()?),
+        None => std::env::current_dir()?,
+    };
+    Ok(repo_manager::resolve_repo_root(&start))
+}
+
+#[cfg(test)]
+mod resolve_repo_path_tests {
+    use super::resolve_repo_path;
+    use code_explorer_core::storage::repo_manager;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn temp_tree(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-repo-root-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fake_index(dir: &Path) {
+        let storage = dir.join(".codeexplorer");
+        fs::create_dir_all(&storage).unwrap();
+        fs::write(storage.join("meta.json"), "{}\n").unwrap();
+        fs::write(storage.join("graph.bin"), b"x").unwrap();
+    }
+
+    fn canon(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    #[test]
+    fn a_subdirectory_uses_the_ancestor_that_has_an_index() {
+        let parent = temp_tree("ancestor");
+        fs::create_dir_all(parent.join(".git")).unwrap();
+        fake_index(&parent);
+        let child = parent.join("packages/cli");
+        fs::create_dir_all(&child).unwrap();
+
+        let resolved = resolve_repo_path(Some(child.to_str().unwrap())).unwrap();
+        assert_eq!(resolved, canon(&parent));
+        assert!(repo_manager::has_index(&resolved));
+        assert!(!repo_manager::has_index(&child));
+
+        fs::remove_dir_all(&parent).ok();
+    }
+
+    #[test]
+    fn a_nested_git_repo_without_its_own_index_is_not_the_parent() {
+        let parent = temp_tree("nested-git");
+        fs::create_dir_all(parent.join(".git")).unwrap();
+        fake_index(&parent);
+        let nested = parent.join("vendor/plugin");
+        fs::create_dir_all(&nested).unwrap();
+
+        let mut kinds = vec!["dir", "file"];
+        #[cfg(unix)]
+        kinds.push("symlink");
+        for kind in kinds {
+            let marker = nested.join(".git");
+            let _ = fs::remove_file(&marker);
+            let _ = fs::remove_dir_all(&marker);
+            match kind {
+                "dir" => fs::create_dir_all(&marker).unwrap(),
+                "file" => fs::write(&marker, "gitdir: /unused\n").unwrap(),
+                #[cfg(unix)]
+                "symlink" => {
+                    let target = parent.join("git-target");
+                    fs::write(&target, "gitdir\n").unwrap();
+                    std::os::unix::fs::symlink(&target, &marker).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let resolved = resolve_repo_path(Some(nested.to_str().unwrap())).unwrap();
+            assert_eq!(resolved, canon(&nested), "kind {kind}");
+            assert!(
+                !repo_manager::has_index(&resolved),
+                "kind {kind} must not announce the parent index"
+            );
+            assert!(repo_manager::has_index(&parent));
+        }
+
+        let deep = nested.join("src");
+        fs::create_dir_all(&deep).unwrap();
+        let resolved = resolve_repo_path(Some(deep.to_str().unwrap())).unwrap();
+        assert_eq!(resolved, canon(&nested));
+        assert!(!repo_manager::has_index(&resolved));
+
+        fs::remove_dir_all(&parent).ok();
+    }
+
+    #[test]
+    fn a_nested_repo_with_its_own_index_wins_over_the_parent() {
+        let parent = temp_tree("nested-index");
+        fs::create_dir_all(parent.join(".git")).unwrap();
+        fake_index(&parent);
+        let nested = parent.join("inner");
+        fs::create_dir_all(nested.join(".git")).unwrap();
+        fake_index(&nested);
+
+        let resolved = resolve_repo_path(Some(nested.to_str().unwrap())).unwrap();
+        assert_eq!(resolved, canon(&nested));
+        assert!(repo_manager::has_index(&resolved));
+        assert_ne!(resolved, canon(&parent));
+
+        fs::remove_dir_all(&parent).ok();
     }
 }
 

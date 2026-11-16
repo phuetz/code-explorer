@@ -24,7 +24,7 @@
 //! - GraphQL schema/resolver extraction (Apollo, graphql-tools).
 //! - Axum / Actix Rust route macros.
 //! - Ruby on Rails `config/routes.rb`.
-//! - Django `urls.py`.
+//! - Django `urls.py` (`path` / `re_path` on a single line).
 //! - Go `http.HandleFunc`, `gin.Engine.GET`.
 //! - gRPC / protobuf service definitions.
 
@@ -50,6 +50,7 @@ pub struct ApiSurfaceStats {
     pub go: usize,
     pub php: usize,
     pub ruby: usize,
+    pub django: usize,
 }
 
 /// A raw endpoint detection before we write it to the graph.
@@ -173,6 +174,23 @@ static RE_RUBY_RAILS: Lazy<Regex> = Lazy::new(|| {
     .expect("rails route regex compiles")
 });
 
+static RE_DJANGO_URL: Lazy<Regex> = Lazy::new(|| {
+    // One-line `path("login/", views.LoginView.as_view(), ...)` and `re_path`.
+    // The route may be empty: `path("", views.home)` is Django's root.
+    // The handler capture keeps the dotted callable (`views.LoginView.as_view`),
+    // not only the last identifier. `(?:^|[^.\w])` rejects `os.path(`.
+    // A call split across lines is not seen: the scan is line-based.
+    Regex::new(
+        r#"(?x)
+        (?:^|[^.\w])
+        (path|re_path)\s*\(\s*
+        [rRuUbB]*['"]([^'"]*)['"]\s*,\s*
+        ([A-Za-z_][\w.]*)
+        "#,
+    )
+    .expect("django url regex compiles")
+});
+
 // ─── Entry point ────────────────────────────────────────────────────────────
 
 /// Run the endpoint extraction phase. Scans files in parallel and writes all
@@ -199,6 +217,7 @@ pub fn extract_api_surface(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> A
                 "go" => stats.go += 1,
                 "laravel" => stats.php += 1,
                 "rails" => stats.ruby += 1,
+                "django" => stats.django += 1,
                 _ => {}
             }
 
@@ -292,6 +311,9 @@ fn scan_file(file: &FileEntry) -> Vec<RawEndpoint> {
     // Rails routes live in config/routes.rb (+ config/routes/*.rb); gating to
     // `routes` paths avoids matching `get`/`post` method calls elsewhere.
     let is_ruby_routes = lower_path.ends_with(".rb") && lower_path.contains("routes");
+    // Only a file whose name is exactly `urls.py`. `test_urls.py` stays out,
+    // and so does `os.path(` in some other module.
+    let is_django_urls = lower_path.rsplit(['/', '\\']).next() == Some("urls.py");
     let is_next_route = is_js_family
         && (lower_path.ends_with("/route.ts")
             || lower_path.ends_with("/route.js")
@@ -335,6 +357,21 @@ fn scan_file(file: &FileEntry) -> Vec<RawEndpoint> {
                     file_path: file.path.clone(),
                     start_line: line_num,
                     handler_hint: handler,
+                });
+            }
+        }
+
+        if is_django_urls {
+            if let Some(cap) = RE_DJANGO_URL.captures(line) {
+                let route = cap.get(2).unwrap().as_str().to_string();
+                let handler = cap.get(3).unwrap().as_str().to_string();
+                out.push(RawEndpoint {
+                    framework: "django",
+                    http_method: "ANY".to_string(),
+                    route,
+                    file_path: file.path.clone(),
+                    start_line: line_num,
+                    handler_hint: Some(handler),
                 });
             }
         }
@@ -786,5 +823,108 @@ mod tests {
             .iter_relationships()
             .any(|r| r.rel_type == RelationshipType::HandledBy);
         assert!(has_handled_by, "HandledBy edge should be created");
+    }
+
+    #[test]
+    fn django_login_path_counts_as_one_endpoint_with_the_full_handler() {
+        let line = "path(\"login/\", views.LoginView.as_view(), name=\"login\"),";
+        let file = fe(
+            "django/contrib/auth/urls.py",
+            line,
+            SupportedLanguage::Python,
+        );
+        let eps = scan_file(&file);
+        assert_eq!(eps.len(), 1, "the one-line path() must be counted");
+        assert_eq!(eps[0].framework, "django");
+        assert_eq!(eps[0].http_method, "ANY");
+        assert_eq!(eps[0].route, "login/");
+        assert_eq!(
+            eps[0].handler_hint.as_deref(),
+            Some("views.LoginView.as_view"),
+            "the handler must stay the full dotted callable"
+        );
+
+        let mut graph = KnowledgeGraph::new();
+        let stats = extract_api_surface(&mut graph, &[file]);
+        assert_eq!(stats.endpoints, 1);
+        assert_eq!(stats.django, 1);
+        let node = graph
+            .iter_nodes()
+            .find(|n| n.label == NodeLabel::ApiEndpoint)
+            .expect("endpoint node");
+        assert_eq!(node.properties.name, "ANY /login");
+        assert_eq!(node.properties.file_path, "django/contrib/auth/urls.py");
+        assert_eq!(node.properties.start_line, Some(1));
+    }
+
+    #[test]
+    fn django_re_path_and_quote_styles_are_counted() {
+        let file = fe(
+            "app/urls.py",
+            "re_path(r'^login/$', views.LoginView.as_view())\npath('home/', views.home)\n",
+            SupportedLanguage::Python,
+        );
+        let eps = scan_file(&file);
+        assert_eq!(eps.len(), 2);
+        assert_eq!(eps[0].route, "^login/$");
+        assert_eq!(
+            eps[0].handler_hint.as_deref(),
+            Some("views.LoginView.as_view")
+        );
+        assert_eq!(eps[1].handler_hint.as_deref(), Some("views.home"));
+    }
+
+    #[test]
+    fn django_path_is_ignored_outside_urls_py_and_when_dotted() {
+        let outside = scan_file(&fe(
+            "app/views.py",
+            "path('login/', views.LoginView.as_view())\n",
+            SupportedLanguage::Python,
+        ));
+        assert!(outside.is_empty(), "only a file named urls.py");
+        let tests = scan_file(&fe(
+            "app/test_urls.py",
+            "path('login/', views.LoginView.as_view())\n",
+            SupportedLanguage::Python,
+        ));
+        assert!(tests.is_empty(), "test_urls.py is not urls.py");
+        let dotted = scan_file(&fe(
+            "app/urls.py",
+            "os.path('login/', views.LoginView.as_view())\n",
+            SupportedLanguage::Python,
+        ));
+        assert!(dotted.is_empty(), "os.path( is not a route");
+    }
+
+    #[test]
+    fn django_path_split_across_lines_is_not_counted() {
+        let file = fe(
+            "app/urls.py",
+            "path(\n    'login/',\n    views.LoginView.as_view(),\n)\n",
+            SupportedLanguage::Python,
+        );
+        assert!(
+            scan_file(&file).is_empty(),
+            "the scan is line-based; a split call is not an endpoint"
+        );
+    }
+
+    #[test]
+    fn django_root_path_is_counted_next_to_login() {
+        for body in [
+            "path(\"\", views.home)\npath(\"login/\", views.login)\n",
+            "path('', views.home)\npath('login/', views.login)\n",
+        ] {
+            let file = fe("app/urls.py", body, SupportedLanguage::Python);
+            let eps = scan_file(&file);
+            assert_eq!(eps.len(), 2, "the empty root route must be counted:\n{body}");
+            assert_eq!(eps[0].route, "");
+            assert_eq!(eps[0].handler_hint.as_deref(), Some("views.home"));
+            assert_eq!(eps[1].route, "login/");
+            let mut graph = KnowledgeGraph::new();
+            let stats = extract_api_surface(&mut graph, &[file]);
+            assert_eq!(stats.endpoints, 2, "{body}");
+            assert_eq!(stats.django, 2, "{body}");
+        }
     }
 }

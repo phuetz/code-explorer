@@ -3,7 +3,9 @@
 //! Resolution order:
 //! 1. Relative paths (`./`, `../`) — resolve against the importing file's directory.
 //! 2. Path aliases from tsconfig.json (`@/`, `~/`, custom patterns).
-//! 3. Bare specifiers — try suffix match (node_modules are excluded from the file list).
+//! 3. Node built-ins.
+//! 4. Workspace package `name` (`@scope/pkg`), which does not fall through to a suffix.
+//! 5. Bare specifiers — baseUrl, then a suffix match.
 
 use super::types::{ImportResult, ResolveCtx};
 use super::utils;
@@ -42,7 +44,18 @@ pub fn resolve(raw_path: &str, file_path: &str, ctx: &ResolveCtx<'_>) -> ImportR
         return ImportResult::Unresolved;
     }
 
-    // ── 3. Bare specifier (suffix match) ─────────────────────────────────
+    // ── 3. Workspace package name ────────────────────────────────────────
+    // A known name never falls through to the suffix index: the first
+    // `cli/src/index.ts` in that index can be a different package.
+    if let Some(files) = resolve_workspace_specifier(&cleaned, ctx) {
+        return if files.is_empty() {
+            ImportResult::Unresolved
+        } else {
+            ImportResult::Files(files)
+        };
+    }
+
+    // ── 4. Bare specifier (suffix match) ─────────────────────────────────
     // Try the import path directly as a suffix (works for monorepo packages
     // and project-local absolute imports configured via baseUrl).
     if let Some(base_url) = &ctx.configs.ts_base_url {
@@ -74,6 +87,47 @@ fn strip_runtime_js_extension(path: &str) -> Option<&str> {
     [".js", ".jsx", ".mjs", ".cjs"]
         .iter()
         .find_map(|ext| path.strip_suffix(ext))
+}
+
+/// `Some` when `spec` names a workspace package, even if no file is indexed.
+/// `None` when the specifier is not one of those packages.
+fn resolve_workspace_specifier(spec: &str, ctx: &ResolveCtx<'_>) -> Option<Vec<String>> {
+    let packages = &ctx.configs.workspace_packages;
+    if packages.is_empty() {
+        return None;
+    }
+    let mut best: Option<&str> = None;
+    for name in packages.keys() {
+        let hit = spec == name || spec.starts_with(&format!("{name}/"));
+        if hit && best.is_none_or(|current| name.len() > current.len()) {
+            best = Some(name.as_str());
+        }
+    }
+    let name = best?;
+    let package = packages.get(name)?;
+    let sub = if spec.len() == name.len() {
+        ""
+    } else {
+        spec[name.len() + 1..].trim_matches('/')
+    };
+    Some(first_indexed_entry(package, sub, ctx))
+}
+
+fn first_indexed_entry(
+    package: &super::types::WorkspacePackage,
+    sub: &str,
+    ctx: &ResolveCtx<'_>,
+) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(listed) = package.entries.get(sub) {
+        candidates.extend(listed.iter().cloned());
+    }
+    for candidate in candidates {
+        if ctx.all_file_paths.contains(&candidate) {
+            return vec![candidate];
+        }
+    }
+    Vec::new()
 }
 
 fn is_node_builtin(path: &str) -> bool {
@@ -129,7 +183,7 @@ fn is_node_builtin(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::types::{ImportConfigs, SuffixIndex};
+    use super::super::types::{ImportConfigs, SuffixIndex, WorkspacePackage};
     use super::*;
     use std::collections::{HashMap, HashSet};
 
@@ -242,5 +296,57 @@ mod tests {
             resolve("node:fs/promises", "src/main.ts", &ctx),
             ImportResult::Unresolved
         ));
+    }
+
+    fn acme_cli() -> WorkspacePackage {
+        let mut entries = HashMap::new();
+        entries.insert(String::new(), vec!["packages/cli/src/index.ts".to_string()]);
+        WorkspacePackage {
+            dir: "packages/cli".to_string(),
+            entries,
+        }
+    }
+
+    #[test]
+    fn workspace_package_name_beats_a_suffix_decoy() {
+        // The decoy is first, so a suffix of `@acme/cli/index.ts` binds it.
+        let files = vec![
+            "vendor/@acme/cli/index.ts".to_string(),
+            "packages/cli/src/index.ts".to_string(),
+        ];
+        let index = SuffixIndex::build(&files, &files);
+        let mut workspace_packages = HashMap::new();
+        workspace_packages.insert("@acme/cli".to_string(), acme_cli());
+        let configs = ImportConfigs {
+            workspace_packages,
+            ..Default::default()
+        };
+        let ctx = make_ctx(&files, &index, &configs);
+
+        match resolve("@acme/cli", "packages/app/src/index.ts", &ctx) {
+            ImportResult::Files(f) => assert_eq!(f, vec!["packages/cli/src/index.ts"]),
+            other => panic!("Expected the package source, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_known_workspace_package_does_not_fall_through_to_the_suffix() {
+        let files = vec!["vendor/@acme/cli/index.ts".to_string()];
+        let index = SuffixIndex::build(&files, &files);
+        let mut workspace_packages = HashMap::new();
+        workspace_packages.insert("@acme/cli".to_string(), acme_cli());
+        let configs = ImportConfigs {
+            workspace_packages,
+            ..Default::default()
+        };
+        let ctx = make_ctx(&files, &index, &configs);
+
+        assert!(
+            matches!(
+                resolve("@acme/cli", "packages/app/src/index.ts", &ctx),
+                ImportResult::Unresolved
+            ),
+            "a missing package source must not bind the decoy suffix"
+        );
     }
 }

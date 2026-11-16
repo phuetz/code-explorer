@@ -16,6 +16,9 @@ setlocal enabledelayedexpansion
 set "ROOT=%~dp0"
 set "UI_DIR=%ROOT%crates\code-explorer-desktop\ui"
 set "DESKTOP_DIR=%ROOT%crates\code-explorer-desktop"
+set "TARGET_DIR=target"
+if defined CARGO_TARGET_DIR set "TARGET_DIR=%CARGO_TARGET_DIR%"
+set "CLI_BINARY=%TARGET_DIR%\release\code-explorer.exe"
 
 cd /d "%ROOT%"
 
@@ -61,15 +64,19 @@ REM ─── Step 1: Build CLI ────────────────
 REM Desktop requires the CLI sidecar, so always build it.
 
 echo [INFO]  Building CLI (release)...
-cargo build --release -p code-explorer-cli
+call cargo build --locked --release -p code-explorer-cli
 if errorlevel 1 (
     echo [ERR]   CLI build failed
     exit /b 1
 )
 
-for %%F in (target\release\code-explorer.exe) do set "CLI_SIZE=%%~zF"
+if not exist "%CLI_BINARY%" (
+    echo [ERR]   CLI binary not found: %CLI_BINARY%
+    exit /b 1
+)
+for %%F in ("%CLI_BINARY%") do set "CLI_SIZE=%%~zF"
 set /a CLI_SIZE_MB=!CLI_SIZE! / 1048576
-echo [OK]    CLI binary: target\release\code-explorer.exe (!CLI_SIZE_MB! MB)
+echo [OK]    CLI binary: %CLI_BINARY% (!CLI_SIZE_MB! MB)
 echo.
 
 :skip_cli
@@ -115,15 +122,15 @@ echo.
 
 REM List installer files
 echo [INFO]  Installers generated:
-if exist "target\release\bundle\msi" (
-    for %%F in (target\release\bundle\msi\*.msi) do (
+if exist "%TARGET_DIR%\release\bundle\msi" (
+    for %%F in ("%TARGET_DIR%\release\bundle\msi\*.msi") do (
         set "F_SIZE=%%~zF"
         set /a F_SIZE_MB=!F_SIZE! / 1048576
         echo          %%F (!F_SIZE_MB! MB^)
     )
 )
-if exist "target\release\bundle\nsis" (
-    for %%F in (target\release\bundle\nsis\*.exe) do (
+if exist "%TARGET_DIR%\release\bundle\nsis" (
+    for %%F in ("%TARGET_DIR%\release\bundle\nsis\*.exe") do (
         set "F_SIZE=%%~zF"
         set /a F_SIZE_MB=!F_SIZE! / 1048576
         echo          %%F (!F_SIZE_MB! MB^)
@@ -138,10 +145,10 @@ echo ========================================
 echo   Build complete!
 echo ========================================
 if not "%MODE%"=="desktop" (
-    echo   CLI:     target\release\code-explorer.exe
+    echo   CLI:     %CLI_BINARY%
 )
 if not "%MODE%"=="cli" (
-    echo   Desktop: target\release\bundle\
+    echo   Desktop: %TARGET_DIR%\release\bundle\
 )
 echo.
 

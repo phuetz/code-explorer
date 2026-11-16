@@ -48,13 +48,37 @@ les droits du profil par l'administrateur. Les exports sans LLM n'ont pas
 besoin de DPAPI ; les fonctions qui enregistrent des secrets restent bloquées
 si DPAPI échoue. Aucun repli vers un stockage en clair n'est autorisé.
 
+Pour rejouer les contrôles depuis les sources, dans la session de bureau 1 :
+
+```powershell
+.\scripts\windows-dpapi\run-session1.ps1
+```
+
+Ce banc utilise le CLI Release dans `.flotte/target`, puis les tests
+`secret_store` et la suite complète, toujours avec `--release --offline`.
+Les dépendances Cargo et le cache natif ONNX doivent déjà être disponibles
+dans les chemins définis par `scripts/windows-dpapi/env-lot.ps1` ; le banc
+n'installe rien. LM Resizer doit être accessible dans le PATH.
+Le profil Windows hérité (`HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`)
+est conservé. Le cache Cargo et les dépôts temporaires restent sous `_qa`,
+et l'index parent est mis à l'écart puis restauré par le banc isolé.
+Les captures complètes et leurs codes natifs sont écrits sous
+`.flotte/preuves/reprise`. Les tests du harnais vérifient son orchestration ;
+seule l'exécution réelle en session 1 peut valider DPAPI sur cette machine.
+Si le banc est lancé par un pont partagé, ses écritures hors du dépôt
+doivent également être autorisées par le lanceur du lot.
+
 ## Assemblage local (sans publication)
 
 ```text
 python scripts/package-windows-export.py --binary target/debug/code-explorer.exe --output candidat.zip
 ```
 
-Pour préparer un paquet hors ligne, ajouter `--runtime-archive runtime.zip`.
+Pour préparer un paquet hors ligne, ajouter `--runtime-archive runtime.zip`
+et `--extra-licenses inventaire-runtime.json`. Ce dernier doit inventorier
+chaque fichier ajouté (empreinte, licence, notice complète), y compris les
+DLL voisines de l'exécutable. Le format et les obligations sont décrits dans
+[les licences de release](RELEASE-LICENSES.md#paquets-et-compléments-windows).
 Cette archive doit contenir uniquement `export-runtime/node_modules/` (issu
 du verrou npm) et `export-runtime/browsers/` (Chromium pour Windows x64).
 Node.js demeure un prérequis externe. Le script refuse un fichier ZIP de

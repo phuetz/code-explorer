@@ -70,10 +70,11 @@ enum Commands {
         /// Repeatable, and wins over every exclusion.
         #[arg(long = "include", value_name = "PATTERN")]
         include: Vec<String>,
-        /// Do not apply the built-in exclusions (dist, build,
-        /// target, .next, .venv, venv, __pycache__, coverage, _archive,
-        /// backup*, *.bak, ...). --exclude still applies.
-        #[arg(long)]
+        /// See `NO_DEFAULT_EXCLUDES_HELP`. The attribute below is what `--help` prints.
+        #[arg(
+            long,
+            help = code_explorer_core::config::exclusions::NO_DEFAULT_EXCLUDES_HELP
+        )]
         no_default_excludes: bool,
         /// Refuse to index more candidate files than this, instead of running
         /// for an unbounded time. 0 removes the guard.
@@ -991,6 +992,42 @@ async fn async_main() -> anyhow::Result<()> {
             json,
         } => commands::validate_docs::run(repo.as_deref(), docs_dir.as_deref(), json),
         Commands::Workdoc { args } => commands::workdoc::run_from_args(args).await,
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn analyze_help_lists_every_default_exclusion_without_an_ellipsis() {
+        let cmd = Cli::command();
+        let analyze = cmd.find_subcommand("analyze").expect("analyze");
+        let arg = analyze
+            .get_arguments()
+            .find(|a| a.get_id().as_str() == "no_default_excludes")
+            .expect("flag");
+        let help = arg.get_help().expect("help").to_string();
+        assert!(
+            !help.contains("..."),
+            "the full default list must be written out:\n{help}"
+        );
+        for name in code_explorer_core::config::exclusions::DEFAULT_EXCLUDE_DIRS {
+            assert!(
+                help.contains(name),
+                "missing default exclusion `{name}` in:\n{help}"
+            );
+        }
+        for glob in code_explorer_core::config::exclusions::DEFAULT_EXCLUDE_GLOBS {
+            assert!(
+                help.contains(glob),
+                "missing default glob `{glob}` in:\n{help}"
+            );
+        }
+        assert!(help.contains("packages"), "{help}");
+        assert!(help.contains("packages.config"), "{help}");
+        assert!(help.contains(".nupkg"), "{help}");
     }
 }
 

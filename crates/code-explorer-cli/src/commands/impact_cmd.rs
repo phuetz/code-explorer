@@ -1,7 +1,5 @@
 //! The `impact` command: blast radius analysis via in-memory snapshot.
 
-use std::path::Path;
-
 use code_explorer_core::impact::{
     analyze_impact_with_options, ImpactDirectionResult, ImpactOptions,
 };
@@ -22,7 +20,7 @@ pub async fn run(
     if target.trim().is_empty() {
         anyhow::bail!("Impact target cannot be empty. Provide a symbol, for example: code-explorer impact normalize_name.");
     }
-    let repo_path = resolve_repo_path(repo)?;
+    let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
     let storage = repo_manager::get_storage_paths(&repo_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
@@ -110,14 +108,4 @@ fn bfs_print(
     }
 
     println!("  Total {total_label}: {} symbols", result.total());
-}
-
-fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<std::path::PathBuf> {
-    match repo {
-        Some(r) => {
-            let p = Path::new(r);
-            Ok(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
-        }
-        None => Ok(std::env::current_dir()?),
-    }
 }
