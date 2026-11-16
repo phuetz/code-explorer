@@ -9,7 +9,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -164,8 +163,7 @@ pub async fn snapshot_create(
 /// Helper: enforce MAX_SNAPSHOTS, sort, persist.
 fn enforce_cap_and_save(storage: &str, idx: &mut SnapshotIndex) -> Result<(), String> {
     if idx.snapshots.len() > MAX_SNAPSHOTS {
-        idx.snapshots
-            .sort_by_key(|a| a.created_at);
+        idx.snapshots.sort_by_key(|a| a.created_at);
         let drop = idx.snapshots.len() - MAX_SNAPSHOTS;
         for evicted in idx.snapshots.drain(0..drop) {
             let _ = std::fs::remove_file(snapshot_file_path(storage, &evicted.id));
@@ -208,8 +206,7 @@ async fn create_snapshot_at_commit(
     // `git worktree add --detach <dir> <sha>` keeps HEAD detached so we don't
     // create a stray local branch. `--force` lets us reuse a stale dir if a
     // previous run was interrupted.
-    let add_status = Command::new("git")
-        .current_dir(&repo_path)
+    let add_status = code_explorer_core::storage::git::command(&repo_path)
         .args([
             "worktree",
             "add",
@@ -249,8 +246,7 @@ async fn create_snapshot_at_commit(
     // `worktree remove` for the registration; `remove_dir_all` as a belt-and-
     // braces guarantee on Windows where stale `.git/worktrees/<id>/` entries
     // can otherwise linger.
-    let _ = Command::new("git")
-        .current_dir(&repo_path)
+    let _ = code_explorer_core::storage::git::command(&repo_path)
         .args([
             "worktree",
             "remove",
@@ -567,8 +563,7 @@ pub async fn snapshot_list_commits(
     // Use a record separator that's unlikely to appear in commit messages.
     // %x1f = ASCII unit-separator, %x1e = record-separator.
     let format = "--pretty=format:%H%x1f%h%x1f%an%x1f%at%x1f%s%x1e";
-    let output = Command::new("git")
-        .current_dir(&repo_path)
+    let output = code_explorer_core::storage::git::command(&repo_path)
         .args(["log", &format!("-n{n}"), format])
         .output()
         .map_err(|e| format!("Failed to run `git log`: {e}"))?;
@@ -602,8 +597,7 @@ pub async fn snapshot_list_commits(
 }
 
 fn git_resolve_sha(repo_path: &Path, sha: &str) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(repo_path)
+    let output = code_explorer_core::storage::git::command(repo_path)
         .args(["rev-parse", "--verify", &format!("{sha}^{{commit}}")])
         .output()
         .map_err(|e| format!("Failed to spawn `git rev-parse`: {e}"))?;
@@ -617,8 +611,7 @@ fn git_resolve_sha(repo_path: &Path, sha: &str) -> Result<String, String> {
 /// Returns `(authored_at_ms, subject)` for the given commit, or `(None, None)`
 /// if any field cannot be retrieved.
 fn git_commit_metadata(repo_path: &Path, sha: &str) -> (Option<i64>, Option<String>) {
-    let output = Command::new("git")
-        .current_dir(repo_path)
+    let output = code_explorer_core::storage::git::command(repo_path)
         .args(["log", "-n1", "--pretty=format:%at\u{1f}%s", sha])
         .output();
     let Ok(out) = output else {
@@ -665,8 +658,10 @@ mod tests {
 
     #[test]
     fn test_index_roundtrip() {
-        let dir =
-            std::env::temp_dir().join(format!("code-explorer-snapshots-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-snapshots-test-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(dir.join("snapshots")).unwrap();
         let storage = dir.to_string_lossy().to_string();

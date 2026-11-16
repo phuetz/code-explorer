@@ -108,8 +108,10 @@ static RE_TS_CLASS: Lazy<Regex> = Lazy::new(|| {
 
 static RE_SQLALCHEMY_CLASS: Lazy<Regex> = Lazy::new(|| {
     // class Foo(Base):  or  class Foo(db.Model):
-    Regex::new(r#"(?m)^\s*class\s+(\w+)\s*\(\s*(?:Base|db\.Model|declarative_base\(\))"#)
-        .expect("sqlalchemy class regex compiles")
+    Regex::new(
+        r#"(?m)^[ \t]*class\s+(\w+)\s*\(\s*(?:Base|db\.Model|declarative_base\(\))\s*(?:,|\))"#,
+    )
+    .expect("sqlalchemy class regex compiles")
 });
 
 static RE_SQLALCHEMY_TABLENAME: Lazy<Regex> = Lazy::new(|| {
@@ -210,7 +212,7 @@ pub fn extract_db_schema(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> DbS
     // ORM class → DbEntity mappings: emit RepresentedBy edges from existing
     // Class nodes (if the parsing phase captured them) to the entity.
     // Resolve the class IDs first (immutable borrow) before mutating the graph.
-    let mut resolved: Vec<(String, String, String)> = Vec::new(); // (class_id, entity_id, table_name)
+    let mut resolved: Vec<(String, String, String, String)> = Vec::new(); // (class_id, entity_id, table_name)
     for m in &mappings {
         let entity_id = generate_id("DbEntity", &m.table_name);
         let class_id = graph
@@ -222,10 +224,10 @@ pub fn extract_db_schema(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> DbS
             })
             .map(|n| n.id.clone());
         if let Some(cid) = class_id {
-            resolved.push((cid, entity_id, m.table_name.clone()));
+            resolved.push((cid, entity_id, m.table_name.clone(), m.file_path.clone()));
         }
     }
-    for (class_id, entity_id, table_name) in resolved {
+    for (class_id, entity_id, table_name, file_path) in resolved {
         // Lazy-create the DbEntity if it wasn't in any migration.
         if graph.get_node(&entity_id).is_none() {
             graph.add_node(GraphNode {
@@ -233,7 +235,7 @@ pub fn extract_db_schema(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> DbS
                 label: NodeLabel::DbEntity,
                 properties: NodeProperties {
                     name: table_name.clone(),
-                    file_path: String::new(),
+                    file_path,
                     db_table_name: Some(table_name),
                     ..Default::default()
                 },
@@ -513,17 +515,22 @@ fn parse_sqlalchemy(file: &FileEntry) -> Vec<OrmMapping> {
     for cap in RE_SQLALCHEMY_CLASS.captures_iter(content) {
         let class_name = cap.get(1).unwrap().as_str().to_string();
         let class_start = cap.get(0).unwrap().start();
-        // Find the nearest __tablename__ within the next ~2000 bytes. Snap the
-        // arithmetic offset to a char boundary — a raw `class_start + 2000` can
-        // land inside a multi-byte char (e.g. an em-dash in a docstring) and
-        // panic the slice.
-        let window_end = super::text_util::floor_char_boundary(content, class_start + 2000);
-        let window = &content[class_start..window_end];
-        let table_name = RE_SQLALCHEMY_TABLENAME
+        // A mapping must belong to this class, not the following class. Read
+        // its complete body so a long Unicode docstring cannot hide the declaration.
+        let window_end = content.len();
+        let remainder = &content[class_start..window_end];
+        let next_class = regex::Regex::new(r"(?m)^class\s+")
+            .unwrap()
+            .find_at(remainder, 1)
+            .map(|m| m.start())
+            .unwrap_or(remainder.len());
+        let window = &remainder[..next_class];
+        let Some(table_name) = RE_SQLALCHEMY_TABLENAME
             .captures(window)
             .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
-            // Fall back to a snake-cased class name.
-            .unwrap_or_else(|| to_snake_case(&class_name));
+        else {
+            continue;
+        };
         out.push(OrmMapping {
             class_name,
             file_path: file.path.clone(),
@@ -601,6 +608,31 @@ mod tests {
     }
 
     #[test]
+    fn review_sqlalchemy_requires_mapping_and_complete_base() {
+        let file = fe("fake.py", "class Environment(BaseEnvironment):\n    pass\nclass Test(Base):\n    pass\n\nclass Genuine(Base):\n    __tablename__ = 'genuine'\n", SupportedLanguage::Python);
+        let mappings = parse_sqlalchemy(&file);
+        assert_eq!(mappings.len(), 1);
+        assert_eq!(mappings[0].class_name, "Genuine");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "Class:Genuine".into(),
+            label: NodeLabel::Class,
+            properties: NodeProperties {
+                name: "Genuine".into(),
+                file_path: "fake.py".into(),
+                ..Default::default()
+            },
+        });
+        extract_db_schema(&mut graph, &[file]);
+        let entities: Vec<_> = graph
+            .iter_nodes()
+            .filter(|n| n.label == NodeLabel::DbEntity)
+            .collect();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].properties.file_path, "fake.py");
+    }
+
+    #[test]
     fn test_parse_sqlalchemy_unicode_docstring_no_panic() {
         // Regression: parse_sqlalchemy sliced `&content[class_start..class_start+2000]`
         // on raw byte offsets and panicked when byte 2000 landed inside a multi-byte
@@ -614,7 +646,10 @@ mod tests {
         content.push_str("\n    docstring tail\n    \"\"\"\n    __tablename__ = \"widgets\"\n");
         // Preconditions that make this exercise the bug:
         assert!(content.len() > 2000, "window must not be clamped to len");
-        assert!(!content.is_char_boundary(2000), "byte 2000 must be mid-char");
+        assert!(
+            !content.is_char_boundary(2000),
+            "byte 2000 must be mid-char"
+        );
 
         let file = fe("models.py", &content, SupportedLanguage::Python);
         // Must not panic.

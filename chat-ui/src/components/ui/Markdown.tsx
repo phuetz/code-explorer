@@ -104,7 +104,7 @@ function createComponents(
           <button
             type="button"
             onClick={() => onOpenSourceReference(sourceReference)}
-            className="rounded border border-violet-500/30 bg-violet-500/10 px-1 py-0.5 font-mono text-[0.92em] text-violet-200 hover:border-violet-400/60 hover:bg-violet-500/20"
+            className="rounded border border-violet-500/30 bg-violet-500/10 px-1 py-0.5 font-mono text-[0.92em] text-[var(--accent-strong)] hover:border-violet-400/60 hover:bg-violet-500/20"
             title="Ouvrir dans l'explorateur Code Explorer"
           >
             {children}

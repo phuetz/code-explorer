@@ -11,6 +11,8 @@ use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 
 use super::utils::*;
+use crate::commands::doc_lang::tr;
+use crate::trf;
 
 pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -> Result<()> {
     let out_path = docs_dir.join("project-health.md");
@@ -25,13 +27,13 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         0.0
     };
     let density_interp = if density > 3.0 {
-        "Fortement couplé"
+        tr("Fortement couplé", "Tightly coupled")
     } else if density > 2.0 {
-        "Couplage modéré"
+        tr("Couplage modéré", "Moderate coupling")
     } else if density > 1.0 {
-        "Couplage normal"
+        tr("Couplage normal", "Normal coupling")
     } else {
-        "Faiblement couplé"
+        tr("Faiblement couplé", "Loosely coupled")
     };
 
     // TraceLogger tracing coverage
@@ -91,54 +93,94 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
             .copied()
             .unwrap_or(0);
 
-    writeln!(f, "# Santé du Projet")?;
+    writeln!(f, "{}", tr("# Santé du projet", "# Project health"))?;
     writeln!(f)?;
-    writeln!(f, "> Vue d'ensemble de la santé structurelle du codebase, ")?;
     writeln!(
         f,
-        "> générée automatiquement par l'analyse du graphe de connaissances Code Explorer."
+        "{}",
+        tr(
+            "> Vue d'ensemble de la santé structurelle de la base de code,",
+            "> Overview of the structural health of the codebase,"
+        )
+    )?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "> générée automatiquement par l'analyse du graphe de connaissances Code Explorer.",
+            "> generated automatically from the Code Explorer knowledge graph."
+        )
     )?;
     writeln!(f)?;
 
     // ── Key Metrics Table ──
-    writeln!(f, "## Métriques Clés")?;
+    writeln!(f, "{}", tr("## Indicateurs clés", "## Key metrics"))?;
     writeln!(f)?;
-    writeln!(f, "| Indicateur | Valeur | Interprétation |")?;
-    writeln!(f, "|-----------|--------|----------------|")?;
-    writeln!(f, "| Symboles | {} | Volume de code analysé |", node_count)?;
     writeln!(
         f,
-        "| Relations | {} | Couplage entre composants |",
-        edge_count
+        "{}",
+        trf!(
+            "| Relations | {} | Couplage entre composants |",
+            "| Relationships | {} | Coupling between components |",
+            edge_count
+        )
     )?;
-    writeln!(f, "| Densité | {:.1} | {} |", density, density_interp)?;
     writeln!(
         f,
-        "| Couverture traçabilité | {:.0}% ({}/{} fichiers) | Fichiers avec TraceLogger |",
-        traced_pct, traced_files, total_files
+        "{}",
+        trf!(
+            "| Densité | {:.1} | {} |",
+            "| Density | {:.1} | {} |",
+            density,
+            density_interp
+        )
     )?;
-    if dead_methods > 0 {
+    if traced_files > 0 {
         writeln!(
             f,
-            "| Code mort potentiel | {:.0}% ({} méthodes) | Méthodes sans appelants |",
-            dead_pct, dead_methods
+            "{}",
+            trf!(
+                "| Couverture traçabilité | {:.0}% ({}/{} fichiers) | Fichiers avec TraceLogger |",
+                "| Trace coverage | {:.0}% ({}/{} files) | Files using TraceLogger |",
+                traced_pct,
+                traced_files,
+                total_files
+            )
         )?;
+    }
+    if dead_methods > 0 {
+        writeln!(f, "{}", trf!("| Absence d’appelant interne | {:.0}% ({} méthodes) | Analyse statique ; pas une preuve d’inutilisation |", "| No internal caller | {:.0}% ({} methods) | Static analysis; not proof of disuse |", dead_pct, dead_methods))?;
     }
     writeln!(
         f,
-        "| Services externes | {} | Points d'intégration |",
-        ext_count
+        "{}",
+        trf!(
+            "| Services externes | {} | Points d'intégration |",
+            "| External services | {} | Integration points |",
+            ext_count
+        )
     )?;
 
-    // Test file coverage
+    // Static file inventory by naming convention, not executed-test coverage.
     let test_files = graph
         .iter_nodes()
         .filter(|n| {
-            n.label == NodeLabel::File
-                && (n.properties.file_path.contains("Test")
-                    || n.properties.file_path.ends_with(".test.cs")
-                    || n.properties.file_path.ends_with("_test.cs")
-                    || n.properties.file_path.ends_with("_tests.cs"))
+            if n.label != NodeLabel::File {
+                return false;
+            }
+            let path = n.properties.file_path.replace('\\', "/").to_lowercase();
+            let filename = path.rsplit('/').next().unwrap_or("");
+            path.split('/')
+                .any(|part| matches!(part, "test" | "tests" | "__tests__"))
+                || filename.starts_with("test_")
+                || filename.ends_with("_test.py")
+                || filename.ends_with("_test.go")
+                || filename.contains(".test.")
+                || filename.contains(".spec.")
+                || filename.ends_with("test.java")
+                || filename.ends_with("tests.java")
+                || filename.ends_with("test.cs")
+                || filename.ends_with("tests.cs")
         })
         .count();
     let test_ratio = if total_files > 0 {
@@ -148,8 +190,13 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
     };
     writeln!(
         f,
-        "| Tests | {} fichiers ({} %) | Ratio couverture test |",
-        test_files, test_ratio
+        "{}",
+        trf!(
+            "| Tests | {} fichiers ({} %) | Part des fichiers indexés (convention de nommage) |",
+            "| Tests | {} files ({} %) | Share of indexed files (naming convention) |",
+            test_files,
+            test_ratio
+        )
     )?;
 
     // LLM smells
@@ -171,35 +218,64 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         let avg_risk = risk_sum / smelly_nodes.len() as u32;
         writeln!(
             f,
-            "| Code Smells LLM | {} symboles | Risque moyen : {} / 100 |",
-            smelly_nodes.len(),
-            avg_risk
+            "{}",
+            trf!(
+                "| Défauts de code (LLM) | {} | Risque moyen : {} / 100 |",
+                "| Code smells (LLM) | {} | Average risk: {} / 100 |",
+                count_noun(
+                    smelly_nodes.len(),
+                    "symbole",
+                    "symboles",
+                    "symbol",
+                    "symbols"
+                ),
+                avg_risk
+            )
         )?;
     }
     writeln!(f)?;
 
     // ── Symbol breakdown ──
-    writeln!(f, "## Répartition par type de symbole")?;
+    writeln!(
+        f,
+        "{}",
+        tr("## Répartition par type de symbole", "## Symbols by type")
+    )?;
     writeln!(f)?;
-    writeln!(f, "| Type | Nombre |")?;
+    writeln!(f, "{}", tr("| Type | Nombre |", "| Type | Count |"))?;
     writeln!(f, "|------|--------|")?;
     if fn_count > 0 {
-        writeln!(f, "| Fonctions | {} |", fn_count)?;
+        writeln!(f, "| {} | {} |", tr("Fonctions", "Functions"), fn_count)?;
     }
     if class_count > 0 {
-        writeln!(f, "| Classes | {} |", class_count)?;
+        writeln!(f, "| {} | {} |", tr("Classes", "Classes"), class_count)?;
     }
     if method_count > 0 {
-        writeln!(f, "| Méthodes | {} |", method_count)?;
+        writeln!(f, "| {} | {} |", tr("Méthodes", "Methods"), method_count)?;
     }
     if ctrl_count > 0 {
-        writeln!(f, "| Contrôleurs | {} |", ctrl_count)?;
+        writeln!(
+            f,
+            "| {} | {} |",
+            tr("Contrôleurs", "Controllers"),
+            ctrl_count
+        )?;
     }
     if action_count > 0 {
-        writeln!(f, "| Actions de contrôleur | {} |", action_count)?;
+        writeln!(
+            f,
+            "| {} | {} |",
+            tr("Actions de contrôleur", "Controller actions"),
+            action_count
+        )?;
     }
     if svc_count > 0 {
-        writeln!(f, "| Services / dépôts | {} |", svc_count)?;
+        writeln!(
+            f,
+            "| {} | {} |",
+            tr("Services / dépôts", "Services / repositories"),
+            svc_count
+        )?;
     }
     // Show remaining non-zero labels
     let shown_labels: HashSet<NodeLabel> = [
@@ -220,20 +296,38 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         .iter()
         .filter(|(label, count)| !shown_labels.contains(label) && **count > 0)
         .collect();
-    other_labels.sort_by(|a, b| b.1.cmp(a.1));
+    other_labels.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.as_str().cmp(b.0.as_str())));
     for (label, count) in other_labels.iter().take(10) {
-        writeln!(f, "| {} | {} |", label_display_fr(label), count)?;
+        writeln!(f, "| {} | {} |", node_label_display(label), count)?;
     }
     writeln!(f)?;
 
     // ── Top 10 Most Connected Nodes ──
-    writeln!(f, "## Top 10 — Composants les plus connectés")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "## Les 10 composants les plus connectés",
+            "## Top 10 most connected components"
+        )
+    )?;
     writeln!(f)?;
     writeln!(
         f,
-        "> Ces composants ont le plus de dépendances. Un changement dans l'un d'eux"
+        "{}",
+        tr(
+            "> Ces composants ont le plus de dépendances. Un changement dans l'un d'eux",
+            "> These components have the most dependencies. A change in one of them"
+        )
     )?;
-    writeln!(f, "> a un impact potentiel large sur le reste du système.")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "> peut avoir un impact large sur le reste du système.",
+            "> can have a wide impact on the rest of the system."
+        )
+    )?;
     writeln!(f)?;
 
     // Compute degree for each node
@@ -243,17 +337,33 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         *node_degree.entry(rel.target_id.clone()).or_insert(0) += 1;
     }
     let mut sorted_degree: Vec<_> = node_degree.into_iter().collect();
-    sorted_degree.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted_degree.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    writeln!(f, "| Composant | Type | Connexions | Fichier |")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "| Composant | Type | Connexions | Fichier |",
+            "| Component | Type | Connections | File |"
+        )
+    )?;
     writeln!(f, "|-----------|------|-----------|---------|")?;
     for (node_id, degree) in sorted_degree.iter().take(10) {
         if let Some(node) = graph.get_node(node_id) {
             writeln!(
                 f,
                 "| `{}` | {} | {} | `{}` |",
-                node.properties.name,
-                label_display_fr(&node.label),
+                if node.label == NodeLabel::Community {
+                    super::docs::display_module_label(
+                        node.properties
+                            .heuristic_label
+                            .as_deref()
+                            .unwrap_or(&node.properties.name),
+                    )
+                } else {
+                    node.properties.name.clone()
+                },
+                node_label_display(&node.label),
                 degree,
                 node.properties.file_path
             )?;
@@ -262,7 +372,14 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
     writeln!(f)?;
 
     // ── Top 10 Largest Files ──
-    writeln!(f, "## Top 10 — Fichiers les plus volumineux")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "## Les 10 fichiers les plus volumineux",
+            "## Top 10 largest files"
+        )
+    )?;
     writeln!(f)?;
 
     // Count symbols per file, and track the dominant label
@@ -277,15 +394,22 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         }
     }
     let mut sorted_files: Vec<_> = file_stats.into_iter().collect();
-    sorted_files.sort_by(|a, b| (b.1).0.cmp(&(a.1).0));
+    sorted_files.sort_by(|a, b| (b.1).0.cmp(&(a.1).0).then_with(|| a.0.cmp(&b.0)));
 
-    writeln!(f, "| Fichier | Symboles | Type principal |")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "| Fichier | Symboles | Type principal |",
+            "| File | Symbols | Main type |"
+        )
+    )?;
     writeln!(f, "|---------|----------|---------------|")?;
     for (file_path, (sym_count, label_map)) in sorted_files.iter().take(10) {
         let dominant = label_map
             .iter()
-            .max_by_key(|(_, c)| *c)
-            .map(|(l, _)| label_display_fr(l))
+            .max_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.as_str().cmp(b.0.as_str())))
+            .map(|(l, _)| node_label_display(l))
             .unwrap_or("-");
         writeln!(f, "| `{}` | {} | {} |", file_path, sym_count, dominant)?;
     }
@@ -293,9 +417,9 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
 
     // ── External Services ──
     if ext_count > 0 {
-        writeln!(f, "## Services Externes")?;
+        writeln!(f, "{}", tr("## Services externes", "## External services"))?;
         writeln!(f)?;
-        writeln!(f, "| Service | Fichier |")?;
+        writeln!(f, "{}", tr("| Service | Fichier |", "| Service | File |"))?;
         writeln!(f, "|---------|---------|")?;
         for node in graph.iter_nodes() {
             if node.label == NodeLabel::ExternalService {
@@ -329,15 +453,37 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
                 })
             })
             .collect();
-        complex_fns.sort_by(|a, b| b.2.cmp(&a.2));
+        complex_fns.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.0.cmp(b.0))
+                .then_with(|| a.1.cmp(b.1))
+        });
 
         if !complex_fns.is_empty() && complex_fns[0].2 > 1 {
-            writeln!(f, "## Fonctions les plus complexes")?;
+            writeln!(
+                f,
+                "{}",
+                tr(
+                    "## Fonctions les plus complexes",
+                    "## Most complex functions"
+                )
+            )?;
             writeln!(f)?;
-            writeln!(f, "> Complexité cyclomatique (CC) : 1 = linéaire, >10 = complexe, >20 = très complexe.")?;
+            writeln!(
+                f,
+                "{}",
+                tr(
+                    "> Complexité cyclomatique (CC) : 1 = linéaire, >10 = complexe, >20 = très complexe.",
+                    "> Cyclomatic complexity (CC): 1 = linear, >10 = complex, >20 = very complex."
+                )
+            )?;
             writeln!(f)?;
 
-            writeln!(f, "| Fonction | Fichier | CC |")?;
+            writeln!(
+                f,
+                "{}",
+                tr("| Fonction | Fichier | CC |", "| Function | File | CC |")
+            )?;
             writeln!(f, "|----------|---------|-----|")?;
             for (name, file_path, cc) in complex_fns.iter().take(15) {
                 writeln!(f, "| `{}` | `{}` | {} |", name, file_path, cc)?;
@@ -348,18 +494,45 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
 
     // ── Dead Code Candidates ──
     if dead_methods > 0 {
-        writeln!(f, "## Code mort potentiel")?;
+        writeln!(
+            f,
+            "{}",
+            trf!("## Absence d’appelant interne", "## No internal caller")
+        )?;
         writeln!(f)?;
+        let dead_label = count_noun(
+            dead_methods,
+            tr("méthode", "method"),
+            tr("méthodes", "methods"),
+            "method",
+            "methods",
+        );
+        let dead_sentence = if dead_methods == 1 {
+            trf!(
+                "> **{}** ({:.1}%) n'a aucun appelant détecté dans le code source.",
+                "> **{}** ({:.1}%) has no caller detected in the source code.",
+                dead_label,
+                dead_pct
+            )
+        } else {
+            trf!(
+                "> **{}** ({:.1}%) n'ont aucun appelant détecté dans le code source.",
+                "> **{}** ({:.1}%) have no caller detected in the source code.",
+                dead_label,
+                dead_pct
+            )
+        };
+        writeln!(f, "{}", dead_sentence)?;
         writeln!(
             f,
-            "> **{} méthodes** ({:.1}%) n'ont aucun appelant détecté dans le code source.",
-            dead_methods, dead_pct
+            "{}",
+            tr(
+                "> Ces méthodes sont potentiellement inutilisées et candidates à la suppression.",
+                "> These methods may be unused and are candidates for removal."
+            )
         )?;
-        writeln!(
-            f,
-            "> Ces méthodes sont potentiellement inutilisées et candidates à la suppression."
-        )?;
-        writeln!(f, "> Les constructeurs, méthodes de test, entry points ASP.NET, et méthodes d'interface sont exclus.")?;
+        writeln!(f, "{}", trf!("> Une API publique ou un appel par réflexion peut ne pas avoir d’appelant interne ; aucune suppression n’est recommandée sur ce seul constat.", "> A public API or a reflective call may have no internal caller; this finding alone does not justify removal."))?;
+        writeln!(f, "> Les constructeurs, fichiers de test, points d’entrée reconnus et déclarations d’interface sont exclus.")?;
         writeln!(f)?;
 
         // Group dead methods by file
@@ -376,11 +549,20 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
 
         // Show top 15 files with most dead code
         let mut files_sorted: Vec<_> = dead_by_file.iter().collect();
-        files_sorted.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        files_sorted.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
 
-        writeln!(f, "| Fichier | Méthodes mortes | Exemples |")?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "| Fichier | Méthodes sans appelant | Exemples |",
+                "| File | Methods without callers | Examples |"
+            )
+        )?;
         writeln!(f, "|---------|----------------|----------|")?;
         for (file, methods) in files_sorted.iter().take(15) {
+            let mut methods = methods.to_vec();
+            methods.sort();
             let examples: Vec<&str> = methods.iter().take(3).map(|s| s.as_str()).collect();
             writeln!(
                 f,
@@ -397,38 +579,76 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
     let arch_result = code_explorer_ingest::phases::architecture::analyze_architecture(graph);
 
     if !arch_result.circular_deps.is_empty() {
-        writeln!(f, "## Dépendances circulaires")?;
+        writeln!(
+            f,
+            "{}",
+            tr("## Dépendances circulaires", "## Circular dependencies")
+        )?;
         writeln!(f)?;
         writeln!(f, "> [!WARNING]")?;
         writeln!(
             f,
-            "> **{} cycle(s)** détecté(s) dans les imports entre fichiers.",
-            arch_result.circular_deps.len()
+            "{}",
+            trf!(
+                "> **{} cycle(s)** détecté(s) dans les imports entre fichiers.",
+                "> **{} cycle(s)** detected in the imports between files.",
+                arch_result.circular_deps.len()
+            )
         )?;
         writeln!(f)?;
         for (i, cycle) in arch_result.circular_deps.iter().enumerate().take(10) {
-            writeln!(f, "**Cycle {}:** `{}`", i + 1, cycle.cycle.join("` → `"))?;
+            writeln!(
+                f,
+                "{}",
+                trf!(
+                    "**Cycle {} :** `{}`",
+                    "**Cycle {}:** `{}`",
+                    i + 1,
+                    cycle.cycle.join("` → `")
+                )
+            )?;
             writeln!(f)?;
         }
     }
 
     if !arch_result.layer_violations.is_empty() {
-        writeln!(f, "## Violations de couche architecturale")?;
+        writeln!(
+            f,
+            "{}",
+            tr(
+                "## Violations de couche architecturale",
+                "## Architectural layer violations"
+            )
+        )?;
         writeln!(f)?;
         writeln!(f, "> [!DANGER]")?;
         writeln!(
             f,
-            "> **{} violation(s)** : couche présentation accède directement à la couche données.",
-            arch_result.layer_violations.len()
+            "{}",
+            trf!(
+                "> **{} violation(s)** : la couche présentation accède directement à la couche données.",
+                "> **{} violation(s)**: the presentation layer accesses the data layer directly.",
+                arch_result.layer_violations.len()
+            )
         )?;
         writeln!(f)?;
-        writeln!(f, "| Source | Couche | Cible | Couche |")?;
+        writeln!(
+            f,
+            "{}",
+            tr(
+                "| Source | Couche | Cible | Couche |",
+                "| Source | Layer | Target | Layer |"
+            )
+        )?;
         writeln!(f, "|--------|--------|-------|--------|")?;
         for v in arch_result.layer_violations.iter().take(20) {
             writeln!(
                 f,
                 "| `{}` | {} | `{}` | {} |",
-                v.source_name, v.source_layer, v.target_name, v.target_layer
+                v.source_name,
+                layer_display(v.source_layer),
+                v.target_name,
+                layer_display(v.target_layer)
             )?;
         }
         writeln!(f)?;
@@ -440,7 +660,14 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         .filter(|n| n.label == NodeLabel::TodoMarker)
         .collect();
     if !todos.is_empty() {
-        writeln!(f, "\n## Marqueurs de dette technique")?;
+        writeln!(
+            f,
+            "\n{}",
+            tr(
+                "## Marqueurs de dette technique",
+                "## Technical debt markers"
+            )
+        )?;
         writeln!(f)?;
         let mut by_kind: std::collections::HashMap<&str, Vec<_>> = Default::default();
         for t in &todos {
@@ -451,8 +678,18 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
         }
         for kind in &["FIXME", "HACK", "TODO", "XXX"] {
             if let Some(items) = by_kind.get(kind) {
-                writeln!(f, "### {} ({})", kind, items.len())?;
-                writeln!(f, "| Fichier | Ligne | Note |")?;
+                let heading = match *kind {
+                    "TODO" => "À faire dans les sources",
+                    "FIXME" => "Corrections signalées dans les sources",
+                    "HACK" => "Contournements signalés dans les sources",
+                    _ => "Points à examiner dans les sources",
+                };
+                writeln!(f, "### {} ({})", heading, items.len())?;
+                writeln!(
+                    f,
+                    "{}",
+                    trf!("| Fichier | Ligne | Note |", "| File | Line | Note |")
+                )?;
                 writeln!(f, "|---------|-------|------|")?;
                 for item in items.iter().take(20) {
                     let file = item
@@ -470,7 +707,15 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
                     writeln!(f, "| `{}` | {} | {} |", file, line, text)?;
                 }
                 if items.len() > 20 {
-                    writeln!(f, "| … | | *+{} autres* |", items.len() - 20)?;
+                    writeln!(
+                        f,
+                        "{}",
+                        trf!(
+                            "| … | | *+{} autres* |",
+                            "| … | | *+{} more* |",
+                            items.len() - 20
+                        )
+                    )?;
                 }
                 writeln!(f)?;
             }
@@ -480,74 +725,25 @@ pub(super) fn generate_project_health(docs_dir: &Path, graph: &KnowledgeGraph) -
     writeln!(f, "---")?;
     writeln!(
         f,
-        "**Voir aussi :** [Vue d'ensemble](./overview.md) · [Architecture](./architecture.md)"
+        "{}",
+        tr(
+            "**Voir aussi :** [Vue d'ensemble](./overview.md) · [Architecture](./architecture.md)",
+            "**See also:** [Overview](./overview.md) · [Architecture](./architecture.md)"
+        )
     )?;
 
     println!("  {} project-health.md", "OK".green());
     Ok(())
 }
 
-fn label_display_fr(label: &NodeLabel) -> &'static str {
-    match label {
-        NodeLabel::Project => "Projet",
-        NodeLabel::Package => "Paquet",
-        NodeLabel::Module => "Module",
-        NodeLabel::Folder => "Dossier",
-        NodeLabel::File => "Fichier",
-        NodeLabel::Function => "Fonction",
-        NodeLabel::Class => "Classe",
-        NodeLabel::Method => "Méthode",
-        NodeLabel::Variable => "Variable",
-        NodeLabel::Constructor => "Constructeur",
-        NodeLabel::Property => "Propriété",
-        NodeLabel::Decorator => "Décorateur",
-        NodeLabel::Import => "Import",
-        NodeLabel::Type => "Type",
-        NodeLabel::CodeElement => "Élément de code",
-        NodeLabel::Community => "Communauté",
-        NodeLabel::Controller => "Contrôleur",
-        NodeLabel::ControllerAction => "Action de contrôleur",
-        NodeLabel::ApiEndpoint => "Endpoint API",
-        NodeLabel::Service => "Service",
-        NodeLabel::Repository => "Dépôt",
-        NodeLabel::ExternalService => "Service externe",
-        NodeLabel::View => "Vue",
-        NodeLabel::ViewModel => "ViewModel",
-        NodeLabel::DbEntity => "Entité BD",
-        NodeLabel::DbContext => "Contexte BD",
-        NodeLabel::Area => "Zone MVC",
-        NodeLabel::Filter => "Filtre",
-        NodeLabel::WebConfig => "Configuration web",
-        NodeLabel::PartialView => "Vue partielle",
-        NodeLabel::ScriptFile => "Script",
-        NodeLabel::AjaxCall => "Appel AJAX",
-        NodeLabel::UiComponent => "Composant UI",
-        NodeLabel::Interface => "Interface",
-        NodeLabel::Enum => "Énumération",
-        NodeLabel::Struct => "Structure",
-        NodeLabel::Macro => "Macro",
-        NodeLabel::Typedef => "Définition de type",
-        NodeLabel::Union => "Union",
-        NodeLabel::Namespace => "Espace de noms",
-        NodeLabel::Trait => "Trait",
-        NodeLabel::Impl => "Implémentation",
-        NodeLabel::TypeAlias => "Alias de type",
-        NodeLabel::Const => "Constante",
-        NodeLabel::Static => "Statique",
-        NodeLabel::Record => "Record",
-        NodeLabel::Delegate => "Delegate",
-        NodeLabel::Annotation => "Annotation",
-        NodeLabel::Template => "Template",
-        NodeLabel::Section => "Section",
-        NodeLabel::Route => "Route",
-        NodeLabel::Tool => "Outil",
-        NodeLabel::Library => "Bibliothèque",
-        NodeLabel::Document => "Document",
-        NodeLabel::DocChunk => "Fragment documentaire",
-        NodeLabel::Process => "Processus",
-        NodeLabel::TodoMarker => "Marqueur de dette",
-        NodeLabel::DbColumn => "Colonne BD",
-        NodeLabel::EnvVar => "Variable d'environnement",
+/// Architecture layer names come from the ingest crate as English
+/// identifiers ("Presentation", "Business", "Data").
+fn layer_display(layer: &str) -> &str {
+    match layer {
+        "Presentation" => tr("Présentation", "Presentation"),
+        "Business" => tr("Métier", "Business"),
+        "Data" => tr("Données", "Data"),
+        other => other,
     }
 }
 
@@ -569,17 +765,30 @@ mod tests {
 
     #[test]
     fn project_health_page_hides_internal_markers_and_uses_french_labels() {
-        let root = std::env::temp_dir().join(format!("code-explorer-health-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-health-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("docs dir");
 
         let mut graph = KnowledgeGraph::new();
         graph.add_node(node("F1", NodeLabel::File, "lib.rs", "src/lib.rs"));
         graph.add_node(node("FN1", NodeLabel::Function, "run", "src/lib.rs"));
         graph.add_node(node("P1", NodeLabel::Property, "name", "src/lib.rs"));
+        graph.add_node(node("C1", NodeLabel::Community, "unnamed", ""));
+        graph.add_relationship(GraphRelationship {
+            id: "member".into(),
+            source_id: "FN1".into(),
+            target_id: "C1".into(),
+            rel_type: RelationshipType::MemberOf,
+            confidence: 1.0,
+            reason: "test membership".into(),
+            step: None,
+        });
 
         generate_project_health(&root, &graph).expect("project health");
 
         let page = std::fs::read_to_string(root.join("project-health.md")).expect("health md");
+        assert!(!page.contains("`unnamed`"));
+        assert!(page.contains("Groupe de code"));
         assert!(!page.contains("GNX:"));
         assert!(!page.contains("| Functions |"));
         assert!(!page.contains("| Property |"));
@@ -587,5 +796,78 @@ mod tests {
         assert!(page.contains("| Propriété | 1 |"));
 
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// TraceLogger is a convention of one client code base. NexusFile never
+    /// used it, yet its health page reported "0% (0/1644 fichiers)" tracing
+    /// coverage as if it were a standard every project should meet.
+    #[test]
+    fn tracing_coverage_is_reported_only_for_code_that_uses_tracelogger() {
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-health-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("docs dir");
+
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(node("F1", NodeLabel::File, "Panel.cs", "src/Panel.cs"));
+        graph.add_node(node("F2", NodeLabel::File, "Tree.cs", "src/Tree.cs"));
+        generate_project_health(&root, &graph).expect("project health");
+        let page = std::fs::read_to_string(root.join("project-health.md")).expect("health md");
+        assert!(
+            !page.contains("TraceLogger") && !page.contains("traçabilité"),
+            "tracing coverage reported for a code base without TraceLogger:\n{page}"
+        );
+
+        let mut traced = node("F3", NodeLabel::File, "Order.cs", "src/Order.cs");
+        traced.properties.is_traced = Some(true);
+        graph.add_node(traced);
+        generate_project_health(&root, &graph).expect("project health");
+        let page = std::fs::read_to_string(root.join("project-health.md")).expect("health md");
+        assert!(
+            page.contains("| Couverture traçabilité | 33% (1/3 fichiers) |"),
+            "{page}"
+        );
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn project_health_page_is_entirely_english_with_lang_en() {
+        let _en = crate::commands::doc_lang::set(crate::commands::doc_lang::DocLang::En);
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-health-en-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("docs dir");
+
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(node("F1", NodeLabel::File, "lib.rs", "src/lib.rs"));
+        graph.add_node(node("FN1", NodeLabel::Function, "run", "src/lib.rs"));
+        graph.add_node(node("P1", NodeLabel::Property, "name", "src/lib.rs"));
+        let mut dead = node("M1", NodeLabel::Method, "unused", "src/lib.rs");
+        dead.properties.is_dead_candidate = Some(true);
+        graph.add_node(dead);
+
+        generate_project_health(&root, &graph).expect("project health");
+
+        let page = std::fs::read_to_string(root.join("project-health.md")).expect("health md");
+        std::fs::remove_dir_all(root).expect("cleanup");
+        assert!(page.starts_with("# Project health\n"));
+        assert!(page.contains("## Key metrics"));
+        assert!(page.contains("| Functions | 1 |"));
+        assert!(page.contains("| Property | 1 |"));
+        assert!(page.contains("## No internal caller"));
+        assert!(page.contains("> **1 method** (50.0%) has no caller detected in the source code."));
+        assert!(page.contains("**See also:** [Overview](./overview.md)"));
+        for french in [
+            "Santé",
+            "Fichier",
+            "Méthode",
+            "Propriété",
+            "Voir aussi",
+            "Indicateur",
+        ] {
+            assert!(
+                !page.contains(french),
+                "French label {french:?} in:\n{page}"
+            );
+        }
     }
 }

@@ -34,6 +34,14 @@ describe('MermaidBlock', () => {
     expect(container.textContent).toContain('OK');
   });
 
+  it('removes foreignObject from diagrams and uses SVG labels', async () => {
+    mermaidMock.render.mockResolvedValue({ svg:'<svg><foreignObject><div>untrusted HTML</div></foreignObject><text>Safe SVG</text></svg>' });
+    const { container } = render(<MermaidBlock text="flowchart TD\nA --> B" />);
+    await waitFor(() => expect(container.textContent).toContain('Safe SVG'));
+    expect(container.querySelector('foreignObject')).toBeNull();
+    expect(mermaidMock.initialize).toHaveBeenCalledWith(expect.objectContaining({ flowchart:expect.objectContaining({ htmlLabels:false }) }));
+  });
+
   it('can reveal and copy the original diagram source', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {

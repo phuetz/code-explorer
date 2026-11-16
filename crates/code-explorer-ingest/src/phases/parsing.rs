@@ -460,6 +460,7 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     // See `go::post_parse`.
     if lang == SupportedLanguage::Go {
         go::post_parse(tree.root_node(), file, &nodes, &mut relationships);
+        go::add_package_documentation(tree.root_node(), file, &mut nodes);
     }
 
     // ── Ruby-specific post-processing ──────────────────────────────────
@@ -550,6 +551,30 @@ pub(super) fn process_match(
         };
 
         if let Some(label) = label {
+            // Arrow/function values and React wrappers are already extracted as
+            // callable nodes; do not emit a duplicate constant for them.
+            if label == NodeLabel::Const && lang == SupportedLanguage::JavaScript {
+                if let Some(value) = name_node
+                    .parent()
+                    .and_then(|parent| parent.child_by_field_name("value"))
+                {
+                    if matches!(value.kind(), "arrow_function" | "function_expression") {
+                        return;
+                    }
+                    if value.kind() == "call_expression" {
+                        let callee = value
+                            .child_by_field_name("function")
+                            .and_then(|n| n.utf8_text(file.content.as_bytes()).ok())
+                            .unwrap_or("");
+                        if matches!(
+                            callee,
+                            "memo" | "forwardRef" | "React.memo" | "React.forwardRef"
+                        ) {
+                            return;
+                        }
+                    }
+                }
+            }
             create_definition_node(
                 label,
                 name,
@@ -954,6 +979,87 @@ pub(super) fn is_default_export_statement(node: tree_sitter::Node, content: &[u8
             .unwrap_or(false)
 }
 
+/// Recognize test attributes on this declaration or its enclosing scopes.
+fn definition_is_test(
+    mut node: tree_sitter::Node,
+    content: &[u8],
+    lang: SupportedLanguage,
+) -> bool {
+    loop {
+        if lang == SupportedLanguage::Rust {
+            if node.kind() == "mod_item"
+                && node
+                    .child_by_field_name("name")
+                    .and_then(|n| n.utf8_text(content).ok())
+                    .is_some_and(|name| name == "tests")
+            {
+                return true;
+            }
+            let mut previous = node.prev_named_sibling();
+            while let Some(attribute) = previous {
+                if attribute.kind() == "line_comment" || attribute.kind() == "block_comment" {
+                    previous = attribute.prev_named_sibling();
+                    continue;
+                }
+                if attribute.kind() != "attribute_item" {
+                    break;
+                }
+                let text: String = attribute
+                    .utf8_text(content)
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                let value = text.trim_start_matches("#[").trim_end_matches(']');
+                let name = value.split('(').next().unwrap_or("");
+                if name == "test" || name.ends_with("::test") || value == "cfg(test)" {
+                    return true;
+                }
+                previous = attribute.prev_named_sibling();
+            }
+        }
+        if lang == SupportedLanguage::CSharp {
+            let mut cursor = node.walk();
+            for list in node
+                .named_children(&mut cursor)
+                .filter(|n| n.kind() == "attribute_list")
+            {
+                let mut attributes = list.walk();
+                for attribute in list.named_children(&mut attributes) {
+                    let name = attribute
+                        .child_by_field_name("name")
+                        .or_else(|| attribute.named_child(0))
+                        .and_then(|n| n.utf8_text(content).ok())
+                        .unwrap_or("");
+                    let name = name
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(name)
+                        .trim_end_matches("Attribute");
+                    if matches!(
+                        name,
+                        "Test"
+                            | "TestCase"
+                            | "TestCaseSource"
+                            | "Fact"
+                            | "Theory"
+                            | "TestMethod"
+                            | "DataTestMethod"
+                            | "TestFixture"
+                            | "TestClass"
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+}
+
 /// Create a definition node and a DEFINES edge from the file to it.
 #[allow(clippy::too_many_arguments)]
 fn create_definition_node(
@@ -968,10 +1074,46 @@ fn create_definition_node(
     relationships: &mut Vec<GraphRelationship>,
 ) {
     let qualified_name = format!("{}:{}", file.path, name);
-    let node_id = generate_id(label.as_str(), &qualified_name);
+    let node_id = if lang == SupportedLanguage::CSharp
+        && matches!(
+            label,
+            NodeLabel::Method | NodeLabel::Constructor | NodeLabel::Function
+        ) {
+        crate::phases::csharp_calls::callable_id(
+            *node,
+            &file.path,
+            file.content.as_bytes(),
+            label.as_str(),
+        )
+        .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
+    } else if lang == SupportedLanguage::CSharp
+        && matches!(
+            label,
+            NodeLabel::Class | NodeLabel::Interface | NodeLabel::Struct | NodeLabel::Record
+        )
+    {
+        crate::phases::csharp_calls::type_id(
+            *node,
+            &file.path,
+            file.content.as_bytes(),
+            label.as_str(),
+        )
+        .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
+    } else {
+        generate_id(label.as_str(), &qualified_name)
+    };
 
     // Count parameters if we have params text
-    let parameter_count = params_text.map(count_parameters);
+    let parameter_count = params_text.map(count_parameters).or_else(|| {
+        (lang == SupportedLanguage::CSharp)
+            .then(|| {
+                node.parent()?
+                    .child_by_field_name("parameters")
+                    .and_then(|p| p.utf8_text(file.content.as_bytes()).ok())
+                    .map(count_parameters)
+            })
+            .flatten()
+    });
 
     // Check export status using the language provider
     let provider = code_explorer_lang::registry::get_provider(lang);
@@ -1017,8 +1159,18 @@ fn create_definition_node(
             end_line: Some(end_line),
             language: Some(lang),
             is_exported: Some(is_exported),
+            is_test: (code_explorer_core::test_paths::is_test_path(&file.path)
+                || definition_is_test(*node, file.content.as_bytes(), lang))
+            .then_some(true),
             parameter_count,
             complexity,
+            description: if label == NodeLabel::Const && lang == SupportedLanguage::JavaScript {
+                node.parent()
+                    .and_then(|parent| parent.utf8_text(file.content.as_bytes()).ok())
+                    .map(|text| text.chars().take(4096).collect())
+            } else {
+                None
+            },
             ..Default::default()
         },
     };
@@ -1241,6 +1393,11 @@ fn find_enclosing_class_id(
                     k if k.contains("enum") => "Enum",
                     _ => "Class",
                 };
+                if file_path.ends_with(".cs") {
+                    return crate::phases::csharp_calls::type_id(
+                        ancestor, file_path, content, label_str,
+                    );
+                }
                 let qualified = format!("{}:{}", file_path, class_name);
                 return Some(generate_id(label_str, &qualified));
             } else if synthetic_default {
@@ -1325,6 +1482,11 @@ pub(super) fn find_enclosing_method_id(
                 } else {
                     "Method"
                 };
+                if file_path.ends_with(".cs") {
+                    return crate::phases::csharp_calls::callable_id(
+                        name_node, file_path, content, label_str,
+                    );
+                }
                 let qualified = format!("{}:{}", file_path, method_name);
                 return Some(generate_id(label_str, &qualified));
             } else if kind == "function_definition" {
@@ -1809,7 +1971,19 @@ fn extract_call(
     // Count args
     let arg_count = captures
         .get("call.args")
-        .map(|(text, _)| count_parameters(text));
+        .map(|(text, _)| count_parameters(text))
+        .or_else(|| {
+            (lang == SupportedLanguage::CSharp)
+                .then(|| {
+                    captures
+                        .get("call")?
+                        .1
+                        .child_by_field_name("arguments")
+                        .and_then(|p| p.utf8_text(file.content.as_bytes()).ok())
+                        .map(count_parameters)
+                })
+                .flatten()
+        });
 
     // Resolve enclosing method as call source (fallback to file node)
     let source_id = captures

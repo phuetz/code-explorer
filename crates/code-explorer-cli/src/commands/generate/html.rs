@@ -1,7 +1,7 @@
 //! HTML site generator.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use colored::Colorize;
@@ -9,7 +9,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
-use code_explorer_core::graph::KnowledgeGraph;
+use code_explorer_core::{documentation_dir::DocumentationDir, graph::KnowledgeGraph};
 
 use super::markdown::{extract_title_from_md, html_escape, markdown_to_html_for_page};
 
@@ -32,52 +32,32 @@ pub(super) fn generate_html_site(
     // closes every downstream vector.
     let mut pages: BTreeMap<String, (String, String)> = BTreeMap::new(); // id -> (escaped title, html_content)
 
-    for entry in std::fs::read_dir(docs_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "md") {
-            let content = redact_llm_api_keys(&std::fs::read_to_string(&path)?);
+    let docs = DocumentationDir::open(docs_dir)?;
+    for category in ["", "modules", "processes"] {
+        let relative_dir = if category.is_empty() {
+            Path::new(".")
+        } else {
+            Path::new(category)
+        };
+        for name in docs.names(relative_dir)? {
+            let path = relative_dir.join(&name);
+            if !path.extension().is_some_and(|e| e == "md") {
+                continue;
+            }
+            let Some(content) = docs.read_text(&path)? else {
+                continue;
+            };
+            let content = redact_llm_api_keys(&content);
             let filename = path.file_stem().unwrap().to_string_lossy().to_string();
-            let raw_title = extract_title_from_md(&content).unwrap_or_else(|| filename.clone());
+            let page_id = if category.is_empty() {
+                filename.clone()
+            } else {
+                format!("{category}/{filename}")
+            };
+            let raw_title = extract_title_from_md(&content).unwrap_or(filename);
             let title = html_escape(&raw_title);
-            let html = markdown_to_html_for_page(&content, &filename);
-            pages.insert(filename, (title, html));
-        }
-    }
-
-    // Also read modules/ subdirectory
-    let modules_dir = docs_dir.join("modules");
-    if modules_dir.exists() {
-        for entry in std::fs::read_dir(&modules_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "md") {
-                let content = redact_llm_api_keys(&std::fs::read_to_string(&path)?);
-                let filename = path.file_stem().unwrap().to_string_lossy().to_string();
-                let raw_title = extract_title_from_md(&content).unwrap_or_else(|| filename.clone());
-                let title = html_escape(&raw_title);
-                let page_id = format!("modules/{}", filename);
-                let html = markdown_to_html_for_page(&content, &page_id);
-                pages.insert(page_id, (title, html));
-            }
-        }
-    }
-
-    // Also read processes/ subdirectory
-    let processes_dir = docs_dir.join("processes");
-    if processes_dir.exists() {
-        for entry in std::fs::read_dir(&processes_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "md") {
-                let content = redact_llm_api_keys(&std::fs::read_to_string(&path)?);
-                let filename = path.file_stem().unwrap().to_string_lossy().to_string();
-                let raw_title = extract_title_from_md(&content).unwrap_or_else(|| filename.clone());
-                let title = html_escape(&raw_title);
-                let page_id = format!("processes/{}", filename);
-                let html = markdown_to_html_for_page(&content, &page_id);
-                pages.insert(page_id, (title, html));
-            }
+            let html = markdown_to_html_for_page(&content, &page_id);
+            pages.insert(page_id, (title, html));
         }
     }
 
@@ -88,11 +68,10 @@ pub(super) fn generate_html_site(
         ));
     }
 
-    let index_json_path = docs_dir.join("_index.json");
-    let mut index_value = load_json_file(&index_json_path, json!({ "pages": [] }))?;
+    let mut index_value = load_json_file(&docs, Path::new("_index.json"), json!({ "pages": [] }))?;
 
-    let prompt_audit_path = docs_dir.join("_meta").join("prompt-audit.json");
-    let prompt_audit_value = load_json_file(&prompt_audit_path, Value::Null)?;
+    let prompt_audit_value =
+        load_json_file(&docs, Path::new("_meta/prompt-audit.json"), Value::Null)?;
     insert_prompt_audit_page(&mut pages, &mut index_value, &prompt_audit_value);
     let repaired_links = repair_embedded_internal_links(&mut pages);
     if repaired_links > 0 {
@@ -247,12 +226,10 @@ pub(super) fn generate_html_site(
         }
     }
 
-    let provenance_path = docs_dir.join("_meta").join("provenance.json");
-    let provenance_value = load_json_file(&provenance_path, json!([]))?;
+    let provenance_value = load_json_file(&docs, Path::new("_meta/provenance.json"), json!([]))?;
     let provenance_ids = provenance_ids_from_value(&provenance_value);
 
-    let backlinks_path = docs_dir.join("_meta").join("backlinks.json");
-    let backlinks_value = load_json_file(&backlinks_path, json!({}))?;
+    let backlinks_value = load_json_file(&docs, Path::new("_meta/backlinks.json"), json!({}))?;
 
     // 3. Build pages JSON
     let pages_json: BTreeMap<String, serde_json::Value> = pages
@@ -342,11 +319,11 @@ pub(super) fn generate_html_site(
         &backlinks_json,
     );
 
-    ensure_local_mermaid_asset(docs_dir)?;
+    ensure_local_mermaid_asset(&docs, docs_dir)?;
 
     // 8. Write output
     let out_path = docs_dir.join("index.html");
-    std::fs::write(&out_path, &final_html)?;
+    docs.write_asset("index.html", final_html.as_bytes())?;
     info!("Generated HTML documentation at {}", out_path.display());
     println!(
         "{} Generated HTML documentation: {}",
@@ -413,65 +390,22 @@ fn redact_token_prefix(input: &str, prefix: &str, min_len: usize) -> String {
     out
 }
 
-fn ensure_local_mermaid_asset(docs_dir: &Path) -> Result<()> {
-    let target = docs_dir.join("mermaid.min.js");
-    if target.exists() {
+fn ensure_local_mermaid_asset(docs: &DocumentationDir, _docs_dir: &Path) -> Result<()> {
+    if docs.read_bytes(Path::new("mermaid.min.js"))?.is_some() {
         return Ok(());
     }
 
-    if let Some(source) = find_local_mermaid_asset() {
-        std::fs::copy(source, &target)?;
-        println!("  {} mermaid.min.js (offline diagrams)", "OK".green());
-        return Ok(());
-    }
-
-    println!(
-        "  {} For offline diagrams, download mermaid.min.js to {}",
-        "TIP".cyan(),
-        docs_dir.display()
-    );
+    docs.write_asset(
+        "mermaid.min.js",
+        crate::commands::local_render::MERMAID_JS.as_bytes(),
+    )?;
     Ok(())
 }
 
-fn find_local_mermaid_asset() -> Option<PathBuf> {
-    workspace_roots_for_assets()
-        .into_iter()
-        .flat_map(|root| mermaid_asset_candidates(&root))
-        .find(|path| path.is_file())
-}
-
-fn workspace_roots_for_assets() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(current_dir) = std::env::current_dir() {
-        roots.push(current_dir);
-    }
-
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(root) = manifest_dir.parent().and_then(Path::parent) {
-        roots.push(root.to_path_buf());
-    }
-
-    roots.sort();
-    roots.dedup();
-    roots
-}
-
-fn mermaid_asset_candidates(root: &Path) -> Vec<PathBuf> {
-    [
-        "chat-ui/node_modules/mermaid/dist/mermaid.min.js",
-        "crates/code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js",
-    ]
-    .into_iter()
-    .map(|relative| root.join(relative))
-    .collect()
-}
-
-fn load_json_file(path: &Path, fallback: Value) -> Result<Value> {
-    if !path.exists() {
+fn load_json_file(docs: &DocumentationDir, path: &Path, fallback: Value) -> Result<Value> {
+    let Some(raw) = docs.read_text(path)? else {
         return Ok(fallback);
-    }
-
-    let raw = std::fs::read_to_string(path)?;
+    };
     match serde_json::from_str::<Value>(&raw) {
         Ok(value) => Ok(value),
         Err(err) => {
@@ -1049,7 +983,7 @@ fn build_html_template(
     // are interpolated directly into HTML element bodies and the <title> tag,
     // so escape them to prevent script injection in the generated index.html.
     let project_name = super::markdown::html_escape(project_name);
-    let stats = super::markdown::html_escape(stats);
+    let stats = super::markdown::html_escape(&stats.replace("&middot;", "·"));
     let project_name = project_name.as_str();
     let stats = stats.as_str();
     format!(
@@ -1059,14 +993,7 @@ fn build_html_template(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{project_name} — Documentation</title>
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <script src="mermaid.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';s.onload=function(){{if(typeof mermaid!=='undefined'){{mermaid.initialize({{theme:'dark',startOnLoad:false,securityLevel:'loose'}});renderMermaid();}}}};document.head.appendChild(s);"></script>
-  <link rel="stylesheet" href="hljs-dark.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github-dark.min.css'">
-  <script src="hljs.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/core.min.js'"></script>
-  <script src="hljs-csharp.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/csharp.min.js'"></script>
-  <script src="hljs-js.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/javascript.min.js'"></script>
-  <script src="hljs-xml.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/xml.min.js'"></script>
-  <script src="hljs-sql.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/sql.min.js'"></script>
+  <script src="mermaid.min.js"></script>
   <style>
     [data-theme="light"] .hljs {{ background: var(--bg-surface); }}
     :root {{
@@ -1252,6 +1179,7 @@ fn build_html_template(
       box-shadow: 0 8px 24px rgba(0,0,0,0.2); display: none; flex-direction: column; overflow: hidden;
     }}
     .chat-panel.open {{ display: flex; }}
+    #chat-widget {{ display:none !important; }}
     .chat-header {{
       padding: 12px 16px; background: var(--bg-surface); border-bottom: 1px solid var(--border);
       display: flex; justify-content: space-between; align-items: center;
@@ -1574,25 +1502,25 @@ fn build_html_template(
   </aside>
 
   <!-- Integrated Chat UI -->
-  <div id="chat-widget" class="chat-widget">
-    <button id="chat-toggle" class="chat-toggle" onclick="toggleChat()" aria-label="Ouvrir le chat">
+  <div hidden id="chat-widget" class="chat-widget">
+    <button hidden id="chat-toggle" class="chat-toggle" onclick="toggleChat()" aria-label="Ouvrir le chat">
       <i data-lucide="message-square"></i>
       <span class="chat-badge" id="chat-badge" style="display:none"></span>
     </button>
-    <div id="chat-panel" class="chat-panel">
+    <div hidden id="chat-panel" class="chat-panel">
       <div class="chat-header">
         <div class="chat-header-title">
           <i data-lucide="bot" style="width:16px;height:16px;"></i>
           <span>Code Explorer Assistant</span>
         </div>
         <div class="chat-actions">
-          <button class="chat-icon-button" onclick="copyChatTranscript()" title="Copier la conversation en Markdown" aria-label="Copier la conversation en Markdown"><i data-lucide="copy" style="width:15px;height:15px;"></i></button>
-          <button class="chat-icon-button" onclick="downloadChatTranscriptMarkdown()" title="Télécharger la conversation en Markdown" aria-label="Télécharger la conversation en Markdown"><i data-lucide="file-down" style="width:15px;height:15px;"></i></button>
-          <button class="chat-icon-button" onclick="printChatTranscript()" title="Exporter la conversation en PDF" aria-label="Exporter la conversation en PDF"><i data-lucide="printer" style="width:15px;height:15px;"></i></button>
-          <button class="chat-icon-button chat-close" onclick="toggleChat()" title="Fermer le chat" aria-label="Fermer le chat"><i data-lucide="x" style="width:16px;height:16px;"></i></button>
+          <button hidden class="chat-icon-button" onclick="copyChatTranscript()" title="Copier la conversation en Markdown" aria-label="Copier la conversation en Markdown"><i data-lucide="copy" style="width:15px;height:15px;"></i></button>
+          <button hidden class="chat-icon-button" onclick="downloadChatTranscriptMarkdown()" title="Télécharger la conversation en Markdown" aria-label="Télécharger la conversation en Markdown"><i data-lucide="file-down" style="width:15px;height:15px;"></i></button>
+          <button hidden class="chat-icon-button" onclick="printChatTranscript()" title="Exporter la conversation en PDF" aria-label="Exporter la conversation en PDF"><i data-lucide="printer" style="width:15px;height:15px;"></i></button>
+          <button hidden class="chat-icon-button chat-close" onclick="toggleChat()" title="Fermer le chat" aria-label="Fermer le chat"><i data-lucide="x" style="width:16px;height:16px;"></i></button>
         </div>
       </div>
-      <div id="chat-messages" class="chat-messages">
+      <div hidden id="chat-messages" class="chat-messages">
         <div class="message system">
           Bonjour ! Je suis l'assistant Code Explorer. Je peux répondre à vos questions sur ce projet en utilisant le graphe de connaissances.
         </div>
@@ -3085,7 +3013,7 @@ fn build_html_template(
       html.setAttribute('data-theme', next);
       localStorage.setItem('theme', next);
       if (typeof mermaid !== 'undefined') {{
-        mermaid.initialize({{ theme: next === 'dark' ? 'dark' : 'default', startOnLoad: false, securityLevel: 'loose' }});
+        mermaid.initialize({{ theme: next === 'dark' ? 'dark' : 'default', startOnLoad: false, securityLevel: 'strict' }});
         renderMermaid();
       }}
     }}
@@ -3098,7 +3026,7 @@ fn build_html_template(
       updateGeneratedAt();
       if (typeof mermaid !== 'undefined') {{
         const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'default' : 'dark';
-        mermaid.initialize({{ theme, startOnLoad: false, securityLevel: 'loose' }});
+        mermaid.initialize({{ theme, startOnLoad: false, securityLevel: 'strict' }});
       }}
       buildDynamicSidebar();
       buildToc();
@@ -3139,14 +3067,112 @@ fn build_html_template(
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[cfg(unix)]
+    #[test]
+    fn html_output_does_not_follow_existing_link() {
+        use std::os::unix::fs::symlink;
+        let root = unique_test_dir("html-output-link");
+        let docs = root.join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("overview.md"), "# Control").unwrap();
+        let victim = root.join("victim.html");
+        fs::write(&victim, "VICTIM-UNCHANGED").unwrap();
+        symlink(&victim, docs.join("index.html")).unwrap();
+        let result = generate_html_site(&KnowledgeGraph::new(), &root, &docs);
+        let after = fs::read_to_string(&victim).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(after, "VICTIM-UNCHANGED");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn html_collection_never_copies_external_markdown_or_metadata() {
+        use std::os::unix::fs::symlink;
+        let mut leaked = Vec::new();
+        for case in [
+            "file",
+            "modules",
+            "processes",
+            "index",
+            "audit",
+            "provenance",
+            "backlinks",
+            "hardlink",
+        ] {
+            let root = unique_test_dir("html-confined");
+            let docs = root.join("docs");
+            let outside = root.join("outside");
+            fs::create_dir_all(docs.join("_meta")).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(docs.join("overview.md"), "# Legitimate\nCONTROL-IN-DOCS").unwrap();
+            fs::write(outside.join("leak.md"), "# Secret\nCANARY-SYMLINK-BODY").unwrap();
+            let (target, link, content) = match case {
+                "modules" | "processes" => (outside.clone(), docs.join(case), None),
+                "index" => (
+                    outside.join("data.json"),
+                    docs.join("_index.json"),
+                    Some(
+                        r#"{"pages":[{"id":"overview","path":"overview.md","title":"CANARY-SYMLINK-BODY"}]}"#,
+                    ),
+                ),
+                "audit" => (
+                    outside.join("data.json"),
+                    docs.join("_meta/prompt-audit.json"),
+                    Some(r#"{"project":{"name":"CANARY-SYMLINK-BODY"}}"#),
+                ),
+                "provenance" => (
+                    outside.join("data.json"),
+                    docs.join("_meta/provenance.json"),
+                    Some(r#"[{"page_id":"overview","model":"CANARY-SYMLINK-BODY"}]"#),
+                ),
+                "backlinks" => (
+                    outside.join("data.json"),
+                    docs.join("_meta/backlinks.json"),
+                    Some(r#"{"CANARY-SYMLINK-BODY":["overview"]}"#),
+                ),
+                _ => (outside.join("leak.md"), docs.join("leak.md"), None),
+            };
+            if let Some(content) = content {
+                fs::write(&target, content).unwrap();
+            }
+            if case == "hardlink" {
+                fs::hard_link(target, link).unwrap();
+            } else {
+                symlink(target, link).unwrap();
+            }
+            let result = generate_html_site(&KnowledgeGraph::new(), &root, &docs);
+            let html = fs::read_to_string(docs.join("index.html")).unwrap_or_default();
+            fs::remove_dir_all(&root).unwrap();
+            result.unwrap();
+            assert!(
+                html.contains("CONTROL-IN-DOCS"),
+                "lost legitimate content: {case}"
+            );
+            let canary = html.contains("CANARY-SYMLINK-BODY");
+            eprintln!("HTML-COLLECT case={case} canary={canary}");
+            if canary {
+                leaked.push(case);
+            }
+        }
+        assert!(
+            leaked.is_empty(),
+            "copied outside body/metadata: {leaked:?}"
+        );
+    }
 
     fn unique_test_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock should be after unix epoch")
             .as_nanos();
-        std::env::temp_dir().join(format!("code-explorer-{name}-{}-{nanos}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "code-explorer-{name}-{}-{nanos}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -3548,14 +3574,9 @@ mod tests {
     }
 
     #[test]
-    fn mermaid_asset_candidates_include_local_ui_dependencies() {
-        let candidates = mermaid_asset_candidates(std::path::Path::new("workspace"));
-
-        assert!(candidates
-            .iter()
-            .any(|path| path.ends_with("chat-ui/node_modules/mermaid/dist/mermaid.min.js")));
-        assert!(candidates.iter().any(|path| path
-            .ends_with("crates/code-explorer-desktop/ui/node_modules/mermaid/dist/mermaid.min.js")));
+    fn mermaid_is_embedded_independent_of_ui_installation() {
+        assert!(crate::commands::local_render::MERMAID_JS.len() > 100_000);
+        assert!(crate::commands::local_render::MERMAID_JS.contains("mermaid"));
     }
 
     #[test]

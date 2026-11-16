@@ -88,7 +88,7 @@ function Quote-ForPowerShell {
     return "'" + $Value.Replace("'", "''") + "'"
 }
 
-function Invoke-Code ExplorerCli {
+function Invoke-CodeExplorerCli {
     param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $CliArgs)
     Set-Location -LiteralPath $RepoRoot
     $cargoArgs = @("run", "-p", "code-explorer-cli", "--target-dir", $CliTargetDir, "--") + $CliArgs
@@ -547,7 +547,7 @@ function Stop-ChatViteProcesses {
     }
 }
 
-function Stop-Code ExplorerBackendOnPort {
+function Stop-CodeExplorerBackendOnPort {
     param([int] $Port)
 
     $pids = @(Get-ListeningProcessIds -Port $Port)
@@ -650,22 +650,27 @@ switch ($Command) {
 
     "login" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli login
+        Invoke-CodeExplorerCli login
     }
 
     "logout" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli logout
+        Invoke-CodeExplorerCli logout
     }
 
     "test-chatgpt" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli config test
+        Invoke-CodeExplorerCli config test
     }
 
     "serve" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli serve --port "$BackendPort"
+        # `serve` exige un jeton: on en genere un pour cette session s'il n'y en a pas.
+        if (-not $env:CODE_EXPLORER_HTTP_TOKEN) {
+            $env:CODE_EXPLORER_HTTP_TOKEN = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+            Write-Host "Jeton HTTP de cette session (CODE_EXPLORER_HTTP_TOKEN): $env:CODE_EXPLORER_HTTP_TOKEN" -ForegroundColor Yellow
+        }
+        Invoke-CodeExplorerCli serve --port "$BackendPort"
     }
 
     "chat" {
@@ -684,12 +689,18 @@ switch ($Command) {
         Stop-StaleChatViteProcesses -ChatDir $chatDir -Port $ChatPort
 
         $backendUrl = "http://127.0.0.1:$BackendPort"
+        # `serve` exige un jeton (audit securite 2026-10-08): un jeton par session,
+        # donne au backend (CODE_EXPLORER_HTTP_TOKEN) et au client Vite (VITE_MCP_TOKEN).
+        $httpToken = $env:CODE_EXPLORER_HTTP_TOKEN
+        if (-not $httpToken) {
+            $httpToken = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+        }
         Set-DotEnvValue -Path (Join-Path $chatDir ".env.local") -Key "VITE_MCP_URL" -Value $backendUrl
         $backendHealthUrl = "$backendUrl/health"
 
         if (-not $NoBackend) {
             if ($RestartBackend) {
-                Stop-Code ExplorerBackendOnPort -Port $BackendPort
+                Stop-CodeExplorerBackendOnPort -Port $BackendPort
             }
             if (Test-HttpOk -Url $backendHealthUrl) {
                 Write-Step "Backend Code Explorer deja disponible sur $backendUrl"
@@ -699,7 +710,7 @@ switch ($Command) {
             }
             else {
                 Write-Step "Lancement backend Code Explorer HTTP sur $backendUrl"
-                $backendCommand = "Set-Location -LiteralPath $(Quote-ForPowerShell $RepoRoot); cargo run -p code-explorer-cli --target-dir $(Quote-ForPowerShell $CliTargetDir) -- serve --port $BackendPort"
+                $backendCommand = "`$env:CODE_EXPLORER_HTTP_TOKEN = $(Quote-ForPowerShell $httpToken); Set-Location -LiteralPath $(Quote-ForPowerShell $RepoRoot); cargo run -p code-explorer-cli --target-dir $(Quote-ForPowerShell $CliTargetDir) -- serve --port $BackendPort"
                 Start-PowerShellWindow -Title "Code Explorer backend :$BackendPort" -CommandLine $backendCommand
                 if (-not (Wait-HttpOk -Url $backendHealthUrl -TimeoutSeconds 90)) {
                     throw "Le backend ne repond pas sur $backendHealthUrl. Consulte la fenetre Code Explorer backend :$BackendPort."
@@ -719,7 +730,7 @@ switch ($Command) {
         }
         else {
             Write-Step "Lancement client chat React sur $chatUrl"
-            $chatCommand = "Set-Location -LiteralPath $(Quote-ForPowerShell $chatDir); npm run dev -- --host 127.0.0.1 --port $ChatPort --strictPort"
+            $chatCommand = "`$env:VITE_MCP_TOKEN = $(Quote-ForPowerShell $httpToken); Set-Location -LiteralPath $(Quote-ForPowerShell $chatDir); npm run dev -- --host 127.0.0.1 --port $ChatPort --strictPort"
             Start-PowerShellWindow -Title "Code Explorer chat React :$ChatPort" -CommandLine $chatCommand
             $deadline = (Get-Date).AddSeconds(45)
             while ((Get-Date) -lt $deadline -and -not (Test-ChatUiOk -Url $chatUrl)) {
@@ -756,12 +767,12 @@ switch ($Command) {
 
     "ask" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli ask "$Question" --path "$Repo"
+        Invoke-CodeExplorerCli ask "$Question" --path "$Repo"
     }
 
     "analyze" {
         Require-Command "cargo"
-        Invoke-Code ExplorerCli analyze "$Repo"
+        Invoke-CodeExplorerCli analyze "$Repo"
     }
 
     "docs" {
@@ -790,7 +801,7 @@ switch ($Command) {
         if ($Enrich) {
             $args += @("--enrich")
         }
-        Invoke-Code ExplorerCli @args
+        Invoke-CodeExplorerCli @args
         $htmlPath = Join-Path $docsDir "index.html"
         if ((-not $NoBrowser) -and (Test-Path -LiteralPath $htmlPath)) {
             Write-Step "Ouverture documentation HTML: $htmlPath"

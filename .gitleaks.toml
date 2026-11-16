@@ -1,0 +1,22 @@
+# Configuration Gitleaks du dépôt : règles par défaut + UNE exception ciblée.
+title = "code-explorer"
+
+[extend]
+useDefault = true
+
+# Faux positif qualifié le 04/11/2026 (règle generic-api-key).
+# Fichier : crates/code-explorer-output/assets/mermaid/dist/mermaid.min.js, ligne 634.
+# Contenu : `b=m.keyCount,v=m.atlasCount;` dans `getDebugInfo` de Cytoscape (inclus
+# dans Mermaid) : deux compteurs de cache d'atlas lus sur un objet. Aucune valeur
+# secrète : le mot « key » de `keyCount`, suivi de `v=m.atlasCount`, déclenche la règle.
+# Le fichier est amont, non modifié ; son SHA-256 est figé dans
+# crates/code-explorer-output/assets/mermaid/README.md.
+#
+# Exception par TEXTE EXACT, volontairement sans clause `paths` : avec `paths`,
+# Gitleaks 8.30 écarte le fichier ENTIER du balayage (vérifié : un secret planté
+# dans une copie du bundle n'était plus vu). Ici le bundle reste balayé ; seul ce
+# texte précis est ignoré, quel que soit le fichier.
+[[allowlists]]
+description = "Mermaid (amont) : compteurs Cytoscape keyCount/atlasCount"
+regexTarget = "match"
+regexes = ['''m\.keyCount,v=m\.atlasCount;''']

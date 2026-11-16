@@ -23,8 +23,9 @@ use serde_json::{json, Value};
 use tokio::{process::Command, sync::Mutex, time::timeout};
 use tower_http::cors::CorsLayer;
 
-use code_explorer_core::llm::sanitize_llm_error_body;
-use code_explorer_core::secret_store::{decode_secret_from_storage, secret_payload_needs_migration};
+use code_explorer_core::secret_store::{
+    decode_secret_from_storage, secret_payload_needs_migration,
+};
 use code_explorer_core::storage::repo_manager::registry_entry_id;
 use code_explorer_core::{
     config::languages::SupportedLanguage,
@@ -50,7 +51,9 @@ fn http_auth_token() -> Option<Arc<String>> {
 
 fn expose_repo_paths() -> bool {
     matches!(
-        std::env::var("CODE_EXPLORER_EXPOSE_REPO_PATHS").ok().as_deref(),
+        std::env::var("CODE_EXPLORER_EXPOSE_REPO_PATHS")
+            .ok()
+            .as_deref(),
         Some("1" | "true" | "TRUE" | "yes" | "YES")
     )
 }
@@ -65,13 +68,13 @@ async fn auth_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value == token.as_str())
+        .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
         .unwrap_or(false)
         || request
             .headers()
             .get("x-api-key")
             .and_then(|value| value.to_str().ok())
-            .map(|value| value == token.as_str())
+            .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
             .unwrap_or(false);
 
     if !authorized {
@@ -87,6 +90,13 @@ async fn auth_middleware(
 
 /// Create an axum Router with MCP and REST API endpoints.
 pub fn mcp_http_router() -> Router<SharedBackend> {
+    let token = http_auth_token()
+        .unwrap_or_else(|| Arc::new(code_explorer_core::secret_store::generate_http_token()));
+    mcp_http_router_with_auth(Some(token))
+}
+
+/// Pass None only after validating the explicit loopback-only --no-auth option.
+pub fn mcp_http_router_with_auth(auth_token: Option<Arc<String>>) -> Router<SharedBackend> {
     let protected = Router::new()
         .route("/mcp", post(mcp_handler))
         .route("/api/repos", get(repos_handler))
@@ -94,9 +104,7 @@ pub fn mcp_http_router() -> Router<SharedBackend> {
             "/api/llm-config",
             get(llm_config_handler).post(save_llm_config_handler),
         )
-        .route("/api/llm-config/models", post(llm_config_models_handler))
         .route("/api/llm-config/tailnet-hosts", get(tailnet_hosts_handler))
-        .route("/api/llm-config/test", post(test_llm_config_handler))
         .route("/api/diagnostics", get(diagnostics_handler))
         .route(
             "/api/export/pdf",
@@ -114,7 +122,7 @@ pub fn mcp_http_router() -> Router<SharedBackend> {
         .route("/api/repos/:name/stats", get(stats_handler))
         .route("/api/repos/:name/hotspots", get(hotspots_handler));
 
-    let protected = if let Some(token) = http_auth_token() {
+    let protected = if let Some(token) = auth_token {
         protected.route_layer(middleware::from_fn_with_state(token, auth_middleware))
     } else {
         protected
@@ -141,6 +149,23 @@ pub fn mcp_http_router() -> Router<SharedBackend> {
                 .allow_methods([Method::GET, Method::POST])
                 .allow_headers(tower_http::cors::Any),
         )
+}
+
+/// Read-only explorer routes reused by the authenticated, scoped chat server.
+/// Config, document writes, diagnostics and PDF subprocesses are deliberately absent.
+pub(super) fn chat_explorer_router() -> Router<SharedBackend> {
+    Router::new()
+        .route("/api/repos", get(repos_handler))
+        .route("/api/repos/:name/search", get(search_handler))
+        .route("/api/repos/:name/symbols", get(symbols_handler))
+        .route("/api/repos/:name/files", get(files_handler))
+        .route("/api/repos/:name/source", get(source_handler))
+        .route("/api/repos/:name/graph", get(graph_handler))
+        .route(
+            "/api/repos/:name/graph/neighborhood",
+            get(graph_neighborhood_handler),
+        )
+        .route("/api/repos/:name/stats", get(stats_handler))
 }
 
 /// Handle a POST /mcp request: parse JSON-RPC, dispatch, respond.
@@ -212,8 +237,8 @@ async fn llm_config_handler() -> impl IntoResponse {
 /// POST /api/llm-config — update the local LLM provider config.
 ///
 /// The payload intentionally treats `apiKey` as write-only. If the UI omits
-/// it, we preserve the existing stored key only when the provider stays the
-/// same; otherwise the new provider relies on environment variables or a
+/// it, we preserve the existing stored key only when the provider *and the base
+/// URL* stay the same; otherwise the new provider relies on environment variables or a
 /// newly-entered key. Responses keep returning the same secret-free payload as
 /// GET /api/llm-config.
 async fn save_llm_config_handler(
@@ -224,83 +249,6 @@ async fn save_llm_config_handler(
     crate::llm_config::save_llm_config(&config)
         .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
     Ok(Json(llm_config_payload()))
-}
-
-/// POST /api/llm-config/models — list models exposed by an OpenAI-compatible endpoint.
-async fn llm_config_models_handler(
-    Json(request): Json<LlmModelsRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let base_url = request.base_url.trim().trim_end_matches('/').to_string();
-    if base_url.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "L'URL de base du fournisseur LLM est obligatoire.",
-        ));
-    }
-    if !is_allowed_llm_base_url(&base_url) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale.",
-        ));
-    }
-    let api_key = request
-        .api_key
-        .map(|value| value.trim().to_string())
-        .unwrap_or_default();
-    if base_url.to_ascii_lowercase().starts_with("http://")
-        && !is_loopback_llm_base_url(&base_url)
-        && !api_key.is_empty()
-    {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Refus d'envoyer une clé API vers un endpoint HTTP non local.",
-        ));
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let url = format!("{}/models", base_url);
-    let mut http_request = client.get(&url);
-    if !api_key.is_empty() {
-        http_request = http_request.header("Authorization", format!("Bearer {api_key}"));
-    }
-
-    let response = http_request.send().await.map_err(|err| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            format!("Impossible de lire les modèles LLM: {err}"),
-        )
-    })?;
-    let status = response.status();
-    let raw = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(api_error(
-            StatusCode::BAD_GATEWAY,
-            format!(
-                "Endpoint modèles LLM en erreur ({}): {}",
-                status,
-                code_explorer_core::llm::sanitize_llm_error_body(&raw, &[&api_key], 500)
-            ),
-        ));
-    }
-
-    let parsed: Value = serde_json::from_str(&raw).map_err(|err| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            format!("Réponse modèles LLM invalide: {err}"),
-        )
-    })?;
-    let mut models = parse_openai_model_list(&parsed);
-    models.sort();
-    models.dedup();
-
-    Ok(Json(json!({
-        "provider": request.provider.trim(),
-        "baseUrl": base_url,
-        "models": models,
-    })))
 }
 
 /// GET /api/llm-config/tailnet-hosts — online state for Tailscale machines.
@@ -404,113 +352,12 @@ fn tailscale_host_value(peer: &TailscalePeer) -> Option<Value> {
     }))
 }
 
-/// POST /api/llm-config/test — validate a provider without saving it.
-async fn test_llm_config_handler(
-    Json(update): Json<LlmConfigUpdate>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let config = normalize_llm_config_update(update)
-        .map_err(|message| api_error(StatusCode::BAD_REQUEST, message))?;
-    let provider = crate::llm_config::display_provider(&config);
-    if provider.eq_ignore_ascii_case("chatgpt") {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Le test direct cible les endpoints OpenAI-compatible. Pour ChatGPT OAuth, utilise le diagnostic/login existant.",
-        ));
-    }
-
-    let max_tokens = config.max_tokens.unwrap_or(24).min(64);
-    let started = SystemTime::now();
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(45),
-        test_openai_compatible_config(&config, max_tokens),
-    )
-    .await
-    .map_err(|_| {
-        api_error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Test LLM expiré après 45 secondes.",
-        )
-    })?;
-    let response = result.map_err(|err| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            sanitize_llm_error_body(&err, &[&config.api_key], 500),
-        )
-    })?;
-    let elapsed_ms = started
-        .elapsed()
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-
-    Ok(Json(json!({
-        "ok": true,
-        "provider": provider,
-        "model": config.model,
-        "elapsedMs": elapsed_ms,
-        "responsePreview": response.trim().chars().take(120).collect::<String>(),
-    })))
-}
-
-async fn test_openai_compatible_config(
-    config: &crate::llm_config::LlmConfig,
-    max_tokens: u32,
+#[cfg(test)]
+fn llm_test_response_preview(
+    payload: &Value,
+    model: &str,
+    max_tokens: Option<u32>,
 ) -> Result<String, String> {
-    let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let mut body = json!({
-        "model": config.model,
-        "messages": [
-            {
-                "role": "system",
-                "content": "Tu es un test de connectivite. Reponds seulement avec OK."
-            },
-            {
-                "role": "user",
-                "content": "Reponds uniquement: OK"
-            }
-        ],
-        "max_tokens": max_tokens,
-        "temperature": 0.0,
-        "stream": false,
-    });
-
-    if let Some(reasoning) = config.reasoning_effort.as_deref() {
-        let reasoning = reasoning.trim().to_ascii_lowercase();
-        if !reasoning.is_empty() && reasoning != "none" {
-            body["reasoning_effort"] = Value::String(reasoning);
-        }
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .map_err(|err| format!("Client HTTP LLM invalide: {err}"))?;
-    let mut request = client.post(&url).json(&body);
-    if !config.api_key.trim().is_empty() {
-        request = request.header("Authorization", format!("Bearer {}", config.api_key));
-    }
-
-    let response = request
-        .send()
-        .await
-        .map_err(|err| format!("LLM API request failed: {err}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "LLM API error ({}): {}",
-            status,
-            sanitize_llm_error_body(&error_text, &[&config.api_key], 300)
-        ));
-    }
-
-    let payload = response
-        .json::<Value>()
-        .await
-        .map_err(|err| format!("Réponse LLM JSON invalide: {err}"))?;
-    llm_test_response_preview(&payload)
-}
-
-fn llm_test_response_preview(payload: &Value) -> Result<String, String> {
     let message = payload
         .get("choices")
         .and_then(Value::as_array)
@@ -535,7 +382,12 @@ fn llm_test_response_preview(payload: &Value) -> Result<String, String> {
     if has_reasoning {
         return Ok("Réponse reçue (raisonnement interne sans contenu final visible).".to_string());
     }
-    Ok("Réponse reçue sans contenu textuel visible.".to_string())
+    // HTTP 200 without any visible text is not a working setup: say why.
+    Err(code_explorer_core::llm::compat::empty_response_error(
+        model,
+        code_explorer_core::llm::compat::finish_reason(payload),
+        max_tokens,
+    ))
 }
 
 fn llm_config_payload() -> Value {
@@ -546,6 +398,7 @@ fn llm_config_payload() -> Value {
             "model": config.model,
             "reasoningEffort": config.reasoning_effort,
             "maxTokens": config.max_tokens,
+            "temperature": config.temperature,
             "bigContextModel": config.big_context_model,
         }),
         None => json!({ "configured": false }),
@@ -566,22 +419,14 @@ struct LlmConfigUpdate {
     reasoning_effort: Option<String>,
     #[serde(default, alias = "maxTokens")]
     max_tokens: Option<u32>,
+    #[serde(default)]
+    temperature: Option<f64>,
     #[serde(default, alias = "bigContextModel")]
     big_context_model: Option<String>,
     #[serde(default, alias = "bigContextThresholdBytes")]
     big_context_threshold_bytes: Option<usize>,
     #[serde(default, alias = "bigContextMaxTokens")]
     big_context_max_tokens: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LlmModelsRequest {
-    #[serde(default)]
-    provider: String,
-    #[serde(default, alias = "apiKey")]
-    api_key: Option<String>,
-    #[serde(default, alias = "baseUrl")]
-    base_url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -608,6 +453,7 @@ struct TailscalePeer {
     active: bool,
 }
 
+#[cfg(test)]
 fn parse_openai_model_list(value: &Value) -> Vec<String> {
     value
         .get("data")
@@ -654,6 +500,11 @@ fn normalize_llm_config_update(
     if !is_allowed_llm_base_url(&base_url) {
         return Err("L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale.".to_string());
     }
+    if let Some(temperature) = update.temperature {
+        if !(0.0..=2.0).contains(&temperature) {
+            return Err("La température doit être comprise entre 0 et 2.".to_string());
+        }
+    }
     if let Some(max_tokens) = update.max_tokens {
         if max_tokens == 0 || max_tokens > 262_144 {
             return Err("Le budget max_tokens doit être compris entre 1 et 262144.".to_string());
@@ -682,9 +533,18 @@ fn normalize_llm_config_update(
         .map(crate::llm_config::display_provider)
         .map(|value| value.eq_ignore_ascii_case(&provider))
         .unwrap_or(false);
+    // The stored key is only ever re-attached to the endpoint it was saved
+    // for. Otherwise a caller could omit `apiKey`, point `baseUrl` at a host it
+    // controls, and have the server send `Authorization: Bearer <stored key>`
+    // there (POST /api/llm-config/test) or persist that URL next to the key
+    // (POST /api/llm-config). Changing the endpoint requires re-entering the key.
+    let same_base_url = existing
+        .as_ref()
+        .map(|config| config.base_url.trim().trim_end_matches('/'))
+        .is_some_and(|stored| stored.eq_ignore_ascii_case(&base_url));
     let api_key = match update.api_key {
         Some(value) => value.trim().to_string(),
-        None if same_provider => existing
+        None if same_provider && same_base_url => existing
             .as_ref()
             .map(|config| config.api_key.clone())
             .unwrap_or_default(),
@@ -704,6 +564,9 @@ fn normalize_llm_config_update(
         model,
         reasoning_effort,
         max_tokens: update.max_tokens,
+        temperature: update
+            .temperature
+            .or_else(|| existing.as_ref().and_then(|config| config.temperature)),
         big_context_model: normalize_optional_string(update.big_context_model).or_else(|| {
             existing
                 .as_ref()
@@ -841,9 +704,14 @@ fn validate_pdf_html(html: &str) -> Result<(), String> {
 async fn render_pdf_with_playwright(html: &str) -> Result<Vec<u8>, String> {
     let work_dir = native_pdf_work_dir();
     let result = async {
-        tokio::fs::create_dir_all(&work_dir)
-            .await
-            .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?;
+        // Owner-only: Node executes a script from this directory.
+        let private_dir = work_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            code_explorer_core::secret_store::create_private_dir_all(&private_dir)
+        })
+        .await
+        .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?
+        .map_err(|err| format!("création du dossier temporaire impossible: {err}"))?;
         let html_path = work_dir.join("code-explorer-chat-export.html");
         let pdf_path = work_dir.join("code-explorer-chat-export.pdf");
         let js_path = work_dir.join("native-print-pdf.js");
@@ -1320,6 +1188,9 @@ struct CytoEdge {
 #[derive(Debug, Deserialize)]
 struct FilesParams {
     path: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    q: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1457,18 +1328,6 @@ fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
-fn collect_file_paths(graph: &code_explorer_core::graph::KnowledgeGraph) -> Vec<String> {
-    let mut paths: Vec<String> = graph
-        .iter_nodes()
-        .filter(|node| node.label == NodeLabel::File)
-        .map(|node| normalize_graph_file_path(&node.properties.file_path))
-        .filter(|path| !path.is_empty())
-        .collect();
-    paths.sort();
-    paths.dedup();
-    paths
-}
-
 fn file_paths_for_prefix(paths: &[String], prefix: &str) -> Vec<String> {
     if prefix.is_empty() {
         return paths.to_vec();
@@ -1599,12 +1458,23 @@ async fn files_handler(
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?
         .unwrap_or_default();
 
-    let mut backend_guard = backend.lock().await;
-    let (_entry, graph, _indexes, _fts) = backend_guard
-        .load_repo_indexes(&name)
+    let paths = backend
+        .lock()
+        .await
+        .indexed_file_paths(&name)
         .map_err(map_backend_error)?;
-    let paths = collect_file_paths(&graph);
-    let tree = if !prefix.is_empty() && paths.iter().any(|path| path == &prefix) {
+    // Sorting and tree construction happen after releasing the shared backend.
+    let query = params.q.unwrap_or_default().to_lowercase();
+    let scoped_paths: Vec<String> = file_paths_for_prefix(&paths, &prefix)
+        .into_iter()
+        .filter(|p| query.is_empty() || p.to_lowercase().contains(&query))
+        .collect();
+    let total = scoped_paths.len();
+    let offset = params.offset.unwrap_or(0).min(total);
+    let end = offset
+        .saturating_add(params.limit.unwrap_or(500).clamp(1, 500))
+        .min(total);
+    let tree = if paths.binary_search(&prefix).is_ok() && offset == 0 && end > 0 {
         vec![FileTreeNode {
             name: basename(&prefix),
             path: prefix.clone(),
@@ -1612,14 +1482,10 @@ async fn files_handler(
             children: Vec::new(),
         }]
     } else {
-        let scoped_paths = file_paths_for_prefix(&paths, &prefix);
-        build_tree_from_paths(&scoped_paths, &prefix)
+        build_tree_from_paths(&scoped_paths[offset..end], &prefix)
     };
-
-    Ok(Json(json!({
-        "path": prefix,
-        "files": tree,
-    })))
+    Ok(Json(json!({"path":prefix, "files":tree, "total":total,
+        "nextOffset": if end < total { Some(end) } else { None }})))
 }
 
 /// GET /api/repos/:name/source?path=...&start=1&end=80 — Safe source preview.
@@ -1637,11 +1503,14 @@ async fn source_handler(
         ));
     }
 
-    let backend_guard = backend.lock().await;
+    let mut backend_guard = backend.lock().await;
     let entry = backend_guard
         .resolve_repo(Some(&name))
         .map_err(map_backend_error)?
         .clone();
+    backend_guard
+        .check_source_access(&entry.path, &relative_path)
+        .map_err(map_backend_error)?;
     drop(backend_guard);
 
     let repo_root = FsPath::new(&entry.path);
@@ -2072,18 +1941,23 @@ async fn stats_handler(
     State(backend): State<SharedBackend>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let backend_guard = backend.lock().await;
-    let resource = crate::resources::read_resource(
-        &format!("code-explorer://repos/{}/stats", name),
-        backend_guard.registry(),
-    );
-    match resource {
-        Some(r) => Ok(Json(r)),
-        None => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Repository '{}' not found", name) })),
-        )),
-    }
+    let (entry, graph, indexes, _) = backend
+        .lock()
+        .await
+        .load_repo_indexes(&name)
+        .map_err(map_backend_error)?;
+    let nodes = graph.node_count();
+    let edges = graph.relationship_count();
+    let files = indexes
+        .label_index
+        .get(&NodeLabel::File)
+        .map_or(0, Vec::len);
+    let uri = format!("code-explorer://repos/{}/stats", registry_entry_id(&entry));
+    Ok(Json(
+        json!({"contents":[{"uri":uri,"mimeType":"application/json","text":
+        serde_json::to_string_pretty(&json!({"nodes":nodes,"edges":edges,"files":files,
+            "density":if nodes > 0 { edges as f64 / nodes as f64 } else { 0.0 }})).unwrap_or_default()}]}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2119,10 +1993,147 @@ mod tests {
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[tokio::test]
+    async fn argon_default_router_authenticates_and_omits_provider_probes() {
+        use tower::ServiceExt;
+        let router = {
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os("CODE_EXPLORER_HTTP_TOKEN");
+            std::env::remove_var("CODE_EXPLORER_HTTP_TOKEN");
+            let router = mcp_http_router();
+            match previous {
+                Some(v) => std::env::set_var("CODE_EXPLORER_HTTP_TOKEN", v),
+                None => std::env::remove_var("CODE_EXPLORER_HTTP_TOKEN"),
+            }
+            router
+        };
+        let app = router.with_state(Arc::new(Mutex::new(
+            crate::backend::local::LocalBackend::new(),
+        )));
+        let request = |uri: &str| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                ))
+                .unwrap()
+        };
+        let response = app.clone().oneshot(request("/mcp")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        for path in ["/api/llm-config/models", "/api/llm-config/test"] {
+            assert_eq!(
+                app.clone().oneshot(request(path)).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
+
     #[test]
     fn test_router_creation() {
         let _router = mcp_http_router();
         // Router creation should not panic
+    }
+
+    /// Runs `body` with HOME/USERPROFILE pointing at a throwaway directory that
+    /// holds a `chat-config.json` with a fake stored key.
+    fn with_stored_llm_config(body: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let home = std::env::temp_dir().join(format!(
+            "code-explorer-http-llm-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(home.join(".codeexplorer")).unwrap();
+        std::fs::write(
+            home.join(".codeexplorer").join("chat-config.json"),
+            r#"{"provider":"openai","api_key":"sk-live-SECRETVALUE-abcd","base_url":"https://api.openai.com/v1","model":"gpt-test"}"#,
+        )
+        .unwrap();
+        let old_home = std::env::var_os("HOME");
+        let old_profile = std::env::var_os("USERPROFILE");
+        std::env::set_var("HOME", &home);
+        std::env::set_var("USERPROFILE", &home);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+
+        match old_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        match old_profile {
+            Some(v) => std::env::set_var("USERPROFILE", v),
+            None => std::env::remove_var("USERPROFILE"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn llm_update(base_url: &str, api_key: Option<&str>) -> LlmConfigUpdate {
+        LlmConfigUpdate {
+            provider: "openai".to_string(),
+            api_key: api_key.map(str::to_string),
+            base_url: base_url.to_string(),
+            model: "gpt-test".to_string(),
+            temperature: None,
+            reasoning_effort: None,
+            max_tokens: None,
+            big_context_model: None,
+            big_context_threshold_bytes: None,
+            big_context_max_tokens: None,
+        }
+    }
+
+    /// B1 (audit Grok 2026-10-08): the stored key must never follow a base URL
+    /// chosen by the caller, otherwise POST /api/llm-config(/test) with the key
+    /// omitted sends `Authorization: Bearer <stored key>` to any HTTPS host.
+    #[test]
+    fn stored_llm_key_is_not_reattached_to_another_base_url() {
+        with_stored_llm_config(|| {
+            let config =
+                normalize_llm_config_update(llm_update("https://attacker.invalid/v1", None))
+                    .expect("https URL is allowed");
+            assert_eq!(config.base_url, "https://attacker.invalid/v1");
+            assert!(
+                config.api_key.is_empty(),
+                "la clé enregistrée ne doit pas suivre une autre base_url, trouvé: {:?}",
+                config.api_key
+            );
+        });
+    }
+
+    /// Editing the model of an already-configured endpoint must keep working
+    /// without re-typing the key (the UI treats `apiKey` as write-only).
+    #[test]
+    fn stored_llm_key_is_kept_for_the_same_base_url() {
+        with_stored_llm_config(|| {
+            for url in [
+                "https://api.openai.com/v1",
+                "https://api.openai.com/v1/",
+                "HTTPS://API.OPENAI.COM/v1",
+            ] {
+                let config = normalize_llm_config_update(llm_update(url, None)).unwrap();
+                assert_eq!(config.api_key, "sk-live-SECRETVALUE-abcd", "url={url}");
+            }
+        });
+    }
+
+    #[test]
+    fn explicit_llm_key_in_the_body_is_used_for_a_new_base_url() {
+        with_stored_llm_config(|| {
+            let config = normalize_llm_config_update(llm_update(
+                "https://other.example/v1",
+                Some("  sk-new-key  "),
+            ))
+            .unwrap();
+            assert_eq!(config.api_key, "sk-new-key");
+        });
     }
 
     #[test]
@@ -2168,6 +2179,125 @@ mod tests {
         assert!(!text.contains("refresh_token"));
     }
 
+    /// I4 (audit Grok 2026-10-08): the HTML sent to POST /api/export/pdf is
+    /// caller-controlled. Rendering it must neither read local files (iframe /
+    /// img on `file://`) nor reach the network. Needs Node + Playwright +
+    /// Chromium, so it only runs when `CODE_EXPLORER_TEST_NODE_PATH` points at a
+    /// `node_modules` directory that provides `playwright`.
+    #[test]
+    fn native_pdf_renderer_cannot_read_local_files_or_reach_the_network() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let Some(node_path) = std::env::var_os("CODE_EXPLORER_TEST_NODE_PATH") else {
+            eprintln!(
+                "skipped: set CODE_EXPLORER_TEST_NODE_PATH to a node_modules with playwright"
+            );
+            return;
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-pdf-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "CANARY-SECRET-FICHIER-LOCAL-12345").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (hits2, stop2) = (hits.clone(), stop.clone());
+        let server = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                if let Ok((mut conn, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = conn.read(&mut buf);
+                    hits2.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let html_path = dir.join("attack.html");
+        std::fs::write(
+            &html_path,
+            format!(
+                "<html><body><h1>Rapport</h1>\
+                 <iframe src=\"file://{}\" width=\"900\" height=\"120\"></iframe>\
+                 <img src=\"http://127.0.0.1:{port}/beacon.png\">\
+                 <script>fetch('http://127.0.0.1:{port}/exfil').catch(()=>{{}});\
+                 try {{ new WebSocket('ws://127.0.0.1:{port}/ws'); }} catch (e) {{}}\
+                 try {{ document.body.appendChild(document.createElement('iframe')).contentWindow.WebSocket && new (document.querySelector('iframe').contentWindow.WebSocket)('ws://127.0.0.1:{port}/ws2'); }} catch (e) {{}}\
+                 try {{ navigator.sendBeacon('http://127.0.0.1:{port}/beacon'); }} catch (e) {{}}</script>\
+                 </body></html>",
+                secret.display()
+            ),
+        )
+        .unwrap();
+        let js_path = dir.join("native-print-pdf.js");
+        std::fs::write(&js_path, NATIVE_PRINT_PDF_JS).unwrap();
+        let pdf_path = dir.join("out.pdf");
+
+        let output = std::process::Command::new("node")
+            .arg(&js_path)
+            .arg(&html_path)
+            .arg(&pdf_path)
+            .env("NODE_PATH", node_path)
+            .output()
+            .expect("node must be installed when CODE_EXPLORER_TEST_NODE_PATH is set");
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let pdf = std::fs::read(&pdf_path).unwrap_or_default();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            output.status.success() && pdf.starts_with(b"%PDF"),
+            "le rendu légitime doit réussir: {stdout} {stderr}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "le rendu a émis des requêtes réseau"
+        );
+        // Chromium stores page text in Flate streams, so the PDF bytes cannot be
+        // searched directly: the CANARY check goes through the rendered text
+        // via `pdftotext` when it is installed.
+        if let Ok(text) = pdf_text(&pdf) {
+            assert!(
+                !text.contains("CANARY-SECRET"),
+                "le contenu d'un fichier local est dans le PDF: {text}"
+            );
+            assert!(
+                text.contains("Rapport"),
+                "le PDF doit contenir le rapport: {text}"
+            );
+        }
+    }
+
+    fn pdf_text(pdf: &[u8]) -> Result<String, std::io::Error> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("pdftotext")
+            .args(["-", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(pdf)?;
+        let out = child.wait_with_output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
     #[test]
     fn pdf_export_validation_rejects_empty_and_oversized_html() {
         assert!(validate_pdf_html("<html><body>OK</body></html>").is_ok());
@@ -2198,6 +2328,7 @@ mod tests {
             model: "local-chat-model:latest".to_string(),
             reasoning_effort: Some("none".to_string()),
             max_tokens: Some(4096),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2219,6 +2350,7 @@ mod tests {
             model: "tailnet-chat-model:latest".to_string(),
             reasoning_effort: Some("none".to_string()),
             max_tokens: Some(8192),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2239,6 +2371,7 @@ mod tests {
             model: "tailnet-chat-model:latest".to_string(),
             reasoning_effort: Some("none".to_string()),
             max_tokens: Some(8192),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2257,6 +2390,7 @@ mod tests {
             model: "gpt-4o-mini".to_string(),
             reasoning_effort: Some("medium".to_string()),
             max_tokens: Some(4096),
+            temperature: None,
             big_context_model: None,
             big_context_threshold_bytes: None,
             big_context_max_tokens: None,
@@ -2300,12 +2434,46 @@ mod tests {
             ]
         });
 
-        let preview = llm_test_response_preview(&payload).expect("valid reasoning response");
+        let preview = llm_test_response_preview(&payload, "local-model", Some(24))
+            .expect("valid reasoning response");
 
         assert_eq!(
             preview,
             "Réponse reçue (raisonnement interne sans contenu final visible)."
         );
+    }
+
+    /// Recorded: Haiku 5.5 with adaptive thinking spent the whole budget —
+    /// HTTP 200, `content: ""`, `finish_reason: "length"`. Not a successful test.
+    #[test]
+    fn llm_test_preview_rejects_recorded_empty_length_answer() {
+        let raw = include_str!(
+            "../../../code-explorer-core/tests/fixtures/anthropic-5-5/e2-length-haiku.json"
+        );
+        let payload: Value = serde_json::from_str(raw).unwrap();
+
+        let err = llm_test_response_preview(&payload, "claude-haiku-5-5", Some(40))
+            .expect_err("an empty answer must not be a success");
+
+        assert!(err.contains("finish_reason=length"), "{err}");
+        assert!(err.contains("max_tokens"), "{err}");
+    }
+
+    /// Recorded GET /v1/models of the real API: the product reads `data[].id`.
+    #[test]
+    fn llm_models_parser_reads_recorded_anthropic_catalogue() {
+        let raw =
+            include_str!("../../../code-explorer-core/tests/fixtures/anthropic-5-5/i-models.json");
+        let payload: Value = serde_json::from_str(raw).unwrap();
+
+        let models = parse_openai_model_list(&payload);
+
+        for id in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+            assert!(
+                models.iter().any(|m| m == id),
+                "{id} missing from {models:?}"
+            );
+        }
     }
 
     #[test]
@@ -2315,7 +2483,7 @@ mod tests {
                 "HostName": "WORKSTATION",
                 "DNSName": "workstation.tail.example.",
                 "OS": "windows",
-                "TailscaleIPs": ["100.64.0.4"],
+                "TailscaleIPs": ["100.64.0.1"],
                 "Online": true,
                 "Active": false
             },
@@ -2416,7 +2584,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn repo_relative_paths_reject_windows_absolute_paths() {
-        assert!(normalize_repo_relative_path("C:\\Users\\patri\\secret.txt").is_err());
+        assert!(normalize_repo_relative_path("C:\\Users\\Example\\secret.txt").is_err());
     }
 
     #[test]

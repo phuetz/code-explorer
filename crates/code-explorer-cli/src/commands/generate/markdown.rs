@@ -1,5 +1,13 @@
 //! Markdown to HTML conversion and related helpers.
 
+fn ordered_list_item(line: &str) -> Option<(u64, &str)> {
+    let (number, content) = line.trim().split_once(". ")?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((number.parse().ok()?, content))
+}
+
 /// Convert Markdown content to HTML (basic, no external dependencies).
 pub(super) fn markdown_to_html(md: &str) -> String {
     markdown_to_html_with_page_id(md, None)
@@ -19,18 +27,24 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
     let mut in_table = false;
     let mut table_has_body = false;
     let mut in_list = false;
-    let mut in_ordered_list = false;
     let mut in_callout = false;
 
-    for line in md.lines() {
+    let mut lines = md.lines().peekable();
+    while let Some(line) = lines.next() {
         // Strip GNX anchor comments (used by LLM enrichment, not for display)
         if line.trim().starts_with("<!-- GNX:") {
             continue;
         }
 
         // Handle HTML comments (pass through as invisible)
-        if line.trim().starts_with("<!--") && line.trim().ends_with("-->") {
-            html.push_str(line);
+        // Only a plain comment is passed through; anything else that starts like a
+        // comment (`<!-- --><iframe ...><!-- -->`) is shown as text.
+        if line.trim().starts_with("<!--") {
+            if is_plain_html_comment(line) {
+                html.push_str(line);
+            } else {
+                html.push_str(&html_escape(line));
+            }
             html.push('\n');
             continue;
         }
@@ -146,10 +160,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                     html.push_str("</ul>\n");
                     in_list = false;
                 }
-                if in_ordered_list {
-                    html.push_str("</ol>\n");
-                    in_ordered_list = false;
-                }
                 code_lang = line.trim_start_matches('`').trim().to_string();
                 in_code_block = true;
             }
@@ -179,10 +189,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                     html.push_str("</ul>\n");
                     in_list = false;
                 }
-                if in_ordered_list {
-                    html.push_str("</ol>\n");
-                    in_ordered_list = false;
-                }
                 html.push_str("<table>\n<thead>\n");
                 in_table = true;
                 table_has_body = false;
@@ -200,7 +206,7 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             for cell in cells {
                 html.push_str(&format!(
                     "<{tag}>{}</{tag}>",
-                    inline_md_with_page_id(cell.trim(), current_page_id)
+                    path_break_hints(&inline_md_with_page_id(cell.trim(), current_page_id))
                 ));
             }
             html.push_str("</tr>\n");
@@ -221,10 +227,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str(&format!(
                 "<h3>{}</h3>\n",
                 inline_md_with_page_id(rest, current_page_id)
@@ -236,10 +238,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str(&format!(
                 "<h2>{}</h2>\n",
                 inline_md_with_page_id(rest, current_page_id)
@@ -250,10 +248,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             if in_list {
                 html.push_str("</ul>\n");
                 in_list = false;
-            }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
             }
             html.push_str(&format!(
                 "<h1>{}</h1>\n",
@@ -269,20 +263,12 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str("<hr>\n");
             continue;
         }
 
         // Unordered lists
         if line.starts_with("- ") || line.starts_with("* ") {
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             if !in_list {
                 html.push_str("<ul>\n");
                 in_list = true;
@@ -303,26 +289,52 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             continue;
         }
 
-        // Ordered lists
-        if !line.is_empty() {
-            let maybe_ol = trimmed.split_once(". ");
-            if let Some((num_part, rest)) = maybe_ol {
-                if num_part.chars().all(|c| c.is_ascii_digit()) {
-                    if in_list {
-                        html.push_str("</ul>\n");
-                        in_list = false;
-                    }
-                    if !in_ordered_list {
-                        html.push_str("<ol>\n");
-                        in_ordered_list = true;
+        // Consume the ordered block together with its indented questions.
+        // Each item's explicit value survives loose lists and non-one starts.
+        if let Some((number, content)) = ordered_list_item(line) {
+            if in_list {
+                html.push_str("</ul>\n");
+                in_list = false;
+            }
+            html.push_str("<ol>\n");
+            let mut item = Some((number, content));
+            while let Some((number, content)) = item {
+                html.push_str(&format!(
+                    "<li value=\"{number}\">{}",
+                    inline_md_with_page_id(content, current_page_id)
+                ));
+                let mut has_bullets = false;
+                while let Some(question) = lines.peek().and_then(|line| {
+                    let trimmed = line.trim_start();
+                    (line.len() - trimmed.len() >= 2)
+                        .then(|| {
+                            trimmed
+                                .strip_prefix("- ")
+                                .or_else(|| trimmed.strip_prefix("* "))
+                        })
+                        .flatten()
+                }) {
+                    if !has_bullets {
+                        html.push_str("\n<ul>\n");
+                        has_bullets = true;
                     }
                     html.push_str(&format!(
                         "<li>{}</li>\n",
-                        inline_md_with_page_id(rest, current_page_id)
+                        inline_md_with_page_id(question, current_page_id)
                     ));
-                    continue;
+                    lines.next();
+                }
+                if has_bullets {
+                    html.push_str("</ul>");
+                }
+                html.push_str("</li>\n");
+                item = lines.peek().and_then(|line| ordered_list_item(line));
+                if item.is_some() {
+                    lines.next();
                 }
             }
+            html.push_str("</ol>\n");
+            continue;
         }
 
         // Callouts: > [!NOTE], > [!TIP], > [!WARNING], > [!DANGER]
@@ -330,10 +342,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
             if in_list {
                 html.push_str("</ul>\n");
                 in_list = false;
-            }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
             }
             let callout_type = if line.contains("[!NOTE]") {
                 "note"
@@ -379,10 +387,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             html.push_str(&format!(
                 "<blockquote>{}</blockquote>\n",
                 inline_md_with_page_id(rest, current_page_id)
@@ -396,10 +400,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
                 html.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_ordered_list {
-                html.push_str("</ol>\n");
-                in_ordered_list = false;
-            }
             continue;
         }
 
@@ -407,10 +407,6 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
         if in_list {
             html.push_str("</ul>\n");
             in_list = false;
-        }
-        if in_ordered_list {
-            html.push_str("</ol>\n");
-            in_ordered_list = false;
         }
         html.push_str(&format!(
             "<p>{}</p>\n",
@@ -429,14 +425,46 @@ fn markdown_to_html_with_page_id(md: &str, current_page_id: Option<&str>) -> Str
     if in_list {
         html.push_str("</ul>\n");
     }
-    if in_ordered_list {
-        html.push_str("</ol>\n");
-    }
 
     html
 }
 
 /// Process inline Markdown formatting: bold, italic, code, links.
+/// Let long paths shown as code in a table cell wrap after a `/` or `\`
+/// (`<wbr>`), so a narrow column breaks them at a separator instead of
+/// overflowing the page.
+fn path_break_hints(cell_html: &str) -> String {
+    let mut out = String::with_capacity(cell_html.len() + 16);
+    let mut rest = cell_html;
+    while let Some(start) = rest.find("<code>") {
+        let Some(len) = rest[start..].find("</code>") else {
+            break;
+        };
+        let (before, code) = rest.split_at(start);
+        out.push_str(before);
+        for c in code[..len].chars() {
+            out.push(c);
+            if c == '/' || c == '\\' {
+                out.push_str("<wbr>");
+            }
+        }
+        rest = &code[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The generators write `<br>` inside table cells to stack several values;
+/// after escaping, turn exactly that tag back into a real line break. Every
+/// other tag stays escaped, and code spans (already extracted) keep `<br>`
+/// literal.
+fn restore_line_breaks(escaped: &str) -> String {
+    escaped
+        .replace("&lt;br&gt;", "<br>")
+        .replace("&lt;br/&gt;", "<br>")
+        .replace("&lt;br /&gt;", "<br>")
+}
+
 #[cfg(test)]
 pub(super) fn inline_md(text: &str) -> String {
     inline_md_with_page_id(text, None)
@@ -488,7 +516,7 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
             }
         }
     }
-    s = html_escape(&after_code);
+    s = restore_line_breaks(&html_escape(&after_code));
 
     // Bold: **text**
     while let Some(start) = s.find("**") {
@@ -566,8 +594,9 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
 
     // Links: [text](url) - after HTML escaping, parens are still literal
     // We need to match the pattern carefully
+    let mut link_cursor = 0;
     loop {
-        if let Some(bracket_start) = s.find('[') {
+        if let Some(bracket_start) = s[link_cursor..].find('[').map(|i| i + link_cursor) {
             if let Some(bracket_end) = s[bracket_start..].find("](") {
                 let abs_bracket_end = bracket_start + bracket_end;
                 let link_text = &s[bracket_start + 1..abs_bracket_end];
@@ -604,13 +633,14 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
                             )
                         }
                     } else if is_safe_link_url(url) {
-                        // Only allow http(s)://, mailto:, anchor (#…), or
-                        // root-relative (/…) URLs into href. Anything else
+                        // Apply the same safe URL policy as images and raw HTML.
+                        // Local absolute paths and directory climbing
                         // (e.g. javascript:) renders as plain text instead.
                         format!("<a href=\"{}\">{}</a>", html_escape(url), link_text)
                     } else {
                         format!("[{}]({})", link_text, html_escape(url))
                     };
+                    link_cursor = bracket_start + replacement.len();
                     s = format!(
                         "{}{}{}",
                         &s[..bracket_start],
@@ -629,7 +659,7 @@ fn inline_md_with_page_id(text: &str, current_page_id: Option<&str>) -> String {
 
 fn is_internal_markdown_link(url: &str) -> bool {
     let trimmed = url.trim();
-    if !trimmed.contains(".md") || trimmed.starts_with("//") {
+    if !trimmed.contains(".md") || trimmed.starts_with('/') || trimmed.contains(':') {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -807,19 +837,374 @@ fn is_safe_passthrough_html_line(line: &str) -> bool {
         return false;
     }
 
-    if lower.starts_with("<a ") {
-        return extract_attr_value(line, "href")
-            .as_deref()
-            .is_some_and(is_safe_link_url);
-    }
+    // The line may START with an allowed tag and still carry other markup
+    // (`<div><iframe src="file:///...">`): every tag of the line is checked.
+    passthrough_markup_is_allowed(line)
+}
 
-    if lower.starts_with("<img") {
-        return extract_attr_value(line, "src")
-            .as_deref()
-            .is_some_and(is_safe_image_url);
-    }
+/// Tags that may appear in raw HTML copied from Markdown into the generated
+/// site and the PDF. Anything active or network-capable (`iframe`, `object`,
+/// `embed`, `meta`, `link`, `base`, `form`, `svg`, `style`, `video`...) is out.
+const PASSTHROUGH_TAGS: &[&str] = &[
+    "details",
+    "summary",
+    "div",
+    "span",
+    "p",
+    "br",
+    "hr",
+    "a",
+    "img",
+    "b",
+    "i",
+    "u",
+    "s",
+    "em",
+    "strong",
+    "code",
+    "pre",
+    "kbd",
+    "small",
+    "sub",
+    "sup",
+    "mark",
+    "ul",
+    "ol",
+    "li",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "td",
+    "th",
+    "caption",
+    "blockquote",
+    "center",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+];
 
+const PASSTHROUGH_ATTRS: &[&str] = &[
+    "class", "id", "style", "title", "alt", "src", "href", "width", "height", "align", "open",
+    "colspan", "rowspan", "target", "rel", "loading",
+];
+
+/// Whether every tag of a raw HTML line is on the allow-list, with allowed
+/// attributes only, and URLs that cannot reach local files or the network.
+fn passthrough_markup_is_allowed(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '<' {
+            i += 1;
+            continue;
+        }
+        if chars[i..].starts_with(&['<', '!', '-', '-']) {
+            // A comment inside a line must be plain too: no markup in its body
+            // and a `-->` terminator (browsers also end it at `--!>`, `<!-->`).
+            match find_seq(&chars, i + 4, &['-', '-', '>']) {
+                Some(end) => {
+                    let body: String = chars[i + 4..end].iter().collect();
+                    if body.contains(['<', '>']) || body.contains("--!") {
+                        return false;
+                    }
+                    i = end + 3;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        i += 1;
+        if i < chars.len() && chars[i] == '/' {
+            i += 1;
+        }
+        let name_start = i;
+        while i < chars.len() && chars[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        let name: String = chars[name_start..i]
+            .iter()
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if !PASSTHROUGH_TAGS.contains(&name.as_str()) {
+            return false;
+        }
+        // Attributes, up to the closing '>'.
+        loop {
+            while i < chars.len() && (chars[i].is_whitespace() || chars[i] == '/') {
+                i += 1;
+            }
+            match chars.get(i) {
+                None => return false, // unterminated tag
+                Some('>') => {
+                    i += 1;
+                    break;
+                }
+                _ => {}
+            }
+            let attr_start = i;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], '=' | '>' | '/')
+            {
+                i += 1;
+            }
+            let attr: String = chars[attr_start..i]
+                .iter()
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if attr.is_empty() || !PASSTHROUGH_ATTRS.contains(&attr.as_str()) {
+                return false;
+            }
+            let mut value = String::new();
+            if chars.get(i) == Some(&'=') {
+                i += 1;
+                match chars.get(i) {
+                    Some(&quote) if quote == '"' || quote == '\'' => {
+                        i += 1;
+                        let start = i;
+                        while i < chars.len() && chars[i] != quote {
+                            i += 1;
+                        }
+                        if i >= chars.len() {
+                            return false; // unterminated value
+                        }
+                        value = chars[start..i].iter().collect();
+                        i += 1;
+                    }
+                    Some(_) => {
+                        let start = i;
+                        while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '>' {
+                            i += 1;
+                        }
+                        value = chars[start..i].iter().collect();
+                    }
+                    None => return false,
+                }
+            }
+            if !passthrough_attr_is_safe(&name, &attr, &value) {
+                return false;
+            }
+        }
+    }
     true
+}
+
+fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
+    (from..chars.len().saturating_sub(needle.len() - 1)).find(|&k| chars[k..].starts_with(needle))
+}
+
+fn passthrough_attr_is_safe(tag: &str, attr: &str, value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    // Entities can spell `file:` / `javascript:` past the literal checks.
+    if lower.contains("&#")
+        || lower.contains("&colon")
+        || lower.contains("&tab")
+        || lower.contains("&newline")
+    {
+        return false;
+    }
+    match attr {
+        "style" => passthrough_style_is_plain(value),
+        "href" => tag == "a" && passthrough_url_is_safe(value, false),
+        "src" => tag == "img" && passthrough_url_is_safe(value, true),
+        _ => true,
+    }
+}
+
+/// A plain HTML comment: `<!--` text `-->`, with no markup in the text and no
+/// early terminator (`-->`, `--!>`), so that nothing can follow it on the line.
+fn is_plain_html_comment(line: &str) -> bool {
+    let t = line.trim();
+    if t.len() < 7 || !t.starts_with("<!--") || !t.ends_with("-->") {
+        return false;
+    }
+    let body = &t[4..t.len() - 3];
+    !body.contains(['<', '>']) && !body.contains("--!")
+}
+
+const PASSTHROUGH_STYLE_PROPS: &[&str] = &[
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "padding",
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+    "text-align",
+    "color",
+    "background",
+    "background-color",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-family",
+    "line-height",
+    "width",
+    "height",
+    "max-width",
+    "min-width",
+    "max-height",
+    "min-height",
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+    "border-color",
+    "border-width",
+    "border-style",
+    "border-radius",
+    "display",
+    "vertical-align",
+    "white-space",
+    "text-decoration",
+    "opacity",
+    "overflow",
+    "overflow-x",
+    "overflow-y",
+    "float",
+    "clear",
+    "gap",
+    "text-indent",
+    "letter-spacing",
+    "word-break",
+];
+
+/// `style` is accepted only as plain declarations: a property from an
+/// allow-list, and a value made of keywords, numbers, colours and the colour /
+/// math functions. Every function that can fetch something (`url`, `image-set`,
+/// `src`, `element`, `paint`, `var`, `attr`...) is refused because it is simply
+/// not on the list.
+fn passthrough_style_is_plain(style: &str) -> bool {
+    for declaration in style.split(';') {
+        let declaration = declaration.trim();
+        if declaration.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = declaration.split_once(':') else {
+            return false;
+        };
+        if !PASSTHROUGH_STYLE_PROPS.contains(&name.trim().to_ascii_lowercase().as_str()) {
+            return false;
+        }
+        let value = value.trim().to_ascii_lowercase();
+        let value = value
+            .strip_suffix("!important")
+            .map(str::trim_end)
+            .unwrap_or(&value);
+        let chars: Vec<char> = value.chars().collect();
+        let mut depth = 0usize;
+        let mut ident = String::new();
+        for &c in &chars {
+            match c {
+                'a'..='z' | '0'..='9' | '#' | '%' | '.' | ',' | '-' | '+' | ' ' => {
+                    if c.is_ascii_lowercase() || c == '-' {
+                        ident.push(c);
+                    } else {
+                        ident.clear();
+                    }
+                }
+                '(' => {
+                    if !["rgb", "rgba", "hsl", "hsla", "calc", "min", "max"]
+                        .contains(&ident.as_str())
+                    {
+                        return false;
+                    }
+                    ident.clear();
+                    depth += 1;
+                }
+                ')' => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                    ident.clear();
+                }
+                '*' | '/' if depth > 0 => ident.clear(),
+                _ => return false,
+            }
+        }
+        if depth != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// URLs in raw HTML: a fragment, an absolute `http(s)` URL without user-info,
+/// `mailto:` (links), an inline `data:image/...;base64,` (images), or a relative
+/// path that neither starts with `/` nor climbs with `..`. Everything else —
+/// `file:`, other schemes, root-relative and `//host` forms — is refused: a page
+/// rendered from `file:` or opened locally resolves those against the disk.
+fn passthrough_url_is_safe(url: &str, image: bool) -> bool {
+    let url = url.trim();
+    if url.is_empty()
+        || url.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '\\' | '`')
+        })
+    {
+        return false;
+    }
+    // Browsers decode escapes while resolving paths. Reject escaped syntax
+    // (including nested encodings) before applying the same policy to raw HTML
+    // and Markdown URLs. Escaped UTF-8 and ordinary spaces remain usable.
+    let bytes = url.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(hex) = bytes
+                .get(i + 1..i + 3)
+                .and_then(|v| std::str::from_utf8(v).ok())
+            else {
+                return false;
+            };
+            let Ok(byte) = u8::from_str_radix(hex, 16) else {
+                return false;
+            };
+            if matches!(byte, b'.' | b'/' | b'\\' | b':' | b'%' | 0..=31 | 127) {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with('#') {
+        return !image;
+    }
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return !authority.is_empty() && !authority.contains('@');
+    }
+    if lower.starts_with("mailto:") {
+        return !image;
+    }
+    if lower.starts_with("data:") {
+        return image
+            && ["png", "jpeg", "jpg", "gif", "webp"]
+                .iter()
+                .any(|kind| lower.starts_with(&format!("data:image/{kind};base64,")));
+    }
+    // Relative path: no scheme (a ':' before the first '/', '?' or '#'), no
+    // leading '/', no '..' segment.
+    let first_delim = url.find(['/', '?', '#']).unwrap_or(url.len());
+    if url[..first_delim].contains(':') || url.starts_with('/') {
+        return false;
+    }
+    !url.split(['/', '?', '#']).any(|segment| segment == "..")
 }
 
 fn contains_event_handler_attr(lowercase_html: &str) -> bool {
@@ -880,38 +1265,11 @@ pub(super) fn sanitize_id(text: &str) -> String {
 
 /// Allow only safe URL schemes for direct `href` injection.
 pub(super) fn is_safe_link_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed.starts_with('#') || trimmed.starts_with('/') {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-    {
-        // Reject control chars and angle brackets even in allowed schemes.
-        return !trimmed
-            .chars()
-            .any(|c| c.is_control() || c == '<' || c == '>' || c == '"');
-    }
-    false
+    passthrough_url_is_safe(url, false)
 }
 
 fn is_safe_image_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || c == '<' || c == '>' || c == '"')
-    {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || trimmed.starts_with('/') {
-        return true;
-    }
-    !trimmed.contains(':')
+    passthrough_url_is_safe(url, true)
 }
 
 /// Extract the first `# Title` from Markdown content.
@@ -927,6 +1285,41 @@ pub(super) fn extract_title_from_md(content: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cross-reference pass now writes links relative to the page that
+    /// holds them (`./X.md` in `modules/`, `../modules/X.md` in `processes/`);
+    /// the HTML site must resolve all three forms to the same page id.
+    #[test]
+    fn relative_cross_reference_links_resolve_to_the_module_page() {
+        for (link, page) in [
+            ("./modules/services.md", Some("overview")),
+            ("./services.md", Some("modules/cloud")),
+            ("../modules/services.md", Some("processes/process-open")),
+        ] {
+            assert_eq!(
+                resolve_markdown_page_id(link, page),
+                "modules/services",
+                "{link} from {page:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordered_reading_guide_keeps_numbers_after_indented_questions() {
+        let md = "1. billing — 4 symbols\n   - Question: where is billing?\n2. auth — 3 symbols\n   - Question: where is auth?\n";
+        let html = markdown_to_html(md);
+        assert!(html.contains("<li value=\"2\">auth"), "{html}");
+        assert!(html.contains("<ul>"), "sub-items must be bullets: {html}");
+        assert!(!html.contains("<p>   -"), "{html}");
+    }
+
+    #[test]
+    fn ordered_lists_preserve_explicit_starts_and_escape_items() {
+        let html = markdown_to_html("4. <script>bad</script>\n5. next\n\n1. restart\n");
+        assert!(html.contains("<li value=\"4\">&lt;script&gt;"), "{html}");
+        assert!(html.contains("<li value=\"5\">next"), "{html}");
+        assert!(html.contains("<li value=\"1\">restart"), "{html}");
+    }
 
     #[test]
     fn test_inline_md_bold() {
@@ -1052,5 +1445,186 @@ mod tests {
         let html = markdown_to_html(md);
         assert!(html.contains("![x](javascript:alert(1))"));
         assert!(!html.contains("<img"));
+    }
+
+    // --- Review 2026-10-08 (I4, second entry point): raw HTML pass-through -----
+    // A line may START with an allowed tag and still carry another one. Markdown
+    // comes from the indexed repository and is rendered by Chromium in the PDF
+    // export, so `<div><iframe src="file:///...">` must not survive.
+
+    #[test]
+    fn passthrough_lines_with_hidden_active_tags_are_escaped() {
+        for line in [
+            r#"<div><iframe src="file:///etc/hostname" width="900"></iframe></div>"#,
+            r#"<div><img src="file:///etc/passwd"></div>"#,
+            r#"<div><img src="&#102;ile:///etc/passwd"></div>"#,
+            r#"<div><img src="//attacker.invalid/x.png"></div>"#,
+            r#"<div><object data="file:///etc/passwd"></object></div>"#,
+            r#"<div><embed src="file:///etc/passwd"></div>"#,
+            r#"<details><meta http-equiv="refresh" content="0;url=file:///etc/passwd"></details>"#,
+            r#"<div><link rel="stylesheet" href="http://attacker.invalid/x.css"></div>"#,
+            r#"<div><svg><image href="file:///etc/passwd"/></svg></div>"#,
+            r#"<div style="background:url(file:///etc/passwd)">x</div>"#,
+            r#"<div style="background:u\72l(file:///etc/passwd)">x</div>"#,
+            r#"<div><img srcset="file:///etc/passwd 1x" src="a.png"></div>"#,
+            r#"<div><a href="a" ping="http://attacker.invalid/p">x</a></div>"#,
+            r#"<div><iframe srcdoc="<p>x</p>"></iframe></div>"#,
+            r#"<div title="never closed"#,
+        ] {
+            let html = markdown_to_html(&format!("{line}\n"));
+            // The whole line must come out as text: no raw tag of any kind.
+            assert!(html.contains("&lt;"), "{line}\n=> {html}");
+            for active in [
+                "<iframe", "<object", "<embed", "<meta", "<link", "<svg", "<div", "<details",
+                "<img", "<a ",
+            ] {
+                assert!(!html.contains(active), "{line}\n=> {html}");
+            }
+        }
+    }
+
+    #[test]
+    fn passthrough_keeps_the_small_legitimate_html_subset() {
+        let md = concat!(
+            "<details>\n<summary>Titre</summary>\n",
+            "<div class=\"note\" style=\"margin:12px 0;text-align:center;\"><a href=\"https://example.com/a?x=1&amp;y=2\">lien</a> <img src=\"img/a.png\" alt=\"a\" width=\"40\"></div>\n",
+            "<div align=\"center\"><b>gras</b> <code>code</code><br></div>\n",
+        );
+        let html = markdown_to_html(md);
+        assert!(html.contains("<details>"), "{html}");
+        assert!(
+            html.contains("<div class=\"note\" style=\"margin:12px 0;text-align:center;\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<a href=\"https://example.com/a?x=1&amp;y=2\">lien</a>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<img src=\"img/a.png\" alt=\"a\" width=\"40\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<div align=\"center\"><b>gras</b> <code>code</code><br></div>"),
+            "{html}"
+        );
+    }
+
+    // --- Reprise 2: refuse by default, not variant by variant -------------------
+
+    #[test]
+    fn html_comment_lines_cannot_smuggle_markup() {
+        for line in [
+            r#"<!-- --><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!-- --><script>fetch('http://127.0.0.1/x')</script><!-- -->"#,
+            r#"<!--><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!---><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!-- x --!><iframe src="file:///etc/passwd"></iframe><!-- -->"#,
+            r#"<!-- <img src="file:///etc/passwd"> -->"#,
+        ] {
+            let html = markdown_to_html(&format!("{line}\n"));
+            for active in ["<iframe", "<script", "<img"] {
+                assert!(!html.contains(active), "{line}\n=> {html}");
+            }
+        }
+        let ok = markdown_to_html("<!-- une note de rédaction -->\n");
+        assert!(ok.contains("<!-- une note de rédaction -->"), "{ok}");
+    }
+
+    #[test]
+    fn passthrough_style_is_limited_to_plain_declarations() {
+        for style in [
+            "background:image-set('file:///etc/passwd')",
+            "background:-webkit-image-set(\"file:///etc/passwd\" 1x)",
+            "background:cross-fade(url(x),y)",
+            "content:element(#x)",
+            "background:paint(foo)",
+            "width:var(--x)",
+            "behavior:something",
+            "margin:12px 0;position:fixed",
+            "color:red;;background:u/**/rl(x)",
+        ] {
+            let html = markdown_to_html(&format!("<div style=\"{style}\">x</div>\n"));
+            assert!(!html.contains("<div"), "{style} => {html}");
+        }
+        let ok = markdown_to_html("<div style=\"margin:12px 0;text-align:center;color:#334155;width:calc(100% - 4px);background-color:rgb(1,2,3)\">x</div>\n");
+        assert!(ok.contains("<div style="), "{ok}");
+    }
+
+    #[test]
+    fn passthrough_urls_cannot_leave_the_page_or_climb_directories() {
+        for line in [
+            r#"<div><img src="/etc/passwd"></div>"#,
+            r#"<div><img src="../../etc/passwd"></div>"#,
+            r#"<div><a href="/../../etc/passwd">x</a></div>"#,
+            r#"<div><a href="../../etc/passwd">x</a></div>"#,
+            r#"<div><img src="C:/Windows/win.ini"></div>"#,
+        ] {
+            let html = markdown_to_html(&format!("{line}\n"));
+            assert!(
+                !html.contains("<img") && !html.contains("<a "),
+                "{line}\n=> {html}"
+            );
+        }
+        let ok = markdown_to_html("<div><img src=\"img/a.png\" alt=\"a\"><a href=\"#section\">s</a><a href=\"https://example.com/x\">e</a><img src=\"data:image/png;base64,AAAA\"></div>\n");
+        assert!(ok.contains("<img src=\"img/a.png\""), "{ok}");
+        assert!(ok.contains("<a href=\"#section\">"), "{ok}");
+        assert!(ok.contains("<a href=\"https://example.com/x\">"), "{ok}");
+        assert!(ok.contains("data:image/png;base64,AAAA"), "{ok}");
+    }
+}
+
+#[cfg(test)]
+mod review_local_urls {
+    use super::*;
+    #[test]
+    fn markdown_images_and_links_cannot_read_local_paths() {
+        for url in [
+            "/tmp/pixel.gif",
+            "../../tmp/pixel.gif",
+            "../secret",
+            "//host/x",
+            "%2e%2e/secret",
+            "images/%2e%2e/%2e%2e/secret",
+            "%2ftmp/pixel.gif",
+            "images/%252e%252e/secret",
+            "file:///tmp/x",
+            "C:/secret",
+        ] {
+            let html = markdown_to_html(&format!("![alt]({url})\n\n[link]({url})"));
+            assert!(!html.contains("<img "), "image accepted: {url}: {html}");
+            assert!(!html.contains("<a href="), "link accepted: {url}: {html}");
+        }
+        for url in [
+            "images/pixel.png",
+            "https://example.invalid/pixel.png",
+            "data:image/png;base64,AAAA",
+        ] {
+            assert!(
+                markdown_to_html(&format!("![alt]({url})")).contains("<img "),
+                "legitimate {url}"
+            );
+        }
+        assert!(markdown_to_html("[section](#section)").contains("<a href="));
+    }
+    #[test]
+    fn test_table_cell_line_breaks_are_rendered_not_printed() {
+        let md =
+            "| Module | Fichiers pivots |\n|---|---|\n| Weaver | `A.cs`<br>`B.cs`<br/>`C.cs` |\n";
+        let html = markdown_to_html(md);
+        assert!(
+            html.contains("<code>A.cs</code><br><code>B.cs</code><br><code>C.cs</code>"),
+            "line breaks must be real <br> tags: {html}"
+        );
+        let html = markdown_to_html("| f |\n|---|\n| `Mr.Weaver/IO/Log.cs` |\n");
+        assert!(
+            html.contains("<code>Mr.Weaver/<wbr>IO/<wbr>Log.cs</code>"),
+            "paths in cells must offer a break after each separator: {html}"
+        );
+        assert!(!html.contains("&lt;br"), "literal <br> printed: {html}");
+        // Other tags stay escaped, and a <br> written as code stays literal.
+        let html = markdown_to_html("| a |\n|---|\n| <b>x</b> `<br>` |\n");
+        assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"));
+        assert!(html.contains("<code>&lt;br&gt;</code>"));
     }
 }

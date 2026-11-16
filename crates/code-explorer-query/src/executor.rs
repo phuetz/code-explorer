@@ -572,6 +572,16 @@ fn node_matches_constraints(node: &GraphNode, np: &NodePattern) -> bool {
 }
 
 fn get_node_property(node: &GraphNode, key: &str) -> Value {
+    let key = if node.label == NodeLabel::TodoMarker {
+        match key {
+            "file" => "filePath",
+            "line" => "startLine",
+            "text" => "todoText",
+            _ => key,
+        }
+    } else {
+        key
+    };
     match key {
         "name" => Value::String(node.properties.name.clone()),
         "file_path" | "filePath" => Value::String(node.properties.file_path.clone()),
@@ -628,6 +638,12 @@ fn get_node_property(node: &GraphNode, key: &str) -> Value {
         "return_type" | "returnType" => node
             .properties
             .return_type
+            .as_ref()
+            .map(|s| Value::String(s.clone()))
+            .unwrap_or(Value::Null),
+        "todoText" | "todo_text" => node
+            .properties
+            .todo_text
             .as_ref()
             .map(|s| Value::String(s.clone()))
             .unwrap_or(Value::Null),
@@ -1088,6 +1104,29 @@ mod tests {
         });
 
         graph
+    }
+
+    #[test]
+    fn todo_aliases_match_canonical_values() {
+        let node = GraphNode {
+            id: "todo".into(),
+            label: NodeLabel::TodoMarker,
+            properties: code_explorer_core::graph::types::NodeProperties {
+                name: "TODO".into(),
+                file_path: "source.rs".into(),
+                start_line: Some(7),
+                todo_text: Some("synthetic marker".into()),
+                ..Default::default()
+            },
+        };
+        for (alias, canonical, expected) in [
+            ("file", "filePath", Value::String("source.rs".into())),
+            ("line", "startLine", Value::Int(7)),
+            ("text", "todoText", Value::String("synthetic marker".into())),
+        ] {
+            assert_eq!(get_node_property(&node, alias), expected);
+            assert_eq!(get_node_property(&node, canonical), expected);
+        }
     }
 
     #[test]

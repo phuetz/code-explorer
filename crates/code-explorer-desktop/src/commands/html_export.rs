@@ -150,6 +150,15 @@ fn build_html(repo_label: &str, nodes_json: &str, edges_json: &str) -> String {
     //
     // SECURITY: hover info is rendered with textContent (never innerHTML),
     // so node labels containing arbitrary characters cannot inject markup.
+    // HTML tokenization happens before JavaScript/JSON decoding. Escaping every
+    // '<' also closes the mixed-case </script> and <!-- script-state variants.
+    let script_json = |json: &str| {
+        json.replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+    };
+    let nodes_json = script_json(nodes_json);
+    let edges_json = script_json(edges_json);
     let escaped_label = repo_label
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -281,5 +290,13 @@ mod tests {
     fn test_build_html_escapes_label() {
         let html = build_html("<bad>", "[]", "[]");
         assert!(html.contains("&lt;bad&gt;"));
+    }
+    #[test]
+    fn graph_json_cannot_close_script_element() {
+        let attack = r#"[{"id":"</ScRiPt><script>document.title='EXPORT_BREAK'</script><!--", "file":"</script>"}]"#;
+        let html = build_html("control", &attack, &attack);
+        assert!(!html.contains("</ScRiPt>"));
+        assert!(!html.contains("<script>document.title="));
+        assert!(html.contains("const NODES ="));
     }
 }

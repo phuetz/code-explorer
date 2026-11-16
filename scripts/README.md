@@ -118,9 +118,9 @@ un ancien serveur.
 
 ```powershell
 .\code-explorer.cmd ask -Question "Resume ce projet en 5 lignes"
-.\code-explorer.cmd analyze -Repo D:\projects\code-explorer-from-c
-.\code-explorer.cmd docs -Repo D:\projects\code-explorer-from-c
-.\code-explorer.cmd docs -Repo D:\projects\code-explorer-from-c -Enrich
+.\code-explorer.cmd analyze -Repo C:\repos\code-explorer-from-c
+.\code-explorer.cmd docs -Repo C:\repos\code-explorer-from-c
+.\code-explorer.cmd docs -Repo C:\repos\code-explorer-from-c -Enrich
 .\code-explorer.cmd doctor
 ```
 
@@ -148,3 +148,17 @@ Equivalent :
 
 Cette commande relance les validations principales : `chat-ui` lint/tests/build,
 UI desktop lint/build, puis `cargo fmt --check` et les tests Rust CLI/MCP/Desktop.
+## Banc de pertinence des symboles
+
+`symbol-relevance-bench.py` mesure Hit@5, rappel macro/micro@5 et MRR@5 sur
+21 cas factices, avec six cas karts facultatifs. Le protocole, les limites et
+les commandes de reproduction figurent dans [le guide](../docs/symbol-relevance.md).
+
+## Publication privacy checks
+
+`python3 scripts/check-publication.py --self-test` checks tracked content,
+including gzip and binary payloads, for private network details. To add private
+project names or workstation paths, copy `scripts/private-markers.example.json`
+to the ignored `private-markers.local.json`, edit it locally, then set
+`CODE_EXPLORER_PRIVATE_MARKERS_FILE` to its absolute path. Never commit the local
+policy. Diagnostics report only file and line.

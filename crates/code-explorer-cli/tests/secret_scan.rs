@@ -48,7 +48,7 @@ fn scan_dir(root: &Path, dir: &Path, findings: &mut Vec<String>) {
             .to_string();
         for token in suspicious_tokens(&content) {
             if !is_allowed_fixture(&token) {
-                findings.push(format!("{rel}: {token}"));
+                findings.push(format!("{rel}: potential live API key (value withheld)"));
             }
         }
     }
@@ -145,5 +145,17 @@ fn tokens_with_prefix(content: &str, prefix: &str) -> Vec<String> {
 }
 
 fn is_allowed_fixture(token: &str) -> bool {
-    matches!(token, "sk-proj-1234567890abcdef" | "sk-test-secret") || token.contains("example")
+    token.contains("example")
+}
+
+#[test]
+fn secret_scan_reports_location_without_exposing_the_token() {
+    let root = tempfile::tempdir().unwrap();
+    let token = format!("sk-{}", "x".repeat(40));
+    std::fs::write(root.path().join("fixture.rs"), &token).unwrap();
+    let mut findings = Vec::new();
+    scan_dir(root.path(), root.path(), &mut findings);
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].contains("fixture.rs"));
+    assert!(!findings[0].contains(&token));
 }

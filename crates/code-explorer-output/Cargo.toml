@@ -1,4 +1,7 @@
 [package]
+publish = false
+repository.workspace = true
+homepage.workspace = true
 name = "code-explorer-output"
 version.workspace = true
 edition.workspace = true
@@ -14,3 +17,13 @@ colored = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
+
+zip.workspace = true
+regex.workspace = true
+uuid.workspace = true
+base64 = "0.22"
+
+reqwest.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true

@@ -4,7 +4,7 @@ test.describe("NexusBrain smoke", () => {
   test("loads the landing screen", async ({ page }) => {
     await page.goto("/");
 
-    await expect(page.getByRole("heading", { name: "NexusBrain" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "NexusBrain", level: 2 })).toBeVisible();
     await expect(page.getByRole("button", { name: /Select Vault Directory/i })).toBeVisible();
   });
 

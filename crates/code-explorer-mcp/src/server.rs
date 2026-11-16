@@ -6,7 +6,7 @@ use tracing::{error, info};
 use crate::backend::local::LocalBackend;
 use crate::jsonrpc::{JsonRpcRequest, JsonRpcResponse};
 use crate::transport::stdio::StdioTransport;
-use crate::{prompts, resources, tools};
+use crate::{prompts, resources};
 
 /// MCP protocol version.
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -24,6 +24,7 @@ fn server_info() -> Value {
 /// Reads JSON-RPC messages from stdin, dispatches them, and writes
 /// responses to stdout. Handles graceful shutdown on ctrl+c.
 pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result<()> {
+    backend.use_current_repo();
     // Initialize backend (load registry)
     if let Err(e) = backend.init() {
         error!("Failed to initialize backend: {e}");
@@ -118,13 +119,22 @@ pub async fn handle_request(
             // but since this came as a request, send empty success
             JsonRpcResponse::success(id, json!({}))
         }
-        "tools/list" => JsonRpcResponse::success(id, tools::definitions::tools_list_json()),
+        "tools/list" => JsonRpcResponse::success(id, backend.mcp_tools_list()),
         "tools/call" => {
             let tool_name = request
                 .params
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if !backend.mcp_tool_allowed(tool_name) {
+                let error = crate::error::McpError::UnknownTool(tool_name.to_string());
+                return JsonRpcResponse::error(
+                    id,
+                    error.error_code(),
+                    error.to_string(),
+                    Some(error.error_data()),
+                );
+            }
             let arguments = request
                 .params
                 .get("arguments")
@@ -133,12 +143,9 @@ pub async fn handle_request(
 
             match backend.call_tool(tool_name, &arguments).await {
                 Ok(result) => JsonRpcResponse::success(id, result),
-                Err(e) => JsonRpcResponse::error(
-                    id,
-                    e.error_code(),
-                    e.to_string(),
-                    Some(e.error_data()),
-                ),
+                Err(e) => {
+                    JsonRpcResponse::error(id, e.error_code(), e.to_string(), Some(e.error_data()))
+                }
             }
         }
         "resources/list" => JsonRpcResponse::success(id, resources::resource_definitions()),
@@ -218,7 +225,91 @@ mod tests {
         let resp = handle_request(&req, &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn first_hour_default_tools_exclude_sfd() {
+        let mut backend = LocalBackend::new();
+        let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+        let result = resp.result.unwrap();
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 7);
+        assert!(!tools.iter().any(|t| t["name"] == "write_sfd_draft"));
+        let call = handle_request(
+            &make_request(
+                "tools/call",
+                json!({"name": "write_sfd_draft", "arguments": {}}),
+            ),
+            &mut backend,
+        )
+        .await;
+        assert_eq!(call.error.unwrap().message, "Unknown tool: write_sfd_draft");
+    }
+
+    #[tokio::test]
+    async fn first_hour_sfd_option_adds_exactly_three_tools() {
+        let mut backend = LocalBackend::new().with_sfd_tools(true);
+        let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+        let result = resp.result.unwrap();
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 10);
+        for name in ["list_sfd_pages", "write_sfd_draft", "validate_sfd"] {
+            assert!(tools.iter().any(|t| t["name"] == name));
+            let result = backend.call_tool(name, &json!({})).await;
+            assert!(!matches!(
+                result,
+                Err(crate::error::McpError::UnknownTool(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn full_catalog_is_explicit_and_hidden_tools_are_rejected() {
+        let mut backend = LocalBackend::new();
+        let request = make_request("tools/call", json!({"name": "rename", "arguments": {}}));
+        let response = handle_request(&request, &mut backend).await;
+        assert_eq!(response.error.unwrap().message, "Unknown tool: rename");
+        backend = backend.with_all_tools(true);
+        let response = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+        assert_eq!(
+            response.result.unwrap()["tools"].as_array().unwrap().len(),
+            27
+        );
+        let response = handle_request(&request, &mut backend).await;
+        assert_ne!(response.error.unwrap().message, "Unknown tool: rename");
+    }
+
+    #[tokio::test]
+    async fn every_profile_dispatches_each_published_tool() {
+        for (all_tools, sfd_tools, count) in [
+            (false, false, 7),
+            (false, true, 10),
+            (true, false, 27),
+            (true, true, 30),
+        ] {
+            let mut backend = LocalBackend::new()
+                .with_all_tools(all_tools)
+                .with_sfd_tools(sfd_tools);
+            let response =
+                handle_request(&make_request("tools/list", json!({})), &mut backend).await;
+            let catalogue = response.result.unwrap();
+            let tools = catalogue["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), count);
+            for tool in tools {
+                let name = tool["name"].as_str().unwrap();
+                let response = handle_request(
+                    &make_request("tools/call", json!({"name": name, "arguments": {}})),
+                    &mut backend,
+                )
+                .await;
+                // Missing arguments/repository are legitimate here; an absent
+                // dispatcher arm or a contradictory profile is not.
+                if let Some(error) = response.error {
+                    assert_ne!(error.message, format!("Unknown tool: {name}"));
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -255,7 +346,10 @@ mod tests {
         let mut backend = LocalBackend::new();
 
         let unknown = handle_request(
-            &make_request("tools/call", json!({"name": "no_such_tool", "arguments": {}})),
+            &make_request(
+                "tools/call",
+                json!({"name": "no_such_tool", "arguments": {}}),
+            ),
             &mut backend,
         )
         .await;

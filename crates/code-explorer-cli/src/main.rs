@@ -1,4 +1,5 @@
 mod auth;
+mod closed_pipe;
 mod commands;
 
 use clap::{Parser, Subcommand};
@@ -6,13 +7,10 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "code-explorer",
-    about = "Graph-powered code intelligence for AI agents",
+    about = "Graph-powered code intelligence",
     version,
-    author = "Patrice Huetz <contact@example.invalid> — example.invalid",
-    long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it \
-                  via MCP (Model Context Protocol) for AI-powered code analysis.\n\n\
-                  Built by Patrice Huetz (example.invalid) — the code-intelligence companion to \
-                  Code Buddy. Books: patricehuetz.fr."
+    author = "Code Explorer contributors",
+    long_about = "Code Explorer builds a knowledge graph from your codebase and exposes it via MCP (Model Context Protocol) for code analysis."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -23,7 +21,7 @@ struct Cli {
 enum Commands {
     /// Index a repository into a knowledge graph
     #[command(
-        after_help = "Examples:\n  code-explorer analyze\n  code-explorer analyze D:\\taf\\MyProject\n  code-explorer analyze --force --verbose\n  code-explorer analyze --llm-enrich"
+        after_help = "Examples:\n  code-explorer analyze\n  code-explorer analyze C:\\repos\\MyProject\n  code-explorer analyze --force --verbose\n  code-explorer analyze --llm-enrich"
     )]
     Analyze {
         /// Path to the repository (defaults to current directory)
@@ -41,6 +39,9 @@ enum Commands {
         /// Skip git operations (index without git context)
         #[arg(long)]
         skip_git: bool,
+        /// Include generated, minified and vendored sources in the index
+        #[arg(long)]
+        include_generated: bool,
         /// Use incremental indexing (only re-parse changed files)
         #[arg(long)]
         incremental: bool,
@@ -69,18 +70,31 @@ enum Commands {
         /// Repeatable, and wins over every exclusion.
         #[arg(long = "include", value_name = "PATTERN")]
         include: Vec<String>,
-        /// Do not apply the built-in exclusions (node_modules, dist, build,
-        /// target, .next, .venv, venv, __pycache__, coverage, _archive,
-        /// backup*, *.bak, ...). --exclude still applies.
-        #[arg(long)]
+        /// See `NO_DEFAULT_EXCLUDES_HELP`. The attribute below is what `--help` prints.
+        #[arg(
+            long,
+            help = code_explorer_core::config::exclusions::NO_DEFAULT_EXCLUDES_HELP
+        )]
         no_default_excludes: bool,
         /// Refuse to index more candidate files than this, instead of running
         /// for an unbounded time. 0 removes the guard.
         #[arg(long, default_value = "50000", value_name = "N")]
         max_files: usize,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Start MCP server (stdio transport)
-    Mcp,
+    Mcp {
+        /// Default repository name or path (otherwise use the launch directory)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Include the three SFD document authoring tools
+        #[arg(long)]
+        sfd_tools: bool,
+        /// Expose the full MCP catalog instead of the seven essential tools
+        #[arg(long)]
+        all_tools: bool,
+    },
     /// Authenticate with ChatGPT (Codex OAuth) so the chat can use your
     /// ChatGPT Pro / Plus subscription instead of a separate API key.
     Login,
@@ -94,11 +108,46 @@ enum Commands {
         /// Host address to bind (default: 127.0.0.1)
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
+        /// Disable authentication on loopback only. Otherwise a session token
+        /// is generated when CODE_EXPLORER_HTTP_TOKEN is not set.
+        #[arg(long = "no-auth", alias = "insecure-no-auth")]
+        insecure_no_auth: bool,
+        /// Include the three SFD document authoring tools in the HTTP MCP API
+        #[arg(long)]
+        sfd_tools: bool,
+        /// Expose the full MCP catalog instead of the seven essential tools
+        #[arg(long)]
+        all_tools: bool,
+    },
+    /// Serve the authenticated, single-repository web chat (V1)
+    ServeChat {
+        #[arg(long, default_value = ".")]
+        repo: std::path::PathBuf,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(short, long, default_value = "3010")]
+        port: u16,
+        /// Built chat-ui directory (no source directory)
+        #[arg(long)]
+        ui: Option<std::path::PathBuf>,
+        /// Server-side provider configuration; keys are environment variable names
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
     },
     /// List indexed repositories
-    List,
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     /// Show index status for the current directory
-    Status,
+    Status {
+        /// Repository path (defaults to the current directory)
+        path: Option<String>,
+        #[arg(short, long, conflicts_with = "path", help = "Repository name or path")]
+        repo: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Diagnose an index in one pass: presence, schema, registry coherence,
     /// file coverage by extension, freshness against HEAD — and the command
     /// that repairs each problem. Exits with code 1 if the index is unusable.
@@ -106,6 +155,9 @@ enum Commands {
         after_help = "Examples:\n  code-explorer doctor\n  code-explorer doctor ../other-checkout\n  code-explorer doctor --json"
     )]
     Doctor {
+        /// Test protected secret storage in memory, without credentials or files
+        #[arg(long)]
+        secrets: bool,
         /// Path to the repository (defaults to current directory)
         #[arg(default_value = ".")]
         path: String,
@@ -122,9 +174,9 @@ enum Commands {
         #[arg(long)]
         all: bool,
     },
-    /// Search the knowledge graph
+    /// Search indexed symbol names and descriptions (not full-text literals)
     #[command(
-        after_help = "Examples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
+        after_help = "Exact symbol names rank first; identifier parts match camelCase/snake_case names. Call relationships: use context SYMBOL, not query. For literal source text, use the MCP tool search_code (literal fallback over indexed files).\n\nExamples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
     )]
     Query {
         /// Natural language search query
@@ -144,6 +196,9 @@ enum Commands {
         /// One result per line, with a short source excerpt.
         #[arg(long)]
         compact: bool,
+        /// Give third-party code equal ranking.
+        #[arg(long)]
+        include_third_party: bool,
         /// Post-process BM25 top-20 with an LLM reranker. Requires
         /// ~/.codeexplorer/chat-config.json. Returns only `limit` results.
         #[arg(long, default_value = "false")]
@@ -193,15 +248,18 @@ enum Commands {
         /// Repository name or path
         #[arg(short, long)]
         repo: Option<String>,
+        /// Exclude recognised test files and inline test symbols
+        #[arg(long)]
+        exclude_tests: bool,
     },
-    /// Measure (and show) the context an LLM agent saves by using Code Explorer
+    /// Estimate graph output vs whole-file context (not a measured agent session)
     #[command(
         after_help = "Examples:\n  code-explorer demo\n  code-explorer demo /path/to/repo --symbol PaymentService"
     )]
     Demo {
         /// Repository path to demo on (defaults to the current directory)
         path: Option<String>,
-        /// Symbol to demonstrate on (defaults to the most-called function)
+        /// Symbol to demonstrate on (defaults to a non-test application function)
         #[arg(short, long)]
         symbol: Option<String>,
     },
@@ -215,11 +273,26 @@ enum Commands {
         /// Repository name or path
         #[arg(short, long)]
         repo: Option<String>,
-        /// Analysis direction: upstream, downstream, or both
-        #[arg(short, long, default_value = "both")]
+        /// upstream: called by / potentially impacted; downstream: calls / dependencies
+        #[arg(short, long, default_value = "both", value_parser = ["upstream", "downstream", "both"])]
         direction: String,
+        /// Maximum traversal depth (1-10)
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=10))]
+        depth: u32,
+        /// Expand upstream through owning classes/structs; can add unrelated consumers
+        #[arg(long, conflicts_with = "no_owner_expansion")]
+        expand_owners: bool,
+        /// Retained for compatibility: owner expansion is disabled by default
+        #[arg(long, conflicts_with = "expand_owners")]
+        no_owner_expansion: bool,
+        /// Exclude recognised test files and inline test symbols
+        #[arg(long)]
+        exclude_tests: bool,
     },
     /// Execute a raw Cypher query
+    #[command(
+        after_help = "Examples:\n  code-explorer cypher \"MATCH (a)-[r:CALLS]->(b) RETURN r.confidence, r.reason LIMIT 5\"\n  code-explorer cypher \"MATCH (c)-[:EXTENDS*1..3]->(b) RETURN c.name, b.name\"\n\nVariable paths require explicit bounds (0..32 hops); traversal fails above 100000 expansions."
+    )]
     Cypher {
         /// Cypher query string
         query: String,
@@ -246,9 +319,18 @@ enum Commands {
     },
     /// Generate documentation from the knowledge graph
     #[command(
-        after_help = "Examples:\n  code-explorer generate html --path D:\\taf\\MyProject\n  code-explorer generate agent-skill --path D:\\taf\\MyProject\n  code-explorer generate codex-skill --path D:\\taf\\MyProject\n  code-explorer generate pdf --input D:\\taf\\docs\\V2\n  code-explorer generate html --enrich --enrich-profile strict\n  code-explorer generate all --path D:\\taf\\MyProject\n  code-explorer generate inject --path D:\\taf\\MyProject --input inject.json"
+        after_help = "Examples:\n  code-explorer generate html --path C:\\repos\\MyProject\n  code-explorer generate agent-skill --path C:\\repos\\MyProject\n  code-explorer generate codex-skill --path C:\\repos\\MyProject\n  code-explorer generate pdf --input C:\\repos\\docs\\V2\n  code-explorer generate html --enrich --enrich-profile strict\n  code-explorer generate all --path C:\\repos\\MyProject\n  code-explorer generate inject --path C:\\repos\\MyProject --input inject.json"
     )]
     Generate {
+        /// JSON result envelope; generated files and exit status are identical
+        #[arg(long)]
+        json: bool,
+        /// Explicitly allow sending documentation and source evidence to the configured external AI
+        #[arg(long)]
+        allow_external_ai: bool,
+        /// Conservative total token ceiling (input bytes + maximum output), including retries
+        #[arg(long, default_value_t = 100_000)]
+        enrich_token_budget: u64,
         /// Target: context | agents | agent-skill | codex-skill | claude-skill | wiki | skills | docs | docx | pdf | html | obsidian | process-doc | inject | all
         #[arg(
             help = "Target: context | agents | agent-skill | codex-skill | claude-skill | wiki | skills | docs | docx | pdf | html | obsidian | process-doc | inject | all"
@@ -260,18 +342,27 @@ enum Commands {
         /// Output directory for generated documentation (defaults to .codeexplorer/docs)
         #[arg(short, long)]
         output_dir: Option<String>,
+        /// Explicitly send DOCX Mermaid sources to this Kroki PNG endpoint
+        #[arg(long)]
+        kroki_url: Option<String>,
         /// Input Markdown file or directory (standalone mode for pdf, skips knowledge graph)
         #[arg(long)]
         input: Option<String>,
         /// Enrich documentation with LLM-generated prose (requires configured LLM)
         #[arg(long, default_value_t = false)]
         enrich: bool,
+        /// Include Git author names in generated client documentation (off by default)
+        #[arg(long, default_value_t = false)]
+        include_authors: bool,
         /// Enrichment profile: fast, quality, or strict
         #[arg(long, default_value = "quality")]
         enrich_profile: String,
-        /// Documentation language: auto, fr, or en
+        /// Language of the generated documents, one per document: fr or en
         #[arg(long, default_value = "fr")]
-        enrich_lang: String,
+        lang: String,
+        /// Language of the LLM prose (auto, fr or en); defaults to --lang
+        #[arg(long)]
+        enrich_lang: Option<String>,
         /// Include source citations in enriched pages
         #[arg(long, default_value_t = true)]
         enrich_citations: bool,
@@ -310,18 +401,25 @@ enum Commands {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Show temporally coupled file pairs
     Coupling {
         /// Minimum number of shared commits
         #[arg(long, default_value = "3")]
         min: u32,
+        /// Only consider commits from the last N days
+        #[arg(long, default_value = "180")]
+        since: u32,
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Show file ownership by author
     Ownership {
@@ -331,10 +429,12 @@ enum Commands {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Ask a question about the codebase using the knowledge graph + LLM
     #[command(
-        after_help = "Examples:\n  code-explorer ask \"how does authentication work?\"\n  code-explorer ask \"quels controllers appellent le WebAPI?\" --path D:\\taf\\MyProject"
+        after_help = "Examples:\n  code-explorer ask \"how does authentication work?\"\n  code-explorer ask \"quels controllers appellent le WebAPI?\" --path C:\\repos\\MyProject"
     )]
     Ask {
         /// The question to ask
@@ -342,18 +442,48 @@ enum Commands {
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
+        /// Allow model-requested rename and memory writes without further confirmation
+        #[arg(long)]
+        allow_writes: bool,
     },
-    /// Generate a combined code health report (hotspots + coupling + ownership + graph stats)
+    /// Generate a combined code health report (hotspots + coupling + ownership + graph stats),
+    /// or, with --audit / --format html, the consultant's audit report
     #[command(
-        after_help = "Examples:\n  code-explorer report\n  code-explorer report --path D:\\taf\\MyProject\n  code-explorer report --json"
+        after_help = "Examples:\n  code-explorer report\n  code-explorer report --json\n  code-explorer report --format html --output rapport-audit.html\n  code-explorer report --audit --format json --since 730\n  code-explorer report --format html --annotations audit-annotations.json"
     )]
     Report {
         /// Path to the repository (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
-        /// Output as JSON
+        /// Output as JSON (same as --format json)
         #[arg(long)]
         json: bool,
+        /// Output format: text (default), json, md, html or pdf.
+        /// html, md and pdf produce the audit report.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+        /// Build the audit report (scope, findings with file:line and the
+        /// command that reproduces each, confirmed / to-confirm sections).
+        /// Implied by --format html|md|pdf.
+        #[arg(long)]
+        audit: bool,
+        /// File to write the audit to (default rapport-audit-<repo>.<ext>)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<String>,
+        /// Git history window in days for the audit (default 365)
+        #[arg(long, value_name = "DAYS")]
+        since: Option<u32>,
+        /// Annotations file read at generation (the consultant's verdicts).
+        /// Default .codeexplorer/audit-annotations.json; a skeleton is written
+        /// there on the first run.
+        #[arg(long, value_name = "FILE")]
+        annotations: Option<String>,
+        /// Replace web and e-mail addresses written in annotation notes by
+        /// "(adresse retirée)" so the report carries none.
+        #[arg(long)]
+        redact_notes: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Test LLM configuration (validate API key and connectivity)
     #[command(after_help = "Examples:\n  code-explorer config test")]
@@ -400,7 +530,7 @@ enum Commands {
     },
     /// Import execution traces (log files) to enrich the knowledge graph
     #[command(
-        after_help = "Examples:\n  code-explorer trace-import D:\\logs\\production.log\n  code-explorer trace-import trace.csv --path D:\\taf\\MyProject"
+        after_help = "Examples:\n  code-explorer trace-import D:\\logs\\production.log\n  code-explorer trace-import trace.csv --path C:\\repos\\MyProject"
     )]
     TraceImport {
         /// Path to the log/trace file
@@ -427,7 +557,7 @@ enum Commands {
 
     /// Import external documentation (Markdown, DOCX) for GraphRAG
     #[command(
-        after_help = "Examples:\n  code-explorer rag-import ./docs\n  code-explorer rag-import D:\\Specs --path D:\\taf\\MyProject\n\nSupported formats: .md (Markdown), .docx (Microsoft Word OOXML). Other files are silently skipped."
+        after_help = "Examples:\n  code-explorer rag-import ./docs\n  code-explorer rag-import D:\\Specs --path C:\\repos\\MyProject\n\nSupported formats: .md (Markdown), .docx (Microsoft Word OOXML). Other files are silently skipped."
     )]
     RagImport {
         /// Path to the documentation directory
@@ -439,7 +569,7 @@ enum Commands {
 
     /// Analyze tracing coverage and detect dead code
     #[command(
-        after_help = "Examples:\n  code-explorer coverage LetterService\n  code-explorer coverage --json\n  code-explorer coverage LetterService --path D:\\taf\\sample-app"
+        after_help = "Examples:\n  code-explorer coverage LetterService\n  code-explorer coverage --json\n  code-explorer coverage LetterService --path C:\\repos\\sample-app"
     )]
     Coverage {
         /// Class/Service name to analyze (omit for global report)
@@ -453,12 +583,14 @@ enum Commands {
         /// Trace the full call flow and show coverage along the chain
         #[arg(long)]
         trace: bool,
+        #[command(flatten)]
+        third_party: commands::third_party::ThirdPartyArgs,
     },
     /// Lint generated documentation before delivery (residual TODOs, broken
-    /// links, unfilled GNX anchors, missing §4 Algorithmes per Sample méthodo).
+    /// links, unfilled GNX anchors, missing §4 Algorithmes per project template).
     /// Exits with code 2 if any RED-severity issue is found.
     #[command(
-        after_help = "Examples:\n  code-explorer validate-docs\n  code-explorer validate-docs --repo D:\\taf\\sample-app\n  code-explorer validate-docs --docs-dir D:\\taf\\sample-app\\livrables\\2026-04-26\n  code-explorer validate-docs --json"
+        after_help = "Examples:\n  code-explorer validate-docs\n  code-explorer validate-docs --repo C:\\repos\\sample-app\n  code-explorer validate-docs --docs-dir C:\\repos\\sample-app\\livrables\\2026-04-26\n  code-explorer validate-docs --json"
     )]
     ValidateDocs {
         /// Path to the repository (defaults to current directory)
@@ -489,6 +621,9 @@ enum Commands {
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    // Keep Rust's ignored SIGPIPE: the shared handler turns EPIPE into exit 0.
+    closed_pipe::install_panic_hook();
+
     let worker = std::thread::Builder::new()
         .name("code-explorer-main".to_string())
         .stack_size(MAIN_STACK_BYTES)
@@ -499,6 +634,9 @@ fn main() -> anyhow::Result<()> {
             runtime.block_on(Box::pin(async_main()))
         })?;
     match worker.join() {
+        Ok(Err(err)) if closed_pipe::is_closed_pipe_anyhow(&err) => {
+            std::process::exit(closed_pipe::EXIT_CODE)
+        }
         Ok(result) => result,
         Err(payload) => std::panic::resume_unwind(payload),
     }
@@ -521,7 +659,7 @@ async fn async_main() -> anyhow::Result<()> {
     let log_level = match &cli.command {
         Commands::Analyze { verbose, .. } if *verbose => tracing::Level::DEBUG,
         Commands::Analyze { .. } => tracing::Level::WARN,
-        Commands::Mcp => tracing::Level::WARN, // Quiet for stdio MCP
+        Commands::Mcp { .. } => tracing::Level::WARN, // Quiet for stdio MCP
         _ => tracing::Level::INFO,
     };
 
@@ -539,6 +677,7 @@ async fn async_main() -> anyhow::Result<()> {
             embeddings,
             verbose,
             skip_git,
+            include_generated,
             incremental,
             llm_enrich,
             llm_token_budget,
@@ -549,6 +688,7 @@ async fn async_main() -> anyhow::Result<()> {
             include,
             no_default_excludes,
             max_files,
+            third_party,
         } => {
             let docs = match (include_docs, no_docs) {
                 (true, _) => Some(true),
@@ -571,11 +711,17 @@ async fn async_main() -> anyhow::Result<()> {
                     include,
                     no_default_excludes,
                     max_files,
+                    third_party,
+                    include_generated,
                 },
             )
             .await
         }
-        Commands::Mcp => commands::mcp::run().await,
+        Commands::Mcp {
+            repo,
+            sfd_tools,
+            all_tools,
+        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools).await,
         Commands::Login => match auth::login().await {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("login failed: {e}")),
@@ -587,11 +733,34 @@ async fn async_main() -> anyhow::Result<()> {
             }
             Err(e) => Err(anyhow::anyhow!("logout failed: {e}")),
         },
-        Commands::Serve { port, host } => commands::serve::run(port, &host).await,
-        Commands::List => commands::list::run(),
-        Commands::Status => commands::status::run(),
-        Commands::Doctor { path, json } => {
-            let code = commands::doctor::run(&path, json)?;
+        Commands::Serve {
+            port,
+            host,
+            insecure_no_auth,
+            sfd_tools,
+            all_tools,
+        } => commands::serve::run(port, &host, insecure_no_auth, sfd_tools, all_tools).await,
+        Commands::ServeChat {
+            repo,
+            host,
+            port,
+            ui,
+            config,
+        } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
+        Commands::List { json } => commands::list::run(json),
+        Commands::Status { path, repo, json } => {
+            commands::status::run(path.as_deref().or(repo.as_deref()), json)
+        }
+        Commands::Doctor {
+            path,
+            json,
+            secrets,
+        } => {
+            let code = if secrets {
+                commands::doctor::check_secret_store(json)?
+            } else {
+                commands::doctor::run(&path, json)?
+            };
             if code != 0 {
                 std::process::exit(code);
             }
@@ -605,6 +774,7 @@ async fn async_main() -> anyhow::Result<()> {
             file_type,
             page,
             compact,
+            include_third_party,
             rerank,
             hybrid,
         } => {
@@ -615,6 +785,7 @@ async fn async_main() -> anyhow::Result<()> {
                 file_type.as_deref(),
                 page,
                 compact,
+                include_third_party,
                 rerank,
                 hybrid,
             )
@@ -640,9 +811,11 @@ async fn async_main() -> anyhow::Result<()> {
             )
             .await
         }
-        Commands::Context { name, repo } => {
-            commands::context_cmd::run(&name, repo.as_deref()).await
-        }
+        Commands::Context {
+            name,
+            repo,
+            exclude_tests,
+        } => commands::context_cmd::run(&name, repo.as_deref(), exclude_tests).await,
         Commands::Demo { path, symbol } => {
             commands::demo::run(path.as_deref(), symbol.as_deref()).await
         }
@@ -650,7 +823,24 @@ async fn async_main() -> anyhow::Result<()> {
             target,
             repo,
             direction,
-        } => commands::impact_cmd::run(&target, repo.as_deref(), &direction).await,
+            no_owner_expansion,
+            exclude_tests,
+            depth,
+            expand_owners,
+        } => {
+            commands::impact_cmd::run(
+                &target,
+                repo.as_deref(),
+                &direction,
+                depth as usize,
+                code_explorer_core::impact::ImpactOptions {
+                    expand_owners,
+                    exclude_tests,
+                },
+                no_owner_expansion,
+            )
+            .await
+        }
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }
@@ -658,43 +848,100 @@ async fn async_main() -> anyhow::Result<()> {
         Commands::McpInstall { scope, client } => commands::mcp_install::run(&scope, &client),
         Commands::Shell { path } => commands::shell::run(path.as_deref()).await,
         Commands::Generate {
+            json,
+            allow_external_ai,
+            enrich_token_budget,
             what,
             path,
             output_dir,
             input,
             enrich,
+            include_authors,
             enrich_profile,
+            lang,
             enrich_lang,
             enrich_citations,
             enrich_only,
             retry_queue,
             retry_at,
             traces_dir,
-        } => commands::generate::run(
-            &what,
-            path.as_deref(),
-            output_dir.as_deref(),
-            enrich,
-            &enrich_profile,
-            &enrich_lang,
-            enrich_citations,
-            enrich_only,
-            retry_queue,
-            retry_at.as_deref(),
-            traces_dir.as_deref(),
-            input.as_deref(),
-        ),
+            kroki_url,
+        } => {
+            if let Some(url) = kroki_url {
+                std::env::set_var("CODE_EXPLORER_KROKI_URL", url);
+            }
+            if json {
+                return commands::generate::run_json(
+                    path.as_deref(),
+                    output_dir.as_deref(),
+                    enrich || enrich_only || retry_queue,
+                );
+            }
+            commands::generate::run(
+                &what,
+                path.as_deref(),
+                output_dir.as_deref(),
+                enrich,
+                include_authors,
+                &enrich_profile,
+                &lang,
+                enrich_lang.as_deref(),
+                enrich_citations,
+                enrich_only,
+                retry_queue,
+                retry_at.as_deref(),
+                traces_dir.as_deref(),
+                input.as_deref(),
+                allow_external_ai,
+                enrich_token_budget,
+            )
+        }
         Commands::Watch { path } => commands::watch::run(path.as_deref()).await,
         Commands::Dashboard { path } => commands::dashboard::run(path.as_deref()),
-        Commands::Hotspots { since, path, json } => {
-            commands::hotspots::run(since, path.as_deref(), json)
-        }
-        Commands::Coupling { min, path, json } => {
-            commands::coupling_cmd::run(min, path.as_deref(), json)
-        }
-        Commands::Ownership { path, json } => commands::ownership_cmd::run(path.as_deref(), json),
-        Commands::Ask { question, path } => commands::ask::run(&question, path.as_deref()).await,
-        Commands::Report { path, json } => commands::report::run(path.as_deref(), json),
+        Commands::Hotspots {
+            since,
+            path,
+            json,
+            third_party,
+        } => commands::hotspots::run(since, path.as_deref(), json, &third_party),
+        Commands::Coupling {
+            min,
+            since,
+            path,
+            json,
+            third_party,
+        } => commands::coupling_cmd::run(min, since, path.as_deref(), json, &third_party),
+        Commands::Ownership {
+            path,
+            json,
+            third_party,
+        } => commands::ownership_cmd::run(path.as_deref(), json, &third_party),
+        Commands::Ask {
+            question,
+            path,
+            allow_writes,
+        } => commands::ask::run(&question, path.as_deref(), allow_writes).await,
+        Commands::Report {
+            path,
+            json,
+            format,
+            audit,
+            output,
+            since,
+            annotations,
+            redact_notes,
+            third_party,
+        } => commands::report::run(commands::report::ReportArgs {
+            path,
+            json,
+            format,
+            audit,
+            output,
+            since,
+            annotations,
+            redact_notes,
+            third_party,
+        }),
         Commands::Config { action } => match action.as_str() {
             "test" => tokio::task::spawn_blocking(commands::config_cmd::run_test)
                 .await
@@ -738,7 +985,14 @@ async fn async_main() -> anyhow::Result<()> {
             path,
             json,
             trace,
-        } => commands::coverage::run(target.as_deref(), path.as_deref(), json, trace),
+            third_party,
+        } => commands::coverage::run(
+            target.as_deref(),
+            path.as_deref(),
+            json,
+            trace,
+            &third_party,
+        ),
         Commands::ValidateDocs {
             repo,
             docs_dir,
@@ -747,3 +1001,41 @@ async fn async_main() -> anyhow::Result<()> {
         Commands::Workdoc { args } => commands::workdoc::run_from_args(args).await,
     }
 }
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn analyze_help_lists_every_default_exclusion_without_an_ellipsis() {
+        let cmd = Cli::command();
+        let analyze = cmd.find_subcommand("analyze").expect("analyze");
+        let arg = analyze
+            .get_arguments()
+            .find(|a| a.get_id().as_str() == "no_default_excludes")
+            .expect("flag");
+        let help = arg.get_help().expect("help").to_string();
+        assert!(
+            !help.contains("..."),
+            "the full default list must be written out:\n{help}"
+        );
+        for name in code_explorer_core::config::exclusions::DEFAULT_EXCLUDE_DIRS {
+            assert!(
+                help.contains(name),
+                "missing default exclusion `{name}` in:\n{help}"
+            );
+        }
+        for glob in code_explorer_core::config::exclusions::DEFAULT_EXCLUDE_GLOBS {
+            assert!(
+                help.contains(glob),
+                "missing default glob `{glob}` in:\n{help}"
+            );
+        }
+        assert!(help.contains("packages"), "{help}");
+        assert!(help.contains("packages.config"), "{help}");
+        assert!(help.contains(".nupkg"), "{help}");
+    }
+}
+
+pub use code_explorer_core::trf;

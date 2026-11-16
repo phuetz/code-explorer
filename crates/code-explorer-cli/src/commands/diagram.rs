@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
-use code_explorer_core::symbol::selection::find_symbols;
+use code_explorer_core::symbol::selection::select_symbol;
 use code_explorer_db::snapshot;
 
 pub fn run(
@@ -34,7 +34,7 @@ pub fn run(
     let graph = snapshot::load_snapshot(&snap_path)
         .map_err(|e| anyhow::anyhow!("Failed to load graph: {}", e))?;
 
-    let start_node = find_symbols(&graph, target).into_iter().next();
+    let start_node = select_symbol(&graph, target, None)?;
 
     let start_node = match start_node {
         Some(n) => n,

@@ -40,6 +40,10 @@ pub struct FileOwnership {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthorContribution {
     pub name: String,
+    /// Author e-mail, used only to tell apart two authors with the same name.
+    /// Never serialized: it must not reach MCP/HTTP answers, the desktop
+    /// webview or generated documents (audit 2026-10-08, I3).
+    #[serde(skip_serializing, default)]
     pub email: String,
     pub commits: u32,
     pub pct: f64,

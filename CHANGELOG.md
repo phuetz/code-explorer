@@ -3,12 +3,92 @@
 All notable changes to Code Explorer are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.2] - 2026-11-16
+
+### Analyse et recherche
+
+- Résolution des appels Rust qualifiés, des interfaces C# et des imports de
+  paquets TypeScript en monorepo ; détection des routes Django.
+- Recherche par nom exact, sous-mots camelCase et accents ; constantes et
+  fonctions shell recherchables, signalement des extraits devenus décalés.
+- Indexation des grands corpus et requêtes répétées accélérées ; le mode
+  `watch` conserve les appels des fichiers inchangés et les exclusions choisies.
+- Catalogue MCP de sept outils par défaut ; sélection ambiguë de dépôt refusée,
+  fraîcheur et troncature des réponses rendues visibles.
+
+### Interfaces et documentation
+
+- Chat sur le dépôt avec sources, accès par jeton et gestion des interruptions
+  de flux ; clés et choix de modèles isolés par fournisseur.
+- Documentation de prise en main et parcours PowerShell du premier client.
+
+### Ajouts
+
+- Rapports d’audit autonomes en HTML, Markdown, PDF et JSON : périmètre,
+  cycles, points chauds, couplage, complexité et candidats au code mort.
+  Les annotations permettent de qualifier les faux positifs ; voir les
+  [limites de l’analyse](docs/AUDIT-REPORT.md).
+- Distinction des sources du projet, des bibliothèques embarquées et du code
+  généré, avec motifs d’exclusion visibles et réintégration explicite.
+- Exports DOCX/PDF avec diagrammes Mermaid locaux et paquet Windows pouvant
+  embarquer le moteur de rendu ; voir les [prérequis](docs/windows-export.md).
+- `doctor --secrets` vérifie un aller-retour synthétique de chiffrement en
+  mémoire et signale les refus DPAPI sans stockage de repli en clair.
+
+### Corrections
+
+- Résolution des appels limitée aux familles de langages compatibles ;
+  récepteurs C# typés, méthodes d’interface et arité des génériques préservés.
+- Parcours d’impact bornés par `--depth`, expansion des propriétaires explicite
+  et exclusion optionnelle des tests dans `context` et `impact`.
+- Métadonnées de troncature dans `search_code`, constantes recherchables,
+  comparaisons numériques Cypher et propriétés des arêtes accessibles.
+- Fraîcheur de l’index fondée sur les sources, y compris les modifications
+  non commitées ; `status` accepte un chemin de dépôt.
+- Numérotation et imbrication des listes conservées dans les exports ;
+  tableaux larges présentés en cartes dans le DOCX.
+- Lanceurs Windows renommés et identifiants PowerShell réparés.
+- Documentation, résumés de licence et versions des paquets harmonisés.
+
+### Sécurité et compatibilité
+
+- `serve` exige `CODE_EXPLORER_HTTP_TOKEN`, même sur la boucle locale ;
+  `--insecure-no-auth` reste limité à celle-ci. Les lanceurs créent un jeton
+  par session. Les clés sauvegardées ne suivent pas un changement de fournisseur.
+- Accès aux brouillons et documents bornés à leurs racines, Markdown et URL
+  filtrés, requêtes de base de données soumises à une garde de lecture seule.
+- Sandbox Chromium actif par défaut ; configuration à droits restreints sous
+  Unix et protégée par DPAPI sous Windows. DPAPI exige un profil utilisateur
+  utilisable ; un refus est une erreur explicite.
+- Sommes SHA-256 et attestations prévues par le workflow de distribution.
+  La disponibilité et la signature des binaires dépendent de la release choisie.
+
+### Livraison et Windows
+
+- Numéro de version harmonisé à 0.2.2 dans la CLI, les interfaces et les
+  configurations Tauri ; contrôle automatisé des manifestes et verrous.
+- Notices des dépendances incluses dans les archives ; chemins du constructeur
+  remappés et contrôlés avant l'empaquetage.
+- Audit Git borné au dépôt demandé, stockage temporaire utilisable en l'absence
+  de profil Windows et normalisation CRLF distinguée d'un enrichissement réel.
+- Recettes Windows rendues portables (chemins, permissions, fixtures et dates).
+
+### Limites connues de cette candidate
+
+- DPAPI n'est pas validé en session interactive : les deux tests de stockage
+  Windows restent en refus code 5 en session 0 ; vérification par l'utilisateur
+  requise avant de considérer ce parcours validé.
+- ARM64, installateurs MSI/NSIS et fenêtre Tauri native non testés dans cette
+  préparation. SmartScreen après téléchargement Internet non exercé.
+- Les captures de la recette Windows portent sur une documentation synthétique
+  dans Chromium, pas sur la fenêtre native de l'application.
 
 ## [0.2.1] - 2026-09-16
 
-### Added
-- Skill Grok « code-explorer » (`skills/grok/`, copie dans le crate `code-explorer-cli`) et installateur idempotent `scripts/install-grok-skill.sh` (`--target grok|codex`, préserve les fichiers personnalisés, `--force` avec sauvegarde) avec ses tests (`scripts/test-install-grok-skill.sh`). Auteur : Grok 4.6.
+### Ajouts
+
+- Compétence d’intégration Grok et installateur idempotent pour Grok/Codex,
+  avec préservation des fichiers personnalisés et sauvegarde sous `--force`.
 
 ## [0.2.0] - 2026-09-09
 

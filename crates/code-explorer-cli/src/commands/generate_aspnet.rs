@@ -15,23 +15,92 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::Result;
-use colored::Colorize;
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
+use colored::Colorize;
+
+use crate::commands::doc_lang::{current, tr, DocLang};
+use crate::trf;
+
+/// `"<n> <noun>"` agreed in the document language (French: singular for 0
+/// and 1; English: singular for 1 only).
+fn count_noun(n: usize, fr_one: &str, fr_many: &str, en_one: &str, en_many: &str) -> String {
+    let noun = match (current(), n) {
+        (DocLang::Fr, 0 | 1) => fr_one,
+        (DocLang::Fr, _) => fr_many,
+        (DocLang::En, 1) => en_one,
+        (DocLang::En, _) => en_many,
+    };
+    format!("{} {}", n, noun)
+}
+
+// Page titles: the same text is used for the `# H1` of each page and for its
+// entry in `_index.json`, so the table of contents matches the page.
+fn title_controllers() -> &'static str {
+    tr("Contrôleurs et actions", "Controllers and actions")
+}
+fn title_routes() -> &'static str {
+    tr("Routage des URL", "Route table")
+}
+fn title_entities() -> &'static str {
+    tr("Entités", "Entities")
+}
+fn title_views() -> &'static str {
+    tr("Vues et vues partielles", "Views and partials")
+}
+fn title_areas() -> &'static str {
+    tr("Zones MVC", "MVC areas")
+}
+fn title_data_model() -> &'static str {
+    tr("Modèle de données", "Data model")
+}
+fn title_seq_http() -> &'static str {
+    tr(
+        "Diagrammes de séquence : requêtes HTTP",
+        "Sequence diagrams: HTTP requests",
+    )
+}
+fn title_seq_data() -> &'static str {
+    tr(
+        "Diagrammes de séquence : accès aux données",
+        "Sequence diagrams: data access",
+    )
+}
+fn title_services() -> &'static str {
+    tr("Couche de services", "Service layer")
+}
+fn title_external() -> &'static str {
+    tr(
+        "Services externes et intégrations",
+        "External services and integrations",
+    )
+}
+fn title_entities_detail() -> &'static str {
+    tr("Détail des entités", "Entity details")
+}
+
+/// Readable cardinality of an `AssociatesWith` edge, whose reason is an
+/// internal string such as `navigation_property:1:*`.
+fn cardinality_display(reason: &str) -> String {
+    let mut parts = reason.rsplit(':');
+    let target = parts.next().unwrap_or("");
+    let source = parts.next().unwrap_or("");
+    match (source, target) {
+        ("1", "*") => tr("1 → N (a plusieurs)", "1 → N (has many)").to_string(),
+        ("*", "1") => tr("N → 1 (appartient à)", "N → 1 (belongs to)").to_string(),
+        ("*", "*") => tr("N → N (plusieurs à plusieurs)", "N → N (many to many)").to_string(),
+        ("1", "1") => tr("1 → 1 (un à un)", "1 → 1 (one to one)").to_string(),
+        _ => format!("`{}`", reason),
+    }
+}
 
 /// Check if the graph contains any ASP.NET-specific nodes.
 pub fn has_aspnet_content(graph: &KnowledgeGraph) -> bool {
+    // A Python entity or an arbitrary *Controller is not proof of ASP.NET.
     graph.iter_nodes().any(|n| {
-        matches!(
-            n.label,
-            NodeLabel::Controller
-                | NodeLabel::ControllerAction
-                | NodeLabel::ApiEndpoint
-                | NodeLabel::DbContext
-                | NodeLabel::DbEntity
-                | NodeLabel::View
-                | NodeLabel::Area
-        )
+        n.label == NodeLabel::Import
+            && (n.properties.name == "System.Web.Mvc"
+                || n.properties.name.starts_with("Microsoft.AspNetCore.Mvc"))
     })
 }
 
@@ -57,7 +126,7 @@ pub fn generate_aspnet_docs(
         generate_controllers_doc(docs_dir, &controllers, &actions, &api_endpoints, graph)?;
         pages.push((
             "aspnet-controllers".to_string(),
-            "Contrôleurs & Actions".to_string(),
+            title_controllers().to_string(),
             "aspnet-controllers.md".to_string(),
         ));
     }
@@ -67,7 +136,7 @@ pub fn generate_aspnet_docs(
         generate_routes_doc(docs_dir, &controllers, &actions, &api_endpoints)?;
         pages.push((
             "aspnet-routes".to_string(),
-            "Table des Routes API".to_string(),
+            title_routes().to_string(),
             "aspnet-routes.md".to_string(),
         ));
     }
@@ -77,7 +146,7 @@ pub fn generate_aspnet_docs(
         generate_entities_doc(docs_dir, &entities, &db_contexts, graph)?;
         pages.push((
             "aspnet-entities".to_string(),
-            "Modèle de Données".to_string(),
+            title_entities().to_string(),
             "aspnet-entities.md".to_string(),
         ));
     }
@@ -87,7 +156,7 @@ pub fn generate_aspnet_docs(
         generate_views_doc(docs_dir, &views, &controllers, graph)?;
         pages.push((
             "aspnet-views".to_string(),
-            "Vues & Templates".to_string(),
+            title_views().to_string(),
             "aspnet-views.md".to_string(),
         ));
     }
@@ -97,7 +166,7 @@ pub fn generate_aspnet_docs(
         generate_areas_doc(docs_dir, &areas, &controllers, &views)?;
         pages.push((
             "aspnet-areas".to_string(),
-            "MVC Areas".to_string(),
+            title_areas().to_string(),
             "aspnet-areas.md".to_string(),
         ));
     }
@@ -107,7 +176,7 @@ pub fn generate_aspnet_docs(
         generate_er_diagram_doc(docs_dir, &entities, graph)?;
         pages.push((
             "aspnet-data-model".to_string(),
-            "Diagramme Entités-Relations".to_string(),
+            title_data_model().to_string(),
             "aspnet-data-model.md".to_string(),
         ));
     }
@@ -124,7 +193,7 @@ pub fn generate_aspnet_docs(
         )?;
         pages.push((
             "aspnet-seq-http".to_string(),
-            "Sequence: HTTP Request Flow".to_string(),
+            title_seq_http().to_string(),
             "aspnet-seq-http.md".to_string(),
         ));
     }
@@ -134,7 +203,7 @@ pub fn generate_aspnet_docs(
         generate_sequence_data_doc(docs_dir, &controllers, &db_contexts, &entities, graph)?;
         pages.push((
             "aspnet-seq-data".to_string(),
-            "Flux d'Accès aux Données".to_string(),
+            title_seq_data().to_string(),
             "aspnet-seq-data.md".to_string(),
         ));
     }
@@ -148,7 +217,7 @@ pub fn generate_aspnet_docs(
         generate_services_detail_doc(docs_dir, &services, &controllers, graph)?;
         pages.push((
             "aspnet-services".to_string(),
-            "Services & Repositories".to_string(),
+            title_services().to_string(),
             "aspnet-services.md".to_string(),
         ));
     }
@@ -162,7 +231,7 @@ pub fn generate_aspnet_docs(
         generate_external_services_doc(docs_dir, &ext_services, &controllers, graph)?;
         pages.push((
             "aspnet-external".to_string(),
-            "Services Externes".to_string(),
+            title_external().to_string(),
             "aspnet-external.md".to_string(),
         ));
     }
@@ -172,7 +241,7 @@ pub fn generate_aspnet_docs(
         generate_entities_detail_doc(docs_dir, &entities, graph)?;
         pages.push((
             "aspnet-entities-detail".to_string(),
-            "Détail des Entités".to_string(),
+            title_entities_detail().to_string(),
             "aspnet-entities-detail.md".to_string(),
         ));
     }
@@ -191,18 +260,14 @@ fn generate_external_services_doc(
     let out_path = docs_dir.join("aspnet-external.md");
     let mut f = std::fs::File::create(&out_path)?;
 
-    writeln!(f, "# Services Externes")?;
+    writeln!(f, "# {}", title_external())?;
     writeln!(f, "<!-- GNX:LEAD -->")?;
     writeln!(f)?;
-    writeln!(
-        f,
-        "> Documentation des {} services externes (WebAPI, WCF, REST) appelés par l'application.",
-        ext_services.len()
-    )?;
+    writeln!(f, "{}", trf!("> Documentation des {} services externes indexés ; les protocoles sont à vérifier dans leurs fichiers source.", "> Documentation of {} indexed external services; protocols must be verified in their source files.", ext_services.len()))?;
     writeln!(f)?;
 
     // Summary table (only show columns that have data)
-    writeln!(f, "## Vue d'ensemble")?;
+    writeln!(f, "{}", tr("## Vue d'ensemble", "## Overview"))?;
     writeln!(f)?;
     let has_urls = ext_services
         .iter()
@@ -212,10 +277,24 @@ fn generate_external_services_doc(
         .any(|s| !s.properties.file_path.is_empty());
 
     if has_urls && has_files {
-        writeln!(f, "| Service | Type | Endpoint | Fichier |")?;
+        writeln!(
+            f,
+            "{}",
+            tr(
+                "| Service | Type | Point d'accès | Fichier |",
+                "| Service | Type | Endpoint | File |"
+            )
+        )?;
         writeln!(f, "|---------|------|----------|---------|")?;
     } else if has_urls {
-        writeln!(f, "| Service | Type | Endpoint |")?;
+        writeln!(
+            f,
+            "{}",
+            tr(
+                "| Service | Type | Point d'accès |",
+                "| Service | Type | Endpoint |"
+            )
+        )?;
         writeln!(f, "|---------|------|----------|")?;
     } else {
         writeln!(f, "| Service | Type |")?;
@@ -276,21 +355,45 @@ fn generate_external_services_doc(
         writeln!(f)?;
 
         if let Some(desc) = &svc.properties.description {
-            writeln!(f, "**Endpoint :** `{}`", desc)?;
+            writeln!(
+                f,
+                "{}",
+                trf!("**Point d'accès :** `{}`", "**Endpoint:** `{}`", desc)
+            )?;
             writeln!(f)?;
         }
 
         if !methods.is_empty() {
-            writeln!(f, "### Méthodes disponibles ({})", methods.len())?;
+            writeln!(
+                f,
+                "{}",
+                trf!(
+                    "### Méthodes disponibles ({})",
+                    "### Available methods ({})",
+                    methods.len()
+                )
+            )?;
             writeln!(f)?;
-            writeln!(f, "| Méthode | Type retour |")?;
+            writeln!(
+                f,
+                "{}",
+                tr("| Méthode | Type de retour |", "| Method | Return type |")
+            )?;
             writeln!(f, "|---------|-------------|")?;
             for m in methods.iter().take(25) {
                 let ret = m.properties.return_type.as_deref().unwrap_or("-");
                 writeln!(f, "| `{}` | {} |", m.properties.name, ret)?;
             }
             if methods.len() > 25 {
-                writeln!(f, "| ... | +{} méthodes |", methods.len() - 25)?;
+                writeln!(
+                    f,
+                    "{}",
+                    trf!(
+                        "| ... | +{} méthodes |",
+                        "| ... | +{} more methods |",
+                        methods.len() - 25
+                    )
+                )?;
             }
             writeln!(f)?;
         }
@@ -307,7 +410,15 @@ fn generate_external_services_doc(
             .collect();
 
         if !callers.is_empty() {
-            writeln!(f, "**Appelé par :** {}", callers.join(", "))?;
+            writeln!(
+                f,
+                "{}",
+                trf!(
+                    "**Appelé par :** {}",
+                    "**Called by:** {}",
+                    callers.join(", ")
+                )
+            )?;
             writeln!(f)?;
         }
     }
@@ -330,13 +441,17 @@ fn generate_entities_detail_doc(
     let out_path = docs_dir.join("aspnet-entities-detail.md");
     let mut f = std::fs::File::create(&out_path)?;
 
-    writeln!(f, "# Détail des Entités")?;
+    writeln!(f, "# {}", title_entities_detail())?;
     writeln!(f, "<!-- GNX:LEAD -->")?;
     writeln!(f)?;
     writeln!(
         f,
-        "> Propriétés, types et relations de chaque entité Entity Framework ({} entités).",
-        entities.len()
+        "{}",
+        trf!(
+            "> Propriétés, types et relations de chaque entité de données ({} entités).",
+            "> Properties, types and relationships of each data entity ({} entities).",
+            entities.len()
+        )
     )?;
     writeln!(f)?;
 
@@ -346,8 +461,12 @@ fn generate_entities_detail_doc(
         writeln!(f)?;
         writeln!(
             f,
-            "**Fichier :** `{}`",
-            entity.properties.file_path.replace('\\', "/")
+            "{}",
+            trf!(
+                "**Fichier :** `{}`",
+                "**File:** `{}`",
+                entity.properties.file_path.replace('\\', "/")
+            )
         )?;
         writeln!(f)?;
 
@@ -361,16 +480,28 @@ fn generate_entities_detail_doc(
             .collect();
 
         if !props.is_empty() {
-            writeln!(f, "### Propriétés ({})", props.len())?;
+            writeln!(
+                f,
+                "{}",
+                trf!("### Propriétés ({})", "### Properties ({})", props.len())
+            )?;
             writeln!(f)?;
-            writeln!(f, "| Propriété | Type |")?;
+            writeln!(f, "{}", tr("| Propriété | Type |", "| Property | Type |"))?;
             writeln!(f, "|-----------|------|")?;
             for p in props.iter().take(50) {
                 let ptype = p.properties.return_type.as_deref().unwrap_or("-");
                 writeln!(f, "| `{}` | {} |", p.properties.name, ptype)?;
             }
             if props.len() > 50 {
-                writeln!(f, "| ... | +{} propriétés |", props.len() - 50)?;
+                writeln!(
+                    f,
+                    "{}",
+                    trf!(
+                        "| ... | +{} propriétés |",
+                        "| ... | +{} more properties |",
+                        props.len() - 50
+                    )
+                )?;
             }
             writeln!(f)?;
         }
@@ -396,7 +527,15 @@ fn generate_entities_detail_doc(
             let unique: HashSet<String> = nav_rels.into_iter().collect();
             let mut sorted: Vec<String> = unique.into_iter().collect();
             sorted.sort();
-            writeln!(f, "**Relations :** {}", sorted.join(", "))?;
+            writeln!(
+                f,
+                "{}",
+                trf!(
+                    "**Relations :** {}",
+                    "**Relationships:** {}",
+                    sorted.join(", ")
+                )
+            )?;
             writeln!(f)?;
         }
     }
@@ -420,27 +559,38 @@ fn generate_services_detail_doc(
     let out_path = docs_dir.join("aspnet-services.md");
     let mut f = std::fs::File::create(&out_path)?;
 
-    writeln!(f, "# Services & Repositories")?;
+    writeln!(f, "# {}", title_services())?;
     writeln!(f, "<!-- GNX:LEAD -->")?;
     writeln!(f)?;
     writeln!(
         f,
-        "> Documentation des {} services et repositories de la couche métier.",
-        services.len()
+        "{}",
+        trf!(
+            "> Documentation des services et dépôts de la couche métier ({}).",
+            "> Documentation of the business-layer services and repositories ({}).",
+            services.len()
+        )
     )?;
     writeln!(f)?;
 
     // Summary table
-    writeln!(f, "## Vue d'ensemble")?;
+    writeln!(f, "{}", tr("## Vue d'ensemble", "## Overview"))?;
     writeln!(f)?;
-    writeln!(f, "| Service | Type | Fichier | Méthodes |")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "| Service | Type | Fichier | Méthodes |",
+            "| Service | Type | File | Methods |"
+        )
+    )?;
     writeln!(f, "|---------|------|---------|----------|")?;
 
     for svc in services {
         let svc_type = if svc.label == NodeLabel::Service {
-            "Service"
+            tr("Service", "Service")
         } else {
-            "Repository"
+            tr("Dépôt", "Repository")
         };
 
         // Count methods belonging to this service (same file)
@@ -472,15 +622,19 @@ fn generate_services_detail_doc(
         writeln!(f)?;
 
         let svc_type = if svc.label == NodeLabel::Service {
-            "Service"
+            tr("Service", "Service")
         } else {
-            "Repository"
+            tr("Dépôt", "Repository")
         };
         writeln!(
             f,
-            "**Type :** {} | **Fichier :** `{}`",
-            svc_type,
-            svc.properties.file_path.replace('\\', "/")
+            "{}",
+            trf!(
+                "**Type :** {} | **Fichier :** `{}`",
+                "**Type:** {} | **File:** `{}`",
+                svc_type,
+                svc.properties.file_path.replace('\\', "/")
+            )
         )?;
         writeln!(f)?;
 
@@ -507,7 +661,11 @@ fn generate_services_detail_doc(
         deps.sort();
         deps.dedup();
         if !deps.is_empty() {
-            writeln!(f, "**Dépendances injectées :**")?;
+            writeln!(
+                f,
+                "{}",
+                tr("**Dépendances injectées :**", "**Injected dependencies:**")
+            )?;
             for dep in &deps {
                 writeln!(f, "- `{}`", dep)?;
             }
@@ -526,21 +684,48 @@ fn generate_services_detail_doc(
             .collect();
 
         if !methods.is_empty() {
-            writeln!(f, "### Méthodes ({})", methods.len())?;
+            writeln!(
+                f,
+                "{}",
+                trf!("### Méthodes ({})", "### Methods ({})", methods.len())
+            )?;
             writeln!(f)?;
-            writeln!(f, "| Méthode | Paramètres | Type retour |")?;
+            writeln!(
+                f,
+                "{}",
+                tr(
+                    "| Méthode | Paramètres | Type de retour |",
+                    "| Method | Parameters | Return type |"
+                )
+            )?;
             writeln!(f, "|---------|-----------|-------------|")?;
             for m in methods.iter().take(30) {
                 let params = m
                     .properties
                     .parameter_count
-                    .map(|c| format!("{} params", c))
+                    .map(|c| {
+                        count_noun(
+                            c as usize,
+                            "paramètre",
+                            "paramètres",
+                            "parameter",
+                            "parameters",
+                        )
+                    })
                     .unwrap_or_else(|| "-".to_string());
                 let ret = m.properties.return_type.as_deref().unwrap_or("-");
                 writeln!(f, "| `{}` | {} | {} |", m.properties.name, params, ret)?;
             }
             if methods.len() > 30 {
-                writeln!(f, "| ... | +{} méthodes | |", methods.len() - 30)?;
+                writeln!(
+                    f,
+                    "{}",
+                    trf!(
+                        "| ... | +{} méthodes | |",
+                        "| ... | +{} more methods | |",
+                        methods.len() - 30
+                    )
+                )?;
             }
             writeln!(f)?;
         }
@@ -560,7 +745,15 @@ fn generate_services_detail_doc(
             .collect();
 
         if !callers.is_empty() {
-            writeln!(f, "**Utilisé par :** {}", callers.join(", "))?;
+            writeln!(
+                f,
+                "{}",
+                trf!(
+                    "**Utilisé par :** {}",
+                    "**Used by:** {}",
+                    callers.join(", ")
+                )
+            )?;
             writeln!(f)?;
         }
     }
@@ -593,14 +786,36 @@ fn generate_controllers_doc(
     let path = docs_dir.join("aspnet-controllers.md");
     let mut f = std::fs::File::create(path)?;
 
-    writeln!(f, "# Controllers & Actions")?;
+    writeln!(f, "# {}", title_controllers())?;
     writeln!(f)?;
     writeln!(
         f,
-        "This project contains **{} controllers** with **{} MVC actions** and **{} API endpoints**.",
-        controllers.len(),
-        actions.len(),
-        api_endpoints.len()
+        "{}",
+        trf!(
+            "Ce projet contient **{}**, **{}** et **{}**.",
+            "This project contains **{}** with **{}** and **{}**.",
+            count_noun(
+                controllers.len(),
+                "contrôleur",
+                "contrôleurs",
+                "controller",
+                "controllers"
+            ),
+            count_noun(
+                actions.len(),
+                "action MVC",
+                "actions MVC",
+                "MVC action",
+                "MVC actions"
+            ),
+            count_noun(
+                api_endpoints.len(),
+                "point d'accès API",
+                "points d'accès API",
+                "API endpoint",
+                "API endpoints"
+            )
+        )
     )?;
     writeln!(f)?;
 
@@ -608,13 +823,25 @@ fn generate_controllers_doc(
         let area = ctrl.properties.area_name.as_deref().unwrap_or("");
         writeln!(f, "## {}", ctrl.properties.name)?;
         writeln!(f)?;
-        writeln!(f, "- **Fichier :** `{}`", ctrl.properties.file_path)?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "- **Fichier :** `{}`",
+                "- **File:** `{}`",
+                ctrl.properties.file_path
+            )
+        )?;
         if !area.is_empty() {
-            writeln!(f, "- **Area :** {}", area)?;
+            writeln!(f, "{}", trf!("- **Zone :** {}", "- **Area:** {}", area))?;
         }
         if let Some(route) = ctrl.properties.route_template.as_deref() {
             if !route.is_empty() && route != "(convention)" {
-                writeln!(f, "- **Route :** `{}`", route)?;
+                writeln!(
+                    f,
+                    "{}",
+                    trf!("- **Routage :** `{}`", "- **Route:** `{}`", route)
+                )?;
             }
         }
         writeln!(f)?;
@@ -629,7 +856,14 @@ fn generate_controllers_doc(
         if !ctrl_actions.is_empty() {
             writeln!(f, "### Actions")?;
             writeln!(f)?;
-            writeln!(f, "| Méthode | Action | Route | Modèle | Type retour |")?;
+            writeln!(
+                f,
+                "{}",
+                tr(
+                    "| Méthode HTTP | Action | URL | Modèle | Type de retour |",
+                    "| HTTP method | Action | Route | Model | Return type |"
+                )
+            )?;
             writeln!(f, "|--------|--------|-------|-------|-------------|")?;
 
             for action in ctrl_actions {
@@ -681,7 +915,7 @@ fn generate_controllers_doc(
             .collect();
 
         if !dep_rels.is_empty() {
-            writeln!(f, "### Dependencies")?;
+            writeln!(f, "{}", tr("### Dépendances", "### Dependencies"))?;
             writeln!(f)?;
             writeln!(f, "```mermaid")?;
             writeln!(f, "graph LR")?;
@@ -729,7 +963,7 @@ fn generate_routes_doc(
     let path = docs_dir.join("aspnet-routes.md");
     let mut f = std::fs::File::create(path)?;
 
-    writeln!(f, "# API & Route Table")?;
+    writeln!(f, "# {}", title_routes())?;
     writeln!(f)?;
 
     // Collect all routes
@@ -753,7 +987,14 @@ fn generate_routes_doc(
 
     routes.sort_by(|a, b| a.1.cmp(b.1));
 
-    writeln!(f, "| Méthode | Route | Action | Contrôleur | Type |")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "| Méthode HTTP | URL | Action | Contrôleur | Type |",
+            "| HTTP method | Route | Action | Controller | Type |"
+        )
+    )?;
     writeln!(f, "|--------|-------|--------|------------|------|")?;
     for (method, route, action, controller, kind) in &routes {
         writeln!(
@@ -765,14 +1006,23 @@ fn generate_routes_doc(
     writeln!(f)?;
 
     // Summary by HTTP method
-    writeln!(f, "## Summary")?;
+    writeln!(f, "{}", tr("## Synthèse", "## Summary"))?;
     writeln!(f)?;
     let mut method_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for (method, _, _, _, _) in &routes {
         *method_counts.entry(method).or_default() += 1;
     }
     for (method, count) in &method_counts {
-        writeln!(f, "- **{}**: {} routes", method, count)?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "- **{}** : {}",
+                "- **{}**: {}",
+                method,
+                count_noun(*count, "point d'accès", "points d'accès", "route", "routes")
+            )
+        )?;
     }
 
     Ok(())
@@ -789,13 +1039,23 @@ fn generate_entities_doc(
     let path = docs_dir.join("aspnet-entities.md");
     let mut f = std::fs::File::create(path)?;
 
-    writeln!(f, "# Entity Data Model")?;
+    writeln!(f, "# {}", title_entities())?;
     writeln!(f)?;
     writeln!(
         f,
-        "This project defines **{} entities** across **{} DbContext(s)**.",
-        entities.len(),
-        db_contexts.len()
+        "{}",
+        trf!(
+            "Ce projet définit **{}** dans **{}**.",
+            "This project defines **{}** across **{}**.",
+            count_noun(entities.len(), "entité", "entités", "entity", "entities"),
+            count_noun(
+                db_contexts.len(),
+                "contexte de données (DbContext)",
+                "contextes de données (DbContext)",
+                "DbContext",
+                "DbContexts"
+            )
+        )
     )?;
     writeln!(f)?;
 
@@ -803,9 +1063,25 @@ fn generate_entities_doc(
     for ctx in db_contexts {
         writeln!(f, "## {}", ctx.properties.name)?;
         writeln!(f)?;
-        writeln!(f, "- **File:** `{}`", ctx.properties.file_path)?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "- **Fichier :** `{}`",
+                "- **File:** `{}`",
+                ctx.properties.file_path
+            )
+        )?;
         if let Some(cs) = &ctx.properties.connection_string_name {
-            writeln!(f, "- **Connection String:** `{}`", cs)?;
+            writeln!(
+                f,
+                "{}",
+                trf!(
+                    "- **Chaîne de connexion :** `{}`",
+                    "- **Connection string:** `{}`",
+                    cs
+                )
+            )?;
         }
         writeln!(f)?;
 
@@ -816,9 +1092,20 @@ fn generate_entities_doc(
             .collect();
 
         if !mapped.is_empty() {
-            writeln!(f, "### Entity Sets")?;
+            writeln!(
+                f,
+                "{}",
+                tr("### Ensembles d'entités (DbSet)", "### Entity sets")
+            )?;
             writeln!(f)?;
-            writeln!(f, "| Entity | DbSet Property |")?;
+            writeln!(
+                f,
+                "{}",
+                tr(
+                    "| Entité | Propriété DbSet |",
+                    "| Entity | DbSet property |"
+                )
+            )?;
             writeln!(f, "|--------|---------------|")?;
             for rel in &mapped {
                 let entity_name = rel.reason.split(':').nth(1).unwrap_or(&rel.target_id);
@@ -833,16 +1120,36 @@ fn generate_entities_doc(
     for entity in entities {
         writeln!(f, "## {}", entity.properties.name)?;
         writeln!(f)?;
-        writeln!(f, "- **File:** `{}`", entity.properties.file_path)?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "- **Fichier :** `{}`",
+                "- **File:** `{}`",
+                entity.properties.file_path
+            )
+        )?;
         if let Some(table) = &entity.properties.db_table_name {
-            writeln!(f, "- **Table:** `{}`", table)?;
+            writeln!(
+                f,
+                "{}",
+                trf!("- **Table :** `{}`", "- **Table:** `{}`", table)
+            )?;
         }
         writeln!(f)?;
 
         // Data annotations
         if let Some(annotations) = &entity.properties.data_annotations {
             if !annotations.is_empty() {
-                writeln!(f, "**Data Annotations:** {}", annotations.join(", "))?;
+                writeln!(
+                    f,
+                    "{}",
+                    trf!(
+                        "**Annotations de données :** {}",
+                        "**Data annotations:** {}",
+                        annotations.join(", ")
+                    )
+                )?;
                 writeln!(f)?;
             }
         }
@@ -854,14 +1161,21 @@ fn generate_entities_doc(
             .collect();
 
         if !associations.is_empty() {
-            writeln!(f, "### Relationships")?;
+            writeln!(f, "{}", tr("### Relations", "### Relationships"))?;
             writeln!(f)?;
-            writeln!(f, "| Target | Cardinality | Source |")?;
+            writeln!(
+                f,
+                "{}",
+                tr(
+                    "| Cible | Cardinalité | Source |",
+                    "| Target | Cardinality | Source |"
+                )
+            )?;
             writeln!(f, "|--------|------------|--------|")?;
             for rel in &associations {
                 let target_name = rel.target_id.rsplit(':').next().unwrap_or(&rel.target_id);
                 let source_name = rel.source_id.rsplit(':').next().unwrap_or(&rel.source_id);
-                let card = &rel.reason;
+                let card = cardinality_display(&rel.reason);
                 writeln!(f, "| {} | {} | {} |", target_name, card, source_name)?;
             }
             writeln!(f)?;
@@ -946,43 +1260,99 @@ fn generate_views_doc(
         .copied()
         .collect();
 
-    writeln!(f, "# Views & Templates")?;
+    writeln!(f, "# {}", title_views())?;
     writeln!(f)?;
     writeln!(
         f,
-        "Total: **{} vues** (hors copies de déploiement)",
-        source_views.len()
+        "{}",
+        trf!(
+            "Total : **{}** (hors copies de déploiement)",
+            "Total: **{}** (excluding deployment copies)",
+            count_noun(source_views.len(), "vue", "vues", "view", "views")
+        )
     )?;
     writeln!(f)?;
 
     // Summary stats
-    writeln!(f, "| Catégorie | Nombre |")?;
+    writeln!(
+        f,
+        "{}",
+        tr("| Catégorie | Nombre |", "| Category | Count |")
+    )?;
     writeln!(f, "|-----------|--------|")?;
-    writeln!(f, "| Vues avec **grille Telerik** | {} |", grid_views.len())?;
     writeln!(
         f,
-        "| Vues avec **formulaire** (Html.BeginForm) | {} |",
-        form_views.len()
+        "{}",
+        trf!(
+            "| Vues avec **composants UI** | {} |",
+            "| Views with **UI components** | {} |",
+            grid_views.len()
+        )
     )?;
     writeln!(
         f,
-        "| Vues avec **modèle typé** (@model) | {} |",
-        typed_views.len()
+        "{}",
+        trf!(
+            "| Vues avec **grille Telerik** | {} |",
+            "| Views with a **Telerik grid** | {} |",
+            grid_views.len()
+        )
     )?;
     writeln!(
         f,
-        "| **Vues partielles** (_*.cshtml) | {} |",
-        partial_views.len()
+        "{}",
+        trf!(
+            "| Vues avec **formulaire** (Html.BeginForm) | {} |",
+            "| Views with a **form** (Html.BeginForm) | {} |",
+            form_views.len()
+        )
+    )?;
+    writeln!(
+        f,
+        "{}",
+        trf!(
+            "| Vues avec **modèle typé** (@model) | {} |",
+            "| Views with a **typed model** (@model) | {} |",
+            typed_views.len()
+        )
+    )?;
+    writeln!(
+        f,
+        "{}",
+        trf!(
+            "| **Vues partielles** (_*.cshtml) | {} |",
+            "| **Partial views** (_*.cshtml) | {} |",
+            partial_views.len()
+        )
     )?;
     writeln!(f)?;
 
     // Section 1: Views with Telerik Grids (most important)
     if !grid_views.is_empty() {
-        writeln!(f, "## Vues avec grille Telerik ({}) ⚡", grid_views.len())?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "## Vues avec composants UI ({}) ⚡",
+                "## Views with UI components ({}) ⚡",
+                grid_views.len()
+            )
+        )?;
         writeln!(f)?;
-        writeln!(f, "> Ces vues contiennent des grilles de données Telerik — les écrans les plus complexes.")?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "> Ces vues contiennent des composants UI indexés.",
+                "> These views contain indexed UI components."
+            )
+        )?;
         writeln!(f)?;
-        writeln!(f, "| Vue | Écran | Modèle |")?;
+        writeln!(
+            f,
+            "{}",
+            tr("| Vue | Écran | Modèle |", "| View | Screen | Model |")
+        )?;
         writeln!(f, "|-----|-------|--------|")?;
         for view in &grid_views {
             let filename = view
@@ -1000,14 +1370,30 @@ fn generate_views_doc(
 
     // Section 2: Views with Forms
     if !form_views.is_empty() {
-        writeln!(f, "## Vues avec formulaire ({}) 📝", form_views.len())?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "## Vues avec formulaire ({}) 📝",
+                "## Views with a form ({}) 📝",
+                form_views.len()
+            )
+        )?;
         writeln!(f)?;
         writeln!(
             f,
-            "> Ces vues contiennent des formulaires de saisie qui envoient des données au serveur."
+            "{}",
+            tr(
+                "> Ces vues contiennent des formulaires de saisie qui envoient des données au serveur.",
+                "> These views contain input forms that send data to the server."
+            )
         )?;
         writeln!(f)?;
-        writeln!(f, "| Vue | Écran | Modèle |")?;
+        writeln!(
+            f,
+            "{}",
+            tr("| Vue | Écran | Modèle |", "| View | Screen | Model |")
+        )?;
         writeln!(f, "|-----|-------|--------|")?;
         for view in &form_views {
             let filename = view
@@ -1024,7 +1410,11 @@ fn generate_views_doc(
     }
 
     // Section 3: All views grouped by screen/controller
-    writeln!(f, "## Toutes les vues par écran")?;
+    writeln!(
+        f,
+        "{}",
+        tr("## Toutes les vues par écran", "## All views by screen")
+    )?;
     writeln!(f)?;
 
     let mut grouped: BTreeMap<String, Vec<&&&GraphNode>> = BTreeMap::new();
@@ -1034,9 +1424,27 @@ fn generate_views_doc(
     }
 
     for (folder, folder_views) in &grouped {
-        writeln!(f, "### {} ({} vues)", folder, folder_views.len())?;
+        writeln!(
+            f,
+            "### {} ({})",
+            folder,
+            count_noun(
+                folder_views.len(),
+                tr("vue", "view"),
+                tr("vues", "views"),
+                "view",
+                "views"
+            )
+        )?;
         writeln!(f)?;
-        writeln!(f, "| Vue | Type | Modèle | Layout |")?;
+        writeln!(
+            f,
+            "{}",
+            tr(
+                "| Vue | Type | Modèle | Disposition |",
+                "| View | Type | Model | Layout |"
+            )
+        )?;
         writeln!(f, "|-----|------|--------|--------|")?;
 
         for view in folder_views {
@@ -1053,17 +1461,17 @@ fn generate_views_doc(
             let has_form = views_with_form.contains(&view.properties.file_path);
 
             let type_str = if is_partial && has_grid {
-                "Partielle ⚡"
+                tr("Partielle ⚡", "Partial ⚡")
             } else if is_partial {
-                "Partielle"
+                tr("Partielle", "Partial")
             } else if has_grid && has_form {
                 "⚡📝"
             } else if has_grid {
-                "⚡ Grille"
+                tr("⚡ Grille", "⚡ Grid")
             } else if has_form {
-                "📝 Formulaire"
+                tr("📝 Formulaire", "📝 Form")
             } else {
-                "Vue"
+                tr("Vue", "View")
             };
 
             writeln!(
@@ -1094,7 +1502,7 @@ fn extract_view_folder(file_path: &str) -> String {
             return parts.next().unwrap_or("Shared").to_string();
         }
     }
-    "Autres".to_string()
+    tr("Autres", "Other").to_string()
 }
 
 // ─── Areas Documentation ────────────────────────────────────────────────
@@ -1108,12 +1516,16 @@ fn generate_areas_doc(
     let path = docs_dir.join("aspnet-areas.md");
     let mut f = std::fs::File::create(path)?;
 
-    writeln!(f, "# MVC Areas")?;
+    writeln!(f, "# {}", title_areas())?;
     writeln!(f)?;
     writeln!(
         f,
-        "This project is organized into **{} areas**.",
-        areas.len()
+        "{}",
+        trf!(
+            "Ce projet est organisé en **{}**.",
+            "This project is organized into **{}**.",
+            count_noun(areas.len(), "zone", "zones", "area", "areas")
+        )
     )?;
     writeln!(f)?;
 
@@ -1123,7 +1535,7 @@ fn generate_areas_doc(
             .area_name
             .as_deref()
             .unwrap_or(&area.properties.name);
-        writeln!(f, "## Area: {}", area_name)?;
+        writeln!(f, "{}", trf!("## Zone : {}", "## Area: {}", area_name))?;
         writeln!(f)?;
 
         // Controllers in this area
@@ -1133,7 +1545,15 @@ fn generate_areas_doc(
             .collect();
 
         if !area_controllers.is_empty() {
-            writeln!(f, "### Controllers ({})", area_controllers.len())?;
+            writeln!(
+                f,
+                "{}",
+                trf!(
+                    "### Contrôleurs ({})",
+                    "### Controllers ({})",
+                    area_controllers.len()
+                )
+            )?;
             writeln!(f)?;
             for ctrl in &area_controllers {
                 writeln!(
@@ -1152,7 +1572,11 @@ fn generate_areas_doc(
             .collect();
 
         if !area_views.is_empty() {
-            writeln!(f, "### Views ({})", area_views.len())?;
+            writeln!(
+                f,
+                "{}",
+                trf!("### Vues ({})", "### Views ({})", area_views.len())
+            )?;
             writeln!(f)?;
             for view in &area_views {
                 writeln!(f, "- `{}`", view.properties.file_path)?;
@@ -1174,12 +1598,17 @@ fn generate_er_diagram_doc(
     let path = docs_dir.join("aspnet-data-model.md");
     let mut f = std::fs::File::create(path)?;
 
-    writeln!(f, "# Modèle de Données")?;
+    writeln!(f, "# {}", title_data_model())?;
     writeln!(f)?;
+    let _detected = count_noun(entities.len(), "entité", "entités", "entity", "entities");
     writeln!(
         f,
-        "> {} entités détectées dans le modèle Entity Framework.",
-        entities.len()
+        "{}",
+        trf!(
+            "> {} entités détectées dans le modèle de données.",
+            "> {} entities detected in the data model.",
+            entities.len()
+        )
     )?;
     writeln!(f)?;
 
@@ -1225,7 +1654,7 @@ fn generate_er_diagram_doc(
     // Group entities by business domain (heuristic based on name)
     let domains: Vec<(&str, Vec<&str>)> = vec![
         (
-            "Catalog & Pricing",
+            tr("Catalogue et tarifs", "Catalog and pricing"),
             vec![
                 "PRODUCT",
                 "PRODUCTCATEGORY",
@@ -1244,7 +1673,7 @@ fn generate_er_diagram_doc(
             ],
         ),
         (
-            "Orders & Items",
+            tr("Commandes et lignes", "Orders and items"),
             vec![
                 "ORDER",
                 "ORDERELIGIBLE",
@@ -1256,11 +1685,11 @@ fn generate_er_diagram_doc(
             ],
         ),
         (
-            "Payments & Invoices",
+            tr("Paiements et factures", "Payments and invoices"),
             vec!["PAYMENT", "PAYMENTLINE", "ADJUSTLINE", "REF_PAYSTATUS"],
         ),
         (
-            "Users & Permissions",
+            tr("Utilisateurs et droits", "Users and permissions"),
             vec![
                 "USER",
                 "PROFILE",
@@ -1274,7 +1703,7 @@ fn generate_er_diagram_doc(
             ],
         ),
         (
-            "Reference Data",
+            tr("Données de référence", "Reference data"),
             vec![
                 "REFTYPECUSTOMER",
                 "REFTYPEITEM",
@@ -1292,7 +1721,7 @@ fn generate_er_diagram_doc(
             ],
         ),
         (
-            "Documents & Templates",
+            tr("Documents et modèles", "Documents and templates"),
             vec![
                 "DOCUMENTTEMPLATE",
                 "TEMPLATELINK",
@@ -1305,8 +1734,15 @@ fn generate_er_diagram_doc(
     ];
 
     // Entity table with file paths
-    writeln!(f, "## Liste des entités\n")?;
-    writeln!(f, "| Entité | Fichier | Relations |")?;
+    writeln!(f, "{}\n", tr("## Liste des entités", "## Entity list"))?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "| Entité | Fichier | Relations |",
+            "| Entity | File | Relationships |"
+        )
+    )?;
     writeln!(f, "|--------|---------|-----------|")?;
     for entity in entities {
         let rel_count = adjacency
@@ -1390,7 +1826,7 @@ fn generate_er_diagram_doc(
         .collect();
 
     if !unclassified.is_empty() {
-        writeln!(f, "## Autres entités\n")?;
+        writeln!(f, "{}\n", tr("## Autres entités", "## Other entities"))?;
         for entity in &unclassified {
             writeln!(
                 f,
@@ -1403,7 +1839,11 @@ fn generate_er_diagram_doc(
 
     writeln!(
         f,
-        "> This diagram is auto-generated from the knowledge graph. Entity properties are extracted from data annotations and .edmx models."
+        "{}",
+        tr(
+            "> Ce diagramme est généré automatiquement à partir du graphe de connaissances. Les propriétés des entités sont extraites des annotations de données et des modèles .edmx.",
+            "> This diagram is generated automatically from the knowledge graph. Entity properties are extracted from data annotations and .edmx models."
+        )
     )?;
 
     Ok(())
@@ -1424,11 +1864,15 @@ fn generate_sequence_http_doc(
     let path = docs_dir.join("aspnet-seq-http.md");
     let mut f = std::fs::File::create(path)?;
 
-    writeln!(f, "# Sequence Diagrams: HTTP Request Flow")?;
+    writeln!(f, "# {}", title_seq_http())?;
     writeln!(f)?;
     writeln!(
         f,
-        "These diagrams show the lifecycle of HTTP requests through the ASP.NET MVC pipeline, from client to response."
+        "{}",
+        tr(
+            "Ces diagrammes montrent le cycle de vie des requêtes HTTP dans la chaîne de traitement ASP.NET MVC, du client jusqu'à la réponse.",
+            "These diagrams show the lifecycle of HTTP requests through the ASP.NET MVC pipeline, from client to response."
+        )
     )?;
     writeln!(f)?;
 
@@ -1489,7 +1933,15 @@ fn generate_sequence_http_doc(
     let top_ctrls: Vec<&&GraphNode> = sorted_ctrls.into_iter().take(5).collect();
 
     if controllers.len() > 5 {
-        writeln!(f, "> Showing request flows for the **5 most active controllers** (out of {}). Each diagram shows the typical HTTP request lifecycle.\n", controllers.len())?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "> Flux de requêtes des **5 contrôleurs les plus actifs** (sur {}). Chaque diagramme montre le cycle de vie type d'une requête HTTP.\n",
+                "> Request flows of the **5 most active controllers** (out of {}). Each diagram shows the typical HTTP request lifecycle.\n",
+                controllers.len()
+            )
+        )?;
     }
 
     for ctrl in top_ctrls {
@@ -1498,14 +1950,21 @@ fn generate_sequence_http_doc(
         let area_prefix = if area.is_empty() {
             String::new()
         } else {
-            format!(" (Area: {})", area)
+            trf!(" (zone : {})", " (area: {})", area)
         };
 
         writeln!(f, "## {}{}", ctrl_name, area_prefix)?;
         writeln!(f)?;
 
         let Some(my_actions) = ctrl_actions.get(&ctrl.id).filter(|a| !a.is_empty()) else {
-            writeln!(f, "_No actions detected for this controller._")?;
+            writeln!(
+                f,
+                "{}",
+                tr(
+                    "_Aucune action détectée pour ce contrôleur._",
+                    "_No actions detected for this controller._"
+                )
+            )?;
             writeln!(f)?;
             continue;
         };
@@ -1513,7 +1972,11 @@ fn generate_sequence_http_doc(
         writeln!(f, "```mermaid")?;
         writeln!(f, "sequenceDiagram")?;
         writeln!(f, "    participant Client")?;
-        writeln!(f, "    participant Router as ASP.NET Router")?;
+        writeln!(
+            f,
+            "    participant Router as {}",
+            tr("Routeur ASP.NET", "ASP.NET router")
+        )?;
         writeln!(
             f,
             "    participant Ctrl as {}",
@@ -1525,9 +1988,13 @@ fn generate_sequence_http_doc(
         if my_actions.len() > 3 {
             writeln!(
                 f,
-                "    Note over Client: Showing {}/{} actions",
-                sample_actions.len(),
-                my_actions.len()
+                "    Note over Client: {}",
+                trf!(
+                    "{}/{} actions affichées",
+                    "Showing {}/{} actions",
+                    sample_actions.len(),
+                    my_actions.len()
+                )
             )?;
         }
 
@@ -1598,8 +2065,12 @@ fn generate_sequence_http_doc(
             if let Some(model_name) = action_models.get(&action.id) {
                 writeln!(
                     f,
-                    "    Note right of Ctrl: Model binding: {}",
-                    escape_mermaid_label(model_name)
+                    "    Note right of Ctrl: {}",
+                    trf!(
+                        "Liaison du modèle : {}",
+                        "Model binding: {}",
+                        escape_mermaid_label(model_name)
+                    )
                 )?;
             }
 
@@ -1613,8 +2084,8 @@ fn generate_sequence_http_doc(
                     if is_entity {
                         writeln!(
                             f,
-                            "    Ctrl->>DB: Query {}",
-                            escape_mermaid_label(model_name)
+                            "    Ctrl->>DB: {}",
+                            trf!("Requête {}", "Query {}", escape_mermaid_label(model_name))
                         )?;
                         writeln!(f, "    DB-->>Ctrl: {}[]", escape_mermaid_label(model_name))?;
                     }
@@ -1625,12 +2096,29 @@ fn generate_sequence_http_doc(
             if let Some(views_list) = action_views.get(&action.id) {
                 for v in views_list {
                     let vn = &v.properties.name;
-                    writeln!(f, "    Ctrl->>{}: Render", sanitize_mermaid(vn))?;
-                    writeln!(f, "    {}-->>Client: HTML Response", sanitize_mermaid(vn))?;
+                    writeln!(
+                        f,
+                        "    Ctrl->>{}: {}",
+                        sanitize_mermaid(vn),
+                        tr("Rendu", "Render")
+                    )?;
+                    writeln!(
+                        f,
+                        "    {}-->>Client: {}",
+                        sanitize_mermaid(vn),
+                        tr("Réponse HTML", "HTML response")
+                    )?;
                 }
             } else {
                 // No view: likely returns JSON or redirect
-                writeln!(f, "    Ctrl-->>Client: Response (JSON/Redirect)")?;
+                writeln!(
+                    f,
+                    "    Ctrl-->>Client: {}",
+                    tr(
+                        "Réponse (JSON ou redirection)",
+                        "Response (JSON or redirect)"
+                    )
+                )?;
             }
 
             writeln!(f)?;
@@ -1657,11 +2145,11 @@ fn generate_sequence_data_doc(
     let path = docs_dir.join("aspnet-seq-data.md");
     let mut f = std::fs::File::create(path)?;
 
-    writeln!(f, "# Sequence Diagrams: Data Access Flow")?;
+    writeln!(f, "# {}", title_seq_data())?;
     writeln!(f)?;
     writeln!(
         f,
-        "These diagrams show how controllers access data through Entity Framework DbContexts and entities."
+        "These diagrams show how controllers access data through indexed database contexts and entities."
     )?;
     writeln!(f)?;
 
@@ -1710,7 +2198,14 @@ fn generate_sequence_data_doc(
     }
 
     // Overview diagram: all DbContexts with their entity sets
-    writeln!(f, "## DbContext Overview")?;
+    writeln!(
+        f,
+        "{}",
+        tr(
+            "## Vue d'ensemble des contextes de données",
+            "## DbContext overview"
+        )
+    )?;
     writeln!(f)?;
     writeln!(f, "```mermaid")?;
     writeln!(f, "sequenceDiagram")?;
@@ -1725,7 +2220,7 @@ fn generate_sequence_data_doc(
         )?;
     }
 
-    writeln!(f, "    participant DB as SQL Server")?;
+    writeln!(f, "    participant DB as Stockage")?;
     writeln!(f)?;
 
     for ctx in db_contexts {
@@ -1733,7 +2228,12 @@ fn generate_sequence_data_doc(
         let ctx_label = escape_mermaid_label(&ctx.properties.name);
 
         if let Some(entity_names) = ctx_entities.get(&ctx.id) {
-            writeln!(f, "    App->>{}: Open connection", ctx_safe)?;
+            writeln!(
+                f,
+                "    App->>{}: {}",
+                ctx_safe,
+                tr("Ouverture de la connexion", "Open connection")
+            )?;
 
             for entity_name in entity_names {
                 writeln!(
@@ -1744,11 +2244,22 @@ fn generate_sequence_data_doc(
                 )?;
             }
 
+            let managed = count_noun(
+                entity_names.len(),
+                "entité",
+                "entités",
+                "entity",
+                "entities",
+            );
             writeln!(
                 f,
-                "    Note over {},DB: {} entities managed",
+                "    Note over {},DB: {}",
                 ctx_label,
-                entity_names.len()
+                if entity_names.len() > 1 {
+                    trf!("{} gérées", "{} managed", managed)
+                } else {
+                    trf!("{} gérée", "{} managed", managed)
+                }
             )?;
             writeln!(f)?;
         }
@@ -1764,7 +2275,15 @@ fn generate_sequence_data_doc(
             continue;
         };
 
-        writeln!(f, "## {} — Data Access", ctrl_name)?;
+        writeln!(
+            f,
+            "{}",
+            trf!(
+                "## {} — accès aux données",
+                "## {} — data access",
+                ctrl_name
+            )
+        )?;
         writeln!(f)?;
 
         // Find which DbContext serves these entities
@@ -1805,7 +2324,7 @@ fn generate_sequence_data_doc(
             )?;
         }
 
-        writeln!(f, "    participant DB as SQL Server")?;
+        writeln!(f, "    participant DB as Stockage")?;
         writeln!(f)?;
 
         for (entity_name, action_names) in entity_map {
@@ -1821,17 +2340,27 @@ fn generate_sequence_data_doc(
 
             writeln!(
                 f,
-                "    Ctrl->>Ctx: Query {}",
-                escape_mermaid_label(entity_name)
+                "    Ctrl->>Ctx: {}",
+                trf!("Requête {}", "Query {}", escape_mermaid_label(entity_name))
             )?;
             writeln!(
                 f,
                 "    Ctx->>DB: SELECT FROM {}",
                 escape_mermaid_label(entity_name)
             )?;
-            writeln!(f, "    DB-->>Ctx: ResultSet")?;
-            writeln!(f, "    Ctx-->>{}: Materialize", ent_safe)?;
-            writeln!(f, "    {}-->>Ctrl: Entity data", ent_safe)?;
+            writeln!(f, "    DB-->>Ctx: {}", tr("Jeu de résultats", "Result set"))?;
+            writeln!(
+                f,
+                "    Ctx-->>{}: {}",
+                ent_safe,
+                tr("Matérialisation", "Materialize")
+            )?;
+            writeln!(
+                f,
+                "    {}-->>Ctrl: {}",
+                ent_safe,
+                tr("Données de l'entité", "Entity data")
+            )?;
             writeln!(f)?;
         }
 
@@ -1914,5 +2443,272 @@ mod tests {
     fn extract_view_folder_views_at_end() {
         // "Views" with no folder after — falls back to "Shared".
         assert_eq!(extract_view_folder("/MyApp/Views"), "Shared");
+    }
+
+    fn node(id: &str, label: NodeLabel, name: &str, file_path: &str) -> GraphNode {
+        GraphNode {
+            id: id.to_string(),
+            label,
+            properties: NodeProperties {
+                name: name.to_string(),
+                file_path: file_path.to_string(),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn rel(
+        source: &str,
+        target: &str,
+        rel_type: RelationshipType,
+        reason: &str,
+    ) -> GraphRelationship {
+        GraphRelationship {
+            id: format!("{source}->{target}"),
+            source_id: source.to_string(),
+            target_id: target.to_string(),
+            rel_type,
+            confidence: 1.0,
+            reason: reason.to_string(),
+            step: None,
+        }
+    }
+
+    /// Small MVC project touching every page generator.
+    fn mvc_graph() -> KnowledgeGraph {
+        let mut graph = KnowledgeGraph::new();
+        let ctrl = "Controller:Web/OrdersController.cs:OrdersController";
+        let mut controller = node(
+            ctrl,
+            NodeLabel::Controller,
+            "OrdersController",
+            "Web/OrdersController.cs",
+        );
+        controller.properties.area_name = Some("Admin".to_string());
+        controller.properties.route_template = Some("admin/orders".to_string());
+        graph.add_node(controller);
+        let action = "ControllerAction:Web/OrdersController.cs:Create";
+        let mut create = node(
+            action,
+            NodeLabel::ControllerAction,
+            "Create",
+            "Web/OrdersController.cs",
+        );
+        create.properties.http_method = Some("POST".to_string());
+        create.properties.route_template = Some("Orders/Create".to_string());
+        graph.add_node(create);
+        let mut view = node(
+            "View:Web/Views/Orders/Create.cshtml",
+            NodeLabel::View,
+            "Create",
+            "Web/Views/Orders/Create.cshtml",
+        );
+        view.properties.area_name = Some("Admin".to_string());
+        graph.add_node(view);
+        graph.add_node(node(
+            "Area:Admin",
+            NodeLabel::Area,
+            "Admin",
+            "Web/Areas/Admin",
+        ));
+        graph.add_node(node(
+            "DbContext:ShopContext",
+            NodeLabel::DbContext,
+            "ShopContext",
+            "Web/ShopContext.cs",
+        ));
+        graph.add_node(node(
+            "DbEntity:Order",
+            NodeLabel::DbEntity,
+            "Order",
+            "Web/Order.cs",
+        ));
+        graph.add_node(node(
+            "DbEntity:Buyer",
+            NodeLabel::DbEntity,
+            "Buyer",
+            "Web/Buyer.cs",
+        ));
+        graph.add_node(node(
+            "Property:Web/Order.cs:Amount",
+            NodeLabel::Property,
+            "Amount",
+            "Web/Order.cs",
+        ));
+        graph.add_node(node(
+            "Service:OrderService",
+            NodeLabel::Service,
+            "OrderService",
+            "Web/OrderService.cs",
+        ));
+        graph.add_node(node(
+            "Method:Web/OrderService.cs:Place",
+            NodeLabel::Method,
+            "Place",
+            "Web/OrderService.cs",
+        ));
+        let mut payments = node(
+            "ExternalService:Payments",
+            NodeLabel::ExternalService,
+            "Payments",
+            "Web/Payments.cs",
+        );
+        payments.properties.description = Some("https://payments.example.invalid".to_string());
+        graph.add_node(payments);
+        graph.add_node(node(
+            "Method:Web/Payments.cs:Notify",
+            NodeLabel::Method,
+            "Notify",
+            "Web/Payments.cs",
+        ));
+        graph.add_relationship(rel(ctrl, action, RelationshipType::HasAction, ""));
+        graph.add_relationship(rel(
+            action,
+            "View:Web/Views/Orders/Create.cshtml",
+            RelationshipType::RendersView,
+            "",
+        ));
+        graph.add_relationship(rel(
+            action,
+            "DbEntity:Order",
+            RelationshipType::BindsModel,
+            "",
+        ));
+        graph.add_relationship(rel(
+            ctrl,
+            "Service:OrderService",
+            RelationshipType::DependsOn,
+            "constructor_injection:IOrderService",
+        ));
+        graph.add_relationship(rel(
+            ctrl,
+            "ExternalService:Payments",
+            RelationshipType::CallsService,
+            "",
+        ));
+        graph.add_relationship(rel(
+            "DbContext:ShopContext",
+            "DbEntity:Order",
+            RelationshipType::MapsToEntity,
+            "DbSet<Order>:Orders",
+        ));
+        graph.add_relationship(rel(
+            "DbEntity:Buyer",
+            "DbEntity:Order",
+            RelationshipType::AssociatesWith,
+            "navigation_property:1:*",
+        ));
+        graph
+    }
+
+    /// `(id, title, file)` entries for `_index.json`, and page text by id.
+    type Generated = (Vec<(String, String, String)>, BTreeMap<String, String>);
+
+    fn generate(graph: &KnowledgeGraph) -> Generated {
+        let dir = std::env::temp_dir().join(format!("ce-aspnet-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pages = generate_aspnet_docs(graph, &dir).unwrap();
+        let texts = pages
+            .iter()
+            .map(|(id, _, file)| (id.clone(), std::fs::read_to_string(dir.join(file)).unwrap()))
+            .collect();
+        std::fs::remove_dir_all(dir).unwrap();
+        (pages, texts)
+    }
+
+    #[test]
+    fn aspnet_pages_are_french_by_default_and_titles_match_the_index() {
+        let (pages, texts) = generate(&mvc_graph());
+        assert_eq!(
+            pages.len(),
+            11,
+            "every ASP.NET page is generated: {pages:?}"
+        );
+        for (id, title, _) in &pages {
+            assert!(
+                texts[id].starts_with(&format!("# {title}\n")),
+                "{id}: H1 differs from index title {title:?}"
+            );
+        }
+        assert!(texts["aspnet-controllers"].contains(
+            "Ce projet contient **1 contrôleur**, **1 action MVC** et **0 point d'accès API**."
+        ));
+        assert!(texts["aspnet-entities"].contains("| Order | 1 → N (a plusieurs) | Buyer |"));
+        assert!(!texts["aspnet-entities"].contains("navigation_property"));
+        assert!(texts["aspnet-seq-http"].contains("Ctrl->>Create: Rendu"));
+        assert!(texts["aspnet-routes"].contains("- **POST** : 1 point d'accès"));
+    }
+
+    #[test]
+    fn aspnet_pages_are_entirely_english_with_lang_en() {
+        let _en = crate::commands::doc_lang::set(crate::commands::doc_lang::DocLang::En);
+        let (pages, texts) = generate(&mvc_graph());
+        let titles: Vec<&str> = pages.iter().map(|(_, title, _)| title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Controllers and actions",
+                "Route table",
+                "Entities",
+                "Views and partials",
+                "MVC areas",
+                "Data model",
+                "Sequence diagrams: HTTP requests",
+                "Sequence diagrams: data access",
+                "Service layer",
+                "External services and integrations",
+                "Entity details",
+            ]
+        );
+        for (id, expected) in [
+            ("aspnet-controllers", "This project contains **1 controller** with **1 MVC action** and **0 API endpoints**."),
+            ("aspnet-controllers", "| HTTP method | Action | Route | Model | Return type |"),
+            ("aspnet-controllers", "### Dependencies"),
+            ("aspnet-routes", "- **POST**: 1 route"),
+            ("aspnet-entities", "| Order | 1 → N (has many) | Buyer |"),
+            ("aspnet-entities", "### Entity sets"),
+            ("aspnet-views", "Total: **1 view** (excluding deployment copies)"),
+            ("aspnet-areas", "## Area: Admin"),
+            ("aspnet-data-model", "## Entity list"),
+            ("aspnet-seq-http", "participant Router as ASP.NET router"),
+            ("aspnet-seq-http", "Note right of Ctrl: Model binding: Order"),
+            ("aspnet-seq-http", "Ctrl->>DB: Query Order"),
+            ("aspnet-seq-http", "Create-->>Client: HTML response"),
+            ("aspnet-seq-data", "App->>ShopContext: Open connection"),
+            ("aspnet-seq-data", "Note over ShopContext,DB: 1 entity managed"),
+            ("aspnet-seq-data", "Order-->>Ctrl: Entity data"),
+            ("aspnet-services", "**Type:** Service | **File:** `Web/OrderService.cs`"),
+            ("aspnet-external", "| Service | Type | Endpoint | File |"),
+            ("aspnet-external", "**Endpoint:** `https://payments.example.invalid`"),
+            ("aspnet-entities-detail", "### Properties (1)"),
+        ] {
+            assert!(texts[id].contains(expected), "{id}: missing {expected:?} in:\n{}", texts[id]);
+        }
+        for (id, text) in &texts {
+            for french in [
+                "Fichier",
+                "Méthode",
+                "Entité",
+                "Vue ",
+                "vues",
+                "Contrôleur",
+                "Propriété",
+                "Requête",
+                "Réponse",
+                "Rendu",
+                "Données",
+                "Relations :",
+                "Synthèse",
+                "Autres",
+                "point d'accès",
+                "Dépôt",
+            ] {
+                assert!(
+                    !text.contains(french),
+                    "{id}: French {french:?} in:\n{text}"
+                );
+            }
+        }
+        assert_eq!(extract_view_folder("Web/Scripts/app.js"), "Other");
     }
 }

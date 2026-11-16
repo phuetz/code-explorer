@@ -129,9 +129,7 @@ impl KnowledgeGraph {
             let empty: Vec<String> = self
                 .nodes
                 .iter()
-                .filter(|(id, n)| {
-                    n.label == NodeLabel::Folder && !has_child.contains(id.as_str())
-                })
+                .filter(|(id, n)| n.label == NodeLabel::Folder && !has_child.contains(id.as_str()))
                 .map(|(id, _)| id.clone())
                 .collect();
             if empty.is_empty() {
@@ -183,6 +181,12 @@ impl KnowledgeGraph {
 
     pub fn iter_nodes(&self) -> impl Iterator<Item = &GraphNode> {
         self.nodes.values()
+    }
+
+    /// Mutable iteration over every node (no index is touched, so only
+    /// properties that are not keyed — like analysis flags — should change).
+    pub fn iter_nodes_mut(&mut self) -> impl Iterator<Item = &mut GraphNode> {
+        self.nodes.values_mut()
     }
 
     /// Get all node IDs for a given file path.

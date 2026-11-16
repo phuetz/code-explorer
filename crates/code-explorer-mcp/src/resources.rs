@@ -269,7 +269,7 @@ Available MCP Tools (15):
   hotspots                - File-level churn analysis
   coupling                - Temporal coupling between files
   ownership               - Code ownership by author
-  coverage                - Tracing coverage and dead code detection
+  coverage                - Static instrumentation and conservative liveness evidence
   diagram                 - Generate Mermaid diagrams
   report                  - Code health report (grade A-E)
   business                - Get business process documentation

@@ -225,12 +225,16 @@ export interface ChatResponse {
 }
 
 export interface ChatConfig {
+  /** Presence from Rust; apiKey is write-only and returned empty. */
+  hasApiKey?: boolean;
   provider: string;
   apiKey: string;
   baseUrl: string;
   model: string;
   maxTokens: number;
   reasoningEffort: string;
+  /** Sent only when set: Claude 5.x refuses the parameter. */
+  temperature?: number | null;
 }
 
 export interface ChatConnectionTestResult {
@@ -943,7 +947,6 @@ export interface GitCoupling {
 
 export interface GitAuthorContribution {
   name: string;
-  email: string;
   commits: number;
   pct: number;
 }

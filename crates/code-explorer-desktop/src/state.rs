@@ -79,11 +79,17 @@ impl Default for AppState {
 impl AppState {
     /// Create a new empty state.
     pub fn new() -> Self {
+        // Explicit startup opt-in; the shared backend also serves chat calls.
+        let sfd_tools = std::env::var("CODE_EXPLORER_SFD_TOOLS").is_ok_and(|value| value == "1");
+        Self::with_sfd_tools(sfd_tools)
+    }
+
+    pub fn with_sfd_tools(enabled: bool) -> Self {
         // Best-effort init of the MCP backend's registry. A registry-load
         // failure here just means the backend starts empty — the chat can
         // still call tools that don't require a `repo` arg, and the registry
         // will be re-loaded by the desktop's own `load_registry()` flow.
-        let mut backend = LocalBackend::new();
+        let mut backend = LocalBackend::new().with_sfd_tools(enabled);
         if let Err(e) = backend.init() {
             tracing::warn!(error = %e, "LocalBackend init failed — chat MCP fallback may be empty until a repo is added");
         }

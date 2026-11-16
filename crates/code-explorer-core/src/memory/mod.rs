@@ -53,7 +53,10 @@ impl MemoryStore {
             MemoryScope::Global => Self::global_path(),
             MemoryScope::Project => {
                 if let Some(root) = repo_root {
-                    Self::project_path(root)
+                    let path = Self::project_path(root);
+                    crate::storage::repo_manager::ensure_storage_not_linked(&path)
+                        .map_err(|e| e.to_string())?;
+                    path
                 } else {
                     return Err("Project root is required for project scope memory".into());
                 }

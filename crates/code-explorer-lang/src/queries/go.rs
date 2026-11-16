@@ -27,7 +27,7 @@ pub const QUERIES: &str = r#"
 
 ; Calls
 (call_expression function: (identifier) @call.name) @call
-(call_expression function: (selector_expression field: (field_identifier) @call.name)) @call
+(call_expression function: (selector_expression operand: (_) @call.object field: (field_identifier) @call.name)) @call
 
 ; Struct literal construction: User{Name: "Alice"}
 (composite_literal type: (type_identifier) @call.name) @call

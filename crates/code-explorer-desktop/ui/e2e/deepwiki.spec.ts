@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test.describe("Code Explorer DeepWiki & Business Features", () => {
   test.beforeEach(async ({ page }) => {
@@ -9,7 +9,7 @@ test.describe("Code Explorer DeepWiki & Business Features", () => {
 
   test("can navigate to Analyze > Process Flows", async ({ page }) => {
     // Switch to Analyze mode
-    await page.getByRole("button", { name: "Analyze", exact: true }).click();
+    await page.getByRole("button", { name: /^Analyze \(Ctrl\+2\)/ }).click();
     
     // Check if Process Flows nav item is visible
     const flowsNav = page.getByRole("button", { name: /Process Flows/i });
@@ -23,7 +23,7 @@ test.describe("Code Explorer DeepWiki & Business Features", () => {
   });
 
   test("can interact with a business process flow", async ({ page }) => {
-    await page.getByRole("button", { name: "Analyze", exact: true }).click();
+    await page.getByRole("button", { name: /^Analyze \(Ctrl\+2\)/ }).click();
     await page.getByRole("button", { name: /Process Flows/i }).click();
 
     // The mock data should provide some flows (e.g., "Système de Lettres")
@@ -45,7 +45,7 @@ test.describe("Code Explorer DeepWiki & Business Features", () => {
 
   test("can see the Obsidian Vault export option in Manage mode", async ({ page }) => {
     // Switch to Manage mode
-    await page.getByRole("button", { name: "Manage", exact: true }).click();
+    await page.getByRole("button", { name: /^Manage \(Ctrl\+4\)/ }).click();
     
     // The Export section is inside the Repositories tab
     await expect(page.getByRole("heading", { name: "Export", exact: true })).toBeVisible();

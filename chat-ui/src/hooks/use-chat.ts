@@ -59,8 +59,7 @@ export function useChat(activeLlm: LlmConfigInfo | null = null) {
   const cancel = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    setStreaming(false);
-  }, [setStreaming]);
+  }, []);
 
   const removeMessagesFrom = useChatStore((s) => s.removeMessagesFrom);
 
@@ -98,9 +97,7 @@ export function useChat(activeLlm: LlmConfigInfo | null = null) {
       const sessionTitle = options.title ?? titleFromMessage(trimmed);
       if (!sessionId) sessionId = createSession(sessionTitle);
 
-      const previous = useChatStore
-        .getState()
-        .sessions.find((session) => session.id === sessionId);
+      const previous = useChatStore.getState().sessions.find((session) => session.id === sessionId);
       if (
         previous &&
         previous.id === sessionId &&
@@ -114,7 +111,11 @@ export function useChat(activeLlm: LlmConfigInfo | null = null) {
           ? []
           : (previous?.messages ?? [])
               .filter((m) => m.role === 'user' || m.role === 'assistant')
-              .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+              .slice(-6)
+              .map((m) => ({
+                role: m.role as 'user' | 'assistant',
+                content: m.content.slice(-6000),
+              }));
 
       const userMessage: Message = {
         id: newId(),
@@ -143,7 +144,7 @@ export function useChat(activeLlm: LlmConfigInfo | null = null) {
       let ok = true;
       let finalContent: string | undefined;
       const onToolCall = (event: ToolCallStreamEvent) => {
-        if (event.phase === 'start') {
+        if (event.phase !== 'end') {
           let parsedArgs: Record<string, unknown>;
           try {
             parsedArgs = JSON.parse(event.args) as Record<string, unknown>;
@@ -154,13 +155,18 @@ export function useChat(activeLlm: LlmConfigInfo | null = null) {
             id: event.id,
             name: event.name,
             args: parsedArgs,
-            status: 'running',
+            status: event.phase === 'pending' ? 'pending' : 'running',
           });
         } else {
           upsertToolCall(sessionId!, assistantId, {
             id: event.id,
             name: event.name,
-            args: {},
+            args:
+              useChatStore
+                .getState()
+                .sessions.find((s) => s.id === sessionId)
+                ?.messages.find((m) => m.id === assistantId)
+                ?.toolCalls?.find((t) => t.id === event.id)?.args ?? {},
             status: event.success ? 'done' : 'error',
           });
         }
@@ -192,10 +198,18 @@ export function useChat(activeLlm: LlmConfigInfo | null = null) {
           ? '> ⚠️ _Requête annulée._'
           : isStreamErr
             ? `> ❌ **Erreur serveur** : ${msg}`
-            : `> ❌ **Erreur** : ${msg}\n>\n> Vérifie le backend avec \`.\\code-explorer.cmd doctor\`, puis relance le chat avec \`.\\code-explorer.cmd chat -RestartBackend\` si le port/proxy est bloqué.`;
+            : `> ❌ **Erreur** : ${msg}\n>\n> Vérifie le backend avec \`code-explorer status\`, puis vérifie le service avec \`code-explorer serve-chat --repo <chemin-indexé>\` auprès de ton administrateur.`;
         finalContent = acc ? `${acc}\n\n${reason}` : reason;
         updateMessage(sessionId, assistantId, finalContent);
       } finally {
+        const liveMessage = useChatStore
+          .getState()
+          .sessions.find((s) => s.id === sessionId)
+          ?.messages.find((m) => m.id === assistantId);
+        for (const tool of liveMessage?.toolCalls ?? []) {
+          if (tool.status === 'pending' || tool.status === 'running')
+            upsertToolCall(sessionId, assistantId, { ...tool, status: 'error' });
+        }
         abortRef.current = null;
         setStreaming(false);
       }

@@ -1,3 +1,4 @@
+import { AccessGate } from './components/chat/AccessGate';
 import { ChatPanel } from './components/chat/ChatPanel';
 import {
   WorkspacePanel,
@@ -9,9 +10,17 @@ import { useTheme } from './hooks/use-theme';
 
 function App() {
   if (isDetachedWorkspaceRoute()) {
-    return <DetachedWorkspaceApp />;
+    return (
+      <AccessGate>
+        <DetachedWorkspaceApp />
+      </AccessGate>
+    );
   }
-  return <ChatPanel />;
+  return (
+    <AccessGate>
+      <ChatPanel />
+    </AccessGate>
+  );
 }
 
 export default App;

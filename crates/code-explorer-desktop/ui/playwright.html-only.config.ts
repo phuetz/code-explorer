@@ -10,7 +10,7 @@ import { defineConfig, devices } from "@playwright/test";
 // webServer entirely so the spec can run in a few seconds.
 //
 // Usage (PowerShell):
-//   $env:CODE_EXPLORER_HTML_PATH = "D:\taf\sample-app\.codeexplorer\docs\index.html"
+//   $env:CODE_EXPLORER_HTML_PATH = "C:\repos\sample-app\.codeexplorer\docs\index.html"
 //   npx playwright test --config=playwright.html-only.config.ts
 //
 // Usage (bash):

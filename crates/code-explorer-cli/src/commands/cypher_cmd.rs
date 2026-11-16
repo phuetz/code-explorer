@@ -16,11 +16,7 @@ pub async fn run(query: &str, repo: Option<&str>) -> Result<()> {
 
     let snap_path = repo_path.join(".codeexplorer").join("graph.bin");
     if !snap_path.exists() {
-        println!(
-            "{} No index found. Run 'code-explorer analyze' first.",
-            "ERROR".red()
-        );
-        return Ok(());
+        anyhow::bail!("No index found. Run 'code-explorer analyze' first.");
     }
 
     let graph = snapshot::load_snapshot(&snap_path)

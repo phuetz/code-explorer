@@ -71,7 +71,33 @@ fn resolve_relative_import(cleaned: &str, file_path: &str, ctx: &ResolveCtx<'_>)
 /// Resolve an absolute Python import (dot-separated to slash-separated).
 fn resolve_absolute_import(cleaned: &str, ctx: &ResolveCtx<'_>) -> ImportResult {
     let path = cleaned.replace('.', "/");
-    utils::resolve_by_suffix(&path, ctx)
+    // Search conventional import roots before suffix fallbacks. Otherwise a
+    // nested fixture named flask.py can steal `import flask` from src/flask/.
+    // Within one root Python prefers a package to a same-named module.
+    const SUFFIXES: &[&str] = &["/__init__.py", ".py", "/__init__.pyi", ".pyi"];
+    for root in ["", "src/"] {
+        for suffix in SUFFIXES {
+            let candidate = format!("{root}{path}{suffix}");
+            if ctx.all_file_paths.contains(&candidate) {
+                return ImportResult::Files(vec![candidate]);
+            }
+        }
+    }
+    let candidates: Vec<_> = ctx
+        .all_file_list
+        .iter()
+        .filter(|file| {
+            SUFFIXES
+                .iter()
+                .any(|suffix| file.ends_with(&format!("/{path}{suffix}")))
+        })
+        .cloned()
+        .collect();
+    if candidates.len() == 1 {
+        ImportResult::Files(candidates)
+    } else {
+        ImportResult::Unresolved
+    }
 }
 
 #[cfg(test)]
@@ -155,5 +181,32 @@ mod tests {
             ImportResult::Files(f) => assert_eq!(f, vec!["myapp/models/__init__.py"]),
             other => panic!("Expected Files, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn source_package_wins_over_nested_fixture_module() {
+        let files = vec![
+            "tests/apps/inner/flask.py".to_string(),
+            "src/flask/__init__.py".to_string(),
+        ];
+        let index = SuffixIndex::build(&files, &files);
+        let configs = ImportConfigs::default();
+        let ctx = make_ctx(&files, &index, &configs);
+        match resolve("flask", "tests/test_helpers.py", &ctx) {
+            ImportResult::Files(paths) => assert_eq!(paths, vec!["src/flask/__init__.py"]),
+            other => panic!("Expected source package, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ambiguous_nonstandard_roots_do_not_pick_a_global_homonym() {
+        let files = vec!["one/pkg/api.py".into(), "two/pkg/api.py".into()];
+        let index = SuffixIndex::build(&files, &files);
+        let configs = ImportConfigs::default();
+        let ctx = make_ctx(&files, &index, &configs);
+        assert!(matches!(
+            resolve("pkg.api", "main.py", &ctx),
+            ImportResult::Unresolved
+        ));
     }
 }

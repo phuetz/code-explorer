@@ -42,12 +42,35 @@ const PRESETS: { label: string; config: Partial<ChatConfig> }[] = [
       reasoningEffort: "high",
     },
   },
+  // Anthropic through its OpenAI-compatible endpoint. No temperature is ever
+  // sent unless the user sets one (Claude 5.x answers 400 "deprecated").
+  // Adaptive thinking spends max_tokens, hence the generous budget. The
+  // catalogue is served by GET https://api.anthropic.com/v1/models.
   {
-    label: "Anthropic (via proxy)",
+    label: "Anthropic Sonnet 5.5",
     config: {
       provider: "anthropic",
       baseUrl: "https://api.anthropic.com/v1",
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-5-5",
+      maxTokens: 8192,
+    },
+  },
+  {
+    label: "Anthropic Haiku 5.5",
+    config: {
+      provider: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-haiku-5-5",
+      maxTokens: 8192,
+    },
+  },
+  {
+    label: "Anthropic Opus 5.5",
+    config: {
+      provider: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-opus-5-5",
+      maxTokens: 8192,
     },
   },
   {
@@ -55,7 +78,7 @@ const PRESETS: { label: string; config: Partial<ChatConfig> }[] = [
     config: {
       provider: "openrouter",
       baseUrl: "https://openrouter.ai/api/v1",
-      model: "anthropic/claude-sonnet-4",
+      model: "anthropic/claude-sonnet-5-5",
     },
   },
   {
@@ -92,7 +115,7 @@ export function ChatSettings({ onClose }: ChatSettingsProps) {
   const [prevConfig, setPrevConfig] = useState(config);
   if (config !== prevConfig) {
     setPrevConfig(config);
-    if (config) setForm(config);
+    if (config) setForm({ ...config, apiKey: "" });
   }
 
   const saveMutation = useMutation({

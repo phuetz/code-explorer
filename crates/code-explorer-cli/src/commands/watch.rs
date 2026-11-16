@@ -43,7 +43,12 @@ pub async fn run(path: Option<&str>) -> Result<()> {
 
         // Save initial manifest alongside snapshot
         let file_entries = code_explorer_ingest::phases::structure::walk_repository(&repo_path)?;
-        let manifest = code_explorer_ingest::manifest::build_manifest_from_entries(&file_entries);
+        let mut manifest =
+            code_explorer_ingest::manifest::build_manifest_from_entries(&file_entries);
+        if result.doc_stats.documents > 0 {
+            let docs = code_explorer_ingest::phases::docs::walk_documents(&repo_path)?;
+            code_explorer_ingest::manifest::add_documents(&mut manifest, &repo_path, &docs);
+        }
         let manifest_file = code_explorer_ingest::manifest::manifest_path(&storage.storage_path);
         code_explorer_ingest::manifest::save_manifest(&manifest, &manifest_file)?;
 
@@ -87,7 +92,7 @@ pub async fn run(path: Option<&str>) -> Result<()> {
                     ) {
                         let path = &event.path;
                         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                            if SupportedLanguage::from_extension(&format!(".{ext}")).is_some() {
+                            if is_watch_extension(ext) {
                                 let rel = path
                                     .strip_prefix(&repo_path)
                                     .unwrap_or(path)
@@ -186,9 +191,10 @@ pub async fn run(path: Option<&str>) -> Result<()> {
                                 // claim files are current while the graph still
                                 // reflects the pre-update state.
                                 if snapshot_saved {
-                                    let manifest_file = code_explorer_ingest::manifest::manifest_path(
-                                        &storage.storage_path,
-                                    );
+                                    let manifest_file =
+                                        code_explorer_ingest::manifest::manifest_path(
+                                            &storage.storage_path,
+                                        );
                                     if let Err(e) = code_explorer_ingest::manifest::save_manifest(
                                         &result.new_manifest,
                                         &manifest_file,
@@ -229,4 +235,21 @@ pub async fn run(path: Option<&str>) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn is_watch_extension(ext: &str) -> bool {
+    SupportedLanguage::from_extension(&format!(".{ext}")).is_some()
+        || code_explorer_ingest::phases::docs::DocKind::from_path(&format!("file.{ext}")).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn watch_recognizes_document_extensions() {
+        for ext in ["md", "markdown", "txt", "rst"] {
+            assert!(super::is_watch_extension(ext), "{ext}");
+        }
+        assert!(super::is_watch_extension("rs"));
+        assert!(!super::is_watch_extension("png"));
+    }
 }

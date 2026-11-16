@@ -8,13 +8,117 @@ use std::path::Path;
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 
+use crate::commands::doc_lang::{current, tr, DocLang};
+use crate::trf;
+
+/// `"<n> <noun>"` with the noun agreed in the document language: French
+/// takes the singular for 0 and 1, English only for 1.
+pub(super) fn count_noun(
+    n: usize,
+    fr_one: &str,
+    fr_many: &str,
+    en_one: &str,
+    en_many: &str,
+) -> String {
+    let noun = match (current(), n) {
+        (DocLang::Fr, 0 | 1) => fr_one,
+        (DocLang::Fr, _) => fr_many,
+        (DocLang::En, 1) => en_one,
+        (DocLang::En, _) => en_many,
+    };
+    format!("{} {}", n, noun)
+}
+
+/// Readable name of a community identifier: the graph stores communities as
+/// `Community:community_4`, which a reader should see as "Communauté 4" /
+/// "Community 4". Anything else (a heuristic label taken from the code) is
+/// shown as is, without the `Community:` prefix.
+pub(super) fn community_display(id: &str) -> String {
+    let rest = id.strip_prefix("Community:").unwrap_or(id);
+    match rest.strip_prefix("community_") {
+        Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => {
+            trf!("Communauté {}", "Community {}", n)
+        }
+        _ => rest.to_string(),
+    }
+}
+
+/// Name of a node type in the document language (tr("Classe", "Class") / "Class").
+/// `NodeLabel::as_str()` is the internal English identifier and must not be
+/// printed in a document.
+pub(super) fn node_label_display(label: &NodeLabel) -> &'static str {
+    match label {
+        NodeLabel::Project => tr("Projet", "Project"),
+        NodeLabel::Package => tr("Paquet", "Package"),
+        NodeLabel::Module => tr("Module", "Module"),
+        NodeLabel::Folder => tr("Dossier", "Folder"),
+        NodeLabel::File => tr("Fichier", "File"),
+        NodeLabel::Function => tr("Fonction", "Function"),
+        NodeLabel::Class => tr("Classe", "Class"),
+        NodeLabel::Method => tr("Méthode", "Method"),
+        NodeLabel::Variable => tr("Variable", "Variable"),
+        NodeLabel::Constructor => tr("Constructeur", "Constructor"),
+        NodeLabel::Property => tr("Propriété", "Property"),
+        NodeLabel::Decorator => tr("Décorateur", "Decorator"),
+        NodeLabel::Import => tr("Import", "Import"),
+        NodeLabel::Type => tr("Type", "Type"),
+        NodeLabel::CodeElement => tr("Élément de code", "Code element"),
+        NodeLabel::Community => tr("Communauté", "Community"),
+        NodeLabel::Controller => tr("Contrôleur", "Controller"),
+        NodeLabel::ControllerAction => tr("Action de contrôleur", "Controller action"),
+        NodeLabel::ApiEndpoint => tr("Point d'accès API", "API endpoint"),
+        NodeLabel::Service => tr("Service", "Service"),
+        NodeLabel::Repository => tr("Dépôt", "Repository"),
+        NodeLabel::ExternalService => tr("Service externe", "External service"),
+        NodeLabel::View => tr("Vue", "View"),
+        NodeLabel::ViewModel => tr("Modèle de vue", "View model"),
+        NodeLabel::DbEntity => tr("Entité BD", "Database entity"),
+        NodeLabel::DbContext => tr("Contexte BD", "Database context"),
+        NodeLabel::Area => tr("Zone MVC", "MVC area"),
+        NodeLabel::Filter => tr("Filtre", "Filter"),
+        NodeLabel::WebConfig => tr("Configuration web", "Web configuration"),
+        NodeLabel::PartialView => tr("Vue partielle", "Partial view"),
+        NodeLabel::ScriptFile => tr("Script", "Script"),
+        NodeLabel::AjaxCall => tr("Appel AJAX", "AJAX call"),
+        NodeLabel::UiComponent => tr("Composant d'interface", "UI component"),
+        NodeLabel::Interface => tr("Interface", "Interface"),
+        NodeLabel::Enum => tr("Énumération", "Enum"),
+        NodeLabel::Struct => tr("Structure", "Struct"),
+        NodeLabel::Macro => tr("Macro", "Macro"),
+        NodeLabel::Typedef => tr("Définition de type", "Type definition"),
+        NodeLabel::Union => tr("Union", "Union"),
+        NodeLabel::Namespace => tr("Espace de noms", "Namespace"),
+        NodeLabel::Trait => tr("Trait", "Trait"),
+        NodeLabel::Impl => tr("Implémentation", "Implementation"),
+        NodeLabel::TypeAlias => tr("Alias de type", "Type alias"),
+        NodeLabel::Const => tr("Constante", "Constant"),
+        NodeLabel::Static => tr("Statique", "Static"),
+        NodeLabel::Record => tr("Enregistrement", "Record"),
+        NodeLabel::Delegate => tr("Délégué", "Delegate"),
+        NodeLabel::Annotation => tr("Annotation", "Annotation"),
+        NodeLabel::Template => tr("Gabarit", "Template"),
+        NodeLabel::Section => tr("Section", "Section"),
+        NodeLabel::Route => tr("Route", "Route"),
+        NodeLabel::Tool => tr("Outil", "Tool"),
+        NodeLabel::Library => tr("Bibliothèque", "Library"),
+        NodeLabel::Document => tr("Document", "Document"),
+        NodeLabel::DocChunk => tr("Fragment documentaire", "Documentation excerpt"),
+        NodeLabel::Process => tr("Processus", "Process"),
+        NodeLabel::TodoMarker => tr("Marqueur de dette", "Debt marker"),
+        NodeLabel::DbColumn => tr("Colonne BD", "Database column"),
+        NodeLabel::EnvVar => tr("Variable d'environnement", "Environment variable"),
+    }
+}
+
 /// Collect community info: community node ID -> (heuristic_label, member node IDs).
 pub(super) fn collect_communities(graph: &KnowledgeGraph) -> BTreeMap<String, CommunityInfo> {
     let mut communities: BTreeMap<String, CommunityInfo> = BTreeMap::new();
 
     // First pass: find Community nodes
     for node in graph.iter_nodes() {
-        if node.label == NodeLabel::Community {
+        if node.label == NodeLabel::Community
+            && !code_explorer_core::test_paths::is_test_symbol(&node.properties)
+        {
             let label = node
                 .properties
                 .heuristic_label
@@ -32,15 +136,24 @@ pub(super) fn collect_communities(graph: &KnowledgeGraph) -> BTreeMap<String, Co
         }
     }
 
+    let mut excluded_test_communities = HashSet::new();
     // Second pass: find MEMBER_OF relationships to populate members
     for rel in graph.iter_relationships() {
         if rel.rel_type == RelationshipType::MemberOf {
             if let Some(info) = communities.get_mut(&rel.target_id) {
-                info.member_ids.push(rel.source_id.clone());
+                if graph.get_node(&rel.source_id).is_some_and(|node| {
+                    code_explorer_core::test_paths::is_test_symbol(&node.properties)
+                }) {
+                    excluded_test_communities.insert(rel.target_id.clone());
+                } else {
+                    info.member_ids.push(rel.source_id.clone());
+                }
             }
         }
     }
 
+    communities
+        .retain(|id, info| !info.member_ids.is_empty() || !excluded_test_communities.contains(id));
     communities
 }
 
@@ -126,7 +239,8 @@ pub(super) fn escape_mermaid_label(label: &str) -> String {
 /// Sanitize a string for use as a Mermaid node ID.
 /// Keeps only alphanumeric characters and underscores.
 pub(super) fn sanitize_mermaid_id(name: &str) -> String {
-    name.chars()
+    let id: String = name
+        .chars()
         .map(|c| {
             if c.is_alphanumeric() || c == '_' {
                 c
@@ -134,7 +248,13 @@ pub(super) fn sanitize_mermaid_id(name: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    // `end` closes a Mermaid subgraph even when used as a node identifier.
+    if id.eq_ignore_ascii_case("end") {
+        format!("node_{id}")
+    } else {
+        id
+    }
 }
 
 /// Generate a `<details>` block listing relevant source files.
@@ -142,7 +262,10 @@ pub(super) fn source_files_section(files: &[&str]) -> String {
     if files.is_empty() {
         return String::new();
     }
-    let mut s = String::from("\n<details>\n<summary>Fichiers source pertinents</summary>\n\n");
+    let mut s = format!(
+        "\n<details>\n<summary>{}</summary>\n\n",
+        tr("Fichiers source pertinents", "Relevant source files")
+    );
     for f in files.iter().take(15) {
         s.push_str(&format!("- `{}`\n", f));
     }
@@ -405,7 +528,10 @@ pub(super) fn extract_method_body(
     }
 
     if !found_open || brace_count > 0 {
-        result.push_str("// ... (méthode tronquée)\n");
+        result.push_str(tr(
+            "// ... (méthode tronquée)\n",
+            "// ... (method truncated)\n",
+        ));
     }
 
     Some(result)
@@ -442,118 +568,103 @@ pub(super) fn top_connected_files(graph: &KnowledgeGraph, n: usize) -> Vec<Strin
         }
     }
     let mut sorted: Vec<_> = file_degree.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     sorted.into_iter().take(n).map(|(f, _)| f).collect()
 }
 
 /// Detect frameworks/libraries from graph nodes and file extensions.
 pub(super) fn detect_technology_stack(
-    graph: &KnowledgeGraph,
+    _graph: &KnowledgeGraph,
     lang_stats: &BTreeMap<String, usize>,
 ) -> (Vec<String>, Vec<String>, Vec<String>, String) {
     let mut languages: Vec<String> = Vec::new();
-    let mut frameworks: Vec<String> = Vec::new();
-    let mut ui_libs: Vec<String> = Vec::new();
+    let frameworks: Vec<String> = Vec::new();
+    let ui_libs: Vec<String> = Vec::new();
     let mut description_parts: Vec<String> = Vec::new();
 
     // Languages
     for (lang, count) in lang_stats {
-        languages.push(format!("{} ({} files)", lang, count));
+        languages.push(trf!("{} ({} fichiers)", "{} ({} files)", lang, count));
     }
 
-    // Detect frameworks from node labels
-    let label_counts = count_nodes_by_label(graph);
-    let has_controllers = label_counts
-        .get(&NodeLabel::Controller)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_db_context = label_counts
-        .get(&NodeLabel::DbContext)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_db_entities = label_counts.get(&NodeLabel::DbEntity).copied().unwrap_or(0) > 0;
-    let has_views = label_counts.get(&NodeLabel::View).copied().unwrap_or(0) > 0;
-    let has_ui_components = label_counts
-        .get(&NodeLabel::UiComponent)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    let has_services = label_counts.get(&NodeLabel::Service).copied().unwrap_or(0) > 0;
-    let has_external = label_counts
-        .get(&NodeLabel::ExternalService)
-        .copied()
-        .unwrap_or(0)
-        > 0;
-
-    if has_controllers {
-        frameworks.push("ASP.NET MVC 5".to_string());
-        description_parts.push("ASP.NET MVC 5 application".to_string());
-    }
-    if has_db_context || has_db_entities {
-        frameworks.push("Entity Framework 6".to_string());
-        if description_parts.is_empty() {
-            description_parts.push("Entity Framework application".to_string());
-        } else {
-            description_parts.push("Entity Framework 6".to_string());
-        }
-    }
-    if has_ui_components {
-        // Check for Telerik/Kendo
-        let has_telerik = graph.iter_nodes().any(|n| {
-            n.label == NodeLabel::UiComponent
-                && n.properties
-                    .component_type
-                    .as_deref()
-                    .is_some_and(|t| t.contains("Telerik") || t.contains("Kendo"))
-        });
-        if has_telerik {
-            ui_libs.push("Telerik UI / Kendo UI".to_string());
-            description_parts.push("Telerik UI components".to_string());
-        } else {
-            ui_libs.push("Custom UI Components".to_string());
-        }
-    }
-    if has_external {
-        description_parts.push("external service integrations".to_string());
-    }
-    if has_services {
-        // Check if we have repository pattern too
-        let has_repos = label_counts
-            .get(&NodeLabel::Repository)
-            .copied()
-            .unwrap_or(0)
-            > 0;
-        if has_repos {
-            frameworks.push("Repository Pattern".to_string());
-        }
-    }
-    if has_views {
-        let has_razor = graph.iter_nodes().any(|n| {
-            n.label == NodeLabel::View && n.properties.view_engine.as_deref() == Some("razor")
-        });
-        if has_razor {
-            frameworks.push("Razor Views".to_string());
-        }
-    }
-
+    // Graph classifications are structural hints, not evidence of a framework,
+    // runtime version, database product or third-party UI library.
     // If no ASP.NET detected, describe generically
     if description_parts.is_empty() {
         let primary_lang = lang_stats
             .iter()
             .max_by_key(|(_, c)| *c)
             .map(|(l, _)| l.as_str())
-            .unwrap_or("multi-language");
-        description_parts.push(format!("{} codebase", primary_lang));
+            .unwrap_or(tr("multilingue", "multi-language"));
+        description_parts.push(trf!("Base de code {}", "{} codebase", primary_lang));
     }
 
     let description = if description_parts.len() == 1 {
         format!("{}.", description_parts[0])
     } else {
         let last = description_parts.pop().unwrap_or_default();
-        format!("{} with {}.", description_parts.join(", "), last)
+        trf!(
+            "{} avec {}.",
+            "{} with {}.",
+            description_parts.join(", "),
+            last
+        )
     };
 
     (languages, frameworks, ui_libs, description)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_helpers_follow_the_french_default() {
+        assert_eq!(node_label_display(&NodeLabel::Method), "Méthode");
+        assert_eq!(community_display("Community:community_4"), "Communauté 4");
+        assert_eq!(community_display("Community:Billing"), "Billing");
+        assert_eq!(
+            count_noun(1, "méthode", "méthodes", "method", "methods"),
+            "1 méthode"
+        );
+        assert_eq!(
+            count_noun(0, "méthode", "méthodes", "method", "methods"),
+            "0 méthode"
+        );
+        assert!(source_files_section(&["src/a.rs"]).contains("Fichiers source pertinents"));
+    }
+
+    #[test]
+    fn document_helpers_switch_to_english() {
+        let _en = crate::commands::doc_lang::set(DocLang::En);
+        assert_eq!(node_label_display(&NodeLabel::Class), "Class");
+        assert_eq!(
+            node_label_display(&NodeLabel::DbContext),
+            "Database context"
+        );
+        assert_eq!(community_display("Community:community_4"), "Community 4");
+        assert_eq!(community_display("community_12"), "Community 12");
+        assert_eq!(
+            count_noun(0, "méthode", "méthodes", "method", "methods"),
+            "0 methods"
+        );
+        assert_eq!(
+            count_noun(1, "méthode", "méthodes", "method", "methods"),
+            "1 method"
+        );
+        let section = source_files_section(&["src/a.rs"]);
+        assert!(section.contains("<summary>Relevant source files</summary>"));
+        assert!(!section.contains("Fichiers"));
+        let body = extract_method_body("  public void Run() {\n    go();\n", "Run", 5).unwrap();
+        assert!(body.ends_with("// ... (method truncated)\n"));
+    }
+}
+#[cfg(test)]
+mod review_diagram_tests {
+    use super::*;
+    #[test]
+    fn review_reserved_mermaid_end_is_not_a_node_identifier() {
+        assert_eq!(sanitize_mermaid_id("end"), "node_end");
+        assert_eq!(sanitize_mermaid_id("ordinary_name"), "ordinary_name");
+    }
 }

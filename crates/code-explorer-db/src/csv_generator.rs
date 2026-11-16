@@ -227,6 +227,8 @@ fn extract_node_content(
 ///
 /// Creates one CSV per node label (e.g., `Function.csv`, `Class.csv`) and
 /// one `CodeRelation.csv` for edges. Files are written to `output_dir`.
+/// A previous export's CSV for a label that this graph no longer contains
+/// is removed, so `analyze --force` cannot leave a stale `ApiEndpoint.csv`.
 ///
 /// Returns the paths of all generated CSV files.
 pub fn generate_all_csvs(
@@ -248,7 +250,55 @@ pub fn generate_all_csvs(
     let rel_csv = generate_relation_csv(graph, output_dir)?;
     generated.push(rel_csv);
 
+    remove_csvs_of_absent_node_types(output_dir, &generated)?;
+
     Ok(generated)
+}
+
+/// Drop `{Label}.csv` files whose label is absent from this export.
+///
+/// Only a stem that is a known [`NodeLabel`] is removed. `CodeRelation.csv`
+/// and anything that is not a node-type table stay.
+fn remove_csvs_of_absent_node_types(output_dir: &Path, written: &[PathBuf]) -> Result<()> {
+    use std::collections::HashSet;
+    use std::ffi::OsString;
+
+    let written_names: HashSet<OsString> = written
+        .iter()
+        .filter_map(|path| path.file_name().map(|name| name.to_os_string()))
+        .collect();
+
+    let entries = std::fs::read_dir(output_dir).map_err(|e| DbError::CsvError {
+        table: "output_dir".into(),
+        cause: e.to_string(),
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| DbError::CsvError {
+            table: "output_dir".into(),
+            cause: e.to_string(),
+        })?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if written_names.contains(name) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if NodeLabel::from_str_label(stem).is_none() {
+            continue;
+        }
+        std::fs::remove_file(&path).map_err(|e| DbError::CsvError {
+            table: stem.to_string(),
+            cause: e.to_string(),
+        })?;
+    }
+    Ok(())
 }
 
 /// Generate one CSV file per node label from the knowledge graph.
@@ -456,7 +506,9 @@ mod tests {
     fn cached_line_ranges_match_string_lines() {
         for text in ["", "\n", "\nfirst\n", "α\r\nβ\n\r", "last\r"] {
             let cached = CachedFile::new(text.to_string());
-            let indexed: Vec<&str> = cached.lines.iter()
+            let indexed: Vec<&str> = cached
+                .lines
+                .iter()
                 .map(|&(start, end)| &cached.text[start..end])
                 .collect();
             assert_eq!(indexed, text.lines().collect::<Vec<_>>());
@@ -499,5 +551,40 @@ mod tests {
 
         // Cleanup
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn export_removes_csv_of_a_node_type_absent_from_the_graph() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-csv-stale-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("ApiEndpoint.csv");
+        std::fs::write(
+            &stale,
+            "id,name,filePath,content,startLine,endLine,language,isExported\n\
+             ApiEndpoint:ANY:/login,ANY /login,urls.py,,1,1,python,false\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("notes.txt"), "keep\n").unwrap();
+
+        let graph = KnowledgeGraph::new();
+        generate_all_csvs(&graph, &dir, &dir).expect("export");
+
+        assert!(
+            !stale.exists(),
+            "a node type absent from the graph must not leave its CSV"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+            "keep\n"
+        );
+        assert!(dir.join("CodeRelation.csv").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

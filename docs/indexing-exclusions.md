@@ -3,7 +3,7 @@
 `.gitignore` is enough for a well-kept repository. It is not enough for the two
 cases that actually cost an indexing run:
 
-* a legacy checkout where `node_modules/`, `target/` or `dist/` was **never
+* a legacy checkout where `target/` or `dist/` was **never
   added to `.gitignore`** — the walker used to descend into every byte of it;
 * a backup directory git tracks on purpose (`_archive/`, `backups/`,
   `*.bak`) — real files, real parsing cost, zero value in a code graph.
@@ -14,17 +14,20 @@ walk filter: an excluded directory is *pruned*, never entered.
 ## The default list
 
 ```
-node_modules  dist  build  target  .next  .venv  venv  __pycache__
-coverage  .git  _archive  archive  obj  bin  packages  .nuget
+dist  build  target  .next  .venv  venv  __pycache__
+coverage  .git  _qa  _archive  archive  obj  bin  .nuget
 backup*  *.bak
 ```
 
-A pattern matches a **whole path segment**, case-insensitively. `node_modules`
-drops `web/node_modules/react/index.js` and leaves `src/node_modules_helper.ts`
+A pattern matches a **whole path segment**, case-insensitively. An explicit
+`vendor` exclusion drops `web/vendor/library.js` and leaves `src/vendor_helper.ts`
 alone. `*` is the only wildcard.
 
-`obj`, `bin`, `packages` and `.nuget` were already hard-coded inside the
-walker; they now live in the same list as everything else.
+`obj`, `bin` and `.nuget` were already hard-coded inside the walker; they now
+live in the same list as everything else. `packages` is not in that list: the
+directory name is excluded only in a NuGet checkout, when a `packages.config`
+file is present or a `.nupkg` file sits under `packages/`. `_qa` is always
+excluded. This is the same list as `code-explorer analyze --help`.
 
 ## Changing it
 
@@ -68,7 +71,7 @@ ignored_dirs = ["legacy", "third_party"]
 
 ```
 Indexing repository: /home/dev/projects/app
-Exclusions:  node_modules, dist, build, target, .next, .venv, venv, __pycache__, +10 more
+Exclusions:  dist, build, target, .next, .venv, venv, __pycache__, +10 more
 Candidates:  5993 parseable of 7590 files walked (0.16s)
 ```
 
@@ -128,3 +131,20 @@ thousands, the parsing phase remains the dominant cost — measured on
 WorkflowBuilder, `structure` took 155 ms and `parsing` 27.7 minutes of a
 30-minute run. The candidate line exists so that cost is visible in the first
 second instead of being discovered half an hour later.
+
+## Third-party source and search
+
+Source under `vendor`, `third_party` and `node_modules` is parsed when it is
+not excluded by `.gitignore` or an explicit rule. Indexing a large dependency
+tree can exceed `--max-files`; exclude it explicitly if needed. `query` puts
+third-party results after application results and reports third-party results
+beyond the current page. Use `query ... --include-third-party` to give them equal ranking.
+Files matched by `linguist-vendored` in `.gitattributes`, names containing
+`.min.`, and files with a line of at least 1,000 bytes are also treated as
+third-party by `query`. Long business-data lines can therefore be misclassified.
+Existing snapshots need reindexing to recover symbols previously skipped.
+
+A file proven to be vendored remains third-party even if `--exclude-file` or a
+`drop` decision in `third-party.json` says otherwise: proof takes precedence
+over that classification decision. To keep such a file out of the index, use
+`--exclude` (for example, `--exclude vendor`) or a `.gitignore` rule.

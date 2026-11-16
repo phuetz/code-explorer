@@ -1,0 +1,6 @@
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# SSE fixtures end each event with a required empty line.
+*.sse whitespace=-blank-at-eof
+# Preserve the pinned upstream bundle byte-for-byte, including template strings.
+crates/code-explorer-output/assets/mermaid/dist/mermaid.min.js -whitespace

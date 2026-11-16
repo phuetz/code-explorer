@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 /**
  * Smoke coverage for the panels shipped recently:
@@ -103,7 +103,7 @@ test.describe("New panels — smoke", () => {
   test("analyze mode exposes the Snapshots sub-view", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: /code-explorer/i }).click();
-    await page.getByRole("button", { name: /analyze/i }).click();
+    await page.getByRole("button", { name: /^Analyze \(Ctrl\+2\)/ }).click();
     // AnalyzeNav is a vertical list of buttons; Snapshots is a new entry.
     await expect(
       page.getByRole("button", { name: /snapshots/i }).first(),

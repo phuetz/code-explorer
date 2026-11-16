@@ -38,7 +38,7 @@ const MOCK_REPOS: RepoInfo[] = [
   },
   {
     name: "my-react-app",
-    path: "D:\\Projects\\my-react-app",
+    path: "C:\\repos\\my-react-app",
     indexedAt: String(Math.floor(Date.now() / 1000) - 86400),
     lastCommit: "fix: resolve hydration mismatch",
     files: 89,

@@ -44,25 +44,39 @@ fn canonical_vault_root(vault_path: &str) -> Result<PathBuf, String> {
 
 fn resolve_note_path(vault_path: &str, note_path: &str) -> Result<PathBuf, String> {
     let root = canonical_vault_root(vault_path)?;
-    let candidate = root.join(note_path);
-    let canonical = if candidate.exists() {
-        candidate
-            .canonicalize()
-            .map_err(|err| format!("Failed to resolve note path: {err}"))?
-    } else {
-        let parent = candidate
-            .parent()
-            .ok_or_else(|| "Invalid note path".to_string())?
-            .canonicalize()
-            .map_err(|err| format!("Failed to resolve note parent: {err}"))?;
-        let file_name = candidate
-            .file_name()
-            .ok_or_else(|| "Invalid note path".to_string())?;
-        parent.join(file_name)
-    };
-
-    if !canonical.starts_with(&root) {
-        return Err("Refusing to access a note outside of the vault".to_string());
+    let relative = Path::new(note_path);
+    if relative.as_os_str().is_empty() {
+        return Err("Missing note path".into());
+    }
+    let mut canonical = root.clone();
+    let components: Vec<_> = relative.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(name) = component else {
+            return Err("Note path must be relative and must not climb".into());
+        };
+        let name_lower = name.to_string_lossy().to_ascii_lowercase();
+        if name_lower == ".env"
+            || name_lower.starts_with(".env.")
+            || name_lower.ends_with(".pem")
+            || name_lower.ends_with(".key")
+            || matches!(
+                name_lower.as_str(),
+                "id_rsa" | "id_ed25519" | "credentials" | "chat-config.json"
+            )
+        {
+            return Err("Sensitive note path refused".into());
+        }
+        canonical.push(name);
+        match std::fs::symlink_metadata(&canonical) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err("Symlink note path refused".into());
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && index + 1 == components.len() => {
+                ()
+            }
+            Err(e) => return Err(e.to_string()),
+        }
     }
 
     Ok(canonical)
@@ -115,7 +129,12 @@ async fn get_vault_graph(vault_path: String) -> Result<VaultGraph, String> {
 
     let re_link = Regex::new(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]").unwrap();
 
-    for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(&root)
+        .follow_links(false)
+        .max_depth(32)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "md") {
             let rel_path = entry
                 .path()
@@ -123,6 +142,10 @@ async fn get_vault_graph(vault_path: String) -> Result<VaultGraph, String> {
                 .unwrap()
                 .to_string_lossy()
                 .to_string();
+            // Read only validated, bounded notes before exposing their nodes/links.
+            let Ok(content) = read_note_content(&vault_path, &rel_path) else {
+                continue;
+            };
             let id = note_id_from_path(&root, entry.path());
             let name = entry
                 .path()
@@ -150,7 +173,7 @@ async fn get_vault_graph(vault_path: String) -> Result<VaultGraph, String> {
             }
 
             // Extract links
-            if let Ok(content) = std::fs::read_to_string(entry.path()) {
+            {
                 for cap in re_link.captures_iter(&content) {
                     edges.push(GraphEdge {
                         source: id.clone(),
@@ -164,10 +187,28 @@ async fn get_vault_graph(vault_path: String) -> Result<VaultGraph, String> {
     Ok(VaultGraph { nodes, edges })
 }
 
+fn read_note_content(vault_path: &str, note_path: &str) -> Result<String, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 1024 * 1024;
+    let path = resolve_note_path(vault_path, note_path)?;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err("Note exceeds 1 MiB limit".into());
+    }
+    let mut content = String::new();
+    file.take(LIMIT + 1)
+        .read_to_string(&mut content)
+        .map_err(|e| e.to_string())?;
+    if content.len() as u64 > LIMIT {
+        return Err("Note exceeds 1 MiB limit".into());
+    }
+    Ok(content)
+}
+
 #[tauri::command]
 async fn read_note(vault_path: String, note_path: String) -> Result<String, String> {
-    let full_path = resolve_note_path(&vault_path, &note_path)?;
-    std::fs::read_to_string(full_path).map_err(|e| e.to_string())
+    read_note_content(&vault_path, &note_path)
 }
 
 #[tauri::command]
@@ -190,3 +231,6 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+mod security_tests;

@@ -1,4 +1,5 @@
-const MCP_BASE_URL = import.meta.env.VITE_MCP_URL ?? '';
+// Same-origin requests keep access tokens away from configurable remote URLs.
+const MCP_BASE_URL = '';
 const CONFIG_REQUEST_TIMEOUT_MS = 15_000;
 const TAILNET_REQUEST_TIMEOUT_MS = 5_000;
 const CONFIG_TEST_TIMEOUT_MS = 60_000;
@@ -81,6 +82,8 @@ export interface SymbolSearchResult {
 
 export interface LlmConfigInfo {
   configured: boolean;
+  serverManaged?: boolean;
+  providers?: { id: string; model: string; ready: boolean }[];
   provider?: string;
   model?: string;
   reasoningEffort?: string;
@@ -326,16 +329,78 @@ export interface SfdValidateMeta {
  * bubble.
  */
 export type ToolCallStreamEvent =
-  | { phase: 'start'; id: string; name: string; args: string }
+  | { phase: 'pending' | 'start'; id: string; name: string; args: string }
   | { phase: 'end'; id: string; name: string; success: boolean };
+
+const HTTP_TOKEN_KEY = 'code-explorer.httpToken';
+
+/**
+ * `code-explorer serve` requires CODE_EXPLORER_HTTP_TOKEN by default. The
+ * bundled UI cannot know it at build time, so the operator stores it once in
+ * the browser (`localStorage.setItem('code-explorer.httpToken', '<token>')`) —
+ * the same key the generated documentation pages already read — or opens the
+ * UI with `#token=<token>` (what the portable kit launcher does): the fragment
+ * is never sent to the server, it is moved into localStorage and removed from
+ * the address bar.
+ */
+function storedHttpToken(): string | undefined {
+  try {
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const fromHash = hash.get('token');
+    if (fromHash) {
+      window.localStorage.setItem(HTTP_TOKEN_KEY, fromHash);
+      hash.delete('token');
+      const rest = hash.toString();
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname + window.location.search + (rest ? `#${rest}` : '')
+      );
+    }
+    return (
+      window.localStorage.getItem(HTTP_TOKEN_KEY) ||
+      window.localStorage.getItem('CODE_EXPLORER_HTTP_TOKEN') ||
+      undefined
+    );
+  } catch {
+    return undefined;
+  }
+}
 
 export class MCPClient {
   readonly baseUrl: string;
-  readonly token?: string;
+  private token?: string;
+  private unauthorizedListeners = new Set<() => void>();
+  private selection?: { provider: string; model: string; maxTokens?: number };
 
   constructor(baseUrl: string = MCP_BASE_URL, token?: string) {
     this.baseUrl = baseUrl;
-    this.token = token ?? import.meta.env.VITE_MCP_TOKEN;
+    this.token = token ?? storedHttpToken() ?? import.meta.env.VITE_MCP_TOKEN;
+  }
+
+  setAccessToken(token: string): void {
+    this.token = token.trim() || undefined;
+  }
+
+  onUnauthorized(listener: () => void): () => void {
+    this.unauthorizedListeners.add(listener);
+    return () => { this.unauthorizedListeners.delete(listener); };
+  }
+
+  async selectChatModel(provider: string, model: string): Promise<LlmConfigInfo> {
+    const response = await this.request(
+      '/api/llm-config',
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ provider, model }),
+      },
+      'configuration',
+      CONFIG_REQUEST_TIMEOUT_MS
+    );
+    const config: LlmConfigInfo = await response.json();
+    this.selection = { provider, model, maxTokens: config.maxTokens };
+    return config;
   }
 
   private headers(extra: Record<string, string> = {}): HeadersInit {
@@ -345,7 +410,7 @@ export class MCPClient {
   }
 
   private backendLabel(): string {
-    return this.baseUrl || 'le proxy Vite courant';
+    return this.baseUrl || 'le serveur de cette page';
   }
 
   private async request(
@@ -381,7 +446,7 @@ export class MCPClient {
     } catch (e) {
       if (timedOut) {
         throw new Error(
-          `${action}: délai d'attente dépassé après ${Math.round(timeoutMs! / 1000)}s via ${this.backendLabel()}. Vérifie le backend avec \`.\\code-explorer.cmd doctor\`, puis réessaie.`,
+          `${action}: délai d'attente dépassé après ${Math.round(timeoutMs! / 1000)}s via ${this.backendLabel()}. Vérifie que le service serve-chat est disponible, puis réessaie.`,
           { cause: e }
         );
       }
@@ -390,7 +455,7 @@ export class MCPClient {
       }
       const reason = e instanceof Error ? e.message : String(e);
       throw new Error(
-        `${action}: serveur Code Explorer injoignable via ${this.backendLabel()}. Vérifie que le backend tourne et que VITE_MCP_URL pointe vers lui. Lance aussi \`.\\code-explorer.cmd doctor\` pour contrôler les ports. (${reason})`,
+        `${action}: serveur Code Explorer injoignable via ${this.backendLabel()}. Vérifie la connexion et le service serve-chat auprès de ton administrateur. (${reason})`,
         { cause: e }
       );
     } finally {
@@ -398,11 +463,21 @@ export class MCPClient {
       if (onAbort) init.signal?.removeEventListener('abort', onAbort);
     }
 
+    if (res.status === 401 && new Headers(requestInit.headers).get('Authorization') === (this.token ? `Bearer ${this.token}` : null)) {
+      this.token = undefined;
+      this.selection = undefined;
+      for (const listener of this.unauthorizedListeners) listener();
+    }
+    if (res.status === 404 && (path === '/api/llm-config/models' || path === '/api/llm-config/test')) {
+      throw new Error(
+        'Cette fonction est indisponible sur ce serveur (HTTP 404). Utilisez serve-chat pour lister les modèles ou tester la connexion ; la configuration reste accessible.'
+      );
+    }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       const hint =
         res.status >= 500
-          ? ` Vérifie ${this.backendLabel()} avec \`.\\code-explorer.cmd doctor\` et relance le chat avec -RestartBackend si besoin.`
+          ? ` Vérifie que le service serve-chat est disponible via ${this.backendLabel()}.`
           : '';
       throw new Error(
         `${action}: HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}.${hint}${formatErrorBody(body)}`
@@ -443,7 +518,8 @@ export class MCPClient {
       'llm_config',
       CONFIG_REQUEST_TIMEOUT_MS
     );
-    return res.json();
+    const config: LlmConfigInfo = await res.json();
+    return config.serverManaged && this.selection ? { ...config, ...this.selection } : config;
   }
 
   async saveLlmConfig(config: LlmConfigUpdate): Promise<LlmConfigInfo> {
@@ -603,13 +679,16 @@ export class MCPClient {
   }
 
   async fileTree(repo: string, path?: string): Promise<FileTreeNode[]> {
+    return (await this.filePage(repo, { path })).files;
+  }
+
+  async filePage(repo: string, options: { path?: string; offset?: number; q?: string } = {}): Promise<{ files: FileTreeNode[]; nextOffset: number | null }> {
     const res = await this.request(
-      this.apiPath(repo, '/files', { path }),
-      { headers: this.headers() },
-      'files'
+      this.apiPath(repo, '/files', { ...options, limit: 500 }),
+      { headers: this.headers() }, 'files'
     );
     const data = await res.json();
-    return Array.isArray(data?.files) ? data.files : [];
+    return { files: Array.isArray(data?.files) ? data.files : [], nextOffset: data.nextOffset ?? null };
   }
 
   async source(
@@ -706,16 +785,21 @@ export class MCPClient {
     signal?: AbortSignal,
     onToolCall?: (event: ToolCallStreamEvent) => void
   ): Promise<void> {
-    const res = await this.request(
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(signal?.reason);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once:true });
+    try {
+    const res = await chatDeadline(() => this.request(
       '/api/chat',
       {
         method: 'POST',
         headers: this.headers({ Accept: 'text/event-stream' }),
-        body: JSON.stringify({ question, repo, history }),
-        signal,
+        body: JSON.stringify({ question, repo, history, selection: this.selection && { provider: this.selection.provider, model: this.selection.model } }),
+        signal: controller.signal,
       },
       'chat'
-    );
+    ), controller);
     if (!res.body) throw new Error('chat: no response body');
 
     const reader = res.body.getReader();
@@ -741,10 +825,10 @@ export class MCPClient {
       if (ev === 'error') {
         throw new ChatStreamError(payload.replace(/^Error:\s*/i, ''));
       }
-      if (ev === 'tool_call' && onToolCall) {
+      if (ev === 'tool_call') {
         try {
           const evt = JSON.parse(payload) as ToolCallStreamEvent;
-          onToolCall(evt);
+          onToolCall?.(evt);
         } catch {
           // Ignore malformed tool_call events — they're decorative.
         }
@@ -768,9 +852,9 @@ export class MCPClient {
 
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await chatDeadline(() => reader.read(), controller);
         if (done) {
-          buffer += '\n\n';
+          buffer += decoder.decode() + '\n\n';
         } else {
           buffer += decoder.decode(value, { stream: true });
         }
@@ -796,12 +880,38 @@ export class MCPClient {
           else if (field === 'event') eventType = val;
         }
 
-        if (done) return;
+        if (done) throw new ChatStreamError('Flux interrompu avant le marqueur de fin.');
       }
     } catch (e) {
       if (e instanceof SseDone) return;
       throw e;
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
     }
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+async function chatDeadline<T>(operation: () => Promise<T>, controller: AbortController): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      onAbort = () => reject(new DOMException('Requête annulée', 'AbortError'));
+      if (controller.signal.aborted) { onAbort(); return; }
+      controller.signal.addEventListener('abort', onAbort, { once:true });
+      timer = setTimeout(() => {
+        reject(new ChatStreamError('Flux inactif depuis 60 secondes. Vérifie la connexion et réessaie.'));
+        controller.abort();
+      }, 60_000);
+      operation().then(resolve, reject);
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) controller.signal.removeEventListener('abort', onAbort);
   }
 }
 
