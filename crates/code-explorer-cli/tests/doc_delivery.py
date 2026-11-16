@@ -295,6 +295,8 @@ class Delivery(unittest.TestCase):
         self.assertGreater(len(files),20)
         stale=[]
         for p in files:
+            # Vendored Mermaid contains epoch constants, not generation dates.
+            if p.name == 'mermaid.min.js':continue
             payloads=[p.read_bytes()]
             if p.suffix=='.docx':
                 with zipfile.ZipFile(p) as z: payloads.extend(z.read(n) for n in z.namelist())
