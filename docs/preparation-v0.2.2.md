@@ -68,3 +68,35 @@ Les limites Windows, ARM64 et SmartScreen figurent dans le changelog.
 
 Un premier lancement du workspace avait échoué avant les tests faute de sidecar
 Tauri ; le rejeu utilise la CLI réellement construite, sans binaire factice.
+
+## Archive Linux x86_64
+
+La candidate `code-explorer-v0.2.2-linux-x86_64.tar.gz` a été construite avec
+Rust 1.95.0 via `scripts/build-release.py`, puis préparée et empaquetée par les
+scripts officiels. SHA-256 :
+
+```text
+98ffd0a5d260dc125816d290a39066e17f96f8520769158bfa4f3798d33d4cc7
+```
+
+L'archive contient l'exécutable et les quatre documents légaux. Le contrôle de
+version du binaire préparé passe ; les essais CLI et MCP de
+`scripts/publication-smoke.py` passent sur l'exécutable extrait de l'archive.
+525 chemins diagnostics natifs ont été remappés avant le contrôle du binaire.
+
+**Compatibilité :** cette construction Linux x86_64 requiert GLIBC 2.39 et
+GLIBCXX 3.4.30. Elle a été exercée sur Ubuntu avec GLIBC 2.39 ; ce n'est pas une
+archive pour les distributions Linux plus anciennes. Aucun installateur natif
+ni signature de distribution n'a été produit ici.
+
+Reproduction, avec un HOME de construction isolé et le toolchain disponible :
+
+```sh
+python3 scripts/build-release.py --target x86_64-unknown-linux-gnu --path-policy target/release-paths.json
+python3 scripts/prepare-release-binary.py --binary target/x86_64-unknown-linux-gnu/release/code-explorer --output target/x86_64-unknown-linux-gnu/release/code-explorer-portable --path-policy target/release-paths.json
+python3 scripts/check-versions.py --binary target/x86_64-unknown-linux-gnu/release/code-explorer-portable
+python3 scripts/package-release.py --binary target/x86_64-unknown-linux-gnu/release/code-explorer-portable --output code-explorer-v0.2.2-linux-x86_64.tar.gz --path-policy target/release-paths.json
+sha256sum code-explorer-v0.2.2-linux-x86_64.tar.gz
+```
+
+Le paquet est créé en mode exclusif : choisir une nouvelle sortie pour un rejeu.
