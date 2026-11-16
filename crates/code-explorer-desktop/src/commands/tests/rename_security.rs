@@ -119,3 +119,38 @@ fn rename_scan_and_apply_enforce_same_source_boundary() {
         "old\n"
     );
 }
+
+#[test]
+fn rename_applies_all_occurrences_and_preserves_crlf() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("source.rs"), "é old old\r\n// stable\r\n").unwrap();
+    let mut first = edit("source.rs");
+    first.col = 4;
+    let mut second = edit("source.rs");
+    second.col = 8;
+    apply(&repo.0, &[first, second]).unwrap();
+    assert_eq!(
+        std::fs::read(repo.0.join("source.rs")).unwrap(),
+        "é new new\r\n// stable\r\n".as_bytes()
+    );
+}
+
+#[test]
+fn rename_validates_all_files_before_writing() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("a.rs"), "old\n").unwrap();
+    assert!(apply(&repo.0, &[edit("a.rs"), edit("missing.rs")]).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("a.rs")).unwrap(),
+        "old\n"
+    );
+}
+
+#[test]
+fn rename_text_search_keeps_each_uncovered_column() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("source.rs"), "old old old\r\n").unwrap();
+    let covered = HashSet::from([("source.rs".to_string(), 1, 1)]);
+    let edits = walk_repo(&repo.0, &regex::Regex::new("old").unwrap(), "new", &covered);
+    assert_eq!(edits.iter().map(|e| e.col).collect::<Vec<_>>(), [5, 9]);
+}

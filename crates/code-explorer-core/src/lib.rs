@@ -10,6 +10,7 @@ pub mod memory;
 pub mod pipeline;
 pub mod process_doc;
 pub mod resolution;
+pub mod rename;
 pub mod secret_store;
 pub mod storage;
 pub mod symbol;

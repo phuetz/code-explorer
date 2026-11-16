@@ -1597,7 +1597,7 @@ impl LocalBackend {
         // `graph_edits` = token occurrences inside a node whose relationship
         // to the target is graph-confirmed. Confidence 0.9–1.0.
         let mut graph_edits: Vec<Value> = Vec::new();
-        let mut covered: std::collections::HashSet<(String, u32)> =
+        let mut covered: std::collections::HashSet<(String, u32, u32)> =
             std::collections::HashSet::new();
 
         let word_re = regex::Regex::new(&format!(r"\b{}\b", regex::escape(target))).ok();
@@ -1613,6 +1613,7 @@ impl LocalBackend {
                                 .unwrap_or("")
                                 .to_string(),
                             edit.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                            edit.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                         );
                         if covered.insert(key) {
                             let mut ed = edit;
@@ -1642,6 +1643,7 @@ impl LocalBackend {
                             .unwrap_or("")
                             .to_string(),
                         edit.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                        edit.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                     );
                     if covered.insert(key) {
                         let mut ed = edit;
@@ -1671,7 +1673,10 @@ impl LocalBackend {
         // Apply phase: only when dry_run=false AND every edit is high-confidence.
         // Never auto-apply text_search_edits — they require human review.
         let applied = if !dry_run && !graph_edits.is_empty() {
-            apply_edits_to_disk(&repo_path, &graph_edits).ok()
+            Some(
+                apply_edits_to_disk(&repo_path, &graph_edits)
+                    .map_err(|e| McpError::Internal(format!("rename failed: {e}")))?,
+            )
         } else {
             None
         };
@@ -3931,7 +3936,7 @@ fn scan_repo_for_identifier(
     repo_path: &std::path::Path,
     re: &regex::Regex,
     new_name: &str,
-    covered: &std::collections::HashSet<(String, u32)>,
+    covered: &std::collections::HashSet<(String, u32, u32)>,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let walker = ignore::WalkBuilder::new(repo_path)
@@ -3986,10 +3991,10 @@ fn scan_repo_for_identifier(
         };
         for (idx, line) in content.lines().enumerate() {
             let line_no = (idx + 1) as u32;
-            if covered.contains(&(rel.clone(), line_no)) {
-                continue;
-            }
-            if let Some(m) = re.find_iter(line).next() {
+            for m in re.find_iter(line) {
+                if covered.contains(&(rel.clone(), line_no, (m.start() + 1) as u32)) {
+                    continue;
+                }
                 out.push(json!({
                     "file": rel,
                     "line": line_no,
@@ -4026,79 +4031,54 @@ fn truncate_snippet(s: &str, max: usize) -> String {
 /// Apply graph_edits (high-confidence) to disk. Reads each file once,
 /// patches all edits for it, then writes back. Returns per-file counts.
 fn apply_edits_to_disk(repo_path: &std::path::Path, edits: &[Value]) -> std::io::Result<Value> {
-    use std::collections::BTreeMap;
-    // Group by file; sort edits bottom-up so offsets stay valid as we patch.
-    let mut by_file: BTreeMap<String, Vec<(u32, u32, String, String)>> = BTreeMap::new();
-    for e in edits {
-        let Some(file) = e.get("file").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(line) = e.get("line").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let Some(col) = e.get("col").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let Some(old) = e.get("old_text").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(new) = e.get("new_text").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        by_file.entry(file.to_string()).or_default().push((
-            line as u32,
-            col as u32,
-            old.to_string(),
-            new.to_string(),
-        ));
-    }
-
-    let mut applied_per_file: Vec<Value> = Vec::new();
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid rename edit");
+    let edits: Vec<_> = edits
+        .iter()
+        .map(|e| {
+            Ok(code_explorer_core::rename::Edit {
+                file: e
+                    .get("file")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+                line: e
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(invalid)?,
+                col: e
+                    .get("col")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(invalid)?,
+                old_text: e
+                    .get("old_text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+                new_text: e
+                    .get("new_text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_string(),
+            })
+        })
+        .collect::<std::io::Result<_>>()?;
     let canonical_repo = repo_path.canonicalize()?;
-    for (file, mut edits) in by_file {
-        edits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-        let full = repo_path.join(&file);
-        // Path traversal guard — skip if canonicalize fails or path escapes repo
-        let canonical = match full.canonicalize() {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        if !canonical.starts_with(&canonical_repo) {
-            continue;
+    let applied = code_explorer_core::rename::apply(&edits, |file| {
+        let path = repo_path.join(file).canonicalize()?;
+        if !path.starts_with(&canonical_repo) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("path outside repository: {file}"),
+            ));
         }
-        let content = std::fs::read_to_string(&canonical)?;
-        let mut lines: Vec<String> = content.lines().map(String::from).collect();
-        let mut applied = 0u32;
-        for (line_no, col, old, new) in &edits {
-            let idx = (*line_no as usize).saturating_sub(1);
-            if idx >= lines.len() {
-                continue;
-            }
-            let col_idx = (*col as usize).saturating_sub(1);
-            let line = &lines[idx];
-            let end = col_idx + old.len();
-            if end <= line.len()
-                && line.is_char_boundary(col_idx)
-                && line.is_char_boundary(end)
-                && &line[col_idx..end] == old
-            {
-                let mut patched = String::with_capacity(line.len() + new.len());
-                patched.push_str(&line[..col_idx]);
-                patched.push_str(new);
-                patched.push_str(&line[end..]);
-                lines[idx] = patched;
-                applied += 1;
-            }
-        }
-        // Preserve trailing newline if it was present.
-        let mut new_content = lines.join("\n");
-        if content.ends_with('\n') {
-            new_content.push('\n');
-        }
-        std::fs::write(&canonical, new_content)?;
-        applied_per_file.push(json!({"file": file, "applied": applied}));
-    }
-    Ok(json!({"files": applied_per_file}))
+        let content = std::fs::read_to_string(&path)?;
+        Ok((path, content))
+    })?;
+    Ok(
+        json!({"files": applied.iter().map(|(file, count)| json!({"file": file, "applied": count})).collect::<Vec<_>>()}),
+    )
 }
 
 fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static str {
@@ -4118,6 +4098,45 @@ fn classify_risk(direct: usize, transitive: usize, processes: usize) -> &'static
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rename_multiple_occurrences_preserve_crlf_and_validate_before_write() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("a.rs"), "é old old\r\n").unwrap();
+        let edit = |file, col| serde_json::json!({"file":file,"line":1,"col":col,"old_text":"old","new_text":"new"});
+        assert!(
+            super::apply_edits_to_disk(repo.path(), &[edit("a.rs", 4), edit("missing.rs", 1)])
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(repo.path().join("a.rs")).unwrap(),
+            "é old old\r\n".as_bytes()
+        );
+        super::apply_edits_to_disk(repo.path(), &[edit("a.rs", 4), edit("a.rs", 8)]).unwrap();
+        assert_eq!(
+            std::fs::read(repo.path().join("a.rs")).unwrap(),
+            "é new new\r\n".as_bytes()
+        );
+    }
+
+    #[test]
+    fn rename_text_search_keeps_each_uncovered_column() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("a.rs"), "old old old\r\n").unwrap();
+        let covered = std::collections::HashSet::from([("a.rs".to_string(), 1, 1)]);
+        let edits = super::scan_repo_for_identifier(
+            repo.path(),
+            &regex::Regex::new("old").unwrap(),
+            "new",
+            &covered,
+        );
+        assert_eq!(
+            edits
+                .iter()
+                .map(|e| e["col"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [5, 9]
+        );
+    }
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
 
