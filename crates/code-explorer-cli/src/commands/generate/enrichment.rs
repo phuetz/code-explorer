@@ -210,8 +210,8 @@ fn default_max_tokens() -> u32 {
 
 impl LlmConfig {
     /// Adds `temperature` to a request body following the shared rules:
-    /// the user's explicit value if any, otherwise `legacy_default` except
-    /// for Claude targets, which get none.
+    /// Claude targets get none, even when explicitly configured; other
+    /// providers keep the explicit value or `legacy_default`.
     pub(crate) fn apply_temperature(&self, body: &mut serde_json::Value, legacy_default: f64) {
         compat::apply_temperature(
             body,

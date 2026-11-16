@@ -189,7 +189,13 @@ fn request_body(
             }
         }
         if let Some(value) = provider.temperature {
-            body["temperature"] = json!(value);
+            code_explorer_core::llm::compat::apply_temperature(
+                &mut body,
+                &provider.base_url,
+                &provider.model,
+                Some(value),
+                value,
+            );
         }
         if let Some(value) = provider.presence_penalty {
             body["presence_penalty"] = json!(value);
@@ -452,5 +458,28 @@ mod tests {
             provider.model = model.into();
             assert!(provider.validate().is_err(), "{model}");
         }
+    }
+}
+
+#[cfg(test)]
+mod haiku_regression {
+    use super::*;
+    #[test]
+    fn haiku_request_omits_configured_temperature() {
+        let mut provider = Provider::ollama();
+        provider.model = "claude-haiku-5-5".into();
+        let body = request_body(
+            &provider,
+            &[
+                json!({"role":"system","content":"Test"}),
+                json!({"role":"user","content":"Hello"}),
+            ],
+            &[],
+            None,
+        );
+        assert!(
+            body.get("temperature").is_none(),
+            "Haiku rejects temperature: {body}"
+        );
     }
 }
