@@ -160,7 +160,10 @@ class LicenseReview(unittest.TestCase):
                 self.mutate_inventory(remove)
 
 
-    def test_packagers_reject_personal_paths_before_creating_archive(self):
+    # Le compte de la CI GitHub (« runner ») est volontairement ignoré par la garde
+    # (GENERIC_NAMES) : ces tests fixent donc une identité de compilation non générique.
+    @patch('getpass.getuser', return_value='fixture-builder')
+    def test_packagers_reject_personal_paths_before_creating_archive(self, _user):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             binary = folder / 'binary'
@@ -175,7 +178,8 @@ class LicenseReview(unittest.TestCase):
                         load(script).package(binary, output)
                     self.assertFalse(output.exists())
 
-    def test_binary_guard_rejects_real_builder_identity_across_chunks(self):
+    @patch('getpass.getuser', return_value='fixture-builder')
+    def test_binary_guard_rejects_real_builder_identity_across_chunks(self, _user):
         marker = ('workspace/' + getpass.getuser() + '/checkout/source.rs').encode()
         content = b'x' * ((1 << 20) - 2) + b'\0' + marker + b'\0'
         with self.assertRaisesRegex(ValueError, 'personnel'):
