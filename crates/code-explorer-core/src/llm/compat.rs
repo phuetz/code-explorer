@@ -3,7 +3,7 @@
 //!
 //! What was learned from the real API on 2026-10-08:
 //! - `temperature` (and `top_p`/`top_k`) is refused with a 400 on Claude 5.x:
-//!   it may only be sent when the user set it explicitly;
+//!   it must be omitted, including when explicitly configured;
 //! - adaptive thinking is on by default and spends `max_tokens`: a small
 //!   budget yields `content: ""` + `finish_reason: "length"` with HTTP 200;
 //! - errors are JSON bodies that name the cause (`Invalid Anthropic API Key`,
@@ -56,9 +56,9 @@ pub fn is_claude_target(base_url: &str, model: &str) -> bool {
 
 /// The sampling temperature to send, if any.
 ///
-/// `explicit` is what the user configured. Without it, Claude targets get no
-/// `temperature` at all (the 5.x range answers 400 "deprecated"); other
-/// providers keep the historical per-call default.
+/// Claude targets get no `temperature`, including when explicitly configured:
+/// the 5.x range rejects the parameter. Other providers keep the explicit
+/// value or the historical per-call default.
 pub fn effective_temperature(
     base_url: &str,
     model: &str,
@@ -66,8 +66,8 @@ pub fn effective_temperature(
     legacy_default: f64,
 ) -> Option<f64> {
     match explicit {
+        _ if is_claude_target(base_url, model) => None,
         Some(t) => Some(t),
-        None if is_claude_target(base_url, model) => None,
         None => Some(legacy_default),
     }
 }
@@ -82,6 +82,8 @@ pub fn apply_temperature(
 ) {
     if let Some(t) = effective_temperature(base_url, model, explicit, legacy_default) {
         body["temperature"] = serde_json::json!(t);
+    } else if let Some(object) = body.as_object_mut() {
+        object.remove("temperature");
     }
 }
 
@@ -239,7 +241,7 @@ mod tests {
         );
         assert_eq!(
             effective_temperature(url, "claude-haiku-5-5", Some(1.0), 0.3),
-            Some(1.0)
+            None
         );
         assert_eq!(
             effective_temperature("https://api.openai.com/v1", "gpt-4o", None, 0.3),
@@ -249,7 +251,7 @@ mod tests {
         apply_temperature(&mut body, url, "claude-haiku-5-5", None, 0.3);
         assert!(body.get("temperature").is_none());
         apply_temperature(&mut body, url, "claude-haiku-5-5", Some(0.5), 0.3);
-        assert_eq!(body["temperature"], json!(0.5));
+        assert!(body.get("temperature").is_none());
     }
 
     #[test]

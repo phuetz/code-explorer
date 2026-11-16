@@ -49,7 +49,7 @@ pub fn run_test() -> Result<()> {
             println!();
             println!("  Anthropic: \"base_url\": \"https://api.anthropic.com/v1\" and a model id");
             println!("  from GET https://api.anthropic.com/v1/models (e.g. claude-sonnet-5-5);");
-            println!("  no temperature is sent unless you set \"temperature\" yourself.");
+            println!("  temperature is omitted for Claude, even when configured.");
             anyhow::bail!("LLM configuration is missing or unusable");
         }
     };
