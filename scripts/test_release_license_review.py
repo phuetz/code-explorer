@@ -28,6 +28,15 @@ def load(name):
 
 
 class LicenseReview(unittest.TestCase):
+    def test_release_draft_uses_nonempty_versioned_notes(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8'))
+        publish = next(step for step in workflow['jobs']['build']['steps']
+                       if step.get('name') == 'Attach to release')
+        notes = ROOT / publish['with']['body_path']
+        self.assertEqual(notes.name, 'NOTES-RELEASE-0.2.2.md')
+        self.assertGreater(len(notes.read_text(encoding='utf-8').strip()), 100)
+        self.assertTrue(publish['with']['draft'])
+
     def test_windows_cargo_directories_follow_target_and_profile(self):
         builder = load('build-release')
         with tempfile.TemporaryDirectory() as folder:
