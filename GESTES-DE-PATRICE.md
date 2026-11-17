@@ -1,6 +1,6 @@
 # Gestes de Patrice — candidate 0.2.2
 
-Aucune commande ci-dessous n’a été exécutée par l’auteur. Ne publier qu’après levée des réserves de `.flotte/RAPPORT.md` : suites complètes, DPAPI, gitleaks et trois plateformes. Les notes actuelles exposent les limites constatées ; les actualiser avec les résultats réellement obtenus.
+Aucune commande de publication ci-dessous n’a été exécutée par l’auteur. Ne publier qu’après levée des réserves suivantes : suites Rust complètes Windows et Linux, DPAPI dans le contexte Windows final, contrôle gitleaks sur la tête finale et recette des trois plateformes. Le rapport de validation est remis séparément par le pilote avec le lot ; il ne fait pas partie du dépôt. Les limites publiables sont dans [les notes de version](NOTES-RELEASE-0.2.2.md) ; les actualiser avec les résultats réellement obtenus.
 
 ## 1. Vérifier puis pousser les correctifs
 
@@ -10,7 +10,7 @@ Relire les commits depuis `1c248d7`, notamment les trois commits déjà présent
 
 **Recommandation : 0.2.3.** Le tag public `v0.2.2` existe déjà et peut avoir été consommé même si aucune release publiée ne s’en sert. Un nouveau numéro préserve la correspondance entre nom de version et code téléchargé.
 
-- Pour 0.2.3 : harmoniser les manifestes, verrous, configuration Tauri et changelog avec les scripts du dépôt ; vérifier `python scripts/check-versions.py`. Renommer et actualiser les notes et leur `body_path` dans `.github/workflows/release.yml`. Créer le tag `v0.2.3` au commit validé puis pousser ce tag. Conserver le brouillon 0.2.2 non publié ou le retirer explicitement après décision.
+- Pour 0.2.3 : harmoniser les manifestes, verrous, configuration Tauri et changelog avec les scripts du dépôt ; vérifier `python scripts/check-versions.py`. Renommer et actualiser les notes, leur lien dans ce document et leur `body_path` dans `.github/workflows/release.yml`. Mettre aussi à jour le nom attendu dans `scripts/test_release_license_review.py`, test `test_release_draft_uses_nonempty_versioned_notes`, puis exécuter `python -m unittest discover -s scripts -p 'test_*.py'`. Créer le tag `v0.2.3` au commit validé puis pousser ce tag. Conserver le brouillon 0.2.2 non publié ou le retirer explicitement après décision.
 - Pour conserver 0.2.2 : confirmer que personne ne dépend de l’ancien tag, relever son SHA distant, puis déplacer explicitement ce seul tag vers le commit validé. Une mise à jour forcée doit être protégée par un bail sur le SHA attendu. Informer les consommateurs du déplacement et remplacer les anciens assets du brouillon. Ne pas publier le Linux de l’ancien commit avec les nouveaux Windows/macOS.
 
 Le déplacement est une décision de Patrice : cette reprise ne modifie aucun tag.
