@@ -4,11 +4,11 @@
 
 | Contrôle | Résultat ou preuve à obtenir |
 |---|---|
-| Linux x86_64, workspace Rust complet avec le sidecar Tauri | 1 728 tests réussis, 7 ignorés. |
+| Linux x86_64, workspace Rust complet avec le sidecar Tauri | La suite inclut le test de réutilisation du cache après retrait du nom de la CLI en cours d’exécution. Conserver le journal complet du commit candidat. |
 | Linux, découverte Python | 59 tests, dont 8 ignorés, aucun échec. |
-| Archive locale Linux x86_64 | CLI 0.2.2, quatre documents légaux, SHA-256 `a9029660dd970f27e092261c5418f0c506c4c09109927b347ae565e7cd2137b7`. La CLI extraite passe les onze opérations de la recette CLI/MCP. |
-| Gitleaks, historique depuis la racine avec les fusions | Aucune fuite détectée après qualification d’une empreinte de fixture historique. Vérifier le nombre de commits avec `git rev-list --count HEAD`. |
-| Clippy strict sur le workspace | Bloquant. Avec Rust 1.95, `cargo clippy --workspace --locked -- -D warnings` échoue dès le crate core. Le passage informatif complet relève 106 avertissements dans 48 fichiers. |
+| Archive locale Linux x86_64 | CLI 0.2.2, quatre documents légaux, empreinte dans `code-explorer-linux-x86_64.tar.gz.sha256` à côté de l’archive du lot. La CLI extraite passe les onze opérations de la recette CLI/MCP. |
+| Gitleaks, historique depuis la racine avec les fusions | Aucune fuite détectée après qualification d’une empreinte de fixture historique. Vérifier le nombre de commits avec `git rev-list --count HEAD`. Avant publication, Patrice doit ratifier pour la 0.2.2 la seule ligne de `.gitleaksignore` (commit racine, règle `generic-api-key`, ligne 147 du test). |
+| Clippy strict sur le workspace | Les 106 diagnostics relevés avec Rust 1.95 ont été corrigés. La commande de contrôle est `cargo clippy --workspace --locked -- -D warnings`. |
 | Windows x86_64 | Obtenir une sonde DPAPI et un workspace entièrement verts dans le contexte final. Construire et recetter le ZIP et ses exports sur la même tête. |
 | macOS Apple Silicon et CI de release | Obtenir le binaire lié sur macOS, les trois jobs et les attestations du commit retenu. |
 
