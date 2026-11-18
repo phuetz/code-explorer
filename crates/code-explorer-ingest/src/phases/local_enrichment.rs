@@ -42,11 +42,19 @@ pub(crate) struct LocalEnrichment {
 impl LocalEnrichment {
     pub fn new(storage: &Path, files: &[FileEntry], incremental: bool) -> Self {
         let path = storage.join("local-enrichment.bin");
-        let executable = std::env::current_exe()
-            .ok()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map(|m| format!("{}:{:?}", m.len(), m.modified().ok()))
-            .unwrap_or_default();
+        // On Linux the proc link still refers to the running inode after an upgrade
+        // unlinks its name. Resolving the pathname first loses that guarantee.
+        #[cfg(target_os = "linux")]
+        let metadata = std::fs::metadata("/proc/self/exe");
+        #[cfg(not(target_os = "linux"))]
+        let metadata = std::env::current_exe().and_then(std::fs::metadata);
+        let executable = match metadata.and_then(|m| Ok((m.len(), m.modified()?))) {
+            Ok((len, mtime)) => format!("{len}:{:?}", Some(mtime)),
+            Err(error) => {
+                tracing::warn!(%error, "Cannot identify running executable; local enrichment cache reuse disabled");
+                String::new()
+            }
+        };
         let mut cache = if incremental && !executable.is_empty() {
             std::fs::read_to_string(&path)
                 .ok()
