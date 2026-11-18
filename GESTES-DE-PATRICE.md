@@ -1,6 +1,38 @@
 # Gestes de Patrice — candidate 0.2.2
 
-Aucune commande de publication ci-dessous n’a été exécutée par l’auteur. Ne publier qu’après levée des réserves suivantes : suites Rust complètes Windows et Linux, DPAPI dans le contexte Windows final, contrôle gitleaks sur la tête finale et recette des trois plateformes. Le rapport de validation est remis séparément par le pilote avec le lot ; il ne fait pas partie du dépôt. Les limites publiables sont dans [les notes de version](NOTES-RELEASE-0.2.2.md) ; les actualiser avec les résultats réellement obtenus.
+## État des contrôles locaux du 18 novembre
+
+| Contrôle | Résultat ou preuve à obtenir |
+|---|---|
+| Linux x86_64, workspace Rust complet avec le sidecar Tauri | 1 728 tests réussis, 7 ignorés. |
+| Linux, découverte Python | 59 tests, dont 8 ignorés, aucun échec. |
+| Archive locale Linux x86_64 | CLI 0.2.2, quatre documents légaux, SHA-256 `a9029660dd970f27e092261c5418f0c506c4c09109927b347ae565e7cd2137b7`. La CLI extraite passe les onze opérations de la recette CLI/MCP. |
+| Gitleaks, historique depuis la racine avec les fusions | Aucune fuite détectée après qualification d’une empreinte de fixture historique. Vérifier le nombre de commits avec `git rev-list --count HEAD`. |
+| Clippy strict sur le workspace | Bloquant. Avec Rust 1.95, `cargo clippy --workspace --locked -- -D warnings` échoue dès le crate core. Le passage informatif complet relève 106 avertissements dans 48 fichiers. |
+| Windows x86_64 | Obtenir une sonde DPAPI et un workspace entièrement verts dans le contexte final. Construire et recetter le ZIP et ses exports sur la même tête. |
+| macOS Apple Silicon et CI de release | Obtenir le binaire lié sur macOS, les trois jobs et les attestations du commit retenu. |
+
+Le pilote remet les journaux avec le lot. Rejouer ces contrôles si le commit de publication change. Les limites destinées aux utilisateurs figurent dans les [notes de version](NOTES-RELEASE-0.2.2.md).
+
+### Diagnostiquer les deux échecs DPAPI sous Windows
+
+Le 17 novembre, les deux tests de `crates/code-explorer-core/src/secret_store.rs` ont reçu le code Windows 5 à l’encodage (lignes 358 et 380). La ligne 38 appelle `protect`. Les lignes 234–242 appellent `CryptProtectData` sur les octets en mémoire avec `CRYPTPROTECT_UI_FORBIDDEN`, dans la portée de l’utilisateur courant. Les lignes 282–285 relèvent l’erreur système. Le refus précède l’ajout du préfixe (lignes 39–42), la lecture et le déchiffrement. Ces tests ne lisent aucun fichier et ne désérialisent aucun JSON. [Contrat de CryptProtectData](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+
+L’accès du processus aux clés du profil utilisateur est l’hypothèse à vérifier. Le code 5 seul ne départage pas profil non chargé, contexte de connexion et droits. Dans la session du lanceur puis dans une session interactive du même compte sur la même machine, utiliser la CLI de la tête à valider. Comparer le type de session et l’état chargé du profil. Conserver seulement les états, les codes et les résultats sur la sonde synthétique.
+
+```powershell
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+(Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").Loaded
+Add-Type -AssemblyName System.Security
+$bytes = [byte[]](67, 69, 34)
+$scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+$sealed = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope)
+[Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Unprotect($sealed, $null, $scope)) -eq [Convert]::ToBase64String($bytes)
+.\target\debug\code-explorer.exe doctor --secrets --json
+cargo test --locked -p code-explorer-core secret_store -- --nocapture
+```
+
+Si la sonde Windows et Code Explorer échouent uniquement dans le lanceur, examiner le chargement et les droits du profil de ce processus. Si la sonde Windows réussit mais que la CLI de la même session échoue, contrôler les arguments FFI et le code Win32 au retour de l’appel. Consigner le résultat des deux tests, puis rejouer le workspace Windows entier avec son vrai sidecar.
 
 ## 1. Vérifier puis pousser les correctifs
 
