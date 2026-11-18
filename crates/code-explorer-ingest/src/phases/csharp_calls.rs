@@ -634,10 +634,10 @@ impl CsharpIndex {
                     m.owner == scope_id
                         && m.name == call.called_name
                         && m.explicit.is_none()
-                        && call.arg_count.map_or(true, |n| {
+                        && call.arg_count.is_none_or(|n| {
                             n as usize >= m.required && (m.variadic || n as usize <= m.params.len())
                         })
-                        && argument_evidence.map_or(true, |a| {
+                        && argument_evidence.is_none_or(|a| {
                             a.generic_types.is_empty()
                                 || a.generic_types.len() == m.generic_parameters.len()
                         })
@@ -663,11 +663,8 @@ impl CsharpIndex {
                             .collect();
                         let mut score = 0;
                         for (i, (expression, hint)) in arguments.values.iter().enumerate() {
-                            let Some(parameter) =
-                                member.params.get(i).or_else(|| member.params.last())
-                            else {
-                                return None;
-                            };
+                            let parameter =
+                                member.params.get(i).or_else(|| member.params.last())?;
                             let parameter = substitute(parameter, &substitution);
                             let actual = hint.clone().or_else(|| {
                                 self.expression_binding_type(expression, &call.file_path, byte)
@@ -1055,7 +1052,7 @@ impl CsharpIndex {
                                         .map(|p| substitute(p, &bindings))
                                         .collect::<Vec<_>>()
                             }
-                            && m.explicit.as_deref().map_or(true, |e| {
+                            && m.explicit.as_deref().is_none_or(|e| {
                                 self.types
                                     .get(e)
                                     .is_some_and(|ts| ts.iter().any(|t| t.id == interface))

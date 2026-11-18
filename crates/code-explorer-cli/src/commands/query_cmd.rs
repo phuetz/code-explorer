@@ -17,17 +17,26 @@ use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
 /// broader pool to reorder, then truncate to `limit` after reranking.
 const RERANK_CANDIDATE_POOL: usize = 20;
 
-pub async fn run(
-    query: &str,
-    repo: Option<&str>,
-    limit: usize,
-    file_type: Option<&str>,
-    page: usize,
-    compact: bool,
-    include_third_party: bool,
-    rerank: bool,
-    hybrid_mode: bool,
-) -> anyhow::Result<()> {
+pub struct QueryOptions<'a> {
+    pub limit: usize,
+    pub file_type: Option<&'a str>,
+    pub page: usize,
+    pub compact: bool,
+    pub include_third_party: bool,
+    pub rerank: bool,
+    pub hybrid_mode: bool,
+}
+
+pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> anyhow::Result<()> {
+    let QueryOptions {
+        limit,
+        file_type,
+        page,
+        compact,
+        include_third_party,
+        rerank,
+        hybrid_mode,
+    } = options;
     if query.trim().is_empty() {
         anyhow::bail!(
             "Search query cannot be empty. Provide a symbol or search terms, for example: code-explorer query \"normalize_name\"."
@@ -667,7 +676,7 @@ fn shell_declaration_hits(repo: &Path, query: &str, file_type: Option<&str>) -> 
     let mut hits = Vec::new();
     for entry in code_explorer_ingest::phases::structure::build_walker(repo, &rules).flatten() {
         if !entry.file_type().is_some_and(|kind| kind.is_file())
-            || entry.path().extension().map_or(true, |ext| ext != "sh")
+            || entry.path().extension().is_none_or(|ext| ext != "sh")
         {
             continue;
         }

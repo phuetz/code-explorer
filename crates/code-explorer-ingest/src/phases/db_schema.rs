@@ -106,6 +106,8 @@ static RE_TS_CLASS: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"export\s+(?:abstract\s+)?class\s+(\w+)"#).expect("ts class regex compiles")
 });
 
+static RE_PYTHON_CLASS_START: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?m)^class\s+").unwrap());
+
 static RE_SQLALCHEMY_CLASS: Lazy<Regex> = Lazy::new(|| {
     // class Foo(Base):  or  class Foo(db.Model):
     Regex::new(
@@ -519,8 +521,7 @@ fn parse_sqlalchemy(file: &FileEntry) -> Vec<OrmMapping> {
         // its complete body so a long Unicode docstring cannot hide the declaration.
         let window_end = content.len();
         let remainder = &content[class_start..window_end];
-        let next_class = regex::Regex::new(r"(?m)^class\s+")
-            .unwrap()
+        let next_class = RE_PYTHON_CLASS_START
             .find_at(remainder, 1)
             .map(|m| m.start())
             .unwrap_or(remainder.len());

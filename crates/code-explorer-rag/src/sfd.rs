@@ -160,7 +160,7 @@ mod nofollow {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|name| {
-                if !Path::new(&name).extension().is_some_and(|e| e == "md") {
+                if Path::new(&name).extension().is_none_or(|e| e != "md") {
                     return None;
                 }
                 let file = open_beneath(&dir, Path::new(&name)).ok()?;

@@ -36,7 +36,7 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
             if node.properties.name != name {
                 return false;
             }
-            owner.map_or(true, |owner| {
+            owner.is_none_or(|owner| {
                 graph.iter_relationships().any(|rel| {
                     rel.target_id == node.id
                         && matches!(
@@ -89,9 +89,8 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
             })
             .then_with(|| {
                 owners
-                    .get(a.id.as_str())
-                    .is_none()
-                    .cmp(&owners.get(b.id.as_str()).is_none())
+                    .contains_key(b.id.as_str())
+                    .cmp(&owners.contains_key(a.id.as_str()))
             })
             .then_with(|| owners.get(a.id.as_str()).cmp(&owners.get(b.id.as_str())))
             .then_with(|| a.properties.file_path.cmp(&b.properties.file_path))
@@ -178,7 +177,7 @@ pub fn select_symbol_with_test_filter<'a>(
             .into_iter()
             .filter(|node| !exclude_tests || !crate::test_paths::is_test_symbol(&node.properties))
             .filter(|node| {
-                file.map_or(true, |path| {
+                file.is_none_or(|path| {
                     node.properties.file_path.replace('\\', "/") == path.replace('\\', "/")
                 })
             })
