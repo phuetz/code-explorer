@@ -21,8 +21,7 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
     let Some(node) = select_symbol_with_test_filter(&graph, name, None, exclude_tests)? else {
-        println!("Symbol '{}' not found.", name);
-        return Ok(());
+        anyhow::bail!("Symbol '{}' not found.", name);
     };
     let node_id = &node.id;
 

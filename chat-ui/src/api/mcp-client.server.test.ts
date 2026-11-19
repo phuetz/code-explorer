@@ -46,6 +46,6 @@ it('explains provider probes unavailable on the authenticated serve router', asy
   localStorage.setItem('code-explorer.httpToken', token);
   const client = new MCPClient(base);
   const update = { provider: 'ollama', baseUrl: 'http://127.0.0.1:9/v1', model: 'fixture' };
-  await expect(client.listLlmModels(update)).rejects.toThrow(/indisponible.*serve-chat/);
-  await expect(client.testLlmConfig(update)).rejects.toThrow(/indisponible.*serve-chat/);
+  await expect(client.listLlmModels(update)).rejects.toThrow(/indisponible.*manuellement/);
+  await expect(client.testLlmConfig(update)).rejects.toThrow(/indisponible.*manuellement/);
 }, 10000);

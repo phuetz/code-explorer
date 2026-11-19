@@ -1,5 +1,5 @@
 //! HTML interactive export — produces a single self-contained HTML file
-//! that renders the active repo's graph using Sigma.js loaded from a CDN.
+//! that renders the active repo's graph using embedded, pinned JavaScript assets.
 //!
 //! No Tauri / no Code Explorer runtime needed to view it — drop the file in any
 //! browser. Useful for sharing a snapshot of the architecture with someone
@@ -108,27 +108,7 @@ pub async fn export_interactive_html(
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(&storage).join("export-graph.html"));
 
-    // Containment check: out_path must be under the storage directory
-    let canonical_storage = std::path::Path::new(&storage)
-        .canonicalize()
-        .map_err(|e| format!("Cannot resolve storage path: {e}"))?;
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let canonical_out = out_path
-        .canonicalize()
-        .or_else(|_| {
-            // File may not exist yet — canonicalize parent and append filename
-            out_path
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .map(|p| p.join(out_path.file_name().unwrap_or_default()))
-                .ok_or_else(|| std::io::Error::other("invalid path"))
-        })
-        .map_err(|e| format!("Invalid out_path: {e}"))?;
-    if !canonical_out.starts_with(&canonical_storage) {
-        return Err("out_path must be inside the storage directory".to_string());
-    }
+    let canonical_out = super::safe_paths::prepare_file(std::path::Path::new(&storage), &out_path)?;
 
     let mut f = std::fs::File::create(&canonical_out).map_err(|e| e.to_string())?;
     f.write_all(html.as_bytes()).map_err(|e| e.to_string())?;
@@ -145,7 +125,25 @@ pub async fn export_interactive_html(
 }
 
 fn build_html(repo_label: &str, nodes_json: &str, edges_json: &str) -> String {
-    // Single self-contained HTML; uses graphology + sigma from a CDN.
+    let repo_label = repo_label
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("Project");
+    let licenses = concat!(
+        include_str!("../../assets/graph/licenses/graphology.txt"),
+        "\n",
+        include_str!("../../assets/graph/licenses/sigma.txt"),
+        "\n",
+        include_str!("../../assets/graph/licenses/graphology-layout-forceatlas2.txt"),
+        "\n",
+        include_str!("../../assets/graph/licenses/graphology-utils.txt")
+    )
+    .replace("*/", "* /");
+    let graphology_js = include_str!("../../assets/graph/graphology.min.js");
+    let sigma_js = include_str!("../../assets/graph/sigma.min.js");
+    let forceatlas_js = include_str!("../../assets/graph/forceatlas2.min.js");
+    // Single self-contained HTML; graphology + sigma + layout are embedded.
     // Layout is computed client-side on first paint with ForceAtlas2.
     //
     // SECURITY: hover info is rendered with textContent (never innerHTML),
@@ -196,9 +194,10 @@ fn build_html(repo_label: &str, nodes_json: &str, edges_json: &str) -> String {
   </div>
   <div class="footer">Self-contained snapshot — no Code Explorer runtime needed.</div>
 
-  <script src="https://cdn.jsdelivr.net/npm/graphology@0.26.0/dist/graphology.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/graphology-layout-forceatlas2@0.10.1/build/graphology-layout-forceatlas2.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/sigma@3.0.2/build/sigma.min.js"></script>
+  <script>/* {licenses} */
+{graphology_js}</script>
+  <script>{forceatlas_js}</script>
+  <script>{sigma_js}</script>
   <script>
     const NODES = {nodes_json};
     const EDGES = {edges_json};
@@ -233,7 +232,7 @@ fn build_html(repo_label: &str, nodes_json: &str, edges_json: &str) -> String {
     document.getElementById('stats').textContent = g.order + ' nodes · ' + g.size + ' edges';
 
     // Layout (synchronous, capped iterations).
-    graphologyLibrary.ForceAtlas2.assign(g, {{
+    forceAtlas2.assign(g, {{
       iterations: 80,
       settings: {{ gravity: 1, scalingRatio: 8, slowDown: 5, barnesHutOptimize: g.order > 500 }},
     }});
@@ -277,6 +276,21 @@ fn build_html(repo_label: &str, nodes_json: &str, edges_json: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_html_is_offline_and_omits_absolute_repo_path() {
+        let html = build_html(
+            "/private/client/project",
+            r#"[{"id":"a","label":"Alpha","kind":"Function","file":"a.rs"},{"id":"b","label":"Beta","kind":"Function","file":"b.rs"}]"#,
+            r#"[{"source":"a","target":"b","kind":"Calls"}]"#,
+        );
+        if let Some(path) = std::env::var_os("CODE_EXPLORER_TEST_GRAPH_HTML") {
+            std::fs::write(path, &html).unwrap();
+        }
+        assert!(!html.contains("<script src=\"http"));
+        assert!(!html.contains("/private/client"));
+        assert!(html.contains("Code Explorer — project"));
+    }
 
     #[test]
     fn test_build_html_contains_data() {

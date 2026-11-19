@@ -1,5 +1,4 @@
 import { useState, useEffect } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { MdEditor } from "md-editor-rt";
 import "md-editor-rt/lib/style.css";
@@ -29,11 +28,7 @@ function App() {
   }, [vaultPath, selectedNote]);
 
   const handleOpenVault = async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: "Select Code Explorer Vault",
-    });
+    const selected = await invoke<string | null>("choose_vault");
     if (selected && typeof selected === 'string') {
       setSelectedNote(null); // reset before switching vaults
       setVaultPath(selected);

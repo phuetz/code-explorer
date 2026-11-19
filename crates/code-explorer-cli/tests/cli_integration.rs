@@ -292,58 +292,15 @@ fn cli_list_runs() {
 }
 
 #[test]
-fn cli_hotspots_on_self() {
-    // Run hotspots on the code-explorer repo itself
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-
-    let output = code_explorer()
-        .args(["hotspots", "--path", repo.to_str().unwrap()])
-        .output()
-        .expect("failed to run code-explorer hotspots");
-    assert!(
-        output.status.success(),
-        "hotspots should succeed on a git repo"
-    );
-}
-
-#[test]
-fn cli_coupling_on_self() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-
-    let output = code_explorer()
-        .args(["coupling", "--path", repo.to_str().unwrap()])
-        .output()
-        .expect("failed to run code-explorer coupling");
-    assert!(
-        output.status.success(),
-        "coupling should succeed on a git repo"
-    );
-}
-
-#[test]
-fn cli_ownership_on_self() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-
-    let output = code_explorer()
-        .args(["ownership", "--path", repo.to_str().unwrap()])
-        .output()
-        .expect("failed to run code-explorer ownership");
-    assert!(
-        output.status.success(),
-        "ownership should succeed on a git repo"
-    );
+fn cli_git_analytics_on_fixture() {
+    let repo = TestRepo::new("git-analytics");
+    fs::write(repo.path().join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["commit", "--quiet", "-m", "fixture"]);
+    for command in ["hotspots", "coupling", "ownership"] {
+        let output = repo.explorer(&[command, "--path", repo.path().to_str().unwrap()]);
+        assert_success(&output, command);
+    }
 }
 
 #[test]
@@ -2657,8 +2614,11 @@ fn regression_exclude_tests_cli_filters_paths_and_inline_symbols() {
             assert!(!text.contains(name), "{tool} leaked {name}: {text}");
         }
         let excluded = repo.explorer(&[tool, "inline_test", "--repo", path, "--exclude-tests"]);
-        assert_success(&excluded, "excluded target");
-        assert!(String::from_utf8_lossy(&excluded.stdout).contains("not found"));
+        assert!(
+            !excluded.status.success(),
+            "excluded target must report no result"
+        );
+        assert!(String::from_utf8_lossy(&excluded.stderr).contains("not found"));
     }
 }
 

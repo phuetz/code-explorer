@@ -55,6 +55,9 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
+    if print_comment_query(&graph, query, file_type, offset, page_size, page) {
+        return Ok(());
+    }
     super::utils::warn_if_no_symbols(&graph);
     if let Some(symbol) = callers_intent(query) {
         let callers = indexed_callers(&graph, &symbol, file_type);
@@ -255,6 +258,70 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
     }
 
     Ok(())
+}
+
+/// An uppercase marker at the start explicitly selects indexed comments.
+/// Kinds are ORed; other words must all occur in the comment's text or path.
+fn print_comment_query(
+    graph: &KnowledgeGraph,
+    query: &str,
+    file_type: Option<&str>,
+    offset: usize,
+    limit: usize,
+    page: usize,
+) -> bool {
+    const KINDS: &[&str] = &["TODO", "FIXME", "HACK", "XXX"];
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if !words.first().is_some_and(|word| KINDS.contains(word)) {
+        return false;
+    }
+    let (kinds, terms): (Vec<_>, Vec<_>) = words.into_iter().partition(|word| KINDS.contains(word));
+    let terms: Vec<_> = terms.iter().map(|word| word.to_lowercase()).collect();
+    let mut matches: Vec<_> = graph
+        .iter_nodes()
+        .filter(|node| {
+            let p = &node.properties;
+            let haystack =
+                format!("{} {}", p.file_path, p.todo_text.as_deref().unwrap_or("")).to_lowercase();
+            node.label == NodeLabel::TodoMarker
+                && p.todo_kind
+                    .as_deref()
+                    .is_some_and(|kind| kinds.contains(&kind))
+                && terms.iter().all(|term| haystack.contains(term))
+                && file_type.is_none_or(|ext| {
+                    Path::new(&p.file_path)
+                        .extension()
+                        .is_some_and(|actual| actual == ext.trim_start_matches('.'))
+                })
+        })
+        .collect();
+    matches.sort_by_key(|node| (&node.properties.file_path, node.properties.start_line));
+    println!(
+        "Indexed comments: {} match(es) — page {page}.",
+        matches.len()
+    );
+    for node in matches.iter().skip(offset).take(limit) {
+        let p = &node.properties;
+        let text: String = p
+            .todo_text
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(240)
+            .collect();
+        println!(
+            "{}:{} [{}] {}",
+            p.file_path,
+            p.start_line.unwrap_or(0),
+            p.todo_kind.as_deref().unwrap_or("TODO"),
+            text
+        );
+    }
+    if matches.len() > offset.saturating_add(limit) {
+        println!("Next page: --page {}", page + 1);
+    }
+    true
 }
 
 fn callers_intent(query: &str) -> Option<String> {

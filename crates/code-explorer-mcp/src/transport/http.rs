@@ -104,7 +104,6 @@ pub fn mcp_http_router_with_auth(auth_token: Option<Arc<String>>) -> Router<Shar
             "/api/llm-config",
             get(llm_config_handler).post(save_llm_config_handler),
         )
-        .route("/api/llm-config/tailnet-hosts", get(tailnet_hosts_handler))
         .route("/api/diagnostics", get(diagnostics_handler))
         .route(
             "/api/export/pdf",
@@ -141,6 +140,10 @@ pub fn mcp_http_router_with_auth(auth_token: Option<Arc<String>>) -> Router<Shar
                     "http://127.0.0.1:3000".parse::<HeaderValue>().unwrap(),
                     "http://127.0.0.1:3010".parse::<HeaderValue>().unwrap(),
                     "http://localhost:1420".parse::<HeaderValue>().unwrap(),
+                    "http://localhost:1421".parse::<HeaderValue>().unwrap(),
+                    "http://127.0.0.1:1421".parse::<HeaderValue>().unwrap(),
+                    "http://localhost:5177".parse::<HeaderValue>().unwrap(),
+                    "http://127.0.0.1:5177".parse::<HeaderValue>().unwrap(),
                     "http://localhost:5174".parse::<HeaderValue>().unwrap(),
                     "http://localhost:5176".parse::<HeaderValue>().unwrap(),
                     "http://127.0.0.1:5174".parse::<HeaderValue>().unwrap(),
@@ -251,107 +254,6 @@ async fn save_llm_config_handler(
     Ok(Json(llm_config_payload()))
 }
 
-/// GET /api/llm-config/tailnet-hosts — online state for Tailscale machines.
-async fn tailnet_hosts_handler() -> impl IntoResponse {
-    Json(tailnet_hosts_payload().await)
-}
-
-async fn tailnet_hosts_payload() -> Value {
-    let output = match timeout(
-        std::time::Duration::from_secs(3),
-        Command::new("tailscale")
-            .args(["status", "--json"])
-            .output(),
-    )
-    .await
-    {
-        Ok(Ok(output)) => output,
-        Ok(Err(err)) => {
-            return json!({
-                "available": false,
-                "hosts": [],
-                "error": format!("Commande tailscale indisponible: {err}"),
-            });
-        }
-        Err(_) => {
-            return json!({
-                "available": false,
-                "hosts": [],
-                "error": "Commande tailscale trop lente.",
-            });
-        }
-    };
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return json!({
-            "available": false,
-            "hosts": [],
-            "error": format!("tailscale status a échoué: {}", stderr.trim()),
-        });
-    }
-
-    let raw = String::from_utf8_lossy(&output.stdout);
-    match parse_tailscale_status_hosts(&raw) {
-        Ok(hosts) => json!({
-            "available": true,
-            "hosts": hosts,
-            "error": Value::Null,
-        }),
-        Err(err) => json!({
-            "available": false,
-            "hosts": [],
-            "error": format!("Réponse tailscale status invalide: {err}"),
-        }),
-    }
-}
-
-fn parse_tailscale_status_hosts(raw: &str) -> Result<Vec<Value>, serde_json::Error> {
-    let status: TailscaleStatusPayload = serde_json::from_str(raw)?;
-    let mut hosts = Vec::new();
-
-    if let Some(self_node) = status.self_node {
-        if let Some(host) = tailscale_host_value(&self_node) {
-            hosts.push(host);
-        }
-    }
-
-    for peer in status.peers.values() {
-        if let Some(host) = tailscale_host_value(peer) {
-            hosts.push(host);
-        }
-    }
-
-    hosts.sort_by(|a, b| {
-        a["hostName"]
-            .as_str()
-            .unwrap_or_default()
-            .cmp(b["hostName"].as_str().unwrap_or_default())
-    });
-    Ok(hosts)
-}
-
-fn tailscale_host_value(peer: &TailscalePeer) -> Option<Value> {
-    let host_name = peer.host_name.as_deref()?.trim();
-    if host_name.is_empty() {
-        return None;
-    }
-    let ipv4 = peer
-        .tailscale_ips
-        .iter()
-        .find(|ip| ip.contains('.'))
-        .cloned();
-
-    Some(json!({
-        "hostName": host_name,
-        "dnsName": peer.dns_name.as_deref().unwrap_or_default().trim_end_matches('.'),
-        "os": peer.os.as_deref().unwrap_or_default(),
-        "tailscaleIp": ipv4,
-        "online": peer.online,
-        "active": peer.active,
-    }))
-}
-
 #[cfg(test)]
 fn llm_test_response_preview(
     payload: &Value,
@@ -427,30 +329,6 @@ struct LlmConfigUpdate {
     big_context_threshold_bytes: Option<usize>,
     #[serde(default, alias = "bigContextMaxTokens")]
     big_context_max_tokens: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct TailscaleStatusPayload {
-    #[serde(rename = "Self")]
-    self_node: Option<TailscalePeer>,
-    #[serde(rename = "Peer", default)]
-    peers: BTreeMap<String, TailscalePeer>,
-}
-
-#[derive(Debug, Deserialize)]
-struct TailscalePeer {
-    #[serde(rename = "HostName")]
-    host_name: Option<String>,
-    #[serde(rename = "DNSName")]
-    dns_name: Option<String>,
-    #[serde(rename = "OS")]
-    os: Option<String>,
-    #[serde(rename = "TailscaleIPs", default)]
-    tailscale_ips: Vec<String>,
-    #[serde(rename = "Online", default)]
-    online: bool,
-    #[serde(rename = "Active", default)]
-    active: bool,
 }
 
 #[cfg(test)]
@@ -2030,6 +1908,57 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn private_tailnet_discovery_is_not_exposed() {
+        use tower::ServiceExt;
+        let app =
+            mcp_http_router_with_auth(None).with_state(Arc::new(Mutex::new(LocalBackend::new())));
+        let request = axum::http::Request::builder()
+            .uri("/api/llm-config/tailnet-hosts")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_accepts_documented_loopback_ports_only() {
+        use tower::ServiceExt;
+        let app =
+            mcp_http_router_with_auth(None).with_state(Arc::new(Mutex::new(LocalBackend::new())));
+        for origin in [
+            "http://localhost:1421",
+            "http://127.0.0.1:1421",
+            "http://localhost:5177",
+            "http://127.0.0.1:5177",
+            "https://untrusted.example:5177",
+        ] {
+            let request = axum::http::Request::builder()
+                .method("OPTIONS")
+                .uri("/api/repos")
+                .header("origin", origin)
+                .header("access-control-request-method", "GET")
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let allowed = response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok());
+            assert_eq!(
+                allowed,
+                if origin.contains("untrusted") {
+                    None
+                } else {
+                    Some(origin)
+                },
+                "{origin}"
+            );
+        }
+    }
+
     #[test]
     fn test_router_creation() {
         let _router = mcp_http_router();
@@ -2474,55 +2403,6 @@ mod tests {
                 "{id} missing from {models:?}"
             );
         }
-    }
-
-    #[test]
-    fn tailscale_status_parser_keeps_online_and_offline_hosts() {
-        let payload = r#"{
-            "Self": {
-                "HostName": "WORKSTATION",
-                "DNSName": "workstation.tail.example.",
-                "OS": "windows",
-                "TailscaleIPs": ["100.64.0.1"],
-                "Online": true,
-                "Active": false
-            },
-            "Peer": {
-                "nodekey:tailnet-host": {
-                    "HostName": "TAILNET-HOST",
-                    "DNSName": "tailnet-host.tail.example.",
-                    "OS": "windows",
-                    "TailscaleIPs": ["100.64.0.10"],
-                    "Online": false,
-                    "Active": false
-                },
-                "nodekey:workstation-linux": {
-                    "HostName": "workstation-linux",
-                    "DNSName": "workstation-linux.tail.example.",
-                    "OS": "linux",
-                    "TailscaleIPs": ["100.64.0.11"],
-                    "Online": true,
-                    "Active": true
-                }
-            }
-        }"#;
-
-        let hosts = parse_tailscale_status_hosts(payload).expect("valid tailscale status");
-
-        assert_eq!(hosts.len(), 3);
-        let workstation = hosts
-            .iter()
-            .find(|host| host["hostName"] == "workstation-linux")
-            .expect("workstation-linux host");
-        assert_eq!(workstation["online"], true);
-        assert_eq!(workstation["active"], true);
-        assert_eq!(workstation["tailscaleIp"], "100.64.0.11");
-
-        let tailnet_host = hosts
-            .iter()
-            .find(|host| host["hostName"] == "TAILNET-HOST")
-            .expect("tailnet-host host");
-        assert_eq!(tailnet_host["online"], false);
     }
 
     #[test]

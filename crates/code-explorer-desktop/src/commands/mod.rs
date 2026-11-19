@@ -36,3 +36,5 @@ pub mod user_bundle;
 pub mod user_commands;
 pub mod wiki;
 pub mod workflows;
+
+pub(crate) mod safe_paths;

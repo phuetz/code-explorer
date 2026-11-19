@@ -470,7 +470,7 @@ export class MCPClient {
     }
     if (res.status === 404 && (path === '/api/llm-config/models' || path === '/api/llm-config/test')) {
       throw new Error(
-        'Cette fonction est indisponible sur ce serveur (HTTP 404). Utilisez serve-chat pour lister les modèles ou tester la connexion ; la configuration reste accessible.'
+        'Cette fonction est indisponible sur ce serveur (HTTP 404). La liste des modèles et le test de connexion ne sont pas proposés ; saisissez le modèle manuellement dans la configuration.'
       );
     }
     if (!res.ok) {

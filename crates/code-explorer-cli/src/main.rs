@@ -179,7 +179,7 @@ enum Commands {
         after_help = "Exact symbol names rank first; identifier parts match camelCase/snake_case names. Call relationships: use context SYMBOL, not query. For literal source text, use the MCP tool search_code (literal fallback over indexed files).\n\nExamples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
     )]
     Query {
-        /// Natural language search query
+        /// Natural language query; start with TODO/FIXME/HACK/XXX for indexed comments
         query: String,
         /// Repository name or path
         #[arg(short, long)]

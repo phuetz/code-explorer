@@ -148,3 +148,20 @@ A file proven to be vendored remains third-party even if `--exclude-file` or a
 `drop` decision in `third-party.json` says otherwise: proof takes precedence
 over that classification decision. To keep such a file out of the index, use
 `--exclude` (for example, `--exclude vendor`) or a `.gitignore` rule.
+
+## Taille et configuration projet
+
+`code-explorer.toml` accepte les options suivantes :
+
+```toml
+[ingestion]
+max_file_size_mb = 2 # Mio par fichier source ou document ; 0 ne garde que les fichiers vides
+ignored_dirs = ["generated"]
+```
+
+Le plafond s’applique au comptage préalable, à l’indexation, au manifeste et au
+contrôle de fraîcheur. Pour un fichier de 3 Mio, choisir par exemple `4`, puis
+réindexer. Les anciennes sections `[project]` et `[generate]` n’avaient aucun
+effet et sont retirées : utiliser les options `generate --enrich-lang` et
+`--enrich-profile`. Une option inconnue provoque un avertissement de configuration
+et le retour aux valeurs par défaut ; aucun nom de projet TOML n’est appliqué.
