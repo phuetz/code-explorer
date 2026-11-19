@@ -71,6 +71,66 @@ pub async fn run_pipeline(
     options: PipelineOptions,
 ) -> Result<PipelineResult, crate::IngestError> {
     let pipeline_start = Instant::now();
+    let mut result = run_local_pipeline(repo_path, progress_tx.clone(), &options)?;
+    let send_progress = |phase, percent, message: &str| {
+        if let Some(tx) = &progress_tx {
+            let _ = tx.send(PipelineProgress {
+                phase,
+                percent,
+                message: message.to_string(),
+                detail: None,
+                stats: None,
+            });
+        }
+    };
+
+    // Phase 8: LLM Enrichment (optional, requires API key)
+    if let Some(ref llm_config) = options.llm_enrich {
+        send_progress(PipelinePhase::Enriching, 0.0, "Enriching with LLM...");
+        let phase_start = Instant::now();
+        let llm_stats = phases::llm_enrichment::enrich_with_llm(
+            &mut result.graph,
+            repo_path,
+            llm_config,
+            progress_tx.as_ref(),
+        )
+        .await?;
+        let duration = phase_start.elapsed();
+        tracing::info!(
+            phase = "llm_enrichment",
+            duration_ms = duration.as_millis() as u64,
+            enriched = llm_stats.symbols_enriched,
+            cached = llm_stats.symbols_skipped_cached,
+            batches = llm_stats.batches_sent,
+            tokens = llm_stats.tokens_used_estimate,
+            errors = llm_stats.errors,
+            "Phase complete"
+        );
+        result.phase_timings.push(PhaseTiming {
+            name: "llm_enrichment".into(),
+            duration_ms: duration.as_millis() as u64,
+        });
+        send_progress(
+            PipelinePhase::Enriching,
+            100.0,
+            &format!("Enriched {} symbols", llm_stats.symbols_enriched),
+        );
+    }
+
+    send_progress(PipelinePhase::Complete, 100.0, "Pipeline complete");
+
+    result.total_duration_ms = pipeline_start.elapsed().as_millis() as u64;
+    Ok(result)
+}
+
+/// The complete deterministic pipeline, also used by synchronous watch updates.
+/// Keeping a single phase sequence prevents watch from dropping derived products.
+pub(crate) fn run_local_pipeline(
+    repo_path: &Path,
+    progress_tx: Option<ProgressSender>,
+    options: &PipelineOptions,
+) -> Result<PipelineResult, crate::IngestError> {
+    let pipeline_start = Instant::now();
     let repo_path_str = repo_path.display().to_string();
     let mut phase_timings: Vec<PhaseTiming> = Vec::new();
 
@@ -547,41 +607,6 @@ pub async fn run_pipeline(
         name: "dead_code".into(),
         duration_ms: duration.as_millis() as u64,
     });
-
-    // Phase 8: LLM Enrichment (optional, requires API key)
-    if let Some(ref llm_config) = options.llm_enrich {
-        send_progress(PipelinePhase::Enriching, 0.0, "Enriching with LLM...");
-        let phase_start = Instant::now();
-        let llm_stats = phases::llm_enrichment::enrich_with_llm(
-            &mut graph,
-            repo_path,
-            llm_config,
-            progress_tx.as_ref(),
-        )
-        .await?;
-        let duration = phase_start.elapsed();
-        tracing::info!(
-            phase = "llm_enrichment",
-            duration_ms = duration.as_millis() as u64,
-            enriched = llm_stats.symbols_enriched,
-            cached = llm_stats.symbols_skipped_cached,
-            batches = llm_stats.batches_sent,
-            tokens = llm_stats.tokens_used_estimate,
-            errors = llm_stats.errors,
-            "Phase complete"
-        );
-        phase_timings.push(PhaseTiming {
-            name: "llm_enrichment".into(),
-            duration_ms: duration.as_millis() as u64,
-        });
-        send_progress(
-            PipelinePhase::Enriching,
-            100.0,
-            &format!("Enriched {} symbols", llm_stats.symbols_enriched),
-        );
-    }
-
-    send_progress(PipelinePhase::Complete, 100.0, "Pipeline complete");
 
     let phase_start = Instant::now();
     local_enrichment.save(&graph);
