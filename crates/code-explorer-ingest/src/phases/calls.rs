@@ -189,15 +189,17 @@ struct TsBoundMethodAlias {
     member_name: String,
 }
 
+struct TsTypeEnvs {
+    envs: HashMap<String, TypeEnvironment>,
+    callable_parameter_names: HashMap<String, HashSet<String>>,
+    opaque_local_callable_names: HashMap<String, HashSet<String>>,
+    scopes_by_file: HashMap<String, Vec<TsScopeRange>>,
+}
+
 fn build_ts_type_envs(
     file_entries: &[crate::phases::structure::FileEntry],
     ts_external_imported_type_names: &HashMap<String, HashSet<String>>,
-) -> (
-    HashMap<String, TypeEnvironment>,
-    HashMap<String, HashSet<String>>,
-    HashMap<String, HashSet<String>>,
-    HashMap<String, Vec<TsScopeRange>>,
-) {
+) -> TsTypeEnvs {
     let mut envs = HashMap::new();
     let mut callable_parameter_names = HashMap::new();
     let mut opaque_local_callable_names = HashMap::new();
@@ -304,12 +306,12 @@ fn build_ts_type_envs(
         scopes_by_file.insert(file.path.clone(), scope_ranges);
     }
 
-    (
+    TsTypeEnvs {
         envs,
         callable_parameter_names,
         opaque_local_callable_names,
         scopes_by_file,
-    )
+    }
 }
 
 fn build_ts_external_receiver_envs(
@@ -811,8 +813,12 @@ pub fn resolve_calls(
     let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
     let ts_external_imported_type_names = build_ts_external_imported_type_names(extracted);
-    let (ts_type_envs, ts_callable_parameter_names, ts_opaque_local_callable_names, ts_scopes) =
-        build_ts_type_envs(file_entries, &ts_external_imported_type_names);
+    let TsTypeEnvs {
+        envs: ts_type_envs,
+        callable_parameter_names: ts_callable_parameter_names,
+        opaque_local_callable_names: ts_opaque_local_callable_names,
+        scopes_by_file: ts_scopes,
+    } = build_ts_type_envs(file_entries, &ts_external_imported_type_names);
     let ts_external_receiver_envs = build_ts_external_receiver_envs(file_entries, &ts_scopes);
     let ts_global_fallback_blocked_names = build_ts_global_fallback_blocked_names(
         extracted,
@@ -2609,15 +2615,15 @@ fn is_ts_type_only_module_export(
 
     if let Some(bindings) = named_import_map.get(module_file) {
         if let Some(binding) = bindings.get(exported_name) {
-            if binding.is_type_only {
-                saw_type_only = true;
-            } else if is_ts_type_only_module_export(
-                &binding.source_path,
-                &binding.exported_name,
-                named_import_map,
-                re_export_map,
-                visited,
-            ) {
+            if binding.is_type_only
+                || is_ts_type_only_module_export(
+                    &binding.source_path,
+                    &binding.exported_name,
+                    named_import_map,
+                    re_export_map,
+                    visited,
+                )
+            {
                 saw_type_only = true;
             } else {
                 saw_runtime = true;
@@ -3054,7 +3060,7 @@ fn resolve_type_member_target<'a>(
     type_name: &str,
     member_name: &str,
 ) -> Option<&'a Arc<code_explorer_core::symbol::SymbolDefinition>> {
-    let (type_ids, type_files) = collect_type_candidates(
+    let candidates = collect_type_candidates(
         symbol_table,
         named_import_map,
         re_export_map,
@@ -3062,7 +3068,7 @@ fn resolve_type_member_target<'a>(
         from_file,
         type_name,
     );
-    if type_ids.is_empty() && type_files.is_empty() {
+    if candidates.ids.is_empty() && candidates.files.is_empty() {
         return None;
     }
 
@@ -3079,14 +3085,20 @@ fn resolve_type_member_target<'a>(
             ) && def
                 .owner_id
                 .as_deref()
-                .is_some_and(|owner| type_ids.contains(owner))
+                .is_some_and(|owner| candidates.ids.contains(owner))
         })
         .or_else(|| {
             member_defs.iter().find(|def| {
                 matches!(def.symbol_type, NodeLabel::Method | NodeLabel::Property)
-                    && type_files.contains(&def.file_path)
+                    && candidates.files.contains(&def.file_path)
             })
         })
+}
+
+#[derive(Default)]
+struct TypeCandidates {
+    ids: HashSet<String>,
+    files: HashSet<String>,
 }
 
 fn collect_type_candidates(
@@ -3096,9 +3108,8 @@ fn collect_type_candidates(
     import_map: &ImportMap,
     from_file: &str,
     type_name: &str,
-) -> (HashSet<String>, HashSet<String>) {
-    let mut ids = HashSet::new();
-    let mut files = HashSet::new();
+) -> TypeCandidates {
+    let mut candidates = TypeCandidates::default();
     let short_name = type_name.rsplit('.').next().unwrap_or(type_name);
 
     if let Some(bindings) = named_import_map.get(from_file) {
@@ -3110,20 +3121,19 @@ fn collect_type_candidates(
                 &binding.source_path,
                 &binding.exported_name,
                 &mut HashSet::new(),
-                &mut ids,
-                &mut files,
+                &mut candidates,
             );
         }
     }
 
     if let Some(defs) = symbol_table.lookup_in_file(from_file, short_name) {
-        add_type_defs(defs, &mut ids, &mut files);
+        add_type_defs(defs, &mut candidates);
     }
 
     if let Some(imported_files) = import_map.get(from_file) {
         for imported_file in imported_files {
             if let Some(defs) = symbol_table.lookup_in_file(imported_file, short_name) {
-                add_type_defs(defs, &mut ids, &mut files);
+                add_type_defs(defs, &mut candidates);
             }
             add_module_export_type_defs(
                 symbol_table,
@@ -3132,25 +3142,23 @@ fn collect_type_candidates(
                 imported_file,
                 short_name,
                 &mut HashSet::new(),
-                &mut ids,
-                &mut files,
+                &mut candidates,
             );
         }
     }
 
-    if ids.is_empty() {
+    if candidates.ids.is_empty() {
         if let Some(defs) = symbol_table.lookup_global(short_name) {
-            add_type_defs(defs, &mut ids, &mut files);
+            add_type_defs(defs, &mut candidates);
         }
     }
 
-    (ids, files)
+    candidates
 }
 
 fn add_type_defs(
     defs: &[Arc<code_explorer_core::symbol::SymbolDefinition>],
-    ids: &mut HashSet<String>,
-    files: &mut HashSet<String>,
+    candidates: &mut TypeCandidates,
 ) {
     for def in defs {
         if matches!(
@@ -3161,8 +3169,8 @@ fn add_type_defs(
                 | NodeLabel::TypeAlias
                 | NodeLabel::Enum
         ) {
-            ids.insert(def.node_id.clone());
-            files.insert(def.file_path.clone());
+            candidates.ids.insert(def.node_id.clone());
+            candidates.files.insert(def.file_path.clone());
         }
     }
 }
@@ -3174,15 +3182,14 @@ fn add_module_export_type_defs(
     module_file: &str,
     type_name: &str,
     visited: &mut HashSet<(String, String)>,
-    ids: &mut HashSet<String>,
-    files: &mut HashSet<String>,
+    candidates: &mut TypeCandidates,
 ) {
     if !visited.insert((module_file.to_string(), type_name.to_string())) {
         return;
     }
 
     if let Some(defs) = symbol_table.lookup_in_file(module_file, type_name) {
-        add_type_defs(defs, ids, files);
+        add_type_defs(defs, candidates);
     }
 
     let Some(re_exports) = re_export_map.get(module_file) else {
@@ -3203,8 +3210,7 @@ fn add_module_export_type_defs(
                             &binding.source_path,
                             &binding.exported_name,
                             visited,
-                            ids,
-                            files,
+                            candidates,
                         );
                         continue;
                     }
@@ -3216,8 +3222,7 @@ fn add_module_export_type_defs(
                     &re_export.source_path,
                     exported,
                     visited,
-                    ids,
-                    files,
+                    candidates,
                 );
             }
             (None, None) => {
@@ -3228,8 +3233,7 @@ fn add_module_export_type_defs(
                     &re_export.source_path,
                     type_name,
                     visited,
-                    ids,
-                    files,
+                    candidates,
                 );
             }
             _ => {}

@@ -64,17 +64,16 @@ impl Provider {
             "max_tokens must be 1..32768"
         );
         anyhow::ensure!(
-            self.token_parameter.as_deref().map_or(true, |v| matches!(
-                v,
-                "max_tokens" | "max_completion_tokens"
-            )),
+            self.token_parameter
+                .as_deref()
+                .is_none_or(|v| matches!(v, "max_tokens" | "max_completion_tokens")),
             "Unknown token_parameter"
         );
         anyhow::ensure!(
-            self.temperature.map_or(true, |v| (0.0..=2.0).contains(&v))
+            self.temperature.is_none_or(|v| (0.0..=2.0).contains(&v))
                 && self
                     .presence_penalty
-                    .map_or(true, |v| (-2.0..=2.0).contains(&v)),
+                    .is_none_or(|v| (-2.0..=2.0).contains(&v)),
             "Invalid sampling parameters"
         );
         let url = reqwest::Url::parse(&self.base_url)?;

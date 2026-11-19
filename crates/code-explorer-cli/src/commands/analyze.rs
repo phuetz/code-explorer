@@ -442,7 +442,7 @@ fn over_budget_message(
     let suggestion: Vec<String> = largest
         .iter()
         .filter(|d| {
-            d.path != "." && d.candidates > 0 && dominant.map_or(true, |dom| dom.path != d.path)
+            d.path != "." && d.candidates > 0 && dominant.is_none_or(|dom| dom.path != d.path)
         })
         .take(3)
         .map(|d| format!("--exclude {}", d.path))

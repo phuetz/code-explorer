@@ -30,6 +30,13 @@ use crate::error::{McpError, Result};
 use crate::hints;
 use code_explorer_core::symbol::selection::select_symbol;
 
+pub type RepoIndexes = (
+    RegistryEntry,
+    Arc<KnowledgeGraph>,
+    Arc<GraphIndexes>,
+    Arc<FtsIndex>,
+);
+
 /// Local MCP backend: manages connections and dispatches tool calls.
 pub struct LocalBackend {
     /// HTTP chat mode never follows the global registry or discovers other repos.
@@ -452,15 +459,7 @@ impl LocalBackend {
     /// exploration endpoints. The returned registry entry is cloned so callers
     /// can safely keep repository metadata while the mutable backend borrow is
     /// used to populate caches.
-    pub fn load_repo_indexes(
-        &mut self,
-        repo: &str,
-    ) -> Result<(
-        RegistryEntry,
-        Arc<KnowledgeGraph>,
-        Arc<GraphIndexes>,
-        Arc<FtsIndex>,
-    )> {
+    pub fn load_repo_indexes(&mut self, repo: &str) -> Result<RepoIndexes> {
         let entry = self.resolve_repo(Some(repo))?;
         let snap_path = PathBuf::from(&entry.storage_path).join("graph.bin");
         let (graph, indexes, fts) = self.load_cached_indexes(&snap_path)?;
@@ -3740,7 +3739,7 @@ impl LocalBackend {
         if !report.pages.is_empty() {
             summary.push_str("\n**Top pages with issues:**\n");
             let mut sorted = report.pages.clone();
-            sorted.sort_by(|a, b| b.issues.len().cmp(&a.issues.len()));
+            sorted.sort_by_key(|b| std::cmp::Reverse(b.issues.len()));
             for page in sorted.iter().take(5) {
                 summary.push_str(&format!(
                     "\n*{}* — {} issue(s):\n",

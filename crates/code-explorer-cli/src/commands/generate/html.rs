@@ -41,7 +41,7 @@ pub(super) fn generate_html_site(
         };
         for name in docs.names(relative_dir)? {
             let path = relative_dir.join(&name);
-            if !path.extension().is_some_and(|e| e == "md") {
+            if path.extension().is_none_or(|e| e != "md") {
                 continue;
             }
             let Some(content) = docs.read_text(&path)? else {

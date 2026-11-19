@@ -10,6 +10,17 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def prepare_cargo_directories(target=None, profile='release'):
+    # ort-sys copie les DLL dans ces dossiers même après restauration du cache.
+    target_dir = Path(os.environ.get('CARGO_TARGET_DIR', 'target'))
+    if not target_dir.is_absolute():
+        target_dir = ROOT / target_dir
+    if target:
+        target_dir /= target
+    for name in ('examples', 'deps'):
+        (target_dir / profile / name).mkdir(parents=True, exist_ok=True)
+
+
 def build(path_policy, target=None):
     paths = runpy.run_path(str(ROOT / 'scripts/release-paths.py'))
     policy = paths['build_paths'](ROOT)
@@ -27,6 +38,8 @@ def build(path_policy, target=None):
     command = ['cargo', 'build', '--locked', '--release', '-p', 'code-explorer-cli']
     if target:
         command += ['--target', target]
+    if os.name == 'nt':
+        prepare_cargo_directories(target)
     print('Build release : racines complètes du dépôt, de Cargo, de Rustup et du HOME remappées.', flush=True)
     subprocess.run(command, cwd=ROOT, env=env, check=True)
 

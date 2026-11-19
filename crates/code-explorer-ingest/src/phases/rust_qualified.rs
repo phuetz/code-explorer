@@ -121,19 +121,10 @@ enum Loc {
     Inline { file: String, index: usize },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct WsInherit {
     root: String,
     deps: Vec<(String, String)>,
-}
-
-impl Default for WsInherit {
-    fn default() -> Self {
-        Self {
-            root: String::new(),
-            deps: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -226,8 +217,7 @@ impl RustWorkspace {
             qualifier,
             Some(&facts.aliases),
             call_byte,
-            Some(&facts.inline_mods),
-            true,
+            &facts.inline_mods,
             mode,
         );
         // Plusieurs modules restent possibles : aucun lien à 0,95.
@@ -375,12 +365,12 @@ impl RustWorkspace {
             }
         }
         // `inner::f()` at file scope: parent of the inline mod is None.
-        if scope.is_none() {
-            if facts.inline_mods.iter().any(|m| {
+        if scope.is_none()
+            && facts.inline_mods.iter().any(|m| {
                 m.parent.is_none() && m.name == base && m.functions.iter().any(|f| f == called_name)
-            }) {
-                return link_same_file(symbols, from_file, called_name);
-            }
+            })
+        {
+            return link_same_file(symbols, from_file, called_name);
         }
         None
     }
@@ -401,8 +391,7 @@ impl RustWorkspace {
                 &module_path,
                 Some(&facts.aliases),
                 call_byte,
-                Some(&facts.inline_mods),
-                true,
+                &facts.inline_mods,
                 mode,
             );
             if ambiguous {
@@ -482,8 +471,7 @@ impl RustWorkspace {
                 &module_path,
                 Some(&facts.aliases),
                 call_byte,
-                Some(&facts.inline_mods),
-                true,
+                &facts.inline_mods,
                 mode,
             );
             if ambiguous {
@@ -528,7 +516,7 @@ impl RustWorkspace {
                     for re in &facts.pub_uses {
                         // Explicit `pub use path::Type` only. A glob would pull every
                         // type of the target file and relink `Vec::new`-shaped calls.
-                        let exported = type_names.iter().any(|n| re.exported == *n);
+                        let exported = type_names.contains(&re.exported);
                         if !exported {
                             continue;
                         }
@@ -537,8 +525,7 @@ impl RustWorkspace {
                             &re.module_path,
                             Some(&facts.aliases),
                             None,
-                            Some(&facts.inline_mods),
-                            true,
+                            &facts.inline_mods,
                             CallMode::Production,
                         );
                         if !ambiguous {
@@ -674,8 +661,7 @@ impl RustWorkspace {
                         &module_path,
                         None,
                         Some(stmt.byte),
-                        Some(&inline_mods),
-                        false,
+                        &inline_mods,
                         mode,
                     );
                     if ambiguous {
@@ -701,8 +687,7 @@ impl RustWorkspace {
                             &module_path,
                             None,
                             Some(stmt.byte),
-                            Some(&inline_mods),
-                            false,
+                            &inline_mods,
                             mode,
                         );
                         if !ambiguous {
@@ -724,8 +709,7 @@ impl RustWorkspace {
                     &path,
                     None,
                     Some(stmt.byte),
-                    Some(&inline_mods),
-                    false,
+                    &inline_mods,
                     mode,
                 );
                 if ambiguous {
@@ -759,10 +743,7 @@ impl RustWorkspace {
         path: &str,
         aliases: Option<&[Alias]>,
         call_byte: Option<usize>,
-        own_mods: Option<&[InlineMod]>,
-        // False while facts are being built: looking up another file's facts
-        // would build them, and that build would look this file up again.
-        allow_other_facts: bool,
+        own_mods: &[InlineMod],
         mode: CallMode,
     ) -> (Vec<Loc>, bool) {
         let segments: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
@@ -771,11 +752,11 @@ impl RustWorkspace {
         }
         let mods = |file: &str| -> Vec<InlineMod> {
             if file == from_file {
-                if let Some(own) = own_mods {
-                    return own.to_vec();
-                }
+                return own_mods.to_vec();
             }
-            if !allow_other_facts {
+            // Aliases are not yet available while this file’s facts are being built.
+            // Looking up another file then could recurse into the current build.
+            if aliases.is_none() {
                 return Vec::new();
             }
             self.facts_of(file)
@@ -919,7 +900,7 @@ impl RustWorkspace {
                 }
             }
         }
-        out.sort_by(|a, b| loc_key(a).cmp(&loc_key(b)));
+        out.sort_by_key(loc_key);
         out.dedup_by(|a, b| loc_key(a) == loc_key(b));
         (out, ambiguous)
     }
@@ -996,8 +977,7 @@ impl RustWorkspace {
                 &re.module_path,
                 Some(&facts.aliases),
                 None,
-                Some(&facts.inline_mods),
-                true,
+                &facts.inline_mods,
                 CallMode::Production,
             );
             if ambiguous {
@@ -1155,9 +1135,7 @@ impl RustWorkspace {
             both.extend(uncertain);
             return (self.files_of_decls(module_file, name, &both), true);
         }
-        let chosen: Vec<&ModDecl> = if uncertain.is_empty() {
-            active
-        } else if active.len() == 1 {
+        let chosen: Vec<&ModDecl> = if uncertain.is_empty() || active.len() == 1 {
             active
         } else {
             uncertain
@@ -2110,9 +2088,7 @@ fn normalize_rel(path: &str) -> Option<String> {
             continue;
         }
         if seg == ".." {
-            if stack.pop().is_none() {
-                return None;
-            }
+            stack.pop()?;
             continue;
         }
         stack.push(seg);
@@ -2289,10 +2265,7 @@ fn params_in(list: &str) -> Vec<(String, String)> {
         if tokens.len() < 2 {
             continue;
         }
-        let name = tokens
-            .pop()
-            .unwrap_or("")
-            .trim_end_matches(|c| c == '?' || c == '!');
+        let name = tokens.pop().unwrap_or("").trim_end_matches(['?', '!']);
         let type_token = tokens.pop().unwrap_or("");
         let type_name = type_leaf(type_token);
         if is_ident(name) && is_type_name(type_name) {
@@ -2314,12 +2287,12 @@ fn strip_attributes(mut text: &str) -> &str {
 }
 
 fn type_leaf(token: &str) -> &str {
-    let token = token.trim_end_matches(|c| matches!(c, '?' | '!' | ']' | '['));
+    let token = token.trim_end_matches(['?', '!', ']', '[']);
     token
         .rsplit(['.', ':'])
         .next()
         .unwrap_or(token)
-        .trim_end_matches(|c| matches!(c, '?' | '!' | ']' | '['))
+        .trim_end_matches(['?', '!', ']', '['])
 }
 
 fn is_ident(name: &str) -> bool {
@@ -2345,8 +2318,8 @@ fn is_type_name(name: &str) -> bool {
 /// C# methods of `type_name` (exact class/struct/interface name, else one
 /// leading `I` stripped) named `method_name`. Several distinct nodes stay
 /// ambiguous.
-pub fn csharp_methods_of_type<'a>(
-    symbols: &'a SymbolTable,
+pub fn csharp_methods_of_type(
+    symbols: &SymbolTable,
     type_name: &str,
     method_name: &str,
 ) -> Vec<Arc<SymbolDefinition>> {

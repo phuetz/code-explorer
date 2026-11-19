@@ -1099,7 +1099,7 @@ pub fn build_audit(inputs: AuditInputs<'_>, opts: &AuditOptions) -> Audit {
         // A file edited since the indexing: the graph says nothing reliable.
         // A file added since leaves the call graph and the name counts
         // incomplete: nothing proves "no one mentions this".
-        let fresh = sources.map_or(true, |s| {
+        let fresh = sources.is_none_or(|s| {
             s.freshness(&n.properties.file_path) == Freshness::Current && s.added_files().is_empty()
         });
         let evidence = if fresh {

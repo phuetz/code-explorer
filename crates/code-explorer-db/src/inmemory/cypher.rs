@@ -1100,7 +1100,7 @@ fn execute_match(
                         if *direction != Direction::Incoming {
                             if let Some(edges) = outgoing_relationships.get(src_id.as_str()) {
                                 for edge in edges {
-                                    if rel_type_filter.map_or(true, |f| f == edge.rel_type) {
+                                    if rel_type_filter.is_none_or(|f| f == edge.rel_type) {
                                         targets.push((edge.target_id.clone(), Some(edge)));
                                     }
                                 }
@@ -1109,7 +1109,7 @@ fn execute_match(
                         if *direction != Direction::Outgoing {
                             if let Some(edges) = incoming_relationships.get(src_id.as_str()) {
                                 for edge in edges {
-                                    if rel_type_filter.map_or(true, |f| f == edge.rel_type) {
+                                    if rel_type_filter.is_none_or(|f| f == edge.rel_type) {
                                         targets.push((edge.source_id.clone(), Some(edge)));
                                     }
                                 }
@@ -1119,21 +1119,21 @@ fn execute_match(
                         // Union of outgoing and incoming
                         if let Some(out) = indexes.outgoing.get(src_id.as_str()) {
                             for (tid, rt) in out {
-                                if rel_type_filter.map_or(true, |f| f == *rt) {
+                                if rel_type_filter.is_none_or(|f| f == *rt) {
                                     targets.push((tid.clone(), None));
                                 }
                             }
                         }
                         if let Some(inc) = indexes.incoming.get(src_id.as_str()) {
                             for (tid, rt) in inc {
-                                if rel_type_filter.map_or(true, |f| f == *rt) {
+                                if rel_type_filter.is_none_or(|f| f == *rt) {
                                     targets.push((tid.clone(), None));
                                 }
                             }
                         }
                     } else if let Some(edges) = neighbors {
                         for (tid, rt) in edges {
-                            if rel_type_filter.map_or(true, |f| f == *rt) {
+                            if rel_type_filter.is_none_or(|f| f == *rt) {
                                 targets.push((tid.clone(), None));
                             }
                         }

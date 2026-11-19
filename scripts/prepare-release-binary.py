@@ -9,6 +9,8 @@ import runpy
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_PREFIX = b'/home/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
 PORTABLE_PREFIX = b'/build/agent/work/ort-artifacts/ort-artifacts/onnxruntime/'
+MACOS_NATIVE_PREFIX = b'/Users/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
+MACOS_PORTABLE_PREFIX = b'/build/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
 
 
 def prepare(binary, output, path_policy=None):
@@ -18,9 +20,10 @@ def prepare(binary, output, path_policy=None):
     # Ne toucher qu’aux préfixes connus de noms de fichiers diagnostics terminés
     # par NUL ; conserver exactement la taille et les offsets du binaire.
     assert len(NATIVE_PREFIX) == len(PORTABLE_PREFIX)
+    assert len(MACOS_NATIVE_PREFIX) == len(MACOS_PORTABLE_PREFIX)
     paths = runpy.run_path(str(ROOT / 'scripts/release-paths.py'))
     origins = paths['load_policy'](path_policy) if path_policy is not None else paths['build_paths'](ROOT)
-    mappings = [(NATIVE_PREFIX, PORTABLE_PREFIX)]
+    mappings = [(NATIVE_PREFIX, PORTABLE_PREFIX), (MACOS_NATIVE_PREFIX, MACOS_PORTABLE_PREFIX)]
     for item in sorted(origins['remaps'], key=lambda item: len(item['from']), reverse=True):
         for source in paths['source_variants'](item['from']):
             separator = '\\' if '\\' in source else '/'
@@ -36,7 +39,7 @@ def prepare(binary, output, path_policy=None):
     for prefix, target in mappings:
         for part in prepared.split(prefix)[1:]:
             suffix, delimiter, _ = part.partition(b'\0')
-            if not delimiter or not re.fullmatch(rb'[A-Za-z0-9_./+\\-]+\.(?:c|cc|cpp|h|hpp|inc|rs)', suffix):
+            if not delimiter or not re.fullmatch(rb'[A-Za-z0-9_./+\\-]+\.(?:c|cc|cpp|mm|h|hpp|inc|rs)', suffix):
                 raise ValueError('Préfixe natif hors nom de source connu terminé par NUL ; examen nécessaire')
         count += prepared.count(prefix)
         prepared = prepared.replace(prefix, target)

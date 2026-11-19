@@ -4639,7 +4639,7 @@ fn generate_docs_modules(
                     action_impacts.push((action_name, callees, callers));
                 }
             }
-            action_impacts.sort_by(|a, b| (b.1.len() + b.2.len()).cmp(&(a.1.len() + a.2.len())));
+            action_impacts.sort_by_key(|b| std::cmp::Reverse(b.1.len() + b.2.len()));
             if !action_impacts.is_empty() {
                 content.push_str(tr(
                     "## Analyse d'impact\n\n> Si une action de ce contrôleur est modifiée, voici les composants potentiellement touchés.\n\n",

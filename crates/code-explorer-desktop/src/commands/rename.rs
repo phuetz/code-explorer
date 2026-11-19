@@ -94,7 +94,7 @@ fn rename_in_graph(
 
     for tid in &target_ids {
         if let Some(tn) = graph.get_node(tid) {
-            for edit in scan_node(&repo_path, tn, &word_re, new_name, "definition", 1.0) {
+            for edit in scan_node(repo_path, tn, &word_re, new_name, "definition", 1.0) {
                 let key = (edit.file.clone(), edit.line, edit.col);
                 if covered.insert(key) {
                     graph_edits.push(edit);
@@ -104,7 +104,7 @@ fn rename_in_graph(
     }
     for src_id in &ref_sources {
         if let Some(src) = graph.get_node(src_id) {
-            for edit in scan_node(&repo_path, src, &word_re, new_name, "reference", 0.9) {
+            for edit in scan_node(repo_path, src, &word_re, new_name, "reference", 0.9) {
                 let key = (edit.file.clone(), edit.line, edit.col);
                 if covered.insert(key) {
                     graph_edits.push(edit);
@@ -114,7 +114,7 @@ fn rename_in_graph(
     }
 
     // ── text_search_edits: walk repo, skip already-covered lines ─
-    let text_search_edits = walk_repo(&repo_path, &word_re, new_name, &covered);
+    let text_search_edits = walk_repo(repo_path, &word_re, new_name, &covered);
 
     let files_affected: HashSet<String> = graph_edits
         .iter()
@@ -123,7 +123,7 @@ fn rename_in_graph(
         .collect();
 
     let applied = if !dry_run && !graph_edits.is_empty() {
-        Some(apply(&repo_path, &graph_edits).map_err(|e| e.to_string())?)
+        Some(apply(repo_path, &graph_edits).map_err(|e| e.to_string())?)
     } else {
         None
     };

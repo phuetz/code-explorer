@@ -47,30 +47,21 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
                     "./modules/external-services.md".to_string(),
                 ));
             }
-            NodeLabel::View | NodeLabel::PartialView => {
-                if docs.read_bytes(Path::new("modules/views.md"))?.is_some() {
-                    let anchor = sanitize_for_anchor(&node.properties.name);
-                    known_names.push((
-                        node.properties.name.clone(),
-                        format!("./modules/views.md#{}", anchor),
-                    ));
-                }
-            }
-            NodeLabel::ViewModel => {
-                if docs.read_bytes(Path::new("modules/views.md"))?.is_some() {
-                    let anchor = sanitize_for_anchor(&node.properties.name);
-                    known_names.push((
-                        node.properties.name.clone(),
-                        format!("./modules/views.md#{}", anchor),
-                    ));
-                }
+            NodeLabel::View | NodeLabel::PartialView | NodeLabel::ViewModel
+                if docs.read_bytes(Path::new("modules/views.md"))?.is_some() =>
+            {
+                let anchor = sanitize_for_anchor(&node.properties.name);
+                known_names.push((
+                    node.properties.name.clone(),
+                    format!("./modules/views.md#{}", anchor),
+                ));
             }
             _ => {}
         }
     }
 
     // Sort by length descending (longest match first, avoid partial matches)
-    known_names.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    known_names.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
 
     // Filter out names shorter than 5 chars (too generic)
     known_names.retain(|(name, link)| {
@@ -172,10 +163,10 @@ pub(super) fn apply_cross_references(docs_dir: &Path, graph: &KnowledgeGraph) ->
                 let in_inline = line.matches('`').count() % 2 == 1;
                 let in_link = line
                     .rfind('[')
-                    .is_some_and(|open| line.rfind(']').map_or(true, |close| open > close))
+                    .is_some_and(|open| line.rfind(']').is_none_or(|close| open > close))
                     || line
                         .rfind("](")
-                        .is_some_and(|open| line.rfind(')').map_or(true, |close| open > close));
+                        .is_some_and(|open| line.rfind(')').is_none_or(|close| open > close));
                 let heading = line.trim_start().starts_with('#');
                 let path_component = idx > 0 && matches!(bytes[idx - 1], b'/' | b'\\' | b'.')
                     || end < bytes.len() && matches!(bytes[end], b'/' | b'\\' | b'.');

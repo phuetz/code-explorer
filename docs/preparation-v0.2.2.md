@@ -44,6 +44,14 @@ Le scan gitleaks de l'arbre exporté ne détecte aucune fuite. Le scan historiqu
 `crates/code-explorer-mcp/src/llm_config.rs:290`. Ce signalement est conservé
 sans ajout d'exemption et sans réécriture de l'historique.
 
+Le contrôle intégral inclut les différences de fusion. Depuis la reprise du
+18 novembre, lancer `gitleaks git --log-opts="--full-history -m HEAD" --redact`
+et comparer le nombre de commits à `git rev-list --count HEAD`. Le scan brut
+a retrouvé au commit racine `01c55107` deux exemples synthétiques sur la même
+ligne du prédicat `is_allowed_fixture`, dans `tests/secret_scan.rs` (ligne 147).
+Le fichier `.gitleaksignore` décrit cette unique empreinte historique. La même
+ligne scannée dans un fichier neuf déclenche toujours la règle `generic-api-key`.
+
 La politique privée de `scripts/check-publication.py` reste externe au dépôt ;
 le contrôle IP seul ne remplace pas cette politique ni la relecture des images.
 Les limites Windows, ARM64 et SmartScreen figurent dans le changelog.

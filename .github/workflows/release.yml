@@ -128,4 +128,5 @@ jobs:
             ${{ matrix.asset }}.sha256
           fail_on_unmatched_files: true
           draft: true
+          body_path: NOTES-RELEASE-0.2.2.md
           generate_release_notes: false
