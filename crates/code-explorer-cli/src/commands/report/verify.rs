@@ -718,7 +718,7 @@ fn uses_of(text: &[char], name: &str) -> Vec<(usize, Use)> {
     for at in 0..=text.len() - n {
         if text[at..at + n] == needle[..]
             && (at == 0 || !is_ident_char(text[at - 1]))
-            && text.get(at + n).map_or(true, |c| !is_ident_char(*c))
+            && text.get(at + n).is_none_or(|c| !is_ident_char(*c))
         {
             out.push((at, classify(text, at, n)));
         }

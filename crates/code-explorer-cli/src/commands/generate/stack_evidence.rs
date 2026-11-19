@@ -12,6 +12,14 @@ pub(super) fn append_evidence(page: &Path, repo: &Path) -> Result<()> {
     let mut configurations = BTreeSet::new();
     let mut unreadable = BTreeSet::new();
     let root = repo.canonicalize()?;
+    let targets = regex::Regex::new(
+        r"<(?P<tag>TargetFrameworks?|TargetFrameworkVersion)>\s*([^<]+)</[^>]+>",
+    )?;
+    let tags = regex::Regex::new(
+        r"(?s)<PackageReference\b[^>]*?/>|<PackageReference\b[^>]*>.*?</PackageReference\s*>|<(?:Reference|package|add)\b[^>]*>",
+    )?;
+    let attrs = regex::Regex::new(r#"([\w]+)\s*=\s*["']([^"']*)["']"#)?;
+    let child_version = regex::Regex::new(r"(?s)<Version\b[^>]*>\s*([^<]+?)\s*</Version\s*>")?;
     for entry in ignore::WalkBuilder::new(repo)
         .hidden(false)
         .build()
@@ -67,33 +75,21 @@ pub(super) fn append_evidence(page: &Path, repo: &Path) -> Result<()> {
             || name.eq_ignore_ascii_case("web.config")
         {
             let content = content.as_deref().unwrap_or("");
-            let targets = regex::Regex::new(
-                r"<(?P<tag>TargetFrameworks?|TargetFrameworkVersion)>\s*([^<]+)</[^>]+>",
-            )?;
-            for m in targets.captures_iter(&content) {
+            for m in targets.captures_iter(content) {
                 let line = content[..m.get(0).unwrap().start()]
                     .bytes()
                     .filter(|b| *b == b'\n')
                     .count()
                     + 1;
-                facts.insert(format!(
-                    "{}",
-                    trf!(
-                        "Cible déclarée : `{}` — `{}:L{}`",
-                        "Declared target: `{}` — `{}:L{}`",
-                        m[2].trim(),
-                        relative,
-                        line
-                    )
+                facts.insert(trf!(
+                    "Cible déclarée : `{}` — `{}:L{}`",
+                    "Declared target: `{}` — `{}:L{}`",
+                    m[2].trim(),
+                    relative,
+                    line
                 ));
             }
-            let tags = regex::Regex::new(
-                r"(?s)<PackageReference\b[^>]*?/>|<PackageReference\b[^>]*>.*?</PackageReference\s*>|<(?:Reference|package|add)\b[^>]*>",
-            )?;
-            let attrs = regex::Regex::new(r#"([\w]+)\s*=\s*["']([^"']*)["']"#)?;
-            let child_version =
-                regex::Regex::new(r"(?s)<Version\b[^>]*>\s*([^<]+?)\s*</Version\s*>")?;
-            for tag in tags.find_iter(&content) {
+            for tag in tags.find_iter(content) {
                 let values: std::collections::BTreeMap<_, _> = attrs
                     .captures_iter(
                         tag.as_str()
@@ -190,15 +186,12 @@ pub(super) fn append_evidence(page: &Path, repo: &Path) -> Result<()> {
                         && (trimmed.starts_with("rust-version")
                             || section.ends_with("dependencies]") && trimmed.contains('=')))
                 {
-                    facts.insert(format!(
-                        "{}",
-                        trf!(
-                            "Déclaration : `{}` — `{}:L{}`",
-                            "Declaration: `{}` — `{}:L{}`",
-                            trimmed.replace('`', ""),
-                            relative,
-                            line + 1
-                        )
+                    facts.insert(trf!(
+                        "Déclaration : `{}` — `{}:L{}`",
+                        "Declaration: `{}` — `{}:L{}`",
+                        trimmed.replace('`', ""),
+                        relative,
+                        line + 1
                     ));
                 }
             }

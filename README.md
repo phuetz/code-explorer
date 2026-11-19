@@ -124,6 +124,8 @@ Voir [le guide d’intégration](docs/agent-install.md).
 
 ## Ce que l’on peut vérifier
 
+Pour les tests Rust depuis des sources neuves, voir [Tester le projet](docs/testing.md).
+
 - Définitions et relations : `query`, `context`, `impact`, `cypher`.
 - Santé de l’index : `status` et `doctor . --json`.
 - Historique Git : `hotspots`, `coupling`, `ownership`, avec un vrai dépôt Git.
@@ -172,6 +174,11 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
 
 ## Limites connues
 
+- Pour les commentaires indexés, commencer la requête par un marqueur majuscule :
+  `code-explorer query "TODO FIXME authentification"`. Les marqueurs sont combinés
+  par OU ; les autres mots filtrent le texte ou le chemin. `--limit`, `--page` et
+  `--file-type` s’appliquent. Les commentaires ordinaires sans TODO/FIXME/HACK/XXX
+  ne constituent pas un index plein texte ; relancer `analyze` après modification.
 - Les fonctions lexicales sont locales ; `ask`, l’enrichissement et le reranking
   peuvent transmettre des données au fournisseur configuré. Ils sont facultatifs.
 - L’impact est celui des relations indexées. L’expansion des propriétaires est

@@ -2331,7 +2331,7 @@ fn enrich_single_section(
         .iter()
         .map(|e| (e, section_content.matches(e.title.as_str()).count()))
         .collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    scored.sort_by_key(|b| std::cmp::Reverse(b.1));
     let top_ev: Vec<&EvidenceRef> = scored.into_iter().take(5).map(|(e, _)| e).collect();
     let ev_ids: Vec<&str> = top_ev.iter().map(|e| e.id.as_str()).collect();
     let ev_ctx: String = top_ev
@@ -3907,30 +3907,26 @@ fn retry_queued_pages(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct EnrichmentOptions<'a> {
+    pub profile: &'a str,
+    pub lang: &'a str,
+    pub citations: bool,
+}
+
 /// Process only the pages listed in `_meta/queue.json` (the `--retry-queue` mode).
 /// Skips the full corpus scan; useful when the user knows the API has recovered and
 /// wants to finish only the pages that previously failed.
 pub(super) fn run_enrichment_queue_only(
     graph: &KnowledgeGraph,
     repo_path: &Path,
-    enrich_profile: &str,
-    enrich_lang: &str,
-    enrich_citations: bool,
+    options: EnrichmentOptions,
     docs_dir: &Path,
     retry_at: Option<&str>,
     policy: &RunPolicy,
 ) -> Result<()> {
     let staged = StagedDocs::open(docs_dir)?;
-    let result = retry_queue_in(
-        graph,
-        repo_path,
-        enrich_profile,
-        enrich_lang,
-        enrich_citations,
-        staged.path(),
-        retry_at,
-        policy,
-    );
+    let result = retry_queue_in(graph, repo_path, options, staged.path(), retry_at, policy);
     let published = staged.publish();
     result.and(published)
 }
@@ -3939,9 +3935,7 @@ pub(super) fn run_enrichment_queue_only(
 fn retry_queue_in(
     graph: &KnowledgeGraph,
     repo_path: &Path,
-    enrich_profile: &str,
-    enrich_lang: &str,
-    enrich_citations: bool,
+    options: EnrichmentOptions,
     docs_dir: &Path,
     retry_at: Option<&str>,
     policy: &RunPolicy,
@@ -3977,13 +3971,13 @@ fn retry_queue_in(
 
     let config = prepare_config(config, policy)?;
 
-    let profile = get_profile_with_overrides(enrich_profile, &config);
+    let profile = get_profile_with_overrides(options.profile, &config);
     println!(
         "{} Relance de {} page(s) en queue ({}) [profile: {}]",
         "→".cyan(),
         pending.len(),
         config.model,
-        enrich_profile
+        options.profile
     );
 
     // Load existing provenance entries to merge into
@@ -4018,8 +4012,8 @@ fn retry_queue_in(
             &config,
             repo_path,
             &profile,
-            enrich_lang,
-            enrich_citations,
+            options.lang,
+            options.citations,
         ) {
             Ok(Some(prov)) => {
                 applied += 1;
@@ -4083,12 +4077,6 @@ fn retry_queue_in(
     Ok(())
 }
 
-/// Run LLM enrichment on all generated docs if enabled (structured mode with provenance).
-// Called from 6 generate sub-commands (modules, processes, top-level, …).
-// Args come from CLI flags + pipeline context — no natural grouping that
-// callers would share. Refactoring would shuffle 6 callsites for a clippy
-// rule, not for design.
-#[allow(clippy::too_many_arguments)]
 // GNX hooks are optional insertion points, not missing deterministic content.
 // Keep them for an explicitly requested enrichment; omit them from offline delivery.
 fn finalize_offline_pages(docs_dir: &Path) -> Result<()> {
@@ -4119,13 +4107,12 @@ fn finalize_offline_pages(docs_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Run configured enrichment or finish offline pages.
 pub(super) fn run_enrichment_if_enabled(
     enrich: bool,
     graph: &KnowledgeGraph,
     repo_path: &Path,
-    enrich_profile: &str,
-    enrich_lang: &str,
-    enrich_citations: bool,
+    options: EnrichmentOptions,
     docs_dir: &Path,
     retry_at: Option<&str>,
     policy: &RunPolicy,
@@ -4146,9 +4133,9 @@ pub(super) fn run_enrichment_if_enabled(
         &config,
         graph,
         repo_path,
-        enrich_profile,
-        enrich_lang,
-        enrich_citations,
+        options.profile,
+        options.lang,
+        options.citations,
         docs_dir,
         retry_at,
     )

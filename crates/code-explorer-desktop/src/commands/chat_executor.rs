@@ -579,21 +579,8 @@ fn execute_read_file(
     let mut updated_sources: Vec<ChatSource> =
         dep_results.iter().flat_map(|r| r.sources.clone()).collect();
 
-    let canonical_repo = repo_path
-        .canonicalize()
-        .unwrap_or_else(|_| repo_path.to_path_buf());
     for fp in &file_paths {
-        let full_path = repo_path.join(fp);
-        // Path traversal guard: ensure resolved path stays within repo
-        let canonical = match full_path.canonicalize() {
-            Ok(c) => c,
-            Err(_) => continue, // Cannot canonicalize — skip
-        };
-        if !canonical.starts_with(&canonical_repo) {
-            tracing::warn!("Path traversal blocked: {}", fp);
-            continue;
-        }
-        if let Ok(content) = std::fs::read_to_string(&canonical) {
+        if let Ok(content) = super::safe_paths::read_source(repo_path, Path::new(fp)) {
             let lines: Vec<&str> = content.lines().collect();
             let total_lines = lines.len();
 
@@ -643,19 +630,8 @@ fn execute_read_file(
         if source.snippet.is_some() {
             continue;
         }
-        let full_path = repo_path.join(&source.file_path);
-        let canonical = match full_path.canonicalize() {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        if !canonical.starts_with(&canonical_repo) {
-            tracing::warn!(
-                "Path traversal blocked in snippet pass: {}",
-                source.file_path
-            );
-            continue;
-        }
-        if let Ok(content) = std::fs::read_to_string(&canonical) {
+        if let Ok(content) = super::safe_paths::read_source(repo_path, Path::new(&source.file_path))
+        {
             let lines: Vec<&str> = content.lines().collect();
             if let (Some(start), Some(end)) = (source.start_line, source.end_line) {
                 let s = std::cmp::min((start.saturating_sub(1)) as usize, lines.len());

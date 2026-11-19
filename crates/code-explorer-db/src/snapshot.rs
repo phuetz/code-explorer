@@ -16,10 +16,7 @@ use crate::error::DbError;
 // For now, JSON serialization is retained for full serde compatibility.
 
 fn snapshot_err(cause: String) -> DbError {
-    DbError::CsvError {
-        table: "snapshot".to_string(),
-        cause,
-    }
+    DbError::SnapshotError(cause)
 }
 
 /// Save a KnowledgeGraph to a JSON snapshot file.

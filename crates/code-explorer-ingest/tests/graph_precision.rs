@@ -129,3 +129,25 @@ async fn go_package_documentation_explains_generic_conversion_methods() {
     assert!(desc.contains("Package documentation: // Package goldmark converts Markdown to HTML."));
     assert!(!desc.contains("Copyright"));
 }
+
+#[tokio::test]
+async fn python_nested_homonymous_class_does_not_borrow_sibling_method() {
+    let g = fixture().await;
+    assert!(!calls(&g, "band_admin_without_form", "BandAdmin.get_form"));
+}
+
+#[tokio::test]
+async fn python_callable_attribute_alias_requires_assignment_evidence() {
+    let g = fixture().await;
+    let has_alias = |caller: &str| {
+        let source = id(&g, caller);
+        g.iter_relationships().any(|r| {
+            r.source_id == source
+                && r.target_id == "Property:cookies.py:factory"
+                && r.rel_type == RelationshipType::Calls
+        })
+    };
+    assert!(has_alias("AliasOwner.call_factory"));
+    assert!(!has_alias("AliasOwner.reassigned_factory"));
+    assert!(!has_alias("AliasOwner.parameter_factory"));
+}

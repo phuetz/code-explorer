@@ -10,6 +10,7 @@ pub(crate) struct PythonIndex {
     classes: HashMap<String, Vec<String>>,
     methods: HashMap<String, HashMap<String, Vec<String>>>,
     bases: HashMap<String, Vec<String>>,
+    ambiguous_classes: HashSet<String>,
     imports: HashMap<String, Vec<(String, String)>>,
 }
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -24,6 +25,31 @@ fn parent_kind<'a>(mut node: Node<'a>, kind: &str) -> Option<Node<'a>> {
     }
 }
 impl PythonIndex {
+    /// Evidence for a local callable alias: the last assignment before the
+    /// call must read an attribute bearing the same name as the local.
+    pub(crate) fn attribute_callable_alias(&self, call: &ExtractedCall) -> bool {
+        if call.receiver_name.is_some() {
+            return false;
+        }
+        let Some((tree, source)) = self.trees.get(&call.file_path) else {
+            return false;
+        };
+        let Some(byte) = call.start_byte else {
+            return false;
+        };
+        let Some(node) = tree.root_node().descendant_for_byte_range(byte, byte) else {
+            return false;
+        };
+        let Some(scope) = parent_kind(node, "function_definition") else {
+            return false;
+        };
+        let mut assignments = Vec::new();
+        collect_alias_assignments(scope, &call.called_name, byte, source, &mut assignments);
+        assignments
+            .into_iter()
+            .max_by_key(|(pos, _)| *pos)
+            .is_some_and(|(_, alias)| alias)
+    }
     /// Reject function-local parameters and assignments shadowing an imported
     /// module. Python determines local bindings for the whole function scope.
     pub(crate) fn module_binding_visible(&self, call: &ExtractedCall) -> bool {
@@ -91,12 +117,18 @@ impl PythonIndex {
             }
         }
         let mut raw_bases: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut class_counts: HashMap<(String, String), usize> = HashMap::new();
         let mut imports: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for (file_path, (tree, source)) in &trees {
             let mut file_imports = Vec::new();
             let mut stack = vec![tree.root_node()];
             while let Some(node) = stack.pop() {
                 if node.kind() == "class_definition" {
+                    if let Some(name) = node.child_by_field_name("name") {
+                        *class_counts
+                            .entry((file_path.clone(), text(name, source).to_string()))
+                            .or_default() += 1;
+                    }
                     if let (Some(name_node), Some(superclasses)) = (
                         node.child_by_field_name("name"),
                         node.child_by_field_name("superclasses"),
@@ -169,11 +201,26 @@ impl PythonIndex {
                 bases.insert(class_node.id.clone(), resolved);
             }
         }
+        // Class IDs omit lexical scope; methods and bases from duplicate names
+        // are merged in the graph. Never use that merged evidence as a class.
+        let ambiguous_classes = graph
+            .iter_nodes()
+            .filter(|n| n.label == NodeLabel::Class)
+            .filter(|n| {
+                class_counts
+                    .get(&(n.properties.file_path.clone(), n.properties.name.clone()))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1
+            })
+            .map(|n| n.id.clone())
+            .collect();
         Self {
             trees,
             classes,
             methods,
             bases,
+            ambiguous_classes,
             imports,
         }
     }
@@ -254,7 +301,7 @@ impl PythonIndex {
     }
 
     fn members(&self, class: &str, name: &str, seen: &mut HashSet<String>) -> Vec<String> {
-        if !seen.insert(class.into()) {
+        if self.ambiguous_classes.contains(class) || !seen.insert(class.into()) {
             return Vec::new();
         }
         let members = self
@@ -276,6 +323,51 @@ impl PythonIndex {
         result.sort();
         result.dedup();
         result
+    }
+}
+fn collect_alias_assignments(
+    node: Node<'_>,
+    name: &str,
+    byte: usize,
+    source: &str,
+    out: &mut Vec<(usize, bool)>,
+) {
+    if node.start_byte() >= byte {
+        return;
+    }
+    if node.kind() == "assignment"
+        && node
+            .child_by_field_name("left")
+            .is_some_and(|n| text(n, source) == name)
+    {
+        fn has_attribute(node: Node<'_>, name: &str, source: &str) -> bool {
+            if node.kind() == "attribute" {
+                return node
+                    .child_by_field_name("attribute")
+                    .is_some_and(|n| text(n, source) == name);
+            }
+            if node.kind() != "boolean_operator" && node.kind() != "parenthesized_expression" {
+                return false;
+            }
+            let mut cursor = node.walk();
+            let found = node
+                .named_children(&mut cursor)
+                .any(|child| has_attribute(child, name, source));
+            found
+        }
+        let alias = node
+            .child_by_field_name("right")
+            .is_some_and(|rhs| has_attribute(rhs, name, source));
+        out.push((node.start_byte(), alias));
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if !matches!(
+            child.kind(),
+            "function_definition" | "class_definition" | "lambda"
+        ) {
+            collect_alias_assignments(child, name, byte, source, out);
+        }
     }
 }
 /// `TimestampSigner(...).sign_object()` has the same receiver evidence as

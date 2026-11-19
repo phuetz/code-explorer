@@ -82,10 +82,7 @@ fn checked_path(root: &Path, path: &Path, output: bool) -> Result<PathBuf, Strin
             Err(e)
                 if output
                     && index + 1 == parts.len()
-                    && e.kind() == std::io::ErrorKind::NotFound =>
-            {
-                ()
-            }
+                    && e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
     }

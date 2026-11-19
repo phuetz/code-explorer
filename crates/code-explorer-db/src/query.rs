@@ -90,7 +90,7 @@ fn strip_cypher_comments(query: &str) -> String {
 pub fn is_write_query(query: &str) -> bool {
     let cleaned = strip_cypher_comments(query);
     contains_write_keyword(&blank_string_literals(&cleaned))
-        || cypher_code_skeleton(query).map_or(true, |code| has_unapproved_call(&code, false))
+        || cypher_code_skeleton(query).is_none_or(|code| has_unapproved_call(&code, false))
 }
 
 /// Allow-list counterpart of [`is_write_query`]: `true` only for statements that
@@ -239,13 +239,14 @@ fn contains_write_keyword(code: &str) -> bool {
             let left_ok = upper[..pos]
                 .chars()
                 .next_back()
-                .map_or(true, |c| c.is_whitespace() || matches!(c, '(' | '{' | ';'));
+                .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '{' | ';'));
             if !left_ok {
                 continue;
             }
-            let right_ok = upper[end_pos..].chars().next().map_or(true, |c| {
-                c.is_whitespace() || matches!(c, '(' | ')' | '{' | '}' | ';')
-            });
+            let right_ok = upper[end_pos..]
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | ')' | '{' | '}' | ';'));
             if right_ok {
                 return true;
             }
@@ -283,7 +284,7 @@ fn blank_string_literals(query: &str) -> String {
         }
         if closed {
             out.push(c);
-            out.extend(std::iter::repeat(' ').take(j - i - 1));
+            out.extend(std::iter::repeat_n(' ', j - i - 1));
             out.push(c);
             i = j + 1;
         } else {

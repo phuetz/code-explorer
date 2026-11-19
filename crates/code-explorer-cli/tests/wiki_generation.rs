@@ -81,7 +81,8 @@ fn wiki_enrich_requires_provider_like_docs() {
 fn wiki_enrich_calls_provider_and_applies_lead() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc::{self, TryRecvError};
+    use std::time::Duration;
     let root = fixture();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -98,11 +99,14 @@ fn wiki_enrich_calls_provider_and_applies_lead() {
         .to_string(),
     )
     .unwrap();
+    let (stop, stopped) = mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // Accepted sockets inherit nonblocking mode on Windows.
+                    // Read the request with the bounded blocking timeout below.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
@@ -133,12 +137,12 @@ fn wiki_enrich_calls_provider_and_applies_lead() {
                     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
                     return true;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return false;
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => match stopped.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        std::thread::sleep(Duration::from_millis(10));
                     }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                    Ok(()) | Err(TryRecvError::Disconnected) => return false,
+                },
                 Err(e) => panic!("{e}"),
             }
         }
@@ -154,8 +158,16 @@ fn wiki_enrich_calls_provider_and_applies_lead() {
             "fast",
         ],
     );
+    // Keep accepting while the CLI runs, including a slow first startup.
+    // Dropping the sender also stops the server if the client path unwinds.
+    drop(stop);
     let called = server.join().unwrap();
-    assert!(called, "wiki never called the provider");
+    assert!(
+        called,
+        "wiki never called the provider\n{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
     assert!(
         result.status.success(),
         "{}\n{}",

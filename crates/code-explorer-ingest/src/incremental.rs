@@ -4,16 +4,14 @@
 //! 1. Loads the previous file manifest (SHA-256 digests)
 //! 2. Scans current files and computes a new manifest
 //! 3. Diffs the two manifests to find added / modified / removed files
-//! 4. Removes graph nodes for removed/modified files
-//! 5. Re-parses added/modified files and inserts new nodes
-//! 6. Re-runs import resolution for affected files
-//! 7. Saves the updated manifest and graph snapshot
+//! 4. Rebuilds all local pipeline products when code changed
+//! 5. Otherwise updates only changed documents
+//! 6. Returns the new manifest for persistence after the graph snapshot
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use code_explorer_core::graph::KnowledgeGraph;
-use code_explorer_core::symbol::SymbolTable;
 use tracing::{debug, info};
 
 use code_explorer_core::graph::types::NodeLabel;
@@ -21,7 +19,6 @@ use code_explorer_core::graph::types::NodeLabel;
 use crate::manifest::{self, FileChange, FileManifest};
 use crate::phases;
 use crate::phases::docs::{self as docs_phase, DocEntry};
-use crate::phases::structure::FileEntry;
 
 // ─── Result ──────────────────────────────────────────────────────────────
 
@@ -149,183 +146,55 @@ pub fn incremental_update(
         "Incremental update: detected changes"
     );
 
-    // Step 5: Remove old nodes for modified + removed files
-    for change in &changes {
-        let path = match change {
-            FileChange::Removed(p) | FileChange::Modified(p) => p,
-            FileChange::Added(_) => continue,
+    // Code changes affect repository-wide products (calls, communities,
+    // processes, TODOs, API surface, DB schema, dead code). Build the same
+    // complete local graph as analyze, then swap only after success.
+    let code_changed = affected_files
+        .iter()
+        .any(|path| docs_phase::DocKind::from_path(path).is_none());
+    if code_changed {
+        let kept: Vec<String> = serde_json::from_value(saved["source_options"]["include_file"].clone())
+            .unwrap_or_default();
+        let dropped: Vec<String> =
+            serde_json::from_value(saved["source_options"]["exclude_file"].clone())
+                .unwrap_or_default();
+        let third_party = code_explorer_core::config::third_party::ThirdPartyPolicy::for_repo(
+            repo_path, false, &kept, &dropped,
+        )
+        .map_err(|e| crate::IngestError::PhaseError {
+            phase: "incremental".into(),
+            message: e.to_string(),
+        })?;
+        let options = crate::pipeline::PipelineOptions {
+            include_docs: Some(track_documents),
+            include_generated: saved["source_options"]["include_generated"]
+                .as_bool()
+                .unwrap_or(false),
+            exclusions: Some(rules),
+            third_party,
+            ..Default::default()
         };
+        let rebuilt = crate::pipeline::run_local_pipeline(repo_path, None, &options)?;
+        result.folders_pruned = graph
+            .iter_nodes()
+            .filter(|n| {
+                n.label == NodeLabel::Folder && rebuilt.graph.get_node(&n.id).is_none()
+            })
+            .count();
+        result.nodes_removed = graph.node_count();
+        result.nodes_added = rebuilt.graph.node_count();
+        result.edges_added = rebuilt.graph.relationship_count();
+        result.documents_updated = rebuilt.doc_stats.documents;
+        *graph = rebuilt.graph;
+        result.new_manifest = new_manifest;
+        return Ok(result);
+    }
+
+    // Document-only changes retain the source graph and its derived products.
+    for path in &affected_files {
         let removed_count = graph.remove_nodes_by_file(path);
         result.nodes_removed += removed_count;
         debug!(path = %path, removed = removed_count, "Removed old graph nodes");
-    }
-
-    // Apply the persisted indexing choice to watch updates as well: changing
-    // a generated file must not bring its symbols back into the graph.
-    let include_generated = saved["source_options"]["include_generated"]
-        .as_bool()
-        .unwrap_or(false);
-    let kept: Vec<String> =
-        serde_json::from_value(saved["source_options"]["include_file"].clone()).unwrap_or_default();
-    let dropped: Vec<String> =
-        serde_json::from_value(saved["source_options"]["exclude_file"].clone()).unwrap_or_default();
-    let policy = code_explorer_core::config::third_party::ThirdPartyPolicy::for_repo(
-        repo_path, false, &kept, &dropped,
-    )
-    .map_err(|e| crate::IngestError::PhaseError {
-        phase: "incremental".into(),
-        message: e.to_string(),
-    })?;
-    let manifests = phases::structure::scan_manifests(repo_path, &rules);
-    let changed_entries: Vec<_> = file_entries
-        .iter()
-        .filter(|e| affected_files.contains(&e.path))
-        .cloned()
-        .collect();
-    phases::structure::create_structure_nodes_with(graph, &changed_entries, &manifests);
-    let tagged =
-        code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(graph, &policy);
-    let excluded: HashSet<String> = file_entries
-        .iter()
-        .filter(|e| {
-            !include_generated
-                && matches!(
-                    tagged.kind_of(&e.path),
-                    Some(
-                        code_explorer_core::config::third_party::ThirdPartyKind::Generated
-                            | code_explorer_core::config::third_party::ThirdPartyKind::Declared
-                    )
-                )
-        })
-        .map(|e| e.path.clone())
-        .collect();
-
-    // Step 6: Re-parse added + modified files
-    let entries_to_parse: Vec<&FileEntry> = file_entries
-        .iter()
-        .filter(|e| {
-            !excluded.contains(&e.path)
-                && affected_files.contains(&e.path)
-                && changes
-                    .iter()
-                    .find(|c| match c {
-                        FileChange::Removed(p) => p == &e.path,
-                        _ => false,
-                    })
-                    .is_none()
-        })
-        .collect();
-
-    let code_changed = changes.iter().any(|change| {
-        let path = match change {
-            FileChange::Added(path) | FileChange::Modified(path) | FileChange::Removed(path) => {
-                path
-            }
-        };
-        Path::new(path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| {
-                code_explorer_core::config::languages::SupportedLanguage::from_extension(&format!(
-                    ".{ext}"
-                ))
-                .is_some()
-            })
-    });
-    if code_changed {
-        // Create temporary copies for structure + parse
-        let parse_entries: Vec<FileEntry> = entries_to_parse.iter().map(|e| (*e).clone()).collect();
-
-        // Capture pre-update edge count so we can compute edges_added below.
-        let edges_before = graph.relationship_count();
-
-        // Create file/folder structure nodes for new files
-        let manifests = phases::structure::scan_manifests(repo_path, &rules);
-        phases::structure::create_structure_nodes_with(graph, &parse_entries, &manifests);
-
-        // Parse AST
-        phases::parsing::parse_files(graph, &parse_entries, None)?;
-
-        result.nodes_added = count_graph_nodes_for_files(graph, &parse_entries);
-
-        // Build symbol table from the full graph (including unchanged)
-        let mut symbol_table = SymbolTable::new();
-        phases::parsing::build_symbol_table(graph, &mut symbol_table);
-
-        // Re-extract unchanged callers as well: deleting a changed target also
-        // deletes incoming edges, so changed-file extraction alone loses them.
-        // Parse into a temporary graph to preserve existing node properties.
-        let resolution_entries: Vec<FileEntry> = file_entries
-            .iter()
-            .filter(|e| !excluded.contains(&e.path))
-            .cloned()
-            .collect();
-        let mut extraction_graph = KnowledgeGraph::new();
-        let extracted =
-            phases::parsing::parse_files(&mut extraction_graph, &resolution_entries, None)?;
-
-        // Drop old derived relations before rebuilding, including relations
-        // whose previous resolution is no longer valid after a change.
-        let stale_edges: Vec<String> = graph
-            .iter_relationships()
-            .filter(|r| {
-                matches!(
-                    r.rel_type,
-                    code_explorer_core::graph::types::RelationshipType::Calls
-                        | code_explorer_core::graph::types::RelationshipType::Imports
-                        | code_explorer_core::graph::types::RelationshipType::Extends
-                        | code_explorer_core::graph::types::RelationshipType::Implements
-                )
-            })
-            .map(|r| r.id.clone())
-            .collect();
-        for id in stale_edges {
-            graph.remove_relationship(&id);
-        }
-
-        // Resolve the entire repository against the updated graph.
-        let (import_map, named_import_map, re_export_map, package_map, module_alias_map) =
-            phases::imports::resolve_imports(
-                graph,
-                repo_path,
-                &resolution_entries,
-                &extracted,
-                &symbol_table,
-            )?;
-
-        // Re-run call resolution for all files.
-        phases::calls::resolve_calls(
-            graph,
-            &extracted,
-            &symbol_table,
-            &import_map,
-            &named_import_map,
-            &re_export_map,
-            &package_map,
-            &module_alias_map,
-            &resolution_entries,
-            repo_path,
-        )?;
-
-        // Re-run heritage processing for all files.
-        phases::heritage::process_heritage(
-            graph,
-            &extracted,
-            &symbol_table,
-            &import_map,
-            &named_import_map,
-            &re_export_map,
-        )?;
-
-        // Compute edges_added as the net change in the relationship store.
-        // This will be 0 (or negative, clamped) if removed edges balance new ones.
-        result.edges_added = graph.relationship_count().saturating_sub(edges_before);
-
-        info!(
-            nodes_added = result.nodes_added,
-            edges_added = result.edges_added,
-            "Incremental update: parsed changed files"
-        );
     }
 
     // Rebuild document links as well: unchanged documents can point to a
@@ -396,17 +265,6 @@ fn graph_has_documents(graph: &KnowledgeGraph) -> bool {
                     .as_deref()
                     .is_some_and(|l| matches!(l, "markdown" | "text" | "rst")))
     })
-}
-
-/// Count graph nodes belonging to a set of files.
-fn count_graph_nodes_for_files(graph: &KnowledgeGraph, files: &[FileEntry]) -> usize {
-    let mut count = 0;
-    for file in files {
-        if let Some(ids) = graph.nodes_by_file(&file.path) {
-            count += ids.len();
-        }
-    }
-    count
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────
@@ -846,5 +704,94 @@ mod watch_engine_tests {
             !graph.iter_nodes().any(|n| n.label == NodeLabel::Section),
             "an index without documents must stay without documents"
         );
+    }
+
+    #[tokio::test]
+    async fn watch_rebuilds_enrichments_like_full_pipeline() {
+        use code_explorer_core::graph::types::RelationshipType;
+        let sandbox = Sandbox::new("enrichment-parity");
+        sandbox.write(
+            "a.ts",
+            "// TODO: keep this marker\nimport { middle } from './b';\nexport function handleRequest() { return middle(); }\n",
+        );
+        sandbox.write(
+            "b.ts",
+            "import { target } from './c';\nexport function middle() { return target(); }\n",
+        );
+        sandbox.write("c.ts", "export function target() { return 1; }\n");
+        sandbox.write(
+            "api.py",
+            "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/items')\ndef items():\n    return []\n",
+        );
+        let mut graph = crate::pipeline::run_pipeline(&sandbox.root, None, Default::default())
+            .await
+            .unwrap()
+            .graph;
+        seed(&sandbox, &mut graph);
+        let nodes = |g: &KnowledgeGraph, label| {
+            let mut names: Vec<_> = g
+                .iter_nodes()
+                .filter(|n| n.label == label)
+                .map(|n| n.properties.name.clone())
+                .collect();
+            names.sort();
+            names
+        };
+        let steps = |g: &KnowledgeGraph| {
+            let mut edges: Vec<_> = g
+                .iter_relationships()
+                .filter(|e| e.rel_type == RelationshipType::StepInProcess)
+                .map(|e| (e.source_id.clone(), e.target_id.clone()))
+                .collect();
+            edges.sort();
+            edges
+        };
+        assert_eq!(nodes(&graph, NodeLabel::TodoMarker).len(), 1);
+        assert!(!nodes(&graph, NodeLabel::ApiEndpoint).is_empty());
+        assert_eq!(steps(&graph).len(), 3);
+        // Edit, remove, then remove the last code file: no stale derived nodes.
+        for action in 0..3 {
+            match action {
+                0 => sandbox.write("b.ts", "export function middle() { return 42; }\n"),
+                1 => sandbox.remove("a.ts"),
+                _ => {
+                    sandbox.remove("b.ts");
+                    sandbox.remove("c.ts");
+                    sandbox.remove("api.py");
+                }
+            }
+            let result = incremental_update(&sandbox.root, &sandbox.storage(), &mut graph).unwrap();
+            let full = crate::pipeline::run_pipeline(&sandbox.root, None, Default::default())
+                .await
+                .unwrap()
+                .graph;
+            for label in [
+                NodeLabel::TodoMarker,
+                NodeLabel::ApiEndpoint,
+                NodeLabel::Process,
+            ] {
+                assert_eq!(
+                    nodes(&graph, label),
+                    nodes(&full, label),
+                    "phase {action}, {label:?}"
+                );
+            }
+            assert_eq!(steps(&graph), steps(&full), "phase {action}, process steps");
+            assert_eq!(
+                graph.node_count(),
+                full.node_count(),
+                "phase {action}, all nodes"
+            );
+            assert_eq!(
+                graph.relationship_count(),
+                full.relationship_count(),
+                "phase {action}, all edges"
+            );
+            manifest::save_manifest(
+                &result.new_manifest,
+                &manifest::manifest_path(&sandbox.storage()),
+            )
+            .unwrap();
+        }
     }
 }

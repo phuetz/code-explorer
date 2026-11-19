@@ -28,6 +28,89 @@ def load(name):
 
 
 class LicenseReview(unittest.TestCase):
+    def test_release_draft_uses_nonempty_versioned_notes(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8'))
+        publish = next(step for step in workflow['jobs']['build']['steps']
+                       if step.get('name') == 'Attach to release')
+        notes = ROOT / publish['with']['body_path']
+        self.assertEqual(notes.name, 'NOTES-RELEASE-0.2.2.md')
+        self.assertGreater(len(notes.read_text(encoding='utf-8').strip()), 100)
+        self.assertTrue(publish['with']['draft'])
+
+    def test_windows_cargo_directories_follow_target_and_profile(self):
+        builder = load('build-release')
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.dict(os.environ, {'CARGO_TARGET_DIR': folder}):
+                builder.prepare_cargo_directories('x86_64-pc-windows-msvc')
+                builder.prepare_cargo_directories(profile='debug')
+            for base in [Path(folder) / 'x86_64-pc-windows-msvc' / 'release', Path(folder) / 'debug']:
+                self.assertTrue((base / 'examples').is_dir())
+                self.assertTrue((base / 'deps').is_dir())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows build hook')
+    def test_release_builder_prepares_windows_directories_before_cargo(self):
+        builder = load('build-release')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            target_dir = folder / 'cargo-output'
+            def run(*args, **kwargs):
+                base = target_dir / 'x86_64-pc-windows-msvc' / 'release'
+                self.assertTrue((base / 'examples').is_dir())
+                self.assertTrue((base / 'deps').is_dir())
+            with patch.dict(os.environ, {'CARGO_TARGET_DIR': str(target_dir)}), patch('subprocess.run', side_effect=run):
+                builder.build(folder / 'paths.json', 'x86_64-pc-windows-msvc')
+
+    def test_windows_ci_prepares_native_directories_before_cargo_test(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
+        steps = workflow['jobs']['test']['steps']
+        prepare = next(i for i, step in enumerate(steps) if step.get('name') == 'Prepare Windows native runtime directories')
+        test = next(i for i, step in enumerate(steps) if step.get('name') == 'cargo test')
+        self.assertLess(prepare, test)
+        self.assertEqual(steps[prepare]['if'], "runner.os == 'Windows'")
+        self.assertIn("prepare_cargo_directories'](profile='debug')", steps[prepare]['run'])
+
+    def test_macos_native_prefix_is_independent_of_builder_home(self):
+        preparation = load('prepare-release-binary')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            policy = folder / 'paths.json'
+            policy.write_text(json.dumps({'schema': 1, 'remaps': [
+                {'from': '/Users/builder', 'to': '/user'}], 'markers': ['private-name']}))
+            prefix = b'/Users/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
+            source = b'header\0' + prefix + b'onnxruntime/core/providers/coreml/model/model.mm\0tail'
+            binary, output = folder / 'binary', folder / 'portable'
+            binary.write_bytes(source)
+            preparation.prepare(binary, output, policy)
+            self.assertEqual(len(output.read_bytes()), len(source))
+            self.assertEqual(output.read_bytes(), source.replace(prefix, b'/build/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'))
+            for suffix in [b'not-a-source\0', b'private-name.mm\0', b'file.mm']:
+                binary.write_bytes(prefix + suffix)
+                with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                    preparation.prepare(binary, folder / 'refused', policy)
+                self.assertFalse((folder / 'refused').exists())
+
+    def test_macos_onnx_objective_cpp_diagnostics_are_remapped(self):
+        preparation = load('prepare-release-binary')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            policy = folder / 'paths.json'
+            policy.write_text(json.dumps({'schema': 1, 'remaps': [
+                {'from': '/Users/runner', 'to': '/user'}], 'markers': ['private-name']}))
+            prefix = b'/Users/runner/'
+            name = b'work/ort-artifacts/ort-artifacts/onnxruntime/onnxruntime/core/providers/coreml/model/model.mm'
+            source = b'header\0' + prefix + name + b'\0tail'
+            binary, output = folder / 'binary', folder / 'portable'
+            binary.write_bytes(source)
+            preparation.prepare(binary, output, policy)
+            result = output.read_bytes()
+            self.assertEqual(len(result), len(source))
+            self.assertEqual(result, source.replace(preparation.MACOS_NATIVE_PREFIX, preparation.MACOS_PORTABLE_PREFIX))
+            self.assertNotIn(prefix, result)
+            binary.write_bytes(prefix + b'private-name.mm\0')
+            with self.assertRaises(ValueError):
+                preparation.prepare(binary, folder / 'refused', policy)
+            self.assertFalse((folder / 'refused').exists())
+
     def test_native_diagnostic_preparation_is_narrow_and_preserves_input(self):
         preparation = load('prepare-release-binary')
         with tempfile.TemporaryDirectory() as folder:
@@ -160,7 +243,10 @@ class LicenseReview(unittest.TestCase):
                 self.mutate_inventory(remove)
 
 
-    def test_packagers_reject_personal_paths_before_creating_archive(self):
+    # Le compte de la CI GitHub (« runner ») est volontairement ignoré par la garde
+    # (GENERIC_NAMES) : ces tests fixent donc une identité de compilation non générique.
+    @patch('getpass.getuser', return_value='fixture-builder')
+    def test_packagers_reject_personal_paths_before_creating_archive(self, _user):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             binary = folder / 'binary'
@@ -175,7 +261,8 @@ class LicenseReview(unittest.TestCase):
                         load(script).package(binary, output)
                     self.assertFalse(output.exists())
 
-    def test_binary_guard_rejects_real_builder_identity_across_chunks(self):
+    @patch('getpass.getuser', return_value='fixture-builder')
+    def test_binary_guard_rejects_real_builder_identity_across_chunks(self, _user):
         marker = ('workspace/' + getpass.getuser() + '/checkout/source.rs').encode()
         content = b'x' * ((1 << 20) - 2) + b'\0' + marker + b'\0'
         with self.assertRaisesRegex(ValueError, 'personnel'):

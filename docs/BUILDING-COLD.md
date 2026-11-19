@@ -53,13 +53,13 @@ Depuis les sources de travail et une cible de test distincte :
 
 ```bash
 cargo fmt --all -- --check
-cargo test --locked --workspace --exclude code-explorer-desktop --no-fail-fast
+cargo test --locked --workspace --no-fail-fast
 python3 -m unittest discover -s scripts -p 'test_*.py'
 node --test crates/code-explorer-output/tests/render-mermaid.test.cjs
 ```
 
-Les tests Git sur le dépôt lui-même nécessitent un checkout avec son historique ;
-une archive de sources seule ne les remplace pas. Pour le rendu, utiliser un écran
+Les tests CLI Git créent leur propre dépôt ; une archive de sources suffit.
+Les tests de bibliothèque desktop n’exigent aucun sidecar. Pour le rendu, utiliser un écran
 Xvfb privé si nécessaire et conserver le sandbox Chromium. Les tests ignorés
 ne sont pas des succès. Consigner le profil, la toolchain et les dépendances externes.
 
@@ -75,7 +75,9 @@ sans index et borner la découverte Git avec `GIT_CEILING_DIRECTORIES`.
 Le desktop Tauri utilise un sidecar CLI. Construire la CLI, puis copier le
 binaire dans `crates/code-explorer-desktop/binaries/code-explorer-<target>`
 (`.exe` sous Windows), où `<target>` est le triplet Rust de la plateforme,
-avant `cargo build --workspace`. Ne jamais commiter ce binaire généré.
+avant `cargo build -p code-explorer-desktop --features desktop-app`. Tauri
+active automatiquement cette fonctionnalité ; les tests de bibliothèque du
+workspace n'exigent pas ce sidecar. Ne jamais commiter ce binaire généré.
 Le workflow de release crée les archives et leurs sommes. La signature, le tag et
 la publication appartiennent au responsable de la release.
 

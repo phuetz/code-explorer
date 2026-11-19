@@ -308,7 +308,7 @@ fn render_ownership(ownerships: &[FileOwnership]) -> String {
             (author.clone(), files.len(), avg_pct)
         })
         .collect();
-    author_stats.sort_by(|a, b| b.1.cmp(&a.1));
+    author_stats.sort_by_key(|b| std::cmp::Reverse(b.1));
     for (author, file_count, avg_pct) in &author_stats {
         md.push_str(&format!(
             "| {} | {} | {:.0}% |\n",
@@ -373,7 +373,7 @@ fn render_ownership(ownerships: &[FileOwnership]) -> String {
     md.push_str("|---|---------|---------|---------------------|\n");
     // Sorted by author_count desc (most distributed first)
     let mut sorted_own = ownerships.to_vec();
-    sorted_own.sort_by(|a, b| b.author_count.cmp(&a.author_count));
+    sorted_own.sort_by_key(|b| std::cmp::Reverse(b.author_count));
     for (i, o) in sorted_own.iter().take(20).enumerate() {
         md.push_str(&format!(
             "| {} | `{}` | {} | {} ({:.0}%) |\n",

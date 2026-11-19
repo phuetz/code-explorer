@@ -99,6 +99,29 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(list(violations(gzip.compress(private), (private.decode(),))))
 
 
+def source_paths(root):
+    """Use tracked paths only in this tree, never in an ancestor checkout."""
+    try:
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=root,
+                             capture_output=True, text=True)
+        if top.returncode == 0 and Path(top.stdout.strip()).resolve() == root.resolve():
+            paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root)
+            return [Path(os.fsdecode(path)) for path in paths.split(b'\0') if path]
+    except FileNotFoundError:
+        pass  # Git itself is optional for exported source archives.
+    ignored = {'.git', 'target', 'node_modules', '_qa', '.codeexplorer', '__pycache__', '.venv'}
+    paths = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs[:]:
+            path = Path(base) / name
+            if path.is_symlink():
+                paths.append(path.relative_to(root))  # main rejects links
+            if name in ignored or path.is_symlink():
+                dirs.remove(name)
+        paths.extend((Path(base) / name).relative_to(root) for name in files)
+    return sorted(paths)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--self-test', action='store_true')
@@ -108,8 +131,8 @@ def main():
         result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(GuardTests))
         if not result.wasSuccessful():
             return 1
-    root = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
-    paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).split(b'\0')
+    root = Path(__file__).resolve().parents[1]
+    paths = source_paths(root)
     try:
         markers = private_markers(args.network_only)
     except (ValueError, OSError) as error:
@@ -117,19 +140,18 @@ def main():
         return 2
     failures = 0
     count = 0
-    for raw in paths:
-        if not raw:
-            continue
-        path = Path(raw.decode('utf-8'))
+    for path in paths:
         count += 1
         try:
+            if (root / path).is_symlink() or not (root / path).resolve().is_relative_to(root):
+                raise OSError("refusing linked path")
             for number, marker in violations((root / path).read_bytes(), markers):
                 print(f'{path}:{number}: forbidden private detail')
                 failures += 1
         except (OSError, EOFError) as error:
             print(f'{path}: scan failed: {error}')
             failures += 1
-    print(f'Publication guard: {count} tracked files, {failures} violation(s)')
+    print(f'Publication guard: {count} source files, {failures} violation(s)')
     return int(failures != 0)
 
 

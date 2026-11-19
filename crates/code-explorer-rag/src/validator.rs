@@ -150,11 +150,11 @@ fn validate_contents(
             path: relativize(docs_dir, path),
             issues: Vec::new(),
         };
-        check_residual_todos(&content, &mut report.issues);
-        check_unfilled_anchors(&content, &mut report.issues);
-        check_short_sections(&content, &mut report.issues);
-        check_broken_internal_links(path, &content, &known_files, &mut report.issues);
-        check_methodo_sample_section_4(path, &content, &mut report.issues);
+        check_residual_todos(content, &mut report.issues);
+        check_unfilled_anchors(content, &mut report.issues);
+        check_short_sections(content, &mut report.issues);
+        check_broken_internal_links(path, content, &known_files, &mut report.issues);
+        check_methodo_sample_section_4(path, content, &mut report.issues);
 
         for iss in &report.issues {
             *by_kind.entry(iss.kind.clone()).or_default() += 1;

@@ -161,6 +161,9 @@ fn source_change_count_at(
         });
     // Boolean callers stop at the first difference; status counts the whole
     // scope. Use the indexer's filters/decoding and check removals at the end.
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     let mut seen = 0usize;
     let mut changed = 0usize;
     for entry in structure::build_walker(repo_path, &rules) {
@@ -180,7 +183,7 @@ fn source_change_count_at(
         };
         let is_document =
             track_documents && crate::phases::docs::DocKind::from_path(&relative).is_some();
-        if metadata.len() > 2 * 1024 * 1024
+        if metadata.len() > max_bytes
             || (!is_document
                 && crate::phases::file_type::detect_language_for_path(path, &relative).is_none())
         {

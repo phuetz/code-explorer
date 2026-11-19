@@ -71,10 +71,8 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
                         graph,
                         NodeLabel::CodeElement,
                         path,
-                        index,
-                        index,
+                        index..=index,
                         &name,
-                        None,
                         None,
                         "aspnet-di",
                     );
@@ -101,11 +99,9 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
                         graph,
                         NodeLabel::ApiEndpoint,
                         path,
-                        index,
-                        end,
+                        index..=end,
                         &format!("{method} {route}"),
-                        Some(&method),
-                        Some(route),
+                        Some((&method, route)),
                         "aspnet-minimal",
                     );
                     link_calls(graph, &id, &lines[index..=end], &symbols);
@@ -118,7 +114,7 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
                         })
                         .filter(|n| {
                             lines[index..=end].join("\n").contains(
-                                &n.properties.name.split(['<', '>']).nth(1).unwrap_or("\0"),
+                                n.properties.name.split(['<', '>']).nth(1).unwrap_or("\0"),
                             )
                         })
                         .map(|n| n.id.clone())
@@ -144,11 +140,9 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
                         graph,
                         NodeLabel::ApiEndpoint,
                         path,
-                        index,
-                        index,
+                        index..=index,
                         &format!("{method} {route}"),
-                        Some(&method),
-                        Some(route),
+                        Some((&method, route)),
                         "axum",
                     );
                     link_named(
@@ -180,10 +174,8 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
                         graph,
                         NodeLabel::CodeElement,
                         path,
-                        index,
-                        end,
+                        index..=end,
                         &name,
-                        None,
                         None,
                         "clap",
                     );
@@ -207,10 +199,8 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
                         graph,
                         NodeLabel::CodeElement,
                         path,
-                        index,
-                        end,
+                        index..=end,
                         command,
-                        None,
                         None,
                         "commander",
                     );
@@ -227,13 +217,13 @@ fn add_node(
     graph: &mut KnowledgeGraph,
     label: NodeLabel,
     path: &str,
-    start: usize,
-    end: usize,
+    lines: std::ops::RangeInclusive<usize>,
     name: &str,
-    method: Option<&str>,
-    route: Option<&str>,
+    http: Option<(&str, &str)>,
     framework: &str,
 ) -> String {
+    let (start, end) = lines.into_inner();
+    let (method, route) = http.unzip();
     let id = generate_id(label.as_str(), &format!("{path}:{}:{name}", start + 1));
     graph.add_node(GraphNode {
         id: id.clone(),

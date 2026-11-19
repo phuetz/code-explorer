@@ -1,5 +1,21 @@
 [workspace]
 members = ["crates/*"]
+# The Tauri application requires a staged CLI sidecar and platform GUI SDKs.
+# Keep source-only tests independent of those packaging prerequisites. CI uses
+# the equivalent `--workspace --exclude code-explorer-desktop` selection.
+default-members = [
+    "crates/code-explorer-cli",
+    "crates/code-explorer-core",
+    "crates/code-explorer-db",
+    "crates/code-explorer-git",
+    "crates/code-explorer-ingest",
+    "crates/code-explorer-lang",
+    "crates/code-explorer-mcp",
+    "crates/code-explorer-output",
+    "crates/code-explorer-query",
+    "crates/code-explorer-rag",
+    "crates/code-explorer-search",
+]
 resolver = "2"
 
 [workspace.package]

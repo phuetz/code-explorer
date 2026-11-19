@@ -291,10 +291,11 @@ fn nuget_checkout(repo_path: &Path) -> bool {
                 if name.eq_ignore_ascii_case("packages.config") {
                     return true;
                 }
-                if name.len() > ".nupkg".len() && name.to_ascii_lowercase().ends_with(".nupkg") {
-                    if nupkg_under_packages(repo, &entry.path()) {
-                        return true;
-                    }
+                if name.len() > ".nupkg".len()
+                    && name.to_ascii_lowercase().ends_with(".nupkg")
+                    && nupkg_under_packages(repo, &entry.path())
+                {
+                    return true;
                 }
             }
         }

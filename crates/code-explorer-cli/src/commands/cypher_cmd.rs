@@ -29,8 +29,7 @@ pub async fn run(query: &str, repo: Option<&str>) -> Result<()> {
     // place avoids drift between the CLI and the in-memory backend's own
     // safety net in `InMemoryBackend::execute_query`.
     if code_explorer_db::query::is_write_query(query) {
-        println!("{} Only read-only queries are allowed.", "ERROR".red());
-        return Ok(());
+        anyhow::bail!("Only read-only queries are allowed.");
     }
 
     // Build indexes and FTS
