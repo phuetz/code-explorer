@@ -1486,7 +1486,10 @@ pub fn resolve_calls(
             if let Some(target_def) = target {
                 if call.file_path.ends_with(".py") {
                     let member = target_def.owner_id.is_some();
-                    if member {
+                    if member
+                        && !(target_def.symbol_type == NodeLabel::Property
+                            && python_index.attribute_callable_alias(call))
+                    {
                         note_ambiguous_call(
                             graph,
                             &call.source_id,
