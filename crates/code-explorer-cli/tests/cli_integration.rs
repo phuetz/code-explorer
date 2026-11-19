@@ -262,13 +262,28 @@ fn cli_report_help() {
 #[test]
 fn cli_config_test_without_config() {
     // An absent configuration fails the check with an actionable message.
+    // Override every home candidate used by the loader, without changing the
+    // process-wide environment (other tests run in parallel).
+    let home = tempfile::tempdir().expect("failed to create isolated config home");
     let output = code_explorer()
         .args(["config", "test"])
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("HOMEDRIVE")
+        .env_remove("HOMEPATH")
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("CODE_EXPLORER_HOME", home.path())
         .output()
         .expect("failed to run code-explorer config test");
     assert!(
         !output.status.success(),
         "missing configuration must fail the connection check"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("No LLM config found"),
+        "must report an absent config, not a parse or network error: {output:?}"
     );
 }
 
@@ -1928,9 +1943,14 @@ fn argon_docx_never_contacts_kroki_by_default() {
             }
         }
     });
+    // Exercise the real routing decision, then force the local renderer to
+    // fail before loading Playwright or launching Chromium. This is a network
+    // policy test; image rendering has its own explicitly ignored smoke test.
+    let missing_runtime = repo.path().join("missing-export-runtime");
     let result = code_explorer()
         .args(["generate", "docx", "--path", path])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env("CODE_EXPLORER_EXPORT_RUNTIME", &missing_runtime)
         .env_remove("CODE_EXPLORER_KROKI_URL")
         .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
         .env_remove("https_proxy")
@@ -1953,38 +1973,40 @@ fn argon_docx_never_contacts_kroki_by_default() {
             &format!("{proxy}/mermaid/png"),
         ])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+        .env("CODE_EXPLORER_EXPORT_RUNTIME", &missing_runtime)
         .env_remove("CODE_EXPLORER_MERMAID_PLACEHOLDER")
         .env("NO_PROXY", "127.0.0.1")
         .env("no_proxy", "127.0.0.1")
         .output();
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap();
+    let explicit_attempts = attempts.load(Ordering::Relaxed) - default_attempts;
+    eprintln!("Kroki recorder: default={default_attempts}, explicit={explicit_attempts}");
     assert_eq!(
         default_attempts, 0,
         "a default export attempted outbound HTTP through the local recording proxy"
     );
     assert!(
-        attempts.load(Ordering::Relaxed) > 0,
+        explicit_attempts > 0,
         "explicit endpoint must be contacted"
     );
-    // Keep the network assertions above even when a local renderer prerequisite
-    // is missing. Only the precise dependency errors permit a failed export;
-    // with a working runtime, both exports must still succeed.
+    // Both paths reach local rendering (the opt-in endpoint returns 502).
+    // Validate the deliberate prerequisite failure, not an arbitrary error.
+    // On hosts without Node, find_node fails before runtime validation.
     for (output, operation) in [
         (result.unwrap(), "DOCX without network opt-in"),
         (
             explicit.unwrap(),
-            "explicit Kroki opt-in handles an unavailable renderer without panic",
+            "explicit Kroki opt-in falls back to local rendering",
         ),
     ] {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("Cannot find module 'playwright'") {
-            assert_missing_render_prerequisite(&output, "Playwright absent.");
-        } else if stderr.contains("browserType.launch: Executable doesn't exist") {
-            assert_missing_render_prerequisite(&output, "Chromium absent pour cette version");
-        } else {
-            assert_success(&output, operation);
-        }
+        assert!(!output.status.success(), "{operation} must fail locally");
+        assert!(
+            stderr.contains("Runtime d'export incomplet")
+                || stderr.contains("Node.js not found"),
+            "{operation}: expected the deliberate local prerequisite failure: {stderr}"
+        );
     }
 }
 
@@ -2186,10 +2208,8 @@ fn argon_generate_all_reaches_pdf_and_reports_renderer_failure() {
 }
 
 #[test]
+#[ignore = "requires Node.js, Playwright and a usable Chromium sandbox; see docs/testing.md"]
 fn reprise_docx_contains_rendered_mermaid_images() {
-    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() {
-        return;
-    }
     let repo = TestRepo::new("reprise-render");
     fs::write(repo.path().join("src/lib.rs"), "pub fn handle() { validate(); }\nfn validate() { persist(); }\nfn persist() { finish(); }\nfn finish() {}\n").unwrap();
     let path = repo.path().to_str().unwrap();
@@ -2232,10 +2252,8 @@ fn reprise_docx_contains_rendered_mermaid_images() {
 }
 
 #[test]
+#[ignore = "requires Node.js, Playwright and a usable Chromium sandbox; see docs/testing.md"]
 fn reprise_pdf_renders_embedded_mermaid() {
-    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() {
-        return;
-    }
     let repo = TestRepo::new("reprise-pdf");
     let input = repo.path().join("local.md");
     fs::write(
@@ -2294,10 +2312,8 @@ fn reprise_document_language_is_explicit_and_consistent() {
 }
 
 #[test]
+#[ignore = "requires Chromium rendering and pdfinfo; see docs/testing.md"]
 fn reprise_pdf_bounds_tall_diagrams_to_one_printable_page() {
-    if std::env::var_os("CODE_EXPLORER_TEST_RENDER").is_none() {
-        return;
-    }
     let repo = TestRepo::new("reprise-tall-diagram");
     let input = repo.path().join("tall.md");
     let mut source = "# Tall graph\n\n```mermaid\nflowchart TD\n".to_string();

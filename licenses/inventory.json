@@ -9,7 +9,7 @@
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "f911fd2de49190f09fed05822668a01eff07b6e36117fced2004a44ee1ac9ed4",
     "Cargo.lock": "a3f9502683a5ff0b11aa0ff1d8a17cbb4b7351e5e9813319695fbed7469a59b4",
-    "Cargo.toml": "7fc4acd33040eefaf9d80a887cf0c833ac090dcc77712b3a69affebed65ffd76",
+    "Cargo.toml": "bd44a45f473156efd7fead8d4a92aafbcc148438e654e07aa2a5033993aeff08",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
     "crates/code-explorer-cli/Cargo.toml": "9752511e2d53a124d9b55e64729584e4c337551bc3fdcf466259609b069ebdb3",
