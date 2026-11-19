@@ -136,3 +136,77 @@ class ReviewRegressionTests(unittest.TestCase):
             self.assertEqual(check(), 0)
             make(b'')
             self.assertEqual(check(), 1)
+
+class EncodedMarkerTests(unittest.TestCase):
+    def test_private_markers_in_utf16_binary_are_detected(self):
+        for codec in ('utf-16le', 'utf-16be'):
+            with self.subTest(codec=codec):
+                data=b'X'+('SeNsItIvE-FiXtUrE'.encode(codec))+b'\0'
+                self.assertTrue(list(guard.violations(data, ('sensitive-fixture',))))
+                self.assertTrue(list(guard.violations(b'X' + 'ÉLÈVE'.encode(codec), ('élève',))))
+
+
+class ArchiveMetadataTests(unittest.TestCase):
+    def test_gzip_original_name_and_non_neutral_tar_owner(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            def git_output(command, **kwargs):
+                return str(root) if '--show-toplevel' in command else b''
+            gzip_path=root/'asset.gz'
+            with gzip_path.open('wb') as stream:
+                with gzip.GzipFile(filename='sensitive-fixture-name', mode='wb', fileobj=stream) as out: out.write(b'clean')
+            with patch.object(guard.subprocess,'check_output',side_effect=git_output), \
+                 patch.object(guard,'private_markers',return_value=('sensitive-fixture-name',)), \
+                 patch.object(sys,'argv',['check-publication.py','--artifact',str(gzip_path)]):
+                self.assertEqual(guard.main(),1)
+            tar_path=root/'release.tar'
+            with tarfile.open(tar_path,'w') as t:
+                for name in ('LICENSE','THIRD-PARTY-NOTICES'):
+                    info=tarfile.TarInfo(name);info.uid=123;info.size=1;t.addfile(info,io.BytesIO(b'x'))
+            with patch.object(guard.subprocess,'check_output',side_effect=git_output), \
+                 patch.object(guard,'private_markers',return_value=()), \
+                 patch.object(sys,'argv',['check-publication.py','--artifact',str(tar_path),'--require-notices']):
+                self.assertEqual(guard.main(),1)
+
+    def test_private_marker_in_archive_names_and_tar_owner_is_rejected(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            def git_output(command, **kwargs):
+                return str(root) if '--show-toplevel' in command else b''
+            for kind in ('zip_name','tar_owner'):
+                with self.subTest(kind=kind):
+                    path=root/(kind+'.zip' if kind=='zip_name' else kind+'.tar')
+                    if kind=='zip_name':
+                        with zipfile.ZipFile(path,'w') as z:z.writestr('sensitive-fixture-name/file',b'clean')
+                    else:
+                        with tarfile.open(path,'w') as t:
+                            item=tarfile.TarInfo('file');item.uname='sensitive-fixture-name';item.size=5;t.addfile(item,io.BytesIO(b'clean'))
+                    with patch.object(guard.subprocess,'check_output',side_effect=git_output), \
+                         patch.object(guard,'private_markers',return_value=('sensitive-fixture-name',)), \
+                         patch.object(sys,'argv',['check-publication.py','--artifact',str(path)]):
+                        self.assertEqual(guard.main(),1)
+
+class EmailGuardTests(unittest.TestCase):
+    def test_email_candidates_in_ascii_and_utf16(self):
+        address='contact'+'@'+'privacy.test'
+        for encoding in ('utf-8','utf-16le','utf-16be'):
+            with self.subTest(encoding=encoding):
+                self.assertTrue(list(guard.email_violations(b'X'+address.encode(encoding)+b'\0')))
+        for data in (b'contact'+b'@'+b'example.com', b'128x128'+b'@'+b'2x.png', b'n'+b'@'+b'Html.Partial'):
+            self.assertFalse(list(guard.email_violations(data)))
+
+    def test_email_candidates_in_archive_are_refused_without_printing_value(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);archive=root/'release.zip';address=b'contact'+b'@'+b'privacy.test'
+            with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:z.writestr('payload',address)
+            def git_output(command, **kwargs):
+                return str(root) if '--show-toplevel' in command else b''
+            with patch.object(guard.subprocess,'check_output',side_effect=git_output), \
+                 patch.object(guard,'private_markers',return_value=()), \
+                 patch.object(sys,'argv',['check-publication.py','--artifact',str(archive),'--reject-emails']), \
+                 patch('sys.stdout',new_callable=io.StringIO) as output:
+                self.assertEqual(guard.main(),1)
+                self.assertNotIn(address.decode(),output.getvalue())

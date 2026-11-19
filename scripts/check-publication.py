@@ -51,6 +51,26 @@ USER_PATHS = (
 )
 
 
+EMAIL_PATTERNS = (
+    (re.compile(rb'(?i)(?<![\w.+-])[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}(?![\w.-])'), 'utf-8'),
+    (re.compile(rb'(?i)(?:[a-z0-9._%+-]\x00){1,64}@\x00(?:[a-z0-9.-]\x00){1,253}\.\x00(?:[a-z]\x00){2,63}'), 'utf-16le'),
+    (re.compile(rb'(?i)(?:\x00[a-z0-9._%+-]){1,64}\x00@(?:\x00[a-z0-9.-]){1,253}\x00\.(?:\x00[a-z]){2,63}'), 'utf-16be'),
+)
+EXAMPLE_EMAIL_DOMAINS = {'example.com', 'example.org', 'example.net', 'y.tld'}
+# These strings are asset/template syntax in the tracked source, not addresses.
+FALSE_EMAIL_DOMAINS = {'2x.png', 'html.partial'}
+
+
+def email_violations(data):
+    """Yield offsets only; address values are never copied into diagnostics."""
+    for pattern, encoding in EMAIL_PATTERNS:
+        for match in pattern.finditer(data):
+            value = match.group().decode(encoding).casefold()
+            domain = value.rsplit('@', 1)[-1]
+            if domain not in EXAMPLE_EMAIL_DOMAINS and domain not in FALSE_EMAIL_DOMAINS and not domain.endswith('.invalid'):
+                yield match.start()
+
+
 def user_path_violations(data):
     for pattern in USER_PATHS:
         for match in pattern.finditer(data):
@@ -61,6 +81,19 @@ def user_path_violations(data):
 def violations(data, markers=()):
     if data.startswith(b'\x1f\x8b'):
         data = gzip.decompress(data)
+    # UTF-16 markers can occur in native Windows resources at either alignment.
+    # The ordinary UTF-8 line scan below remains authoritative for text files.
+    for marker in markers:
+        if marker.isascii():
+            for encoding in ('utf-16le', 'utf-16be'):
+                if re.search(re.escape(marker.encode(encoding)), data, re.IGNORECASE):
+                    yield 0, marker
+        else:
+            for encoding in ('utf-16le', 'utf-16be'):
+                for alignment in (0, 1):
+                    if marker in data[alignment:].decode(encoding, 'ignore').casefold():
+                        yield 0, marker
+                        break
     # Decode binary files too: embedded ASCII private paths must not bypass CI.
     for number, line in enumerate(data.decode('utf-8', 'replace').splitlines(), 1):
         for marker in markers:
@@ -107,6 +140,58 @@ def archive_members(label, data, depth=0):
         yield label, data
 
 
+def archive_metadata(label, data, depth=0, neutral_owner=False):
+    """Inspect archive names, comments, PAX fields and ownership without extracting."""
+    if depth > 8:
+        raise ValueError(f'{label}: archive nesting too deep')
+    lower = label.lower()
+    if data.startswith((b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08')):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            yield f'{label}!metadata', archive.comment
+            for member in archive.infolist():
+                metadata = member.filename.encode('utf-8') + b'\0' + member.comment + b'\0' + member.extra
+                yield f'{label}!member metadata', metadata
+                if not member.is_dir():
+                    yield from archive_metadata(f'{label}!{member.filename}', archive.read(member), depth + 1, neutral_owner)
+    elif data.startswith(b'\x1f\x8b'):
+        if len(data) < 10:
+            raise ValueError(f'{label}: incomplete gzip header')
+        flags = data[3]
+        pos = 10
+        if flags & 4:
+            if pos + 2 > len(data):
+                raise ValueError(f'{label}: incomplete gzip extra length')
+            length = int.from_bytes(data[pos:pos + 2], 'little')
+            pos += 2
+            if pos + length > len(data):
+                raise ValueError(f'{label}: incomplete gzip extra')
+            yield f'{label}!gzip metadata', data[pos:pos + length]
+            pos += length
+        for bit in (8, 16):
+            if flags & bit:
+                end = data.find(b'\0', pos)
+                if end < 0:
+                    raise ValueError(f'{label}: unterminated gzip header')
+                yield f'{label}!gzip metadata', data[pos:end]
+                pos = end + 1
+        inner = label[:-3] if lower.endswith('.gz') else (label[:-4] + '.tar' if lower.endswith('.tgz') else label)
+        yield from archive_metadata(inner, gzip.decompress(data), depth + 1, neutral_owner)
+    elif lower.endswith('.tar') or (len(data) >= 512 and data[257:262] == b'ustar'):
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
+            yield f'{label}!archive metadata', json.dumps(archive.pax_headers, ensure_ascii=False).encode()
+            for member in archive:
+                if neutral_owner and (member.uid != 0 or member.gid != 0 or member.uname or member.gname):
+                    raise ValueError(f'{label}: non-neutral tar ownership')
+                fields = (member.name, member.linkname, member.uname, member.gname,
+                          json.dumps(member.pax_headers, ensure_ascii=False))
+                yield f'{label}!member metadata', '\0'.join(fields).encode('utf-8')
+                if member.isfile():
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise ValueError(f'{label}: cannot read member')
+                    yield from archive_metadata(f'{label}!{member.name}', stream.read(), depth + 1, neutral_owner)
+
+
 class GuardTests(unittest.TestCase):
     def test_external_policy_is_loaded_and_casefolded(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -151,6 +236,8 @@ def main():
                         help='Also scan a release archive or binary; repeat for each artifact')
     parser.add_argument('--reject-user-paths', action='store_true',
                         help='Reject user profile paths in release artifacts')
+    parser.add_argument('--reject-emails', action='store_true',
+                        help='Reject unqualified email-like strings in sources and artifacts')
     parser.add_argument('--require-notices', action='store_true',
                         help='Require LICENSE and THIRD-PARTY-NOTICES at each archive root')
     args = parser.parse_args()
@@ -171,10 +258,26 @@ def main():
         path = Path(raw.decode('utf-8'))
         count += 1
         try:
-            for label, data in archive_members(str(path), (root / path).read_bytes()):
+            source_data = (root / path).read_bytes()
+            for label, metadata in archive_metadata(str(path), source_data):
+                for offset in user_path_violations(metadata):
+                    print(f'{label}: byte {offset}: user profile path')
+                    failures += 1
+                if args.reject_emails:
+                    for offset in email_violations(metadata):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        failures += 1
+                for number, _ in violations(metadata, markers):
+                    print(f'{label}:{number}: forbidden private detail')
+                    failures += 1
+            for label, data in archive_members(str(path), source_data):
                 for offset in user_path_violations(data):
                     print(f'{label}: byte {offset}: user profile path')
                     failures += 1
+                if args.reject_emails:
+                    for offset in email_violations(data):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        failures += 1
                 for number, marker in violations(data, markers):
                     print(f'{label}:{number}: forbidden private detail')
                     failures += 1
@@ -184,7 +287,20 @@ def main():
     for artifact in args.artifact:
         try:
             root_members = {}
-            for label, payload in archive_members(str(artifact), artifact.read_bytes()):
+            artifact_data = artifact.read_bytes()
+            for label, metadata in archive_metadata(str(artifact), artifact_data, neutral_owner=args.require_notices):
+                if args.reject_user_paths:
+                    for offset in user_path_violations(metadata):
+                        print(f'{label}: byte {offset}: user profile path')
+                        failures += 1
+                if args.reject_emails:
+                    for offset in email_violations(metadata):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        failures += 1
+                for number, _ in violations(metadata, markers):
+                    print(f'{label}:{number}: forbidden private detail')
+                    failures += 1
+            for label, payload in archive_members(str(artifact), artifact_data):
                 parts = label.split('!')
                 if len(parts) == 2:
                     name = parts[1]
@@ -195,6 +311,10 @@ def main():
                 if args.reject_user_paths:
                     for offset in user_path_violations(payload):
                         print(f'{label}: byte {offset}: user profile path')
+                        failures += 1
+                if args.reject_emails:
+                    for offset in email_violations(payload):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
                         failures += 1
                 for number, _ in violations(payload, markers):
                     print(f'{label}:{number}: forbidden private detail')

@@ -64,8 +64,16 @@ jobs:
       - name: Build release binary
         run: python scripts/build-release-cli.py --target ${{ matrix.target }}
 
-      - name: Package (unix)
-        if: runner.os != 'Windows'
+      - name: Prepare Linux ONNX diagnostics
+        if: runner.os == 'Linux'
+        run: python scripts/prepare-onnx-release.py --binary "target/${{ matrix.target }}/release/code-explorer" --output "target/${{ matrix.target }}/release/code-explorer-prepared"
+
+      - name: Package (linux)
+        if: runner.os == 'Linux'
+        run: python scripts/package-release.py --binary "target/${{ matrix.target }}/release/code-explorer-prepared" --output "${{ matrix.asset }}"
+
+      - name: Package (macos)
+        if: runner.os == 'macOS'
         run: python scripts/package-release.py --binary "target/${{ matrix.target }}/release/code-explorer" --output "${{ matrix.asset }}"
 
       - name: Package (windows)
@@ -77,7 +85,7 @@ jobs:
       # The private marker policy is kept outside the repository and must also be
       # applied in the private release verification before publication.
       - name: Check packaged release
-        run: python scripts/check-publication.py --artifact "${{ matrix.asset }}" --reject-user-paths --require-notices
+        run: python scripts/check-publication.py --artifact "${{ matrix.asset }}" --reject-user-paths --reject-emails --require-notices
 
       # Checksum next to each archive: `sha256sum -c <asset>.sha256` (Linux),
       # `shasum -a 256 -c <asset>.sha256` (macOS), `Get-FileHash` (Windows).

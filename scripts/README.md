@@ -179,3 +179,21 @@ flags and the resulting Windows packages still require native verification.
 The Unix and Windows CLI packagers include the product license and third-party
 notices and refuse to assemble if either file is missing or empty. The optional
 Windows runtime and adjacent DLLs require their own license qualification.
+
+On Linux, `prepare-onnx-release.py --binary INPUT --output OUTPUT` prepares a
+separate 64-bit ELF before packaging and signing. It only remaps the pinned
+ONNX Runtime source-path prefix when every match is a NUL-terminated source
+filename entirely inside a non-writable, non-executable section and load
+segment. It rejects any remaining detected profile path or configured private
+marker; the publication guard must still inspect the final archive. The input
+is never changed and an existing output is never overwritten. Other platforms
+remain subject to their own native build and privacy verification.
+
+The publication guard also scans archive member names, comments, GZIP headers,
+TAR ownership and PAX metadata. With `--require-notices`, TAR ownership must be
+neutral. Configured private markers are searched in UTF-8 and UTF-16 payloads.
+
+Use `--reject-emails` to report unqualified email-like strings in sources and
+artifacts, including UTF-16. Diagnostics provide offsets rather than addresses.
+Known documentation domains and the two documented asset/template false
+positives are excluded; other matches require individual review.
