@@ -7,6 +7,7 @@ The three shared-address examples below are project fixtures.
 """
 import argparse
 import gzip
+import hashlib
 import io
 import ipaddress
 import json
@@ -71,6 +72,14 @@ def email_violations(data):
             domain = value.rsplit('@', 1)[-1]
             if domain not in EXAMPLE_EMAIL_DOMAINS and domain not in FALSE_EMAIL_DOMAINS and not domain.endswith('.invalid'):
                 yield match.start()
+
+
+def payload_email_violations(label, data, notices_digest):
+    # The legal inventory pins the complete upstream attribution text.
+    if label.split('!')[-1].removeprefix('./') == 'THIRD-PARTY-NOTICES' and notices_digest:
+        if hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest() == notices_digest:
+            return
+    yield from email_violations(data)
 
 
 def user_path_violations(data):
@@ -282,6 +291,10 @@ def main(root=None):
             return 1
     root = root or Path(__file__).resolve().parents[1]
     paths = source_paths(root)
+    notices_digest = None
+    inventory = root / 'licenses/inventory.json'
+    if args.reject_emails and inventory.is_file():
+        notices_digest = json.loads(inventory.read_text(encoding='utf-8'))['notices_sha256']
     try:
         markers = private_markers(args.network_only)
     except (ValueError, OSError) as error:
@@ -311,7 +324,7 @@ def main(root=None):
                     print(f'{label}: byte {offset}: user profile path')
                     failures += 1
                 if args.reject_emails:
-                    for offset in email_violations(data):
+                    for offset in payload_email_violations(label, data, notices_digest):
                         print(f'{label}: byte {offset}: unqualified email candidate')
                         failures += 1
                 for number, marker in violations(data, markers):
@@ -349,7 +362,7 @@ def main(root=None):
                         print(f'{label}: byte {offset}: user profile path')
                         failures += 1
                 if args.reject_emails:
-                    for offset in email_violations(payload):
+                    for offset in payload_email_violations(label, payload, notices_digest):
                         print(f'{label}: byte {offset}: unqualified email candidate')
                         failures += 1
                 for number, _ in violations(payload, markers):

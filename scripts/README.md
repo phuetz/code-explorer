@@ -196,4 +196,6 @@ neutral. Configured private markers are searched in UTF-8 and UTF-16 payloads.
 Use `--reject-emails` to report unqualified email-like strings in sources and
 artifacts, including UTF-16. Diagnostics provide offsets rather than addresses.
 Known documentation domains and the two documented asset/template false
-positives are excluded; other matches require individual review.
+positives are excluded. Attribution addresses in THIRD-PARTY-NOTICES are
+qualified only when the full text matches the digest in the license inventory.
+Other matches require individual review.

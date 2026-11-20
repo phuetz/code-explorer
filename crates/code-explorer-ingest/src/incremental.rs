@@ -721,7 +721,10 @@ mod watch_engine_tests {
         sandbox.write("c.ts", "export function target() { return 1; }\n");
         sandbox.write(
             "api.py",
-            "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/items')\ndef items():\n    return []\n",
+            concat!(
+                "from fastapi import FastAPI\napp = FastAPI()\n",
+                "@app.get('/items')\ndef items():\n    return []\n",
+            ),
         );
         let mut graph = crate::pipeline::run_pipeline(&sandbox.root, None, Default::default())
             .await

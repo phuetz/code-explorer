@@ -185,6 +185,15 @@ class ArchiveMetadataTests(unittest.TestCase):
                         self.assertEqual(guard.main(root),1)
 
 class EmailGuardTests(unittest.TestCase):
+    def test_only_the_pinned_notice_payload_qualifies_attributions(self):
+        import hashlib
+        data = b'contact' + b'@' + b'privacy.test\n'
+        digest = hashlib.sha256(data).hexdigest()
+        scan = guard.payload_email_violations
+        self.assertFalse(list(scan('release.zip!THIRD-PARTY-NOTICES', data, digest)))
+        self.assertTrue(list(scan('release.zip!THIRD-PARTY-NOTICES', data + b'x', digest)))
+        self.assertTrue(list(scan('release.zip!other', data, digest)))
+
     def test_email_candidates_in_ascii_and_utf16(self):
         address='contact'+'@'+'privacy.test'
         for encoding in ('utf-8','utf-16le','utf-16be'):
