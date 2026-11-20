@@ -7,6 +7,7 @@ replace ``Invoke-LotCheck`` at the capture boundary.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -172,9 +173,9 @@ class WindowsDpapiHarnessTests(unittest.TestCase):
             self.assertEqual(len(executable_hash), 64)
             int(executable_hash, 16)
             raw = base.with_suffix(".complet.txt").read_bytes()
-            tee = (LM_STATE / "tee" / record["tee"]).read_bytes()
-            self.assertEqual(raw, tee)
-            self.assertIn(b"synthetic-lm-output", raw)
+            self.assertEqual(record["original"], base.with_suffix(".complet.txt").name)
+            self.assertEqual(hashlib.sha256(raw).hexdigest().upper(), record["sha256"])
+            self.assertEqual(raw, b"synthetic-lm-output\r\n")
 
     def test_workspace_runner_restores_parent_index_after_nonzero_capture(self):
         self.assert_workspace_index_restored("return 37", expected_exit=37)
