@@ -42,6 +42,7 @@ class DesktopSidecarDiagnostic(unittest.TestCase):
             )
             shutil.copyfile(ROOT / "Cargo.lock", probe / "Cargo.lock")
             shutil.copyfile(DESKTOP / "tauri.conf.json", probe / "tauri.conf.json")
+            shutil.copytree(DESKTOP / "icons", probe / "icons")
             # The override allows a red/green run against `git show BASE:...`.
             script = Path(os.environ.get("CODE_EXPLORER_TEST_DESKTOP_BUILD_RS", DESKTOP / "build.rs"))
             shutil.copyfile(script, probe / "build.rs")
