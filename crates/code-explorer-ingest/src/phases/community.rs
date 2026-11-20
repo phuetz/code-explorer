@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
+use code_explorer_core::test_paths::is_test_symbol;
 
 /// Timeout for community detection in milliseconds.
 #[allow(dead_code)]
@@ -60,11 +61,19 @@ pub fn detect_communities(graph: &mut KnowledgeGraph) -> Result<usize, crate::In
         max_iterations,
     );
 
-    // Group nodes by community
+    // Group nodes by community, keeping test code apart from production code:
+    // tests call the code they exercise so often that Louvain merges them, and
+    // the merged community then takes the label of whichever side is larger,
+    // so production methods ended up documented inside a `*.Tests` module.
+    // Even keys hold production members, odd keys test members; the order of
+    // keys (and therefore of community ids) stays deterministic.
     let mut communities: HashMap<usize, Vec<&str>> = HashMap::new();
     for (i, &community_id) in assignments.iter().enumerate() {
+        let in_tests = graph
+            .get_node(&node_ids[i])
+            .is_some_and(|n| is_test_symbol(&n.properties));
         communities
-            .entry(community_id)
+            .entry(community_id * 2 + usize::from(in_tests))
             .or_default()
             .push(&node_ids[i]);
     }
@@ -134,7 +143,7 @@ fn build_community_graph(
     let eligible_node_set: HashSet<String> = {
         let mut set = HashSet::new();
         graph.for_each_node(|node| {
-            if eligible_labels.contains(&node.label) {
+            if eligible_labels.contains(&node.label) && !is_test_symbol(&node.properties) {
                 set.insert(node.id.clone());
                 node_ids.push(node.id.clone());
             }
@@ -386,8 +395,12 @@ mod tests {
         let mut expected = None;
         for _ in 0..32 {
             let mut graph = KnowledgeGraph::new();
-            for (id, path) in [("a", "src/alpha/a.ts"), ("b", "src/beta/b.ts"),
-                               ("c", "src/alpha/c.ts"), ("d", "src/beta/d.ts")] {
+            for (id, path) in [
+                ("a", "src/alpha/a.ts"),
+                ("b", "src/beta/b.ts"),
+                ("c", "src/alpha/c.ts"),
+                ("d", "src/beta/d.ts"),
+            ] {
                 graph.add_node(make_node(id, NodeLabel::Function, path));
             }
             for (a, b) in [("a", "b"), ("b", "c"), ("c", "d"), ("d", "a")] {
@@ -400,6 +413,56 @@ mod tests {
             } else {
                 expected = Some(serialized);
             }
+        }
+    }
+
+    /// A test class and the service it exercises call each other a lot, so
+    /// Louvain puts them in one community, which then takes the label of its
+    /// majority folder. On NexusFile that produced a module
+    /// `NexusFile.Services.Tests` holding production methods, and an
+    /// architecture arrow `NexusFile.Services -->|172| NexusFile.Services.Tests`
+    /// of which 109 edges joined two production methods of the same file.
+    #[test]
+    fn communities_never_mix_tests_and_production_code() {
+        let mut graph = KnowledgeGraph::new();
+        let prod = [
+            ("diff", "src/NexusFile.Services/DiffService.cs"),
+            ("binary", "src/NexusFile.Services/DiffService.cs"),
+        ];
+        let tests = [
+            ("t1", "tests/NexusFile.Services.Tests/DiffServiceTests.cs"),
+            ("t2", "tests/NexusFile.Services.Tests/DiffServiceTests.cs"),
+            ("t3", "tests/NexusFile.Services.Tests/DiffServiceTests.cs"),
+        ];
+        for (id, path) in prod.iter().chain(tests.iter()) {
+            graph.add_node(make_node(id, NodeLabel::Method, path));
+        }
+        graph.add_relationship(make_calls_edge("diff", "binary"));
+        for (t, _) in &tests {
+            graph.add_relationship(make_calls_edge(t, "diff"));
+            graph.add_relationship(make_calls_edge(t, "binary"));
+        }
+        graph.add_relationship(make_calls_edge("t1", "t2"));
+        graph.add_relationship(make_calls_edge("t2", "t3"));
+
+        detect_communities(&mut graph).unwrap();
+
+        let mut members: HashMap<String, Vec<String>> = HashMap::new();
+        for rel in graph.iter_relationships() {
+            if rel.rel_type == RelationshipType::MemberOf {
+                members
+                    .entry(rel.target_id.clone())
+                    .or_default()
+                    .push(rel.source_id.clone());
+            }
+        }
+        for (community, ids) in &members {
+            let test_count = ids.iter().filter(|id| id.starts_with('t')).count();
+            assert!(
+                test_count == 0,
+                "{community} mixes tests and production code: {ids:?} (label {:?})",
+                graph.get_node(community).map(|n| n.properties.name.clone())
+            );
         }
     }
 

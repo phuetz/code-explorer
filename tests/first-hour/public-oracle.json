@@ -1,0 +1,73 @@
+{
+  "scope": "Static, manually checked witnesses; recall is measured on this fixed set, not on all possible dynamic callers. Precision is a confirmed lower bound: hits in the oracle / all returned nodes; nodes outside the oracle are unscored, not asserted false.",
+  "revisions": {
+    "ky": "3541888878",
+    "flask": "d086db856b",
+    "hugo": "87bf5858e6"
+  },
+  "cases": {
+    "Q3": {
+      "repo": "ky",
+      "target": "mergeHeaders",
+      "expected": [
+        "Method:source/core/Ky.ts:constructor",
+        "Class:source/core/Ky.ts:Ky",
+        "Method:source/core/Ky.ts:create",
+        "Function:source/index.ts:createRequest",
+        "Function:source/index.ts:createInstance",
+        "Function:source/index.ts:ky"
+      ]
+    },
+    "Q6": {
+      "repo": "flask",
+      "target": "Function:src/flask/app.py:make_response",
+      "expected": [
+        "Function:src/flask/app.py:finalize_request",
+        "Function:src/flask/app.py:full_dispatch_request",
+        "Function:src/flask/app.py:handle_exception",
+        "Function:src/flask/app.py:wsgi_app",
+        "Function:src/flask/app.py:__call__"
+      ]
+    },
+    "Q10": {
+      "repo": "hugo",
+      "target": "TrimShortHTML",
+      "expected": [
+        "Method:hugolib/page__content.go:RenderString",
+        "Method:hugolib/page__content.go:contentRendered",
+        "Method:hugolib/page__content.go:Content",
+        "Method:hugolib/page__content.go:ContentWithoutSummary",
+        "Method:hugolib/page__content.go:Summary",
+        "Method:hugolib/page__content.go:contentPlain",
+        "Method:hugolib/page__content.go:mustContentRendered",
+        "Method:hugolib/page__content.go:mustContentPlain",
+        "Method:hugolib/page__content.go:Len",
+        "Method:hugolib/page__content.go:FuzzyWordCount",
+        "Method:hugolib/page__content.go:PlainWords",
+        "Method:hugolib/page__content.go:Plain",
+        "Method:hugolib/page__content.go:ReadingTime",
+        "Method:hugolib/page__content.go:WordCount",
+        "Method:tpl/transform/transform.go:Markdownify",
+        "Method:hugolib/page__per_output.go:RenderString",
+        "Method:hugolib/page__per_output.go:Content",
+        "Method:hugolib/page__per_output.go:ContentWithoutSummary",
+        "Method:hugolib/page__per_output.go:Summary",
+        "Method:hugolib/page__per_output.go:Truncated",
+        "Method:hugolib/page__per_output.go:Len",
+        "Method:hugolib/page__per_output.go:FuzzyWordCount",
+        "Method:hugolib/page__per_output.go:PlainWords",
+        "Method:hugolib/page__per_output.go:Plain",
+        "Method:hugolib/page__per_output.go:ReadingTime",
+        "Method:hugolib/page__per_output.go:WordCount",
+        "Function:helpers/content_test.go:TestTrimShortHTML",
+        "Function:helpers/content_test.go:BenchmarkTrimShortHTML",
+        "Function:tpl/transform/transform_test.go:TestMarkdownify",
+        "Function:tpl/transform/transform_test.go:TestMarkdownifyBlocksOfText"
+      ]
+    }
+  },
+  "evidence": {
+    "Q6": "src/flask/app.py:948,1019,1039,1597,1600 in tester report; read methods in app.py.",
+    "Q10": "helpers/content_test.go:26-61; tpl/transform/transform.go:214-229 and transform_test.go:157-204; hugolib/page__content.go:491-615,769-880,1036,1118-1180; hugolib/page__per_output.go:164-238. Content/Summary/Plain use the cached content scope; wrapper calls go through page.Content interfaces. These witnesses deliberately include 11 wrappers to reveal recall lost through unresolved dispatch."
+  }
+}

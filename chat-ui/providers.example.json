@@ -1,0 +1,42 @@
+{
+  "default": "ollama",
+  "providers": [
+    {
+      "id": "ollama",
+      "api": "openai",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "qwen3:4b-instruct",
+      "max_tokens": 4096,
+      "temperature": 0.1,
+      "presence_penalty": 0.0
+    },
+    {
+      "id": "openai",
+      "api": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "api_key_env": "OPENAI_API_KEY",
+      "token_parameter": "max_tokens"
+    },
+    {
+      "id": "anthropic",
+      "api": "anthropic",
+      "base_url": "https://api.anthropic.com/v1",
+      "model": "claude-haiku-4-5-20251001",
+      "api_key_env": "ANTHROPIC_API_KEY"
+    },
+    {
+      "id": "gemini",
+      "api": "openai",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-2.5-flash",
+      "api_key_env": "GEMINI_API_KEY"
+    },
+    {
+      "id": "compatible",
+      "api": "openai",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "qwen3:4b-instruct"
+    }
+  ]
+}

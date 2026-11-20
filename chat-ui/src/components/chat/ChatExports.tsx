@@ -140,7 +140,7 @@ export function ChatExports({ llm }: Props) {
       >
         <FileCode2 className="h-3.5 w-3.5" aria-hidden />
       </button>
-      <button
+      {!llm.config?.serverManaged && <button
         type="button"
         onClick={() => void handlePdf()}
         disabled={!hasContent || isPdfExporting}
@@ -149,7 +149,7 @@ export function ChatExports({ llm }: Props) {
         title={isPdfExporting ? 'Préparation du PDF natif' : 'Exporter en PDF natif'}
       >
         <Printer className="h-3.5 w-3.5" aria-hidden />
-      </button>
+      </button>}
       <span
         role="status"
         aria-live="polite"

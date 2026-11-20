@@ -236,3 +236,36 @@ fn html_escape_attr(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fragment(kind: &str, content: Option<&str>, alt: Option<&str>) -> Fragment {
+        Fragment {
+            page: "overview".to_string(),
+            anchor: "GNX:FRAGMENT:x".to_string(),
+            kind: kind.to_string(),
+            source: Some("assets/schema.png".to_string()),
+            alt: alt.map(str::to_string),
+            content: content.map(str::to_string),
+        }
+    }
+
+    /// Injection writes the client's own fragments verbatim; its only fixed
+    /// text is the default image alt, "Image", the same word in both
+    /// document languages.
+    #[test]
+    fn injected_fragments_are_language_neutral() {
+        for lang in [
+            crate::commands::doc_lang::DocLang::Fr,
+            crate::commands::doc_lang::DocLang::En,
+        ] {
+            let _lang = crate::commands::doc_lang::set(lang);
+            let image = build_injection(&fragment("image", None, None)).unwrap();
+            assert!(image.contains("alt=\"Image\""), "{image}");
+            let markdown = build_injection(&fragment("markdown", Some("## Flux 3"), None)).unwrap();
+            assert_eq!(markdown, "\n## Flux 3\n");
+        }
+    }
+}

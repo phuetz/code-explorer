@@ -60,14 +60,19 @@ Notes:
 ## 3. Installer Rust
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Telecharger rustup-init et sa somme SHA-256 publiee par le projet Rust,
+# verifier, puis seulement executer (pas de `curl | sh`).
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+sha256sum -c rustup-init.sha256
+chmod +x rustup-init && ./rustup-init
 source "$HOME/.cargo/env"
 rustup default stable
 rustc --version
 cargo --version
 ```
 
-Le workspace Code Explorer declare `rust-version = "1.75"`. Utiliser Rust stable est
+Le workspace Code Explorer declare `rust-version = "1.88"`. Utiliser Rust stable est
 le chemin le plus simple.
 
 ## 4. Installer Node.js
@@ -78,7 +83,12 @@ Node.js 22 LTS ou plus recent; Node 18 n'est plus suffisant pour tout compiler.
 Installation conseillee via `nvm`:
 
 ```bash
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+# Telecharger le script nvm (version epinglee), verifier sa somme, puis l'executer.
+# Somme relevee le 2026-10-08 pour v0.40.3 : a recouper avec une 2e source
+# (page de la release nvm) avant de faire confiance a ce document.
+curl -fsSL -o nvm-install.sh https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+echo "2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f  nvm-install.sh" | sha256sum -c -
+bash nvm-install.sh
 source "$HOME/.nvm/nvm.sh"
 nvm install 22
 nvm alias default 22
@@ -201,17 +211,24 @@ code-explorer analyze /chemin/vers/mon-projet --force
 Terminal 1:
 
 ```bash
+export CODE_EXPLORER_HTTP_TOKEN='changer-cette-valeur'
 code-explorer serve --port 3010
 ```
+
+Depuis la version suivant l'audit du 2026-10-08, `serve` exige un token meme sur
+`127.0.0.1` (la boucle locale est partagee par tous les comptes de la machine).
+Sur une machine mono-utilisateur, `code-explorer serve --no-auth` (alias historique : `--insecure-no-auth`)
+demarre sans authentification (boucle locale uniquement).
 
 Tester:
 
 ```bash
 curl http://127.0.0.1:3010/health
+curl -H "Authorization: Bearer $CODE_EXPLORER_HTTP_TOKEN" http://127.0.0.1:3010/api/repos
 ```
 
 Le serveur ecoute par defaut sur `127.0.0.1`. Si vous le liez a une interface
-reseau, definir d'abord un token:
+reseau, le token est obligatoire (comme ci-dessus):
 
 ```bash
 export CODE_EXPLORER_HTTP_TOKEN='changer-cette-valeur'
@@ -386,10 +403,20 @@ cargo build --release -p code-explorer-cli
 sudo apt update
 sudo apt install -y git curl wget ca-certificates gnupg build-essential pkg-config cmake file libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
 
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Telecharger rustup-init et sa somme SHA-256 publiee par le projet Rust,
+# verifier, puis seulement executer (pas de `curl | sh`).
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+curl --proto '=https' --tlsv1.2 -sSfO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+sha256sum -c rustup-init.sha256
+chmod +x rustup-init && ./rustup-init
 source "$HOME/.cargo/env"
 
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+# Telecharger le script nvm (version epinglee), verifier sa somme, puis l'executer.
+# Somme relevee le 2026-10-08 pour v0.40.3 : a recouper avec une 2e source
+# (page de la release nvm) avant de faire confiance a ce document.
+curl -fsSL -o nvm-install.sh https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+echo "2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f  nvm-install.sh" | sha256sum -c -
+bash nvm-install.sh
 source "$HOME/.nvm/nvm.sh"
 nvm install 22
 nvm alias default 22
@@ -405,7 +432,7 @@ CLI_BIN="${CARGO_TARGET_DIR:-$PWD/target}/release/code-explorer"
 ln -sf "$CLI_BIN" "$HOME/.local/bin/code-explorer"
 
 code-explorer analyze /chemin/vers/mon-projet
-code-explorer serve --port 3010
+code-explorer serve --port 3010 --no-auth  # local mono-utilisateur uniquement
 ```
 
 Dans un second terminal:

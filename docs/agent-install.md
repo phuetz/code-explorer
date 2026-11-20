@@ -268,6 +268,6 @@ code-explorer report
 
 - If the agent cannot see tools, restart the agent after installing MCP.
 - If commands return no graph, run `code-explorer analyze .` in the project first.
-- If your target folder is not a Git repository, run `code-explorer analyze . --skip-git`.
+- `code-explorer analyze .` automatically detects a non-Git folder. Use `--skip-git` to skip Git history even when a Git repository is present.
 - For stale results after a big refactor, run `code-explorer analyze . --force`.
 - MCP mode must keep stdout clean. Code Explorer writes MCP protocol messages to stdout and logs to stderr.

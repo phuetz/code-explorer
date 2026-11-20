@@ -28,6 +28,16 @@ const BROWSER_DEFAULTS: Record<string, unknown> = {
  */
 export async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) {
+    // Explicit test build only: production browser preview remains empty.
+    if (import.meta.env.MODE === "e2e") {
+      const errors = (window as unknown as { __CE_E2E_ERRORS__?: Record<string, string> }).__CE_E2E_ERRORS__;
+      if (errors?.[cmd]) throw errors[cmd];
+      const { MOCK_RESPONSES } = await import("./mock-data");
+      if (cmd in MOCK_RESPONSES) {
+        const response = MOCK_RESPONSES[cmd];
+        return (typeof response === "function" ? response(args) : structuredClone(response)) as T;
+      }
+    }
     if (cmd in BROWSER_DEFAULTS) {
       return structuredClone(BROWSER_DEFAULTS[cmd]) as T;
     }

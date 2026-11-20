@@ -383,7 +383,9 @@ fn generate_log(dir: &Path, graph: &KnowledgeGraph) -> Result<()> {
     writeln!(f, "| Date | Événement | Détails |")?;
     writeln!(f, "|------|-----------|---------|")?;
 
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let now = crate::local_render::document_time()
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
     writeln!(
         f,
         "| {} | Génération initiale | Export complet du graphe Code Explorer |",
@@ -809,7 +811,9 @@ mod tests {
             "src/foo.rs",
         );
 
-        assert!(node_note_path(&file).starts_with("Fichiers/crates_code-explorer-cli_src_main.rs--"));
+        assert!(
+            node_note_path(&file).starts_with("Fichiers/crates_code-explorer-cli_src_main.rs--")
+        );
         assert!(node_note_path(&method).starts_with("Symboles/Method/run--"));
     }
 
@@ -968,10 +972,10 @@ mod tests {
     fn strip_verbatim_prefix_handles_both_forms() {
         use std::path::PathBuf;
         // Plain extended path → prefix stripped.
-        let p = PathBuf::from(r"\\?\D:\taf\sample-app\.codeexplorer\docs");
+        let p = PathBuf::from(r"\\?\C:\repos\sample-app\.codeexplorer\docs");
         assert_eq!(
             strip_verbatim_prefix(&p).to_string_lossy(),
-            r"D:\taf\sample-app\.codeexplorer\docs"
+            r"C:\repos\sample-app\.codeexplorer\docs"
         );
         // UNC extended path → kept as-is (it's actually needed).
         let p = PathBuf::from(r"\\?\UNC\server\share\foo");

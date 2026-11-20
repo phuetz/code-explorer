@@ -105,7 +105,7 @@ export function RelatedSourceFiles({
             <div className="text-[11px] text-[var(--text-muted)]">
               {validationState === 'pending'
                 ? "Validation dans l'index..."
-                : `${groups.length} fichier${groups.length > 1 ? 's' : ''} vérifié${groups.length > 1 ? 's' : ''}`}
+                : `${groups.length} fichier${groups.length > 1 ? 's' : ''} dans l’index`}
             </div>
           </div>
         </div>

@@ -30,6 +30,9 @@ pub struct LlmEnrichmentConfig {
     pub max_tokens: u32,
     /// Reasoning effort (empty or "none" to skip)
     pub reasoning_effort: String,
+    /// Explicit sampling temperature; `None` sends none to Claude (5.x
+    /// refuses it) and the provider default elsewhere.
+    pub temperature: Option<f64>,
     /// Maximum total input+output tokens budget across all calls
     pub token_budget: u64,
     /// Maximum symbols to enrich (0 = unlimited, bounded by budget)
@@ -46,6 +49,7 @@ impl Default for LlmEnrichmentConfig {
             model: String::new(),
             max_tokens: 4096,
             reasoning_effort: String::new(),
+            temperature: None,
             token_budget: 100_000,
             max_symbols: 0,
             batch_size: 5,
@@ -538,7 +542,9 @@ pub async fn enrich_with_llm(
         config.model.clone(),
         config.max_tokens,
         config.reasoning_effort.clone(),
-    ) {
+    )
+    .map(|p| p.with_temperature(config.temperature))
+    {
         Ok(p) => p,
         Err(e) => {
             warn!("Failed to create LLM provider: {e}");
@@ -722,8 +728,10 @@ mod tests {
 
     #[test]
     fn resolve_repo_file_accepts_files_inside_repo() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-llm-enrich-inside-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-llm-enrich-inside-{}",
+            std::process::id()
+        ));
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         let file = repo.join("src").join("service.cs");
@@ -737,8 +745,10 @@ mod tests {
 
     #[test]
     fn resolve_repo_file_rejects_parent_escape() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-llm-enrich-escape-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-llm-enrich-escape-{}",
+            std::process::id()
+        ));
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let outside = root.join("outside.cs");

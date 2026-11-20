@@ -28,7 +28,7 @@ import type {
 const MOCK_REPOS: RepoInfo[] = [
   {
     name: "code-explorer",
-    path: "C:\\Users\\dev\\projects\\code-explorer",
+    path: "C:\\workspaces\\code-explorer",
     indexedAt: String(Math.floor(Date.now() / 1000) - 7200),
     lastCommit: "feat: add pipeline progress events",
     files: 247,
@@ -38,7 +38,7 @@ const MOCK_REPOS: RepoInfo[] = [
   },
   {
     name: "my-react-app",
-    path: "D:\\Projects\\my-react-app",
+    path: "C:\\repos\\my-react-app",
     indexedAt: String(Math.floor(Date.now() / 1000) - 86400),
     lastCommit: "fix: resolve hydration mismatch",
     files: 89,
@@ -48,7 +48,7 @@ const MOCK_REPOS: RepoInfo[] = [
   },
   {
     name: "api-gateway",
-    path: "C:\\Users\\dev\\work\\api-gateway",
+    path: "C:\\workspaces\\api-gateway",
     indexedAt: String(Math.floor(Date.now() / 1000) - 259200),
     lastCommit: "chore: bump dependencies",
     files: 156,

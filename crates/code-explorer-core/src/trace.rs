@@ -205,7 +205,7 @@ pub fn extract_source_lines(file_path: &Path, start: u32, end: u32) -> Option<St
     if end < start {
         return None;
     }
-    let content = std::fs::read_to_string(file_path).ok()?;
+    let content = crate::storage::text::read_text(file_path).ok()?;
     let line_count = end.saturating_sub(start).saturating_add(1) as usize;
     let lines: Vec<&str> = content
         .lines()

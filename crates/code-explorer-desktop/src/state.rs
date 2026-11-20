@@ -79,11 +79,17 @@ impl Default for AppState {
 impl AppState {
     /// Create a new empty state.
     pub fn new() -> Self {
+        // Explicit startup opt-in; the shared backend also serves chat calls.
+        let sfd_tools = std::env::var("CODE_EXPLORER_SFD_TOOLS").is_ok_and(|value| value == "1");
+        Self::with_sfd_tools(sfd_tools)
+    }
+
+    pub fn with_sfd_tools(enabled: bool) -> Self {
         // Best-effort init of the MCP backend's registry. A registry-load
         // failure here just means the backend starts empty — the chat can
         // still call tools that don't require a `repo` arg, and the registry
         // will be re-loaded by the desktop's own `load_registry()` flow.
-        let mut backend = LocalBackend::new();
+        let mut backend = LocalBackend::new().with_sfd_tools(enabled);
         if let Err(e) = backend.init() {
             tracing::warn!(error = %e, "LocalBackend init failed — chat MCP fallback may be empty until a repo is added");
         }
@@ -335,5 +341,35 @@ impl AppState {
     /// Update the in-memory chat config for the current session.
     pub async fn set_chat_config(&self, config: ChatConfig) {
         *self.chat_config.write().await = Some(config);
+    }
+}
+
+#[cfg(test)]
+impl AppState {
+    pub(crate) async fn synthetic(root: &Path) -> Self {
+        let state = Self::new();
+        let graph = KnowledgeGraph::new();
+        let storage = root.join(".codeexplorer");
+        std::fs::create_dir_all(&storage).unwrap();
+        state.repos.write().await.insert(
+            "fixture".into(),
+            LoadedRepo {
+                entry: RegistryEntry {
+                    name: "fixture".into(),
+                    path: root.display().to_string(),
+                    storage_path: storage.display().to_string(),
+                    indexed_at: String::new(),
+                    last_commit: String::new(),
+                    stats: None,
+                },
+                indexes: Arc::new(GraphIndexes::build(&graph)),
+                fts_index: Arc::new(FtsIndex::build(&graph)),
+                graph: Arc::new(graph),
+                embeddings: None,
+                embeddings_config: None,
+            },
+        );
+        *state.active_repo.write().await = Some("fixture".into());
+        state
     }
 }

@@ -1,3 +1,4 @@
+import { version as appVersion } from "../../../package.json";
 import { memo, useMemo } from "react";
 import { useQuery, useIsFetching } from "@tanstack/react-query";
 import { Link as LinkIcon } from "lucide-react";
@@ -69,7 +70,7 @@ export const StatusBar = memo(function StatusBar() {
   const llmConnected = useMemo(() => {
     if (!chatConfig) return false;
     if (chatConfig.provider === "ollama") return true;
-    return chatConfig.apiKey.length > 0;
+    return !!chatConfig.hasApiKey;
   }, [chatConfig]);
 
   const llmModelName = chatConfig?.model || null;
@@ -248,7 +249,7 @@ export const StatusBar = memo(function StatusBar() {
         <Sep />
 
         <span style={{ color: "var(--text-3)" }}>
-          <span style={{ fontWeight: 500, color: "var(--text-2)" }}>Code Explorer</span> v0.1.0
+          <span style={{ fontWeight: 500, color: "var(--text-2)" }}>Code Explorer</span> v{appVersion}
         </span>
       </div>
     </div>

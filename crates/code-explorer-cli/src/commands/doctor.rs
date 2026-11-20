@@ -11,9 +11,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use code_explorer_core::config::exclusions::ExclusionRules;
-use code_explorer_core::config::languages::SupportedLanguage;
-use code_explorer_ingest::phases::docs::DocKind;
 use code_explorer_core::storage::{git, repo_manager};
+use code_explorer_ingest::phases::docs::DocKind;
 use serde::Serialize;
 
 // ─── Verdict model ───────────────────────────────────────────────────────
@@ -137,13 +136,19 @@ pub fn diagnose(requested: &str, registry_path: &Path) -> DoctorReport {
 
     // 2/3. The index and its layout version.
     let storage = repo_manager::get_storage_paths(&repo_path);
-    let meta = repo_manager::load_meta(&storage.storage_path).ok().flatten();
+    let meta = repo_manager::load_meta(&storage.storage_path)
+        .ok()
+        .flatten();
     let (index_check, index_usable) = index_check(&repo_path, &storage.storage_path, meta.as_ref());
     checks.push(index_check);
     checks.push(schema_check(meta.as_ref()));
 
     // 4. Registry coherence — the check that explains "Repository not found".
-    checks.push(registry_check(&repo_path, &storage.storage_path, registry_path));
+    checks.push(registry_check(
+        &repo_path,
+        &storage.storage_path,
+        registry_path,
+    ));
 
     // 5. Coverage: what the repository holds versus what the index holds.
     checks.push(coverage_check(&repo_path, meta.as_ref()));
@@ -196,7 +201,11 @@ fn absolutize(base: &Path, raw: &str) -> PathBuf {
     joined.canonicalize().unwrap_or(joined)
 }
 
-fn index_check(repo_path: &Path, storage: &Path, meta: Option<&repo_manager::RepoMeta>) -> (Check, bool) {
+fn index_check(
+    repo_path: &Path,
+    storage: &Path,
+    meta: Option<&repo_manager::RepoMeta>,
+) -> (Check, bool) {
     let analyze = format!("code-explorer analyze {}", repo_path.display());
     if !storage.exists() {
         return (
@@ -234,13 +243,18 @@ fn index_check(repo_path: &Path, storage: &Path, meta: Option<&repo_manager::Rep
             false,
         ),
         Some(0) => (
-            Check::new("index", Level::Error, "graph snapshot is empty").fix(format!("{analyze} --force")),
+            Check::new("index", Level::Error, "graph snapshot is empty")
+                .fix(format!("{analyze} --force")),
             false,
         ),
         Some(len) => match code_explorer_db::snapshot::load_snapshot(&snapshot) {
             Err(e) => (
-                Check::new("index", Level::Error, format!("graph snapshot is unreadable: {e}"))
-                    .fix(format!("{analyze} --force")),
+                Check::new(
+                    "index",
+                    Level::Error,
+                    format!("graph snapshot is unreadable: {e}"),
+                )
+                .fix(format!("{analyze} --force")),
                 false,
             ),
             Ok(graph) => (
@@ -271,7 +285,9 @@ fn schema_check(meta: Option<&repo_manager::RepoMeta>) -> Check {
         );
     };
     match meta.schema_version {
-        Some(v) if v == current => Check::new("schema", Level::Ok, format!("index schema {v} (current)")),
+        Some(v) if v == current => {
+            Check::new("schema", Level::Ok, format!("index schema {v} (current)"))
+        }
         Some(v) if v < current => Check::new(
             "schema",
             Level::Warn,
@@ -297,9 +313,13 @@ fn registry_check(repo_path: &Path, storage: &Path, registry_path: &Path) -> Che
     let entries = match repo_manager::read_registry_from(registry_path) {
         Ok(e) => e,
         Err(e) => {
-            return Check::new("registry", Level::Error, format!("registry unreadable: {e}"))
-                .detail(format!("file: {}", registry_path.display()))
-                .fix(format!("code-explorer analyze {}", repo_path.display()));
+            return Check::new(
+                "registry",
+                Level::Error,
+                format!("registry unreadable: {e}"),
+            )
+            .detail(format!("file: {}", registry_path.display()))
+            .fix(format!("code-explorer analyze {}", repo_path.display()));
         }
     };
 
@@ -331,7 +351,10 @@ fn registry_check(repo_path: &Path, storage: &Path, registry_path: &Path) -> Che
         return Check::new(
             "registry",
             Level::Warn,
-            format!("{} registry entries point at this repository", matching.len()),
+            format!(
+                "{} registry entries point at this repository",
+                matching.len()
+            ),
         )
         .detail("a stale spelling of the path is still registered")
         .fix(format!("code-explorer analyze {}", repo_path.display()));
@@ -344,7 +367,9 @@ fn registry_check(repo_path: &Path, storage: &Path, registry_path: &Path) -> Che
     let registered_storage = registered_storage_raw
         .canonicalize()
         .unwrap_or_else(|_| registered_storage_raw.to_path_buf());
-    let storage_canonical = storage.canonicalize().unwrap_or_else(|_| storage.to_path_buf());
+    let storage_canonical = storage
+        .canonicalize()
+        .unwrap_or_else(|_| storage.to_path_buf());
     if registered_storage != storage_canonical {
         return Check::new(
             "registry",
@@ -353,11 +378,18 @@ fn registry_check(repo_path: &Path, storage: &Path, registry_path: &Path) -> Che
         )
         .detail(format!("registered: {}", registered_storage.display()))
         .detail(format!("on disk:    {}", storage.display()))
-        .fix(format!("code-explorer analyze {} --force", repo_path.display()));
+        .fix(format!(
+            "code-explorer analyze {} --force",
+            repo_path.display()
+        ));
     }
 
-    Check::new("registry", Level::Ok, format!("registered as '{}'", entry.name))
-        .detail(format!("indexed at {}", entry.indexed_at))
+    Check::new(
+        "registry",
+        Level::Ok,
+        format!("registered as '{}'", entry.name),
+    )
+    .detail(format!("indexed at {}", entry.indexed_at))
 }
 
 /// Count files on disk by extension, using the same exclusions as the indexer,
@@ -371,10 +403,14 @@ fn coverage_check(repo_path: &Path, meta: Option<&repo_manager::RepoMeta>) -> Ch
     let indexed_code = stats.and_then(|s| s.files);
     let indexed_docs = stats.and_then(|s| s.documents);
 
-    let code_on_disk: usize = counts.code.values().sum();
+    let candidate_code: usize = counts.code.values().sum();
+    let excluded_code: usize = stats
+        .map(|s| s.excluded_sources.values().sum())
+        .unwrap_or(0);
+    let code_on_disk = candidate_code.saturating_sub(excluded_code);
     let prose_on_disk: usize = counts.prose.values().sum();
     let other_on_disk: usize = counts.other.values().sum();
-    let total = code_on_disk + prose_on_disk + other_on_disk;
+    let total = candidate_code + prose_on_disk + other_on_disk + counts.oversized;
     if total == 0 {
         return Check::new("coverage", Level::Warn, "no files found under this path");
     }
@@ -412,8 +448,20 @@ fn coverage_check(repo_path: &Path, meta: Option<&repo_manager::RepoMeta>) -> Ch
     };
 
     check = check.detail(format!(
-        "{total} files walked: {code_on_disk} code, {prose_on_disk} prose, {other_on_disk} other"
+        "{total} files walked: {code_on_disk} eligible code, {prose_on_disk} prose, {other_on_disk} other"
     ));
+    if counts.oversized > 0 || excluded_code > 0 {
+        check = check.detail(format!("{} oversized files and {excluded_code} generated/declared sources excluded intentionally", counts.oversized));
+    }
+    for (kind, extensions) in [
+        ("code", &counts.code),
+        ("prose", &counts.prose),
+        ("other", &counts.other),
+    ] {
+        if extensions.len() > 4 {
+            check = check.detail(format!("{kind}: +{} more extensions", extensions.len() - 4));
+        }
+    }
     for (ext, n) in top_extensions(&counts.code, 4) {
         check = check.detail(format!("  code   {ext:<10} {n}"));
     }
@@ -428,6 +476,7 @@ fn coverage_check(repo_path: &Path, meta: Option<&repo_manager::RepoMeta>) -> Ch
 
 #[derive(Default)]
 struct FileCounts {
+    oversized: usize,
     /// Files a language provider can parse.
     code: BTreeMap<String, usize>,
     /// Markdown / text / reStructuredText.
@@ -437,7 +486,30 @@ struct FileCounts {
 }
 
 fn count_repo_files(repo_path: &Path) -> FileCounts {
-    let rules = ExclusionRules::for_repo(repo_path);
+    let saved: Option<serde_json::Value> =
+        std::fs::read(repo_path.join(".codeexplorer/analyze.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let rules = saved
+        .as_ref()
+        .and_then(|saved| {
+            let options = &saved["source_options"];
+            let excludes: Vec<_> = options["exclude_patterns"]
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            let includes: Vec<_> = options["include_patterns"]
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            Some(ExclusionRules::from_parts(false, &excludes, &includes))
+        })
+        .unwrap_or_else(|| ExclusionRules::for_repo(repo_path));
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     let mut counts = FileCounts::default();
 
     for entry in code_explorer_ingest::phases::structure::build_walker(repo_path, &rules).flatten()
@@ -459,7 +531,13 @@ fn count_repo_files(repo_path: &Path) -> FileCounts {
             .and_then(|e| e.to_str())
             .map(|e| format!(".{}", e.to_lowercase()))
             .unwrap_or_else(|| "(none)".to_string());
-        let bucket = if SupportedLanguage::from_filename(&rel).is_some() {
+        if entry.metadata().is_ok_and(|meta| meta.len() > max_bytes) {
+            counts.oversized += 1;
+            continue;
+        }
+        let bucket = if code_explorer_ingest::phases::file_type::detect_language_for_path(abs, &rel)
+            .is_some()
+        {
             &mut counts.code
         } else if DocKind::from_path(&rel).is_some() {
             &mut counts.prose
@@ -493,9 +571,7 @@ struct BulkDir {
 impl BulkDir {
     /// Does this directory carry a parsing cost nobody asked for?
     fn is_costly(&self) -> bool {
-        self.excluded_by.is_none()
-            && !self.dominant
-            && self.tally.candidates >= BULK_FILE_THRESHOLD
+        self.excluded_by.is_none() && !self.dominant && self.tally.candidates >= BULK_FILE_THRESHOLD
     }
 }
 
@@ -508,9 +584,10 @@ impl BulkDir {
 /// before it is asked.
 fn scan_bulk_dirs(repo_path: &Path) -> Vec<BulkDir> {
     let rules = ExclusionRules::for_repo(repo_path);
-    let Ok(scan) =
-        code_explorer_ingest::phases::structure::scan_candidates(repo_path, &ExclusionRules::none())
-    else {
+    let Ok(scan) = code_explorer_ingest::phases::structure::scan_candidates(
+        repo_path,
+        &ExclusionRules::none(),
+    ) else {
         return Vec::new();
     };
     let indexed_candidates: usize = scan
@@ -526,8 +603,8 @@ fn scan_bulk_dirs(repo_path: &Path) -> Vec<BulkDir> {
         })
         .map(|tally| {
             let excluded_by = rules.excluded_by(&tally.path).map(str::to_string);
-            let dominant =
-                excluded_by.is_none() && tally.candidates * 2 > indexed_candidates.max(1);
+            let dominant = excluded_by.is_none()
+                && (tally.path == "src" || tally.candidates * 2 > indexed_candidates.max(1));
             BulkDir {
                 tally,
                 excluded_by,
@@ -618,16 +695,48 @@ fn freshness_check(
     index_usable: bool,
 ) -> Check {
     let Some(meta) = meta else {
-        return Check::new("freshness", Level::Warn, "no index metadata to compare with HEAD");
+        return Check::new(
+            "freshness",
+            Level::Warn,
+            "no index metadata to compare with HEAD",
+        );
     };
     if !git::is_git_repo(repo_path) {
-        return Check::new("freshness", Level::Ok, "not a git repository, nothing to compare");
+        return Check::new(
+            "freshness",
+            Level::Ok,
+            "not a git repository, nothing to compare",
+        );
     }
     let Some(head) = git::current_commit(repo_path) else {
         return Check::new("freshness", Level::Warn, "git HEAD could not be read");
     };
     let indexed = meta.last_commit.as_str();
     let analyze = format!("code-explorer analyze {}", repo_path.display());
+    if super::utils::only_agent_integration_committed(repo_path, indexed, &head)
+        && !super::utils::indexed_sources_changed(repo_path)
+    {
+        return Check::new(
+            "freshness",
+            Level::Ok,
+            "indexed sources unchanged (agent integration files committed)",
+        )
+        .detail(format!(
+            "indexed Git history remains at {}; HEAD is {}",
+            short(indexed),
+            short(&head)
+        ));
+    }
+    if indexed == head && super::utils::indexed_sources_changed(repo_path) {
+        let summary = match git::has_uncommitted_changes(repo_path) {
+            Some(true) => "index is stale (working tree sources modified)",
+            Some(false) => "index is stale (indexed sources changed)",
+            None => "index is stale (indexed sources changed; Git status unknown)",
+        };
+        return Check::new("freshness", Level::Warn, summary)
+            .detail(format!("HEAD is {}", short(&head)))
+            .fix(analyze);
+    }
 
     if indexed == "unknown" || indexed.is_empty() {
         return Check::new("freshness", Level::Warn, "index records no commit")
@@ -635,7 +744,11 @@ fn freshness_check(
             .fix(analyze);
     }
     if indexed == head {
-        let check = Check::new("freshness", Level::Ok, format!("index at HEAD ({})", short(&head)));
+        let check = Check::new(
+            "freshness",
+            Level::Ok,
+            format!("index at HEAD ({})", short(&head)),
+        );
         return if index_usable {
             check
         } else {
@@ -646,7 +759,10 @@ fn freshness_check(
         return Check::new(
             "freshness",
             Level::Warn,
-            format!("indexed commit {} is unknown to this checkout", short(indexed)),
+            format!(
+                "indexed commit {} is unknown to this checkout",
+                short(indexed)
+            ),
         )
         .detail("the branch was switched, rebased or the commit was pruned")
         .detail(format!("HEAD is {}", short(&head)))
@@ -660,12 +776,28 @@ fn freshness_check(
         )
         .detail(format!("HEAD is {}", short(&head)))
         .fix(analyze),
-        Some(n) => Check::new("freshness", Level::Warn, format!("index is {n} commit(s) behind HEAD"))
-            .detail(format!("indexed {} → HEAD {}", short(indexed), short(&head)))
-            .fix(analyze),
-        None => Check::new("freshness", Level::Warn, "index and HEAD could not be compared")
-            .detail(format!("indexed {} → HEAD {}", short(indexed), short(&head)))
-            .fix(analyze),
+        Some(n) => Check::new(
+            "freshness",
+            Level::Warn,
+            format!("index is {n} commit(s) behind HEAD"),
+        )
+        .detail(format!(
+            "indexed {} → HEAD {}",
+            short(indexed),
+            short(&head)
+        ))
+        .fix(analyze),
+        None => Check::new(
+            "freshness",
+            Level::Warn,
+            "index and HEAD could not be compared",
+        )
+        .detail(format!(
+            "indexed {} → HEAD {}",
+            short(indexed),
+            short(&head)
+        ))
+        .fix(analyze),
     }
 }
 
@@ -701,8 +833,16 @@ pub fn render_text(report: &DoctorReport) -> String {
     }
     out.push('\n');
     let (errors, warns) = (
-        report.checks.iter().filter(|c| c.level == Level::Error).count(),
-        report.checks.iter().filter(|c| c.level == Level::Warn).count(),
+        report
+            .checks
+            .iter()
+            .filter(|c| c.level == Level::Error)
+            .count(),
+        report
+            .checks
+            .iter()
+            .filter(|c| c.level == Level::Warn)
+            .count(),
     );
     out.push_str(&match report.status {
         Level::Ok => "  Verdict: healthy.\n".to_string(),
@@ -753,6 +893,11 @@ mod tests {
         fn repo(&self, name: &str) -> PathBuf {
             let p = self.root.join(name);
             std::fs::create_dir_all(&p).unwrap();
+            // Its own repository root: a stray `.git` + `.gitignore` in a parent
+            // of the temp dir (`/tmp/.gitignore` listing `node_modules/`) would
+            // otherwise make it part of that repository and change what the
+            // walk sees.
+            std::fs::create_dir_all(p.join(".git")).unwrap();
             p
         }
 
@@ -793,6 +938,7 @@ mod tests {
             last_commit: commit.to_string(),
             indexed_at: "2026-09-08T00:00:00Z".to_string(),
             stats: files.map(|n| repo_manager::RepoStats {
+                excluded_sources: Default::default(),
                 files: Some(n),
                 nodes: Some(1),
                 edges: Some(0),
@@ -852,14 +998,15 @@ mod tests {
         let repo = sandbox.repo("app");
         seed(&repo, "src", 700); // the repository's own source: dominant
         seed(&repo, "vendor", 600); // neither gitignored nor excluded by default
-        seed(&repo, "node_modules/left-pad", 600); // excluded by default
+        seed(&repo, "node_modules/left-pad", 600); // searchable unless explicitly excluded
 
         let report = diagnose(&repo.display().to_string(), &sandbox.empty_registry());
         let bulk = check(&report, "bulk");
 
         assert_eq!(bulk.level, Level::Warn);
         assert!(
-            bulk.summary.contains("1 large directory would be indexed for nothing"),
+            bulk.summary
+                .contains("2 large directories would be indexed for nothing"),
             "{}",
             bulk.summary
         );
@@ -870,20 +1017,29 @@ mod tests {
             .find(|d| d.contains("vendor"))
             .expect("vendor must be named");
         assert!(vendor.contains("600 files"), "{vendor}");
-        assert!(vendor.contains("KB") || vendor.contains("MB"), "size must be shown: {vendor}");
+        assert!(
+            vendor.contains("KB") || vendor.contains("MB"),
+            "size must be shown: {vendor}"
+        );
         assert!(vendor.contains("consider --exclude vendor"), "{vendor}");
 
         let vendored = bulk
             .details
             .iter()
             .find(|d| d.contains("node_modules"))
-            .expect("an already-dropped directory is still worth naming");
-        assert!(vendored.contains("dropped by 'node_modules'"), "{vendored}");
+            .expect("node_modules must be named");
+        assert!(
+            vendored.contains("consider --exclude node_modules"),
+            "{vendored}"
+        );
 
         let fix = bulk.fix.as_deref().expect("a warn must carry a fix");
         assert!(fix.contains("--exclude vendor"), "{fix}");
-        assert!(!fix.contains("--exclude node_modules"), "already handled: {fix}");
-        assert!(!fix.contains("--exclude src"), "never offer to drop the source: {fix}");
+        assert!(fix.contains("--exclude node_modules"), "{fix}");
+        assert!(
+            !fix.contains("--exclude src"),
+            "never offer to drop the source: {fix}"
+        );
     }
 
     #[test]
@@ -897,9 +1053,15 @@ mod tests {
         let bulk = check(&report, "bulk");
 
         assert_eq!(bulk.level, Level::Ok, "a big src/ is not a defect");
-        assert!(bulk.fix.is_none(), "there is nothing to fix: {:?}", bulk.fix);
         assert!(
-            bulk.details.iter().any(|d| d.contains("this repository's own source")),
+            bulk.fix.is_none(),
+            "there is nothing to fix: {:?}",
+            bulk.fix
+        );
+        assert!(
+            bulk.details
+                .iter()
+                .any(|d| d.contains("this repository's own source")),
             "{:?}",
             bulk.details
         );
@@ -927,9 +1089,20 @@ mod tests {
 
         let report = diagnose(&repo.display().to_string(), &sandbox.empty_registry());
         let bulk = check(&report, "bulk");
-        assert_eq!(bulk.level, Level::Ok, "a default exclusion is not a problem");
-        assert!(bulk.summary.contains("none of them a problem"), "{}", bulk.summary);
-        assert!(bulk.details.iter().any(|d| d.contains("dropped by '_archive'")));
+        assert_eq!(
+            bulk.level,
+            Level::Ok,
+            "a default exclusion is not a problem"
+        );
+        assert!(
+            bulk.summary.contains("none of them a problem"),
+            "{}",
+            bulk.summary
+        );
+        assert!(bulk
+            .details
+            .iter()
+            .any(|d| d.contains("dropped by '_archive'")));
         assert!(bulk.fix.is_none());
     }
 
@@ -953,7 +1126,11 @@ mod tests {
 
         let index = check(&report, "index");
         assert_eq!(index.level, Level::Error);
-        assert!(index.fix.as_deref().unwrap().contains("code-explorer analyze"));
+        assert!(index
+            .fix
+            .as_deref()
+            .unwrap()
+            .contains("code-explorer analyze"));
         assert_eq!(report.status, Level::Error);
     }
 
@@ -967,7 +1144,12 @@ mod tests {
 
         let report = diagnose(&repo.display().to_string(), &registry);
 
-        assert_eq!(check(&report, "index").level, Level::Ok, "{:?}", report.checks);
+        assert_eq!(
+            check(&report, "index").level,
+            Level::Ok,
+            "{:?}",
+            report.checks
+        );
         assert_eq!(check(&report, "registry").level, Level::Ok);
         assert_eq!(check(&report, "coverage").level, Level::Ok);
         // `schema` is stamped by save_meta, `freshness` has no git to compare.
@@ -983,7 +1165,10 @@ mod tests {
 
         let raw = std::fs::read_to_string(repo.join(".codeexplorer/meta.json")).unwrap();
         let meta: repo_manager::RepoMeta = serde_json::from_str(&raw).unwrap();
-        assert_eq!(meta.schema_version, Some(repo_manager::INDEX_SCHEMA_VERSION));
+        assert_eq!(
+            meta.schema_version,
+            Some(repo_manager::INDEX_SCHEMA_VERSION)
+        );
 
         let report = diagnose(&repo.display().to_string(), &sandbox.empty_registry());
         assert_eq!(check(&report, "schema").level, Level::Ok);
@@ -998,7 +1183,10 @@ mod tests {
         let raw = std::fs::read_to_string(&meta_path).unwrap();
         let bumped = raw.replace(
             &format!("\"schemaVersion\": {}", repo_manager::INDEX_SCHEMA_VERSION),
-            &format!("\"schemaVersion\": {}", repo_manager::INDEX_SCHEMA_VERSION + 7),
+            &format!(
+                "\"schemaVersion\": {}",
+                repo_manager::INDEX_SCHEMA_VERSION + 7
+            ),
         );
         assert_ne!(raw, bumped, "meta.json should carry a schemaVersion field");
         std::fs::write(&meta_path, bumped).unwrap();
@@ -1027,7 +1215,11 @@ mod tests {
         let repo = sandbox.repo("moved");
         write_index(&repo, "unknown", Some(1));
         let mut entry = entry_for(&repo);
-        entry.storage_path = sandbox.root.join("elsewhere/.codeexplorer").display().to_string();
+        entry.storage_path = sandbox
+            .root
+            .join("elsewhere/.codeexplorer")
+            .display()
+            .to_string();
         let registry = sandbox.registry(&[entry]);
 
         let report = diagnose(&repo.display().to_string(), &registry);
@@ -1055,7 +1247,7 @@ mod tests {
         let joined = coverage.details.join("\n");
         assert!(joined.contains("code   .rs"), "{joined}");
         assert!(joined.contains("prose  .md"), "{joined}");
-        assert!(joined.contains("3 code, 7 prose"), "{joined}");
+        assert!(joined.contains("3 eligible code, 7 prose"), "{joined}");
         // Prose sitting unindexed is the D2 symptom, and doctor says so.
         assert_eq!(coverage.level, Level::Warn);
         assert!(
@@ -1077,7 +1269,11 @@ mod tests {
         let report = diagnose(&repo.display().to_string(), &sandbox.empty_registry());
         let coverage = check(&report, "coverage");
         assert_eq!(coverage.level, Level::Ok, "{:?}", coverage);
-        assert!(coverage.summary.contains("4 prose documents"), "{}", coverage.summary);
+        assert!(
+            coverage.summary.contains("4 prose documents"),
+            "{}",
+            coverage.summary
+        );
     }
 
     #[test]
@@ -1137,6 +1333,13 @@ mod tests {
         let first = commit_all(&repo, "first");
 
         write_index(&repo, &first, Some(1));
+        // A fresh index requires a source manifest, not just the HEAD stamp.
+        let entries = code_explorer_ingest::phases::structure::walk_repository(&repo).unwrap();
+        code_explorer_ingest::manifest::save_manifest(
+            &code_explorer_ingest::manifest::build_manifest_from_entries(&entries),
+            &repo.join(".codeexplorer/manifest.json"),
+        )
+        .unwrap();
         let at_head = diagnose(&repo.display().to_string(), &sandbox.empty_registry());
         assert_eq!(check(&at_head, "freshness").level, Level::Ok);
 
@@ -1175,7 +1378,15 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec!["path", "index", "schema", "registry", "coverage", "bulk", "freshness"]
+            vec![
+                "path",
+                "index",
+                "schema",
+                "registry",
+                "coverage",
+                "bulk",
+                "freshness"
+            ]
         );
     }
 
@@ -1185,11 +1396,55 @@ mod tests {
         let repo = sandbox.repo("textrepo");
         write_index(&repo, "unknown", Some(1));
 
-        let text = render_text(&diagnose(&repo.display().to_string(), &sandbox.empty_registry()));
+        let text = render_text(&diagnose(
+            &repo.display().to_string(),
+            &sandbox.empty_registry(),
+        ));
 
-        for id in ["path", "index", "schema", "registry", "coverage", "freshness"] {
+        for id in [
+            "path",
+            "index",
+            "schema",
+            "registry",
+            "coverage",
+            "freshness",
+        ] {
             assert!(text.contains(id), "missing '{id}' in:\n{text}");
         }
         assert!(text.contains("Verdict:"), "{text}");
     }
+}
+
+/// Probe only a synthetic payload in memory; never read or modify credentials.
+pub fn check_secret_store(json: bool) -> anyhow::Result<i32> {
+    use code_explorer_core::secret_store::{decode_secret_from_storage, encode_secret_for_storage};
+    let probe = b"Code Explorer protected storage diagnostic";
+    let result = encode_secret_for_storage(probe).and_then(|stored| {
+        decode_secret_from_storage(&stored)
+            .map(|decoded| decoded == probe && (!cfg!(windows) || stored != probe))
+    });
+    let (ok, message) = match result {
+        Ok(true) => (
+            true,
+            if cfg!(windows) {
+                "DPAPI : chiffrement et déchiffrement réussis en mémoire.".to_string()
+            } else {
+                "Diagnostic mémoire réussi. DPAPI est propre à Windows ; ce résultat ne le valide pas.".to_string()
+            },
+        ),
+        Ok(false) => (
+            false,
+            "Le stockage protégé ne préserve pas le contenu ou renvoie du clair.".to_string(),
+        ),
+        Err(error) => (false, error.to_string()),
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"check":"secret-store", "ok":ok, "platform":std::env::consts::OS, "message":message})
+        );
+    } else {
+        println!("{} {}", if ok { "OK" } else { "ERREUR" }, message);
+    }
+    Ok(if ok { 0 } else { 1 })
 }

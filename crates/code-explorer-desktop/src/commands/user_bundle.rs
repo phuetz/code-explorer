@@ -90,24 +90,7 @@ pub async fn user_bundle_export(
         .out_path
         .map(PathBuf::from)
         .unwrap_or_else(|| storage_path.join(format!("bundle-{ts}.zip")));
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    // Containment: out_path must resolve under storage
-    let canonical_storage = storage_path.canonicalize().map_err(|e| e.to_string())?;
-    let canonical_out = out_path
-        .canonicalize()
-        .or_else(|_| {
-            out_path
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .map(|p| p.join(out_path.file_name().unwrap_or_default()))
-                .ok_or_else(|| std::io::Error::other("invalid path"))
-        })
-        .map_err(|e| format!("Invalid out_path: {e}"))?;
-    if !canonical_out.starts_with(&canonical_storage) {
-        return Err("out_path must be inside the storage directory".to_string());
-    }
+    let canonical_out = super::safe_paths::prepare_file(&storage_path, &out_path)?;
 
     let file = std::fs::File::create(&canonical_out).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipWriter::new(file);
@@ -119,7 +102,7 @@ pub async fn user_bundle_export(
 
     // Single files
     for rel in SINGLE_FILES {
-        let src = storage_path.join(rel);
+        let src = super::safe_paths::confined_path(&storage_path, std::path::Path::new(rel))?;
         if !src.exists() {
             continue;
         }
@@ -133,13 +116,13 @@ pub async fn user_bundle_export(
 
     // Directories (non-recursive — one level deep is enough for our formats)
     for dir in DIRECTORIES {
-        let src_dir = storage_path.join(dir);
+        let src_dir = super::safe_paths::confined_path(&storage_path, std::path::Path::new(dir))?;
         if !src_dir.is_dir() {
             continue;
         }
         for entry in std::fs::read_dir(&src_dir).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            let path = entry.path();
+            let path = super::safe_paths::confined_path(&storage_path, &entry.path())?;
             if !path.is_file() {
                 continue;
             }
@@ -179,9 +162,11 @@ pub async fn user_bundle_export(
 
     zip.finish().map_err(|e| e.to_string())?;
 
-    let size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    let size = std::fs::metadata(&canonical_out)
+        .map(|m| m.len())
+        .unwrap_or(0);
     Ok(BundleExportResult {
-        path: out_path.to_string_lossy().to_string(),
+        path: canonical_out.to_string_lossy().to_string(),
         size_bytes: size,
         file_count,
     })
@@ -215,14 +200,19 @@ pub async fn user_bundle_import(
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().to_string();
         // Reject any path traversal attempt.
-        if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
+        if name.contains("..") || name.starts_with('/') || name.contains('\\') {
             skipped += 1;
             continue;
         }
         let is_allowed = allowed.contains(&name)
             || name
                 .split_once('/')
-                .map(|(d, _)| allowed_dirs.contains(d))
+                .map(|(d, file)| {
+                    allowed_dirs.contains(d)
+                        && file.ends_with(".json")
+                        && !file.contains(['/', '\\', ':'])
+                        && file != ".json"
+                })
                 .unwrap_or(false);
         if !is_allowed {
             skipped += 1;
@@ -234,13 +224,10 @@ pub async fn user_bundle_import(
             continue;
         }
 
-        let dest = storage_path.join(&name);
+        let dest = super::safe_paths::confined_path(&storage_path, std::path::Path::new(&name))?;
         if dest.exists() && !request.overwrite {
             skipped += 1;
             continue;
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024; // 32 MB
                                                        // Cap actual decompressed read — entry.size() is self-reported and untrusted
@@ -252,6 +239,7 @@ pub async fn user_bundle_import(
             skipped += 1;
             continue;
         }
+        let dest = super::safe_paths::prepare_file(&storage_path, &dest)?;
         std::fs::write(&dest, &contents).map_err(|e| e.to_string())?;
         entries.push(name);
         restored += 1;

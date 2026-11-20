@@ -458,6 +458,9 @@ pub struct NodeProperties {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_exported: Option<bool>,
+    /// Syntactic test attribute or enclosing test module/class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_test: Option<bool>,
 
     // AST-derived framework hint
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -608,6 +611,22 @@ pub struct NodeProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_dead_candidate: Option<bool>,
 
+    /// Static graph assessment; never a proof of execution or safe deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liveness_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liveness_reason: Option<String>,
+    /// Set on `File` nodes that are not the application's own code:
+    /// `"vendored"`, `"minified"` or `"generated"` (see
+    /// `config::third_party`). Analyses leave these files out by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_party: Option<String>,
+
+    /// The proof behind `third_party` (the banner, manifest or header that
+    /// established it), so a report can show why the file was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_party_reason: Option<String>,
+
     /// Cyclomatic complexity (CC) for Method/Function/Constructor nodes
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complexity: Option<u32>,
@@ -709,6 +728,11 @@ pub struct NodeProperties {
     /// EnvVar referenced in code but not declared in any config file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undeclared: Option<bool>,
+
+    /// Qualified calls that matched several targets. No Calls edge was created
+    /// for these: an arbitrary homonym would be a false link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambiguous_calls: Option<Vec<String>>,
 }
 
 // ─── Graph Node ──────────────────────────────────────────────────────────

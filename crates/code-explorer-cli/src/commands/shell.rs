@@ -15,6 +15,7 @@ use rustyline::{Config, Editor, Helper};
 use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager;
+use code_explorer_core::symbol::selection::find_symbols;
 use code_explorer_output::terminal::TerminalFormatter;
 use code_explorer_output::traits::OutputFormatter;
 
@@ -94,8 +95,10 @@ impl ShellContext {
 
     /// Find node IDs by exact name (case-insensitive).
     fn find_nodes_exact(&self, name: &str) -> Vec<String> {
-        let lower = name.to_lowercase();
-        self.name_index.get(&lower).cloned().unwrap_or_default()
+        find_symbols(&self.graph, name)
+            .into_iter()
+            .map(|node| node.id.clone())
+            .collect()
     }
 }
 
@@ -568,6 +571,7 @@ fn cmd_context(symbol: &str, ctx: &ShellContext) -> anyhow::Result<()> {
         node.properties.name.bold().cyan()
     );
     println!("  {} {}", "Label:".bold(), node.label.as_str().yellow());
+    println!("  {} {}", "ID:".bold(), node.id);
     println!(
         "  {} {}",
         "File:".bold(),
@@ -1444,14 +1448,15 @@ fn cmd_cypher(query: &str, ctx: &ShellContext) -> anyhow::Result<()> {
         }
     };
 
-    let results =
-        match code_explorer_db::inmemory::cypher::execute(&stmt, &ctx.graph, &indexes, &fts_index) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("  {} {}", "Query error:".red().bold(), e);
-                return Ok(());
-            }
-        };
+    let results = match code_explorer_db::inmemory::cypher::execute(
+        &stmt, &ctx.graph, &indexes, &fts_index,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("  {} {}", "Query error:".red().bold(), e);
+            return Ok(());
+        }
+    };
 
     if results.is_empty() {
         println!("  {} No results.", "Info:".yellow().bold());
@@ -1758,8 +1763,9 @@ fn cmd_hotspots(args: &str, ctx: &ShellContext) -> anyhow::Result<()> {
 fn cmd_coupling(args: &str, ctx: &ShellContext) -> anyhow::Result<()> {
     let min_shared: u32 = args.trim().parse().unwrap_or(3);
 
-    let couplings = code_explorer_git::coupling::analyze_coupling(&ctx.repo_path, min_shared, Some(180))
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let couplings =
+        code_explorer_git::coupling::analyze_coupling(&ctx.repo_path, min_shared, Some(180))
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
 
     if couplings.is_empty() {
         println!(

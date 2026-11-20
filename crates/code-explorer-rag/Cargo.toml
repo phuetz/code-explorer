@@ -1,9 +1,16 @@
 [package]
+publish = false
+repository.workspace = true
+homepage.workspace = true
 name = "code-explorer-rag"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Document ingestion and graph anchoring for Code Explorer"
 
 [dependencies]
+code-explorer-core.workspace = true
 anyhow = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
@@ -14,6 +21,9 @@ base64 = "0.22"
 # DOCX ingestion (Open XML = ZIP + XML)
 zip.workspace = true
 quick-xml = "0.38"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -14,6 +14,52 @@ static RE_GO_METHOD: Lazy<Regex> = Lazy::new(|| {
         .expect("go method regex compiles")
 });
 
+/// Go package documentation is source evidence for otherwise generic method
+/// names (Convert, Parse, Render). Keep its origin explicit and its size bounded.
+pub(super) fn add_package_documentation(
+    root: tree_sitter::Node,
+    file: &FileEntry,
+    nodes: &mut [GraphNode],
+) {
+    let mut cursor = root.walk();
+    let Some(package) = root
+        .named_children(&mut cursor)
+        .find(|n| n.kind() == "package_clause")
+    else {
+        return;
+    };
+    let mut previous = package.prev_named_sibling();
+    let mut lines = Vec::new();
+    let mut next_line = package.start_position().row;
+    while let Some(comment) = previous {
+        if comment.kind() != "comment" || comment.end_position().row + 1 < next_line {
+            break;
+        }
+        lines.push(comment.utf8_text(file.content.as_bytes()).unwrap_or(""));
+        next_line = comment.start_position().row;
+        previous = comment.prev_named_sibling();
+    }
+    lines.reverse();
+    let doc = lines.join(" ");
+    if doc.is_empty() {
+        return;
+    }
+    let doc: String = doc.chars().take(512).collect();
+    for node in nodes {
+        if matches!(
+            node.label,
+            NodeLabel::Function | NodeLabel::Method | NodeLabel::Struct | NodeLabel::Interface
+        ) {
+            let description = node.properties.description.get_or_insert_with(String::new);
+            if !description.is_empty() {
+                description.push('\n');
+            }
+            description.push_str("Package documentation: ");
+            description.push_str(&doc);
+        }
+    }
+}
+
 /// Go-specific post-pass: nest methods and struct fields under their owning type.
 ///
 /// Go breaks the generic lexical-nesting model twice (both are 0 in a fresh index):
@@ -192,7 +238,10 @@ fn go_struct_field_names<'a>(struct_type: &tree_sitter::Node, content: &'a [u8])
 /// to a `Struct`/`Interface` of its receiver type in the SAME DIRECTORY (unambiguous).
 /// Only methods without an existing `HasMethod` edge are touched, so this never
 /// duplicates the same-file links. Returns the number of edges added.
-pub(crate) fn reconcile_cross_file_methods(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> usize {
+pub(crate) fn reconcile_cross_file_methods(
+    graph: &mut KnowledgeGraph,
+    files: &[FileEntry],
+) -> usize {
     fn dir_of(path: &str) -> &str {
         path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
     }
@@ -320,26 +369,44 @@ func freeFunc() {}
 
         // Pointer- and value-receiver methods both nest under the receiver type.
         assert!(
-            edge(RelationshipType::HasMethod, "Struct:m.go:User", "Method:m.go:Save"),
+            edge(
+                RelationshipType::HasMethod,
+                "Struct:m.go:User",
+                "Method:m.go:Save"
+            ),
             "pointer-receiver method nests"
         );
         assert!(
-            edge(RelationshipType::HasMethod, "Struct:m.go:User", "Method:m.go:Greet"),
+            edge(
+                RelationshipType::HasMethod,
+                "Struct:m.go:User",
+                "Method:m.go:Greet"
+            ),
             "value-receiver method nests"
         );
         // Struct fields nest under the struct.
         assert!(
-            edge(RelationshipType::HasProperty, "Struct:m.go:User", "Property:m.go:Name"),
+            edge(
+                RelationshipType::HasProperty,
+                "Struct:m.go:User",
+                "Property:m.go:Name"
+            ),
             "exported field nests"
         );
         assert!(
-            edge(RelationshipType::HasProperty, "Struct:m.go:User", "Property:m.go:age"),
+            edge(
+                RelationshipType::HasProperty,
+                "Struct:m.go:User",
+                "Property:m.go:age"
+            ),
             "unexported field nests"
         );
         // A free function is not a method and must not nest.
         assert!(
-            !graph.iter_relationships().any(|r| r.rel_type == RelationshipType::HasMethod
-                && r.target_id.ends_with(":freeFunc")),
+            !graph
+                .iter_relationships()
+                .any(|r| r.rel_type == RelationshipType::HasMethod
+                    && r.target_id.ends_with(":freeFunc")),
             "free function must not nest"
         );
     }
@@ -354,8 +421,14 @@ func freeFunc() {}
             language: Some(SupportedLanguage::Go),
         };
         let files = [
-            mk("pkg/user.go", "package pkg\n\ntype User struct {\n  Name string\n}\n"),
-            mk("pkg/user_methods.go", "package pkg\n\nfunc (u *User) Save() {}\n"),
+            mk(
+                "pkg/user.go",
+                "package pkg\n\ntype User struct {\n  Name string\n}\n",
+            ),
+            mk(
+                "pkg/user_methods.go",
+                "package pkg\n\nfunc (u *User) Save() {}\n",
+            ),
         ];
         let mut graph = KnowledgeGraph::new();
         for p in ["pkg/user.go", "pkg/user_methods.go"] {
@@ -372,20 +445,30 @@ func freeFunc() {}
         let _ = parse_files(&mut graph, &files, None).unwrap();
 
         fn has(g: &KnowledgeGraph, src: &str, tgt: &str) -> bool {
-            g.iter_relationships().any(|r| r.rel_type == RelationshipType::HasMethod
-                && r.source_id == src
-                && r.target_id == tgt)
+            g.iter_relationships().any(|r| {
+                r.rel_type == RelationshipType::HasMethod
+                    && r.source_id == src
+                    && r.target_id == tgt
+            })
         }
         // Same-file post-pass can't link Save (User is in a different file).
         assert!(
-            !has(&graph, "Struct:pkg/user.go:User", "Method:pkg/user_methods.go:Save"),
+            !has(
+                &graph,
+                "Struct:pkg/user.go:User",
+                "Method:pkg/user_methods.go:Save"
+            ),
             "cross-file method should not be linked by the per-file pass"
         );
         // The reconciler links it via same-directory (same-package) resolution.
         let n = reconcile_cross_file_methods(&mut graph, &files);
         assert!(n >= 1, "reconciler links at least one cross-file method");
         assert!(
-            has(&graph, "Struct:pkg/user.go:User", "Method:pkg/user_methods.go:Save"),
+            has(
+                &graph,
+                "Struct:pkg/user.go:User",
+                "Method:pkg/user_methods.go:Save"
+            ),
             "cross-file method linked after reconcile"
         );
     }

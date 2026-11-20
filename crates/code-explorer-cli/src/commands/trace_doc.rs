@@ -5,7 +5,8 @@ use colored::Colorize;
 use serde_json::Value;
 use std::path::PathBuf;
 
-use code_explorer_core::llm::{sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY};
+use code_explorer_core::llm::compat;
+use code_explorer_core::llm::PROMPT_CONTEXT_SAFETY;
 use code_explorer_core::trace;
 use code_explorer_db::snapshot;
 
@@ -157,12 +158,14 @@ pub async fn run(trace_file: &str, output_file: Option<&str>, path: Option<&str>
     ];
 
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+    let max_tokens =
+        compat::effective_max_tokens(&config.base_url, &config.model, config.max_tokens);
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
-        "max_tokens": config.max_tokens,
-        "temperature": 0.2,
+        "max_tokens": max_tokens,
     });
+    config.apply_temperature(&mut body, 0.2);
 
     let effort = config.reasoning_effort.trim().to_lowercase();
     if !effort.is_empty() && effort != "none" {
@@ -183,14 +186,21 @@ pub async fn run(trace_file: &str, output_file: Option<&str>, path: Option<&str>
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let body = sanitize_llm_error_body(&body, &[&config.api_key], 500);
-        return Err(anyhow::anyhow!("LLM HTTP error {}: {}", status, body));
+        return Err(anyhow::anyhow!(compat::format_api_error(
+            status.as_u16(),
+            status.canonical_reason().unwrap_or(""),
+            &body,
+            &config.model,
+            &[&config.api_key],
+            500,
+        )));
     }
 
     let result_json: Value = response.json().await?;
-    let content = result_json["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("No content returned.");
+    // Never write a placeholder as if it were the generated documentation.
+    let content = compat::chat_completion_text(&result_json, &config.model, Some(max_tokens))
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let content = content.as_str();
 
     if let Some(out) = output_file {
         std::fs::write(out, content)?;

@@ -1,4 +1,7 @@
 [package]
+publish = false
+repository.workspace = true
+homepage.workspace = true
 name = "code-explorer-db"
 version.workspace = true
 edition.workspace = true
@@ -20,6 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+unicode-normalization-alignments = "0.1.12"
 kuzu = { workspace = true, optional = true }
 
 [build-dependencies]

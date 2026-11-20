@@ -118,9 +118,9 @@ un ancien serveur.
 
 ```powershell
 .\code-explorer.cmd ask -Question "Resume ce projet en 5 lignes"
-.\code-explorer.cmd analyze -Repo D:\projects\code-explorer-from-c
-.\code-explorer.cmd docs -Repo D:\projects\code-explorer-from-c
-.\code-explorer.cmd docs -Repo D:\projects\code-explorer-from-c -Enrich
+.\code-explorer.cmd analyze -Repo C:\repos\code-explorer-from-c
+.\code-explorer.cmd docs -Repo C:\repos\code-explorer-from-c
+.\code-explorer.cmd docs -Repo C:\repos\code-explorer-from-c -Enrich
 .\code-explorer.cmd doctor
 ```
 
@@ -148,3 +148,54 @@ Equivalent :
 
 Cette commande relance les validations principales : `chat-ui` lint/tests/build,
 UI desktop lint/build, puis `cargo fmt --check` et les tests Rust CLI/MCP/Desktop.
+## Banc de pertinence des symboles
+
+`symbol-relevance-bench.py` mesure Hit@5, rappel macro/micro@5 et MRR@5 sur
+21 cas factices, avec six cas karts facultatifs. Le protocole, les limites et
+les commandes de reproduction figurent dans [le guide](../docs/symbol-relevance.md).
+
+## Publication privacy checks
+
+`python3 scripts/check-publication.py --self-test` checks tracked content,
+including gzip and binary payloads, for private network details. To add private
+project names or workstation paths, copy `scripts/private-markers.example.json`
+to the ignored `private-markers.local.json`, edit it locally, then set
+`CODE_EXPLORER_PRIVATE_MARKERS_FILE` to its absolute path. Never commit the local
+policy. Diagnostics report only file and line.
+
+To scan release files as well as the tracked sources, pass `--artifact PATH`
+for each ZIP, tar, gzip or binary. Archive members are inspected without being
+extracted. Supply the external marker policy for private names and paths; the
+explicit --network-only mode is not a complete privacy policy. Scan each final package
+on every target platform, including any separately distributed installers.
+Add `--reject-user-paths` to inspect artifact payloads for generic user profile
+paths (ASCII and UTF-16LE). Add `--require-notices` to reject packages missing root `LICENSE` or
+`THIRD-PARTY-NOTICES`. Presence alone does not establish notice completeness.
+
+The privacy guard also scans tracked source files, including compressed members,
+for generic profile paths. The release helper maps both logical and resolved
+source, cache, toolchain, temporary and target paths. Native Windows compiler
+flags and the resulting Windows packages still require native verification.
+The Unix and Windows CLI packagers include the product license and third-party
+notices and refuse to assemble if either file is missing or empty. The optional
+Windows runtime and adjacent DLLs require their own license qualification.
+
+On Linux, `prepare-onnx-release.py --binary INPUT --output OUTPUT` prepares a
+separate 64-bit ELF before packaging and signing. It only remaps the pinned
+ONNX Runtime source-path prefix when every match is a NUL-terminated source
+filename entirely inside a non-writable, non-executable section and load
+segment. It rejects any remaining detected profile path or configured private
+marker; the publication guard must still inspect the final archive. The input
+is never changed and an existing output is never overwritten. Other platforms
+remain subject to their own native build and privacy verification.
+
+The publication guard also scans archive member names, comments, GZIP headers,
+TAR ownership and PAX metadata. With `--require-notices`, TAR ownership must be
+neutral. Configured private markers are searched in UTF-8 and UTF-16 payloads.
+
+Use `--reject-emails` to report unqualified email-like strings in sources and
+artifacts, including UTF-16. Diagnostics provide offsets rather than addresses.
+Known documentation domains and the two documented asset/template false
+positives are excluded. Attribution addresses in THIRD-PARTY-NOTICES are
+qualified only when the full text matches the digest in the license inventory.
+Other matches require individual review.

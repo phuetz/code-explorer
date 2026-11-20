@@ -1,22 +1,150 @@
 //! LLM enrichment types, config loading, structured/freeform enrichment, review passes.
 
+use crate::commands::doc_lang::tr;
 #[allow(unused_imports)]
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use colored::Colorize;
 use serde_json::json;
 use tracing::{debug, warn};
 
+use code_explorer_core::documentation_dir::DocumentationDir;
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
+use code_explorer_core::llm::compat;
 use code_explorer_core::llm::{
     format_untrusted_context, sanitize_llm_error_body, PROMPT_CONTEXT_SAFETY,
 };
 
 use super::markdown::html_escape;
+
+#[derive(Clone, Copy)]
+pub(super) struct RunPolicy {
+    pub allow_external_ai: bool,
+    pub token_budget: u64,
+}
+impl Default for RunPolicy {
+    fn default() -> Self {
+        Self {
+            allow_external_ai: false,
+            token_budget: 100_000,
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct TokenBudget {
+    limit: u64,
+    reserved: u64,
+    requests: u64,
+    failure: Option<String>,
+}
+#[derive(Debug, thiserror::Error)]
+#[error("Aucune modification appliquée sur cette page")]
+struct NoChanges;
+
+fn prepare_config(mut config: LlmConfig, policy: &RunPolicy) -> Result<LlmConfig> {
+    let local = config.provider.eq_ignore_ascii_case("ollama");
+    if !local && !policy.allow_external_ai {
+        anyhow::bail!("IA externe désactivée. --enrich seul n'autorise pas l'envoi. Ajoutez --allow-external-ai après vérification : les pages Markdown, chemins, extraits de code et preuves RAG seront envoyés au fournisseur configuré.");
+    }
+    let url = reqwest::Url::parse(&config.base_url)
+        .map_err(|_| anyhow::anyhow!("Adresse du fournisseur LLM invalide"))?;
+    if local
+        && !matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        )
+    {
+        anyhow::bail!("Le fournisseur Ollama doit être local. Utilisez un fournisseur externe avec --allow-external-ai pour une adresse distante.");
+    }
+    let recipient = if is_chatgpt_responses_config(&config) {
+        "https://chatgpt.com".to_string()
+    } else {
+        url.origin().ascii_serialization()
+    };
+    eprintln!("Avant envoi IA : pages Markdown, chemins, extraits de code et preuves RAG → {} ({}, modèle {}). Plafond : {} jetons réservés (entrée + sortie, reprises comprises).", recipient, config.provider, config.model, policy.token_budget);
+    std::io::stderr().flush()?;
+    config.budget = Some(std::sync::Arc::new(std::sync::Mutex::new(TokenBudget {
+        limit: policy.token_budget,
+        ..Default::default()
+    })));
+    Ok(config)
+}
+
+/// UTF-8 bytes bound input tokens conservatively. Reserve the requested maximum
+/// output before every attempt, with no refund on errors or retries. Model clones
+/// share the same budget. No request is sent when the next reservation exceeds it.
+fn reserve_request(config: &LlmConfig, body: &serde_json::Value) -> Result<()> {
+    let Some(shared) = &config.budget else {
+        return Ok(());
+    };
+    let mut budget = shared
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Plafond IA indisponible"))?;
+    if let Some(failure) = &budget.failure {
+        anyhow::bail!("{}", failure);
+    }
+    let output = body
+        .get("max_tokens")
+        .or_else(|| body.get("max_output_tokens"))
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| anyhow::anyhow!("Plafond IA : maximum de sortie absent"))?;
+    let reservation = (serde_json::to_vec(body)?.len() as u64).saturating_add(output);
+    if reservation > budget.limit.saturating_sub(budget.reserved) {
+        let message = format!("Plafond d'enrichissement atteint : {} / {} jetons réservés ; prochain appel refusé avant envoi ({} jetons).", budget.reserved, budget.limit, reservation);
+        budget.failure = Some(message.clone());
+        anyhow::bail!("{}", message);
+    }
+    budget.reserved += reservation;
+    budget.requests += 1;
+    Ok(())
+}
+fn provider_error(config: &LlmConfig, status: reqwest::StatusCode) -> anyhow::Error {
+    let advice = match status.as_u16() {
+        401 | 403 => "Authentification refusée : vérifiez la clé et les droits du modèle.",
+        400 | 422 => "Requête refusée : vérifiez le modèle et sa compatibilité avec le contrat d'enrichissement.",
+        429 => "Quota ou limite de débit atteint : relancez après vérification du quota.",
+        _ => "Fournisseur indisponible : vérifiez la connexion et réessayez plus tard.",
+    };
+    let message = format!(
+        "Erreur du fournisseur LLM {} (HTTP {}) : {}",
+        config.provider,
+        status.as_u16(),
+        advice
+    );
+    if let Some(shared) = &config.budget {
+        if let Ok(mut budget) = shared.lock() {
+            budget.failure = Some(message.clone());
+        }
+    }
+    anyhow::anyhow!(message)
+}
+fn save_run_status(
+    docs: &Path,
+    config: &LlmConfig,
+    applied: usize,
+    unchanged: usize,
+    status: &str,
+) -> Result<()> {
+    let (reserved, requests, limit) = config
+        .budget
+        .as_ref()
+        .and_then(|b| b.lock().ok())
+        .map(|b| (b.reserved, b.requests, b.limit))
+        .unwrap_or_default();
+    let meta = docs.join("_meta");
+    std::fs::create_dir_all(&meta)?;
+    std::fs::write(
+        meta.join("enrichment.json"),
+        serde_json::to_vec_pretty(
+            &json!({"status":status,"pages_modified":applied,"pages_unchanged":unchanged,"requests":requests,"reserved_tokens":reserved,"token_budget":limit}),
+        )?,
+    )?;
+    Ok(())
+}
 
 // ─── LLM Enrichment ────────────────────────────────────────────────────
 
@@ -27,6 +155,8 @@ const CHATGPT_ORIGINATOR: &str = "codex_cli_rs";
 
 #[derive(serde::Deserialize, Clone)]
 pub(crate) struct LlmConfig {
+    #[serde(skip)]
+    pub(crate) budget: Option<std::sync::Arc<std::sync::Mutex<TokenBudget>>>,
     #[allow(dead_code)]
     #[serde(default)]
     pub(crate) provider: String,
@@ -40,10 +170,17 @@ pub(crate) struct LlmConfig {
     #[serde(alias = "baseUrl")]
     pub(crate) base_url: String,
     pub(crate) model: String,
-    #[serde(alias = "maxTokens")]
+    /// Optional: absent means the default output budget (same as the MCP
+    /// crate). It used to be mandatory, and a config without it was reported
+    /// as "No LLM config found".
+    #[serde(default = "default_max_tokens", alias = "maxTokens")]
     pub(crate) max_tokens: u32,
     #[serde(default, alias = "reasoningEffort")]
     pub(crate) reasoning_effort: String,
+    /// Sampling temperature, sent ONLY when set here. Claude 5.x refuses the
+    /// parameter (400 "deprecated"), so there is no imposed default for it.
+    #[serde(default)]
+    pub(crate) temperature: Option<f64>,
 
     // Big-context fallback (Jour 1 roadmap doc-livrable-Sample).
     // When a page exceeds `big_context_threshold_bytes`, all its LLM calls
@@ -65,6 +202,25 @@ pub(crate) struct LlmConfig {
     // All fields optional; absent block = exact same behavior as before.
     #[serde(default)]
     pub(crate) enrichment: Option<EnrichmentConfig>,
+}
+
+fn default_max_tokens() -> u32 {
+    8192
+}
+
+impl LlmConfig {
+    /// Adds `temperature` to a request body following the shared rules:
+    /// Claude targets get none, even when explicitly configured; other
+    /// providers keep the explicit value or `legacy_default`.
+    pub(crate) fn apply_temperature(&self, body: &mut serde_json::Value, legacy_default: f64) {
+        compat::apply_temperature(
+            body,
+            &self.base_url,
+            &self.model,
+            self.temperature,
+            legacy_default,
+        );
+    }
 }
 
 /// Enrichment knobs exposed via `chat-config.json`. Every field is `Option<>`
@@ -142,7 +298,39 @@ impl LlmConfig {
         self.enrichment
             .as_ref()
             .and_then(|e| e.monolithic_max_tokens_floor)
-            .unwrap_or(Self::DEFAULT_MONOLITHIC_MAX_TOKENS_FLOOR)
+            .unwrap_or_else(|| {
+                if self.is_anthropic() {
+                    compat::CLAUDE_MIN_MAX_TOKENS
+                } else {
+                    Self::DEFAULT_MONOLITHIC_MAX_TOKENS_FLOOR
+                }
+            })
+    }
+
+    fn is_anthropic(&self) -> bool {
+        self.provider.eq_ignore_ascii_case("anthropic")
+            || compat::is_claude_target(&self.base_url, &self.model)
+    }
+
+    fn enrichment_max_tokens(&self) -> u32 {
+        let requested = self.max_tokens.max(self.monolithic_max_tokens_floor());
+        if self.is_anthropic() {
+            requested.clamp(4096, 64_000)
+        } else {
+            requested
+        }
+    }
+
+    fn adapt_enrichment_request(&self, body: &mut serde_json::Value) {
+        if self.is_anthropic() {
+            // Claude's OpenAI compatibility layer does not guarantee JSON
+            // mode. Keep the JSON instruction and validate the actual reply
+            // locally, rather than sending json_object or strict:false.
+            body.as_object_mut().unwrap().remove("response_format");
+            if let Some(tokens) = body["max_tokens"].as_u64() {
+                body["max_tokens"] = json!(tokens.clamp(4096, 64_000));
+            }
+        }
     }
 
     pub(crate) fn section_content_snippet_bytes(&self) -> usize {
@@ -279,7 +467,7 @@ pub(super) fn get_profile_with_overrides(name: &str, config: &LlmConfig) -> Enri
 // ─── Phase 4 helpers: token budget + request shaping ─────────────────
 //
 // Three small functions, each surgical. They exist because the phase
-// 3 smoke run on D:/taf/sample-app showed that raising `max_tokens` to
+// 3 smoke run on C:/repos/sample-app showed that raising `max_tokens` to
 // 32k fixed JSON truncations but broke the 60 s fast-profile timeout
 // and amplified 503 rate-limit pressure from Gemini. The fixes
 // match the patterns we found in google-gemini/gemini-cli's
@@ -424,12 +612,11 @@ fn append_responses_text(event: &serde_json::Value, output: &mut String) {
                 output.push_str(delta);
             }
         }
-        "response.output_text.done"
-            if output.is_empty() => {
-                if let Some(text) = event.get("text").and_then(|v| v.as_str()) {
-                    output.push_str(text);
-                }
+        "response.output_text.done" if output.is_empty() => {
+            if let Some(text) = event.get("text").and_then(|v| v.as_str()) {
+                output.push_str(text);
             }
+        }
         "response.completed" if output.is_empty() => {
             if let Some(items) = event
                 .get("response")
@@ -451,13 +638,48 @@ fn append_responses_text(event: &serde_json::Value, output: &mut String) {
     }
 }
 
+// The current Codex request conversion omits the output cap. Refuse
+// bounded enrichment before authentication/refresh, rather than send an unbounded request.
+fn reject_unbounded_chatgpt(config: &LlmConfig) -> Result<()> {
+    if let Some(budget) = &config.budget {
+        let message = "Plafond IA : le chemin ChatGPT/Codex actuel ne transmet pas de maximum de sortie. Aucun envoi d’enrichissement n’est autorisé ; utilisez un fournisseur avec max_tokens.";
+        budget
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Plafond IA indisponible"))?
+            .failure = Some(message.into());
+        anyhow::bail!("{message}");
+    }
+    Ok(())
+}
+
 fn call_chatgpt_responses_text_blocking(
     body: &serde_json::Value,
     config: &LlmConfig,
     timeout_secs: u64,
     max_attempts: usize,
 ) -> Result<String> {
+    reject_unbounded_chatgpt(config)?;
     let auth = block_on_chatgpt_auth()?;
+    send_chatgpt_responses_text(
+        body,
+        config,
+        timeout_secs,
+        max_attempts,
+        &auth,
+        CHATGPT_RESPONSES_URL,
+    )
+}
+
+// Authentication stays in the production wrapper; this transport can be tested on loopback.
+fn send_chatgpt_responses_text(
+    body: &serde_json::Value,
+    config: &LlmConfig,
+    timeout_secs: u64,
+    max_attempts: usize,
+    auth: &crate::auth::ChatGptAuth,
+    url: &str,
+) -> Result<String> {
+    reject_unbounded_chatgpt(config)?;
     let request_body = chat_completion_body_to_responses_body(body, config);
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -468,7 +690,7 @@ fn call_chatgpt_responses_text_blocking(
 
     for attempt in 0..max_attempts {
         let mut request = client
-            .post(CHATGPT_RESPONSES_URL)
+            .post(url)
             .bearer_auth(&auth.access_token)
             .header("Accept", "text/event-stream")
             .header("Content-Type", "application/json")
@@ -541,11 +763,8 @@ fn call_chatgpt_responses_text_blocking(
                     delay_ms = (delay_ms * 2).min(30_000);
                     continue;
                 }
-                return Err(anyhow::anyhow!(
-                    "Responses API error: {} {}",
-                    status,
-                    snippet
-                ));
+                let _ = snippet;
+                return Err(provider_error(config, status));
             }
             Err(err) if attempt + 1 < max_attempts => {
                 debug!("Responses API request failed, retrying: {}", err);
@@ -679,10 +898,21 @@ fn load_queue(queue_path: &Path) -> Vec<QueueEntry> {
     let Ok(text) = std::fs::read_to_string(queue_path) else {
         return Vec::new();
     };
-    serde_json::from_str(&text).unwrap_or_else(|e| {
+    let mut entries: Vec<QueueEntry> = serde_json::from_str(&text).unwrap_or_else(|e| {
         warn!("enrichment: could not parse queue.json: {e}");
         Vec::new()
-    })
+    });
+    entries.retain(|entry| {
+        let inside = queue_entry_is_inside(entry);
+        if !inside {
+            warn!(
+                "enrichment: dropping queue entry outside the docs tree: {}",
+                entry.page_path
+            );
+        }
+        inside
+    });
+    entries
 }
 
 fn save_queue(queue_path: &Path, entries: &[QueueEntry]) -> Result<()> {
@@ -865,8 +1095,190 @@ fn atomic_write_page(page_path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, page_path)
 }
 
+// ─── Confined documentation workspace ─────────────────────────────────
+//
+// The documentation tree can come from an untrusted repository: a page, the
+// `modules/` directory or a `_meta` file can be a link to a file outside the
+// tree. Enrichment therefore never touches that tree by pathname. Pages and
+// `_meta` are copied through `DocumentationDir` (no link, no hard link, no
+// special file) into a fresh owner-only directory, the pipeline runs on that
+// copy, and changed files are published back beneath the retained root
+// descriptor — a rename that replaces a name and never writes through it.
+
+const STAGED_PAGE_DIRS: [&str; 3] = [".", "modules", "processes"];
+const STAGED_META_DEPTH: usize = 4;
+
+struct StagedDocs {
+    docs: DocumentationDir,
+    root: PathBuf,
+    staged: PathBuf,
+    originals: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+fn staged_rel(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    if dir == Path::new(".") {
+        PathBuf::from(name)
+    } else {
+        dir.join(name)
+    }
+}
+
+impl StagedDocs {
+    fn open(docs_dir: &Path) -> Result<Self> {
+        let docs = DocumentationDir::open(docs_dir).with_context(|| {
+            format!(
+                "Refusing to enrich {}: missing or linked documentation directory",
+                docs_dir.display()
+            )
+        })?;
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-enrich-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&root)
+            .with_context(|| format!("Cannot create private directory {}", root.display()))?;
+        let mut staged = Self {
+            docs,
+            staged: root.join("docs"),
+            root,
+            originals: BTreeMap::new(),
+        };
+        std::fs::create_dir(&staged.staged)?;
+        for dir in STAGED_PAGE_DIRS {
+            for name in staged.docs.names(Path::new(dir))? {
+                let rel = staged_rel(Path::new(dir), &name);
+                if rel.extension().is_some_and(|e| e == "md") {
+                    staged.copy(&rel)?;
+                }
+            }
+        }
+        staged.copy_tree(Path::new("_meta"), 0)?;
+        Ok(staged)
+    }
+
+    /// Copy one regular, singly-linked file. `false` for anything else.
+    fn copy(&mut self, rel: &Path) -> Result<bool> {
+        let Some(bytes) = self.docs.read_bytes(rel)? else {
+            return Ok(false);
+        };
+        let target = self.staged.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&target, &bytes)?;
+        self.originals.insert(rel.to_path_buf(), bytes);
+        Ok(true)
+    }
+
+    fn copy_tree(&mut self, rel: &Path, depth: usize) -> Result<()> {
+        if depth > STAGED_META_DEPTH {
+            return Ok(());
+        }
+        for name in self.docs.names(rel)? {
+            let child = rel.join(name);
+            if !self.copy(&child)? {
+                self.copy_tree(&child, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn path(&self) -> &Path {
+        &self.staged
+    }
+
+    /// Publish new and changed files, and drop the ones the run removed.
+    fn publish(&self) -> Result<()> {
+        let mut current = BTreeMap::new();
+        collect_staged_files(&self.staged, Path::new(""), &mut current)?;
+        let mut refused = Vec::new();
+        for (rel, bytes) in &current {
+            if self.originals.get(rel) != Some(bytes) {
+                if let Err(e) = self.docs.write_file(rel, bytes) {
+                    refused.push(format!("{}: {e}", rel.display()));
+                }
+            }
+        }
+        for rel in self.originals.keys() {
+            if !current.contains_key(rel) {
+                if let Err(e) = self.docs.remove_file(rel) {
+                    refused.push(format!("{}: {e}", rel.display()));
+                }
+            }
+        }
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!(
+                "enrichment results not written beneath the documentation directory: {}",
+                refused.join("; ")
+            )
+        }
+    }
+}
+
+impl Drop for StagedDocs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Walk the private copy. Only this process creates entries there.
+fn collect_staged_files(
+    base: &Path,
+    rel: &Path,
+    out: &mut BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(base.join(rel))? {
+        let entry = entry?;
+        let child = rel.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect_staged_files(base, &child, out)?;
+        } else if kind.is_file() {
+            out.insert(child, std::fs::read(entry.path())?);
+        }
+    }
+    Ok(())
+}
+
+/// A queue entry comes from `_meta/queue.json`, which the repository may
+/// supply: its page must be a relative path inside the documentation tree and
+/// its name a single component, or `join` would leave the tree.
+fn queue_entry_is_inside(entry: &QueueEntry) -> bool {
+    let page = Path::new(&entry.page_path);
+    let name = Path::new(&entry.page_name);
+    let normal = |p: &Path| {
+        !p.as_os_str().is_empty()
+            && p.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            && !p.to_string_lossy().contains(['\\', ':'])
+    };
+    normal(page) && normal(name) && name.components().count() == 1
+}
+
 /// Load LLM config from ~/.codeexplorer/chat-config.json
 pub(crate) fn load_llm_config() -> Option<LlmConfig> {
+    match load_llm_config_checked() {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("warning: {message}");
+            None
+        }
+    }
+}
+
+/// Like [`load_llm_config`] but tells "no config file" (`Ok(None)`) apart from
+/// "config file present but unusable" (`Err` with the path and the cause).
+pub(crate) fn load_llm_config_checked() -> Result<Option<LlmConfig>, String> {
     // Try multiple home directory sources for cross-platform compatibility
     let candidates = [
         std::env::var("USERPROFILE").ok(),
@@ -883,16 +1295,16 @@ pub(crate) fn load_llm_config() -> Option<LlmConfig> {
             .join(".codeexplorer")
             .join("chat-config.json");
         if config_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&config_path) {
-                let content = content.trim_start_matches('\u{feff}');
-                return serde_json::from_str(content)
-                    .ok()
-                    .map(hydrate_api_key_from_env);
-            }
+            let content = std::fs::read_to_string(&config_path)
+                .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
+            let content = content.trim_start_matches('\u{feff}');
+            return serde_json::from_str(content)
+                .map(|config| Some(hydrate_api_key_from_env(config)))
+                .map_err(|e| format!("cannot parse {}: {e}", config_path.display()));
         }
     }
 
-    None
+    Ok(None)
 }
 
 fn env_api_key_candidates(provider: &str) -> &'static [&'static str] {
@@ -1608,28 +2020,21 @@ fn collect_evidence(
         }
     };
 
-    // Pre-canonicalize the repo root once so we can verify every excerpt path
-    // stays inside it. A graph node `file_path` is normally a sanitized
-    // workspace-relative path, but the snapshot is just a JSON file in
-    // `.codeexplorer/` and could contain `..` segments if it was hand-crafted or
-    // came from a malicious source. Without this guard, the excerpt would be
-    // read from arbitrary filesystem locations and forwarded to the LLM.
-    let repo_root_canonical = std::fs::canonicalize(repo_path).ok();
+    // Excerpts are forwarded to the LLM. A graph node `file_path` comes from
+    // the snapshot in `.codeexplorer/`, which the repository may supply, and a
+    // source file may itself be a link. Read beneath the retained repository
+    // root only: no absolute or `..` path, no link, no hard link, no
+    // canonicalize-then-open race.
+    let repo_root = DocumentationDir::open(repo_path).ok();
 
     for (idx, node) in relevant_nodes.iter().enumerate() {
         // Try to read source code snippet
+        let source = repo_root.as_ref().and_then(|root| {
+            let rel = node.properties.file_path.replace('\\', "/");
+            root.read_text(Path::new(&rel)).ok().flatten()
+        });
         let excerpt = if !node.properties.file_path.is_empty() {
-            let source_path = repo_path.join(&node.properties.file_path);
-            let safe = match (
-                std::fs::canonicalize(&source_path).ok(),
-                repo_root_canonical.as_ref(),
-            ) {
-                (Some(canonical), Some(root)) => canonical.starts_with(root),
-                _ => false,
-            };
-            if !safe {
-                String::new()
-            } else if let Ok(source) = std::fs::read_to_string(&source_path) {
+            if let Some(source) = source {
                 let lines: Vec<&str> = source.lines().collect();
                 let start = node
                     .properties
@@ -1732,6 +2137,9 @@ fn call_structured_llm(
     config: &LlmConfig,
     timeout_secs: u64,
 ) -> Result<String> {
+    let mut adapted_body = body.clone();
+    config.adapt_enrichment_request(&mut adapted_body);
+    let body = &adapted_body;
     if let Some(cached) = try_cached_llm_response(page_path, body) {
         return Ok(cached);
     }
@@ -1752,15 +2160,18 @@ fn call_structured_llm(
             if !config.api_key.is_empty() {
                 req = req.header("Authorization", format!("Bearer {}", config.api_key));
             }
+            reserve_request(config, body)?;
             match req.send() {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
                         let j: serde_json::Value = resp.json()?;
-                        return Ok(j["choices"][0]["message"]["content"]
-                            .as_str()
-                            .ok_or_else(|| anyhow::anyhow!("No content field"))?
-                            .to_string());
+                        return compat::chat_completion_text(
+                            &j,
+                            &config.model,
+                            body["max_tokens"].as_u64().map(|n| n as u32),
+                        )
+                        .map_err(|e| anyhow::anyhow!(e));
                     } else if status.as_u16() == 503 || status.as_u16() == 429 {
                         if attempt + 1 < 5 {
                             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -1769,7 +2180,8 @@ fn call_structured_llm(
                     } else {
                         let body_text = resp.text().unwrap_or_else(|_| String::from("<no body>"));
                         let short = sanitize_llm_error_body(&body_text, &[&config.api_key], 500);
-                        return Err(anyhow::anyhow!("HTTP {} body={}", status, short));
+                        let _ = short;
+                        return Err(provider_error(config, status));
                     }
                 }
                 Err(e) => {
@@ -1866,10 +2278,11 @@ fn enrich_lead_closing(
             )},
         ],
         "max_tokens": config.section_max_tokens(),
-        "temperature": 0.3,
         "stream": false,
         "response_format": {"type": "json_object"},
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -1918,7 +2331,7 @@ fn enrich_single_section(
         .iter()
         .map(|e| (e, section_content.matches(e.title.as_str()).count()))
         .collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    scored.sort_by_key(|b| std::cmp::Reverse(b.1));
     let top_ev: Vec<&EvidenceRef> = scored.into_iter().take(5).map(|(e, _)| e).collect();
     let ev_ids: Vec<&str> = top_ev.iter().map(|e| e.id.as_str()).collect();
     let ev_ctx: String = top_ev
@@ -1968,10 +2381,11 @@ fn enrich_single_section(
             )},
         ],
         "max_tokens": config.section_max_tokens(),
-        "temperature": 0.3,
         "stream": false,
         "response_format": {"type": "json_object"},
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
     if !effort.is_empty() && effort != "none" {
         body["reasoning_effort"] = serde_json::Value::String(effort);
@@ -2013,7 +2427,7 @@ impl EvidenceDisplayGroup {
     fn css_class(self) -> &'static str {
         match self {
             Self::Code => "code",
-            Self::Documentation => "documentation",
+            Self::Documentation => tr("documentation", "docs"),
             Self::Screenshot => "screenshot",
         }
     }
@@ -2312,6 +2726,10 @@ fn inject_enrichment(
         return Err(anyhow::anyhow!("Enriched content too short"));
     }
 
+    // Normalizing Windows line endings alone is not applied enrichment.
+    if enriched.trim_end().lines().eq(content.trim_end().lines()) {
+        return Err(NoChanges.into());
+    }
     atomic_write_page(page_path, &enriched)?;
 
     let page_id = page_path
@@ -2397,8 +2815,7 @@ fn enrich_page_sectioned(
         config,
         &page_type,
         enrich_lang,
-    )
-    .unwrap_or_default();
+    )?;
 
     // Calls 1..N: one per section
     let mut section_augments: Vec<SectionAugment> = Vec::new();
@@ -2435,21 +2852,7 @@ fn enrich_page_sectioned(
             &page_type,
             enrich_lang,
             &required_fields,
-        )
-        .unwrap_or_else(|e| {
-            warn!("enrichment: section '{}' skipped ({})", section_key, e);
-            SectionAugment {
-                section_key: Some(section_key.clone()),
-                intro: None,
-                warning: None,
-                developer_tip: None,
-                code_example: None,
-                code_example_language: None,
-                architecture_note: None,
-                see_also: Vec::new(),
-                source_ids: Vec::new(),
-            }
-        });
+        )?;
         section_augments.push(aug);
     }
 
@@ -2709,15 +3112,15 @@ fn enrich_page_structured(
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
+    let max_tokens = config.enrichment_max_tokens();
     let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.3,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 3 / scope 6.1 — ask Gemini to enforce the schema
     // server-side via its OpenAI compatibility layer. The layer
@@ -2743,6 +3146,8 @@ fn enrich_page_structured(
     } else {
         serde_json::json!({ "type": "json_object" })
     };
+
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.2 — clamp reasoning_effort for enrichment.
     // Enrichment is a structured rewrite; high reasoning just
@@ -2798,7 +3203,7 @@ fn enrich_page_structured(
             //   - Retry-After: if present on 429, overrides computed delay
             //   - After 2 consecutive 503s: switch to json_object (lighter payload)
             //   - 10 max attempts
-            let max_attempts = profile.max_retries.max(9) as usize + 1; // at least 10
+            let max_attempts = profile.max_retries as usize + 1;
             let mut current_body = body.clone();
             let mut json_resp: Option<serde_json::Value> = None;
             let mut last_err: Option<anyhow::Error> = None;
@@ -2810,7 +3215,7 @@ fn enrich_page_structured(
             for attempt in 0..max_attempts {
                 if attempt > 0 {
                     // After 2 consecutive 503s, drop json_schema to reduce payload
-                    if consecutive_503 >= 2 {
+                    if consecutive_503 >= 2 && !config.is_anthropic() {
                         current_body["response_format"] =
                             serde_json::json!({ "type": "json_object" });
                         debug!("503 fallback: switched to json_object response_format");
@@ -2822,6 +3227,7 @@ fn enrich_page_structured(
                     req = req.header("Authorization", format!("Bearer {}", config.api_key));
                 }
 
+                reserve_request(config, &current_body)?;
                 match req.send() {
                     Ok(resp) if resp.status().is_success() => {
                         consecutive_503 = 0;
@@ -2845,7 +3251,7 @@ fn enrich_page_structured(
 
                         let err_body = resp.text().unwrap_or_default();
                         let snippet = sanitize_llm_error_body(&err_body, &[&config.api_key], 200);
-                        warn!("LLM HTTP {} — {}", status, snippet);
+                        warn!("LLM HTTP {} : requête refusée par le fournisseur", status);
 
                         if status_u16 == 503
                             || status_u16 == 429
@@ -2905,7 +3311,8 @@ fn enrich_page_structured(
                             continue;
                         }
                         // Non-retryable error — bail immediately
-                        return Err(anyhow::anyhow!("LLM error: {} — {}", status, snippet));
+                        let _ = snippet;
+                        return Err(provider_error(config, status));
                     }
                     Err(e) => {
                         last_err = Some(anyhow::anyhow!("LLM request: {}", e));
@@ -2927,15 +3334,15 @@ fn enrich_page_structured(
 
             let json_resp =
                 json_resp.ok_or_else(|| anyhow::anyhow!("No LLM response after retries"))?;
-            let raw = json_resp["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("No content"))?
-                .to_string();
+            let raw = compat::chat_completion_text(
+                &json_resp,
+                &config.model,
+                body["max_tokens"].as_u64().map(|n| n as u32),
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
 
             // Phase 4 / scope 7.3 — surface truncation explicitly.
-            let finish_reason = json_resp["choices"][0]["finish_reason"]
-                .as_str()
-                .unwrap_or("");
+            let finish_reason = compat::finish_reason(&json_resp).unwrap_or("");
             let was_truncated = finish_reason == "length";
             if was_truncated {
                 warn!(
@@ -3047,6 +3454,37 @@ fn enrich_page_structured(
     .map(Some)
 }
 
+/// Exercises the production structured enrichment path on a small public,
+/// synthetic page. No repository content is sent by `config test`.
+pub(crate) fn test_enrichment(config: &LlmConfig) -> Result<String> {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("ce-config-test-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(scratch.0.join("docs"))?;
+    let page = scratch.0.join("docs/overview.md");
+    let content = "# Test de documentation\n<!-- GNX:LEAD -->\n\n## Périmètre\nCette page synthétique teste le contrat JSON et l'insertion de prose. Aucun dépôt client n'est utilisé.\n";
+    std::fs::write(&page, content)?;
+    let graph = KnowledgeGraph::new();
+    let mut profile = get_profile("fast");
+    profile.max_retries = 0;
+    enrich_page_structured(&page, &graph, config, &scratch.0, &profile, "fr", false)?;
+    let enriched = std::fs::read_to_string(page)?;
+    let applied_lead = enriched
+        .split_once("<!-- GNX:LEAD -->")
+        .and_then(|(_, tail)| tail.trim_start().lines().next())
+        .is_some_and(|line| line.starts_with("> ") && line.len() > 2);
+    anyhow::ensure!(
+        enriched != content && applied_lead,
+        "Enrichment returned no applied lead; configuration is not ready"
+    );
+    Ok(enriched)
+}
+
 // ─── Freeform Enrichment (legacy fallback) ────────────────────────────
 
 fn build_freeform_system_prompt(entities: &[String]) -> String {
@@ -3140,15 +3578,15 @@ fn enrich_page_freeform(
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
+    let max_tokens = config.enrichment_max_tokens();
     let mut body = json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.3,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.3);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.2 — clamp reasoning_effort here too.
     let effort = clamp_enrichment_effort(&config.reasoning_effort);
@@ -3197,6 +3635,7 @@ fn enrich_page_freeform(
                 request = request.header("Authorization", format!("Bearer {}", config.api_key));
             }
 
+            reserve_request(config, &body)?;
             let response = match request.send() {
                 Ok(r) => r,
                 Err(e) => {
@@ -3209,8 +3648,8 @@ fn enrich_page_freeform(
                 let status = response.status();
                 let err = response.text().unwrap_or_default();
                 let err = sanitize_llm_error_body(&err, &[&config.api_key], 500);
-                last_err = Some(anyhow::anyhow!("LLM error ({}): {}", status, err));
-                continue;
+                let _ = err;
+                return Err(provider_error(config, status));
             }
 
             let json_resp: serde_json::Value = match response.json() {
@@ -3221,14 +3660,18 @@ fn enrich_page_freeform(
                 }
             };
 
-            match json_resp["choices"][0]["message"]["content"].as_str() {
-                Some(s) => {
-                    raw = Some(s.to_string());
+            match compat::chat_completion_text(
+                &json_resp,
+                &config.model,
+                body["max_tokens"].as_u64().map(|n| n as u32),
+            ) {
+                Ok(s) => {
+                    raw = Some(s);
                     last_err = None;
                     break;
                 }
-                None => {
-                    last_err = Some(anyhow::anyhow!("No content in LLM response"));
+                Err(e) => {
+                    last_err = Some(anyhow::anyhow!(e));
                 }
             }
         }
@@ -3326,15 +3769,15 @@ DOCUMENT ORIGINAL (pour comparaison) :
     // outputs. 65_536 is the hard cap of Gemini 2.5 Flash, so it
     // gives us every byte the API can deliver. The dynamic timeout
     // helper scales to ~466 s automatically for that budget.
-    let max_tokens_floor: u32 = config.monolithic_max_tokens_floor();
-    let max_tokens = config.max_tokens.max(max_tokens_floor);
-    let body = serde_json::json!({
+    let max_tokens = config.enrichment_max_tokens();
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.1,
         "stream": false
     });
+    config.apply_temperature(&mut body, 0.1);
+    config.adapt_enrichment_request(&mut body);
 
     // Phase 4 / scope 7.1 — dynamic timeout.
     let timeout = dynamic_timeout_secs(profile.timeout_secs, max_tokens);
@@ -3350,15 +3793,17 @@ DOCUMENT ORIGINAL (pour comparaison) :
             request = request.header("Authorization", format!("Bearer {}", config.api_key));
         }
 
-        let response = request.send()?;
+        reserve_request(config, &body)?;
+        let response = request
+            .send()
+            .map_err(|_| anyhow::anyhow!("Connexion au fournisseur LLM impossible"))?;
         if !response.status().is_success() {
-            return Ok(()); // Review failed, keep enriched version
+            return Err(provider_error(config, response.status()));
         }
 
         let json: serde_json::Value = response.json()?;
-        json["choices"][0]["message"]["content"]
-            .as_str()
-            .map(ToOwned::to_owned)
+        // A review that came back empty keeps the enriched version.
+        compat::chat_completion_text(&json, &config.model, None).ok()
     };
 
     if let Some(reviewed) = reviewed_owned.as_deref() {
@@ -3446,7 +3891,11 @@ fn retry_queued_pages(
                 // Too small will never succeed — drop it silently
             }
             Err(e) => {
-                println!(" {} ({})", "FAIL".red(), e);
+                println!(
+                    " {} (connexion ou réponse du fournisseur invalide)",
+                    "FAIL".red()
+                );
+                debug!("Internal enrichment failure: {}", e);
                 entry.attempts += 1;
                 entry.last_error = e.to_string();
                 still_failed.push(entry.clone());
@@ -3458,17 +3907,38 @@ fn retry_queued_pages(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct EnrichmentOptions<'a> {
+    pub profile: &'a str,
+    pub lang: &'a str,
+    pub citations: bool,
+}
+
 /// Process only the pages listed in `_meta/queue.json` (the `--retry-queue` mode).
 /// Skips the full corpus scan; useful when the user knows the API has recovered and
 /// wants to finish only the pages that previously failed.
 pub(super) fn run_enrichment_queue_only(
     graph: &KnowledgeGraph,
     repo_path: &Path,
-    enrich_profile: &str,
-    enrich_lang: &str,
-    enrich_citations: bool,
+    options: EnrichmentOptions,
     docs_dir: &Path,
     retry_at: Option<&str>,
+    policy: &RunPolicy,
+) -> Result<()> {
+    let staged = StagedDocs::open(docs_dir)?;
+    let result = retry_queue_in(graph, repo_path, options, staged.path(), retry_at, policy);
+    let published = staged.publish();
+    result.and(published)
+}
+
+/// Queue-only enrichment on the private copy made by [`StagedDocs`].
+fn retry_queue_in(
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    options: EnrichmentOptions,
+    docs_dir: &Path,
+    retry_at: Option<&str>,
+    policy: &RunPolicy,
 ) -> Result<()> {
     let meta_dir = docs_dir.join("_meta");
     let cache_dir = meta_dir.join("cache");
@@ -3476,7 +3946,14 @@ pub(super) fn run_enrichment_queue_only(
 
     let mut pending = load_queue(&queue_path);
     if pending.is_empty() {
-        println!("{} Queue vide — rien à relancer.", "OK".green());
+        println!("AUCUNE MODIFICATION APPLIQUÉE : queue vide.");
+        std::fs::create_dir_all(&meta_dir)?;
+        std::fs::write(
+            meta_dir.join("enrichment.json"),
+            serde_json::to_vec_pretty(
+                &json!({"status":"no_changes","pages_modified":0,"pages_unchanged":0,"requests":0,"reserved_tokens":0,"token_budget":policy.token_budget}),
+            )?,
+        )?;
         return Ok(());
     }
 
@@ -3488,28 +3965,28 @@ pub(super) fn run_enrichment_queue_only(
     let config = match load_llm_config() {
         Some(cfg) => cfg,
         None => {
-            println!(
-                "{} Aucune config LLM. Créez ~/.codeexplorer/chat-config.json.",
-                "WARN".yellow()
-            );
-            return Ok(());
+            anyhow::bail!("Aucune configuration LLM : configurez le fournisseur avant de relancer l’enrichissement.");
         }
     };
 
-    let profile = get_profile_with_overrides(enrich_profile, &config);
+    let config = prepare_config(config, policy)?;
+
+    let profile = get_profile_with_overrides(options.profile, &config);
     println!(
         "{} Relance de {} page(s) en queue ({}) [profile: {}]",
         "→".cyan(),
         pending.len(),
         config.model,
-        enrich_profile
+        options.profile
     );
 
     // Load existing provenance entries to merge into
     let prov_path = meta_dir.join("provenance.json");
     let mut provenance_entries: Vec<ProvenanceEntry> = load_provenance_entries(&prov_path);
 
-    let mut still_failed: Vec<QueueEntry> = Vec::new();
+    let still_failed: Vec<QueueEntry> = Vec::new();
+    let mut applied = 0;
+    let mut unchanged = 0;
 
     for entry in pending.iter_mut() {
         let page_path = docs_dir.join(&entry.page_path);
@@ -3535,10 +4012,11 @@ pub(super) fn run_enrichment_queue_only(
             &config,
             repo_path,
             &profile,
-            enrich_lang,
-            enrich_citations,
+            options.lang,
+            options.citations,
         ) {
             Ok(Some(prov)) => {
+                applied += 1;
                 println!(" {} ({} evidence)", "OK".green(), prov.evidence_refs.len());
                 let enriched_hash = get_page_hash(&page_path);
                 write_cache(&cache_dir, page_name, &enriched_hash);
@@ -3547,11 +4025,16 @@ pub(super) fn run_enrichment_queue_only(
             Ok(None) => {
                 println!(" {} (too small — dropping)", "SKIP".yellow());
             }
+            Err(e) if e.downcast_ref::<NoChanges>().is_some() => {
+                println!(" AUCUNE MODIFICATION APPLIQUÉE");
+                unchanged += 1;
+            }
             Err(e) => {
-                println!(" {} ({})", "FAIL".red(), e);
-                entry.attempts += 1;
-                entry.last_error = e.to_string();
-                still_failed.push(entry.clone());
+                save_run_status(docs_dir, &config, 0, 0, "failed")?;
+                let _ = e;
+                anyhow::bail!(
+                    "Erreur du fournisseur LLM : vérifiez la connexion et le format de réponse."
+                );
             }
         }
 
@@ -3575,17 +4058,94 @@ pub(super) fn run_enrichment_queue_only(
             still_failed.len()
         );
     }
+    save_run_status(
+        docs_dir,
+        &config,
+        applied,
+        unchanged,
+        if applied == 0 {
+            "no_changes"
+        } else {
+            "applied"
+        },
+    )?;
+    if applied == 0 {
+        println!("AUCUNE MODIFICATION APPLIQUÉE");
+    } else {
+        println!("APPLIED : {} page(s)", applied);
+    }
     Ok(())
 }
 
-/// Run LLM enrichment on all generated docs if enabled (structured mode with provenance).
-// Called from 6 generate sub-commands (modules, processes, top-level, …).
-// Args come from CLI flags + pipeline context — no natural grouping that
-// callers would share. Refactoring would shuffle 6 callsites for a clippy
-// rule, not for design.
-#[allow(clippy::too_many_arguments)]
+// GNX hooks are optional insertion points, not missing deterministic content.
+// Keep them for an explicitly requested enrichment; omit them from offline delivery.
+fn finalize_offline_pages(docs_dir: &Path) -> Result<()> {
+    let hook = regex::Regex::new(r"(?m)^[ \t]*<!-- GNX:[^>\r\n]*-->[ \t]*\r?\n?")?;
+    for dir in [
+        docs_dir.to_path_buf(),
+        docs_dir.join("modules"),
+        docs_dir.join("processes"),
+    ] {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file()
+                || entry.path().extension().and_then(|s| s.to_str()) != Some("md")
+            {
+                continue;
+            }
+            let path = entry.path();
+            let original = std::fs::read_to_string(&path)?;
+            let finished = hook.replace_all(&original, "");
+            if finished != original {
+                std::fs::write(path, finished.as_bytes())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run configured enrichment or finish offline pages.
 pub(super) fn run_enrichment_if_enabled(
     enrich: bool,
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    options: EnrichmentOptions,
+    docs_dir: &Path,
+    retry_at: Option<&str>,
+    policy: &RunPolicy,
+) -> Result<()> {
+    if !enrich {
+        return finalize_offline_pages(docs_dir);
+    }
+
+    let config = match load_llm_config() {
+        Some(cfg) => cfg,
+        None => {
+            anyhow::bail!("Aucun fournisseur LLM configuré. Configurez chat-config.json ou générez sans --enrich.");
+        }
+    };
+
+    let config = prepare_config(config, policy)?;
+    run_enrichment_with_config(
+        &config,
+        graph,
+        repo_path,
+        options.profile,
+        options.lang,
+        options.citations,
+        docs_dir,
+        retry_at,
+    )
+}
+
+/// Body of [`run_enrichment_if_enabled`] once the LLM config is known. Tests
+/// call it directly with a local endpoint instead of the user's HOME config.
+#[allow(clippy::too_many_arguments)]
+fn run_enrichment_with_config(
+    config: &LlmConfig,
     graph: &KnowledgeGraph,
     repo_path: &Path,
     enrich_profile: &str,
@@ -3594,35 +4154,35 @@ pub(super) fn run_enrichment_if_enabled(
     docs_dir: &Path,
     retry_at: Option<&str>,
 ) -> Result<()> {
-    if !enrich {
-        return Ok(());
-    }
+    let staged = StagedDocs::open(docs_dir)?;
+    let result = enrich_docs_in(
+        config,
+        graph,
+        repo_path,
+        enrich_profile,
+        enrich_lang,
+        enrich_citations,
+        staged.path(),
+        retry_at,
+    );
+    // Publish what was enriched even if a later page failed, as before.
+    let published = staged.publish();
+    result.and(published)
+}
 
-    let config = match load_llm_config() {
-        Some(cfg) => cfg,
-        None => {
-            println!(
-                "{} No LLM configured. Skipping enrichment.",
-                "WARN".yellow()
-            );
-            println!("  Create ~/.codeexplorer/chat-config.json with:");
-            println!();
-            println!("  {{");
-            println!("    \"provider\": \"gemini\",");
-            println!("    \"api_key\": \"YOUR_API_KEY\",");
-            println!(
-                "    \"base_url\": \"https://generativelanguage.googleapis.com/v1beta/openai\","
-            );
-            println!("    \"model\": \"gemini-2.5-flash\",");
-            println!("    \"max_tokens\": 8192,");
-            println!("    \"reasoning_effort\": \"high\"");
-            println!("  }}");
-            println!();
-            println!("  Supported: Gemini, OpenAI, Anthropic, OpenRouter, Ollama");
-            return Ok(());
-        }
-    };
-
+/// Enrichment proper. `docs_dir` is the private copy made by [`StagedDocs`].
+#[allow(clippy::too_many_arguments)]
+fn enrich_docs_in(
+    config: &LlmConfig,
+    graph: &KnowledgeGraph,
+    repo_path: &Path,
+    enrich_profile: &str,
+    enrich_lang: &str,
+    enrich_citations: bool,
+    docs_dir: &Path,
+    retry_at: Option<&str>,
+) -> Result<()> {
+    let config = config.clone();
     let profile = get_profile_with_overrides(enrich_profile, &config);
 
     println!(
@@ -3683,6 +4243,40 @@ pub(super) fn run_enrichment_if_enabled(
         }
     }
 
+    // Lower bound for the first pass only: retries/reviews and input add to it.
+    // Refuse an unusable nominal budget BEFORE the first potentially paid request.
+    let mut eligible = 0u64;
+    let mut minimum = 0u64;
+    for page in &pages {
+        let name = page.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if is_cached(&cache_dir, name, &get_page_hash(page)) {
+            continue;
+        }
+        let content = std::fs::read_to_string(page)?;
+        if content.len() < 100 {
+            continue;
+        }
+        let effective = config.for_payload(content.len());
+        let output = if content.len() >= 50_000 {
+            effective.section_max_tokens()
+        } else {
+            effective
+                .monolithic_max_tokens_floor()
+                .max(effective.max_tokens)
+        };
+        eligible += 1;
+        minimum = minimum.saturating_add(u64::from(output));
+    }
+    let token_limit = config
+        .budget
+        .as_ref()
+        .map(|b| b.lock().map(|b| b.limit).unwrap_or(0))
+        .unwrap_or(u64::MAX);
+    if minimum > token_limit {
+        save_run_status(docs_dir, &config, 0, 0, "failed")?;
+        anyhow::bail!("Plafond insuffisant avant tout envoi : minimum {} jetons de sortie pour {} pages (plancher {}). Ajoutez les entrées, reprises et revues avec --enrich-token-budget ; budget actuel {}.", minimum, eligible, config.monolithic_max_tokens_floor(), token_limit);
+    }
+
     // Sort: leaf pages first, then overview/architecture last
     pages.sort_by(|a, b| {
         let pa = classify_page(a);
@@ -3695,7 +4289,7 @@ pub(super) fn run_enrichment_if_enabled(
             PageType::Architecture => 4,
             PageType::Overview => 5,
         };
-        order(pa).cmp(&order(pb))
+        order(pa).cmp(&order(pb)).then_with(|| a.cmp(b))
     });
 
     for page_path in &pages {
@@ -3733,6 +4327,12 @@ pub(super) fn run_enrichment_if_enabled(
             enrich_citations,
         ) {
             Ok(Some(prov)) => {
+                if std::fs::read_to_string(page_path)?.trim_end() == original_content.trim_end() {
+                    println!(" AUCUNE MODIFICATION APPLIQUÉE");
+                    skipped += 1;
+                    continue;
+                }
+
                 println!(" {} ({} evidence)", "OK".green(), prov.evidence_refs.len());
                 // Remove from failure queue if it was there.
                 pending_queue.retain(|q| q.page_name != page_name);
@@ -3767,28 +4367,20 @@ pub(super) fn run_enrichment_if_enabled(
                 println!(" {} (too small)", "SKIP".yellow());
                 skipped += 1;
             }
-            Err(e) => {
-                println!(" {} ({})", "SKIP".yellow(), e);
+            Err(e) if e.downcast_ref::<NoChanges>().is_some() => {
+                println!(" AUCUNE MODIFICATION APPLIQUÉE");
+                pending_queue.retain(|q| q.page_name != page_name);
                 skipped += 1;
-                // Upsert into failure queue so this page can be retried.
-                let rel_path = page_path
-                    .strip_prefix(docs_dir)
-                    .unwrap_or(page_path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if let Some(existing) = pending_queue.iter_mut().find(|q| q.page_name == page_name)
-                {
-                    existing.attempts += 1;
-                    existing.last_error = e.to_string();
+            }
+            Err(e) => {
+                let message = if let Some(shared) = &config.budget {
+                    shared.lock().ok().and_then(|b|b.failure.clone()).unwrap_or_else(|| "Échec de l'enrichissement : vérifiez la connexion et le format de réponse du fournisseur.".to_string())
                 } else {
-                    pending_queue.push(QueueEntry {
-                        page_name: page_name.to_string(),
-                        page_path: rel_path,
-                        attempts: 1,
-                        last_error: e.to_string(),
-                        queued_at: chrono::Utc::now().to_rfc3339(),
-                    });
-                }
+                    "Échec de l'enrichissement".to_string()
+                };
+                save_run_status(docs_dir, &config, enriched_count, skipped, "failed")?;
+                let _ = e;
+                anyhow::bail!("{}", message);
             }
         }
     }
@@ -3834,7 +4426,11 @@ pub(super) fn run_enrichment_if_enabled(
                         println!(" {} (too small)", "SKIP".yellow());
                     }
                     Err(e) => {
-                        println!(" {} ({})", "FAIL".red(), e);
+                        println!(
+                            " {} (connexion ou réponse du fournisseur invalide)",
+                            "FAIL".red()
+                        );
+                        debug!("Internal enrichment failure: {}", e);
                         entry.attempts += 1;
                         entry.last_error = e.to_string();
                         still_failed.push(entry.clone());
@@ -3878,12 +4474,31 @@ pub(super) fn run_enrichment_if_enabled(
 
     println!(
         "{} Enrichment: {} enriched, {} cached, {} skipped",
-        "OK".green(),
+        if enriched_count == 0 {
+            "UNCHANGED".yellow()
+        } else {
+            "APPLIED".green()
+        },
         enriched_count,
         cached_count,
         skipped
     );
 
+    let status = if enriched_count == 0 {
+        "no_changes"
+    } else {
+        "applied"
+    };
+    save_run_status(
+        docs_dir,
+        &config,
+        enriched_count,
+        skipped + cached_count,
+        status,
+    )?;
+    if enriched_count == 0 {
+        println!("AUCUNE MODIFICATION APPLIQUÉE");
+    }
     Ok(())
 }
 
@@ -4084,8 +4699,10 @@ mod tests {
             step: None,
         });
 
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-rag-screenshot-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-rag-screenshot-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(root.join("src")).expect("repo dir");
         std::fs::write(root.join("src/commission.rs"), "fn commission() {}\n").expect("source");
 
@@ -4164,8 +4781,10 @@ mod tests {
 
     #[test]
     fn inject_enrichment_renders_used_sources_by_evidence_type() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-used-sources-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-used-sources-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&root).expect("repo dir");
         let page = root.join("commission.md");
         std::fs::write(
@@ -4266,6 +4885,25 @@ mod tests {
     }
 
     #[test]
+    fn crlf_without_matching_anchors_is_not_applied_enrichment() {
+        let directory = tempfile::tempdir().unwrap();
+        let page = directory.path().join("overview.md");
+        let content = "# Page\r\n\r\nUne page sans ancre d'enrichissement.\r\n";
+        std::fs::write(&page, content).unwrap();
+        let payload: EnrichedPayload = serde_json::from_value(json!({
+            "lead": "Prose sans ancre correspondante.",
+            "section_augments": [],
+            "related_pages": []
+        }))
+        .unwrap();
+        let error = inject_enrichment(&page, content, &payload, vec![], false, "fr", "test")
+            .err()
+            .expect("normalizing CRLF alone must not report applied enrichment");
+        assert!(error.is::<NoChanges>());
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), content);
+    }
+
+    #[test]
     fn freeform_system_prompt_keeps_markdown_out_of_system_role() {
         let prompt = build_freeform_system_prompt(&["LetterController".to_string()]);
 
@@ -4357,7 +4995,8 @@ mod tests {
     fn test_llm_cache_roundtrip_in_docs_tree() {
         // Build a minimal docs/ tree so meta_dir_for can resolve _meta/
         // relative to it, then store and retrieve a fake LLM response.
-        let root = std::env::temp_dir().join(format!("code-explorer-enr-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-enr-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         let page_dir = docs_dir.join("modules");
         std::fs::create_dir_all(&page_dir).unwrap();
@@ -4402,7 +5041,8 @@ mod tests {
 
     #[test]
     fn test_dump_debug_raw_writes_to_meta_debug() {
-        let root = std::env::temp_dir().join(format!("code-explorer-debug-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-debug-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         std::fs::create_dir_all(&docs_dir).unwrap();
         let page = docs_dir.join("broken.md");
@@ -4598,6 +5238,150 @@ mod tests {
         assert_eq!(get_profile("strict").min_gap_ms, 0);
     }
 
+    /// Four reservations and the unbounded ChatGPT refusal; each entry path has its own regression.
+    fn assert_transport_budget(path: &str) {
+        use std::io::{Read, Write};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let count = Arc::new(AtomicUsize::new(0));
+        let flag = stop.clone();
+        let hits = count.clone();
+        let server = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                if let Ok((mut socket, _)) = listener.accept() {
+                    socket
+                        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                        .unwrap();
+                    let mut data = [0; 65536];
+                    let _ = socket.read(&mut data);
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let text = if String::from_utf8_lossy(&data).starts_with("POST /responses") {
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Good document\"}\n\ndata: [DONE]\n\n".to_string()
+                    } else {
+                        serde_json::json!({"choices":[{"message":{"content":"{\"lead\":\"A complete lead from the fixture\",\"section_augments\":[],\"related_pages\":[]}"}}]}).to_string()
+                    };
+                    let reply=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",text.len(),text);
+                    let _ = socket.write_all(reply.as_bytes());
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        });
+        let mut config=parse_llm_config(&serde_json::json!({"provider":"ollama","model":"local","base_url":url,"max_tokens":256,"enrichment":{"monolithic_max_tokens_floor":256}}).to_string());
+        config.budget = Some(Arc::new(std::sync::Mutex::new(TokenBudget {
+            limit: 0,
+            ..Default::default()
+        })));
+        let dir = std::env::temp_dir().join(format!("ce-wire-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("overview.md");
+        std::fs::write(
+            &page,
+            format!(
+                "# Page\n<!-- GNX:LEAD -->\n{}",
+                "A source-backed reference paragraph. ".repeat(10)
+            ),
+        )
+        .unwrap();
+        let mut profile = get_profile("fast");
+        profile.max_retries = 0;
+        let body = serde_json::json!({"model":"local","messages":[{"role":"user","content":"fixture"}],"max_tokens":256,"max_output_tokens":256});
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            tokio::task::block_in_place(|| match path {
+                "responses" => send_chatgpt_responses_text(
+                    &body,
+                    &config,
+                    2,
+                    1,
+                    &crate::auth::ChatGptAuth {
+                        access_token: "fixture".into(),
+                        account_id: None,
+                        email: None,
+                        plan_type: None,
+                        is_fedramp: false,
+                    },
+                    &format!("{url}/responses"),
+                )
+                .map(|_| ()),
+                "section" => call_structured_llm(&page, &body, &config, 2).map(|_| ()),
+                "monolithic" => enrich_page_structured(
+                    &page,
+                    &KnowledgeGraph::new(),
+                    &config,
+                    &dir,
+                    &profile,
+                    "fr",
+                    false,
+                )
+                .map(|_| ()),
+                "freeform" => enrich_page_freeform(&page, &KnowledgeGraph::new(), &config, 0),
+                "review" => review_enriched_page(&page, "original", &config, &profile),
+                _ => panic!("unknown transport"),
+            })
+        });
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            0,
+            "{path}: request sent despite exhausted budget"
+        );
+        assert!(
+            result.unwrap_err().to_string().contains("Plafond"),
+            "{path}: reservation missing"
+        );
+    }
+    #[test]
+    fn review_chatgpt_budget_refused_before_authentication() {
+        let mut config = parse_llm_config(
+            r#"{"provider":"chatgpt","model":"fixture","base_url":"https://chatgpt.com","max_tokens":256}"#,
+        );
+        config.budget = Some(std::sync::Arc::new(std::sync::Mutex::new(TokenBudget {
+            limit: 0,
+            ..Default::default()
+        })));
+        let error = call_chatgpt_responses_text_blocking(
+            &serde_json::json!({"max_tokens":256}),
+            &config,
+            1,
+            1,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("maximum de sortie"));
+        assert!(!error.to_string().contains("login"));
+    }
+
+    #[test]
+    fn review_transport_responses_budget() {
+        assert_transport_budget("responses");
+    }
+    #[test]
+    fn review_transport_section_budget() {
+        assert_transport_budget("section");
+    }
+    #[test]
+    fn review_transport_monolithic_budget() {
+        assert_transport_budget("monolithic");
+    }
+    #[test]
+    fn review_transport_freeform_budget() {
+        assert_transport_budget("freeform");
+    }
+    #[test]
+    fn review_transport_review_budget() {
+        assert_transport_budget("review");
+    }
     fn parse_llm_config(json: &str) -> LlmConfig {
         serde_json::from_str(json).expect("LlmConfig parse failed")
     }
@@ -4878,5 +5662,343 @@ mod tests {
         assert_eq!(merged.timeout_secs, raw.timeout_secs);
         assert_eq!(merged.min_gap_ms, raw.min_gap_ms);
         assert_eq!(merged.use_json_schema, raw.use_json_schema);
+    }
+
+    /// Local OpenAI-compatible endpoint: records every request body and
+    /// answers with a minimal valid payload (an invalid one would queue the
+    /// page and trigger the 30-second retry window).
+    #[cfg(unix)]
+    struct FakeLlm {
+        base_url: String,
+        bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    #[cfg(unix)]
+    impl FakeLlm {
+        fn start() -> Self {
+            use std::io::{BufRead, BufReader, Read};
+            use std::sync::atomic::Ordering;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (seen, halt) = (bodies.clone(), stop.clone());
+            let thread = std::thread::spawn(move || {
+                let content = json!({"lead": "Lead factice.", "section_augments": []}).to_string();
+                let answer = json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": content}}]})
+                .to_string();
+                while !halt.load(Ordering::SeqCst) {
+                    let Ok((stream, _)) = listener.accept() else {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':') {
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; length];
+                    let _ = reader.read_exact(&mut body);
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).into_owned());
+                    let mut stream = stream;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        answer.len(),
+                        answer
+                    );
+                }
+            });
+            Self {
+                base_url,
+                bodies,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeLlm {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enrichment_never_reads_or_replaces_pages_outside_the_docs_tree() {
+        use std::os::unix::fs::MetadataExt;
+        const CANARY: &str = "CANARY-ENRICH-OUTSIDE";
+        const CONTROL: &str = "CONTROL-ENRICH-LEGIT";
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-enrich-links-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo = root.join("repo");
+        let docs = repo.join(".codeexplorer").join("docs");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(docs.join("_meta")).unwrap();
+        std::fs::create_dir_all(outside.join("dir")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+        for name in ["long.md", "dir/long.md", "hard.md", "queued.md"] {
+            let secret = format!(
+                "# Secret {name}\n\n{}",
+                format!("{CANARY} {name}\n").repeat(20)
+            );
+            std::fs::write(outside.join(name), secret).unwrap();
+        }
+        std::fs::write(
+            docs.join("legit.md"),
+            format!(
+                "# Legit\n\n<!-- GNX:LEAD -->\n\n{}",
+                format!("{CONTROL} paragraphe.\n").repeat(10)
+            ),
+        )
+        .unwrap();
+        // A page that is a link, a page directory that is a link, a hard
+        // link, and a queue entry that names an absolute path.
+        std::os::unix::fs::symlink(outside.join("long.md"), docs.join("leak.md")).unwrap();
+        std::os::unix::fs::symlink(outside.join("dir"), docs.join("modules")).unwrap();
+        std::fs::hard_link(outside.join("hard.md"), docs.join("hard.md")).unwrap();
+        std::fs::write(
+            docs.join("_meta/queue.json"),
+            json!([{"page_name": "queued", "page_path": outside.join("queued.md"),
+                "attempts": 1, "last_error": "x", "queued_at": "2026-10-09T00:00:00Z"}])
+            .to_string(),
+        )
+        .unwrap();
+        let identity = |p: &Path| {
+            let m = std::fs::metadata(p).unwrap();
+            (
+                m.ino(),
+                m.ctime(),
+                m.ctime_nsec(),
+                std::fs::read_to_string(p).unwrap(),
+            )
+        };
+        let watched = ["long.md", "dir/long.md", "hard.md", "queued.md"].map(|n| outside.join(n));
+        let before: Vec<_> = watched.iter().map(|p| identity(p)).collect();
+
+        let llm = FakeLlm::start();
+        let config = parse_llm_config(&format!(
+            r#"{{"provider": "openai", "api_key": "sk-test", "base_url": "{}",
+                "model": "fake", "max_tokens": 1024}}"#,
+            llm.base_url
+        ));
+        let result = run_enrichment_with_config(
+            &config,
+            &KnowledgeGraph::new(),
+            &repo,
+            "quality",
+            "fr",
+            false,
+            &docs,
+            None,
+        );
+        let bodies = llm.bodies.lock().unwrap().clone();
+        drop(llm);
+        let after: Vec<_> = watched.iter().map(|p| identity(p)).collect();
+        let leak_is_link = std::fs::symlink_metadata(docs.join("leak.md"))
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let modules_is_link = std::fs::symlink_metadata(docs.join("modules"))
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let legit_enriched = std::fs::read_to_string(docs.join("legit.md"))
+            .unwrap()
+            .contains("Lead factice.");
+        // The foreign entry is dropped, so the emptied queue is removed.
+        let queue_removed = !docs.join("_meta/queue.json").exists();
+        let _ = std::fs::remove_dir_all(&root);
+
+        result.expect("enrichment run");
+        assert!(queue_removed, "emptied queue.json still published");
+        let leaked = bodies.iter().filter(|b| b.contains(CANARY)).count();
+        assert_eq!(
+            leaked, 0,
+            "{leaked} request(s) carried a page from outside the docs tree"
+        );
+        assert!(
+            bodies.iter().any(|b| b.contains(CONTROL)),
+            "legitimate page not sent"
+        );
+        assert!(legit_enriched, "legitimate page not enriched");
+        assert!(leak_is_link, "the linked page was replaced");
+        assert!(modules_is_link, "the linked page directory was replaced");
+        assert_eq!(
+            before, after,
+            "a file outside the docs tree was replaced or modified"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enrichment_metadata_is_never_written_through_a_link() {
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-enrich-meta-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let docs = root.join("repo/.codeexplorer/docs");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(
+            docs.join("legit.md"),
+            format!(
+                "# Legit\n\n<!-- GNX:LEAD -->\n\n{}",
+                "Paragraphe légitime.\n".repeat(10)
+            ),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, docs.join("_meta")).unwrap();
+
+        let llm = FakeLlm::start();
+        let config = parse_llm_config(&format!(
+            r#"{{"provider": "openai", "api_key": "sk-test", "base_url": "{}",
+                "model": "fake", "max_tokens": 1024}}"#,
+            llm.base_url
+        ));
+        let result = run_enrichment_with_config(
+            &config,
+            &KnowledgeGraph::new(),
+            &root.join("repo"),
+            "quality",
+            "fr",
+            false,
+            &docs,
+            None,
+        );
+        drop(llm);
+        let written_outside: Vec<_> = std::fs::read_dir(&outside).unwrap().flatten().collect();
+        let meta_is_link = std::fs::symlink_metadata(docs.join("_meta"))
+            .unwrap()
+            .file_type()
+            .is_symlink();
+        let legit_enriched = std::fs::read_to_string(docs.join("legit.md"))
+            .unwrap()
+            .contains("Lead factice.");
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(
+            written_outside.is_empty(),
+            "metadata written through the _meta link"
+        );
+        assert!(meta_is_link);
+        assert!(legit_enriched, "the page itself is still published");
+        let err = result.expect_err("the refused metadata write must be reported");
+        assert!(err.to_string().contains("_meta/provenance.json"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn evidence_excerpts_are_read_beneath_the_repository_only() {
+        const CANARY: &str = "CANARY-EVIDENCE-OUTSIDE";
+        let root =
+            std::env::temp_dir().join(format!("code-explorer-evidence-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let body = format!("fn secret() {{ \"{CANARY}\" }}\n").repeat(5);
+        for name in ["linked.rs", "hard.rs", "climb.rs", "abs.rs"] {
+            std::fs::write(outside.join(name), &body).unwrap();
+        }
+        std::fs::write(
+            repo.join("src/legit.rs"),
+            "fn legit_marker() {}\n".repeat(5),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.join("linked.rs"), repo.join("src/linked.rs")).unwrap();
+        std::fs::hard_link(outside.join("hard.rs"), repo.join("src/hard.rs")).unwrap();
+        let abs = outside.join("abs.rs").to_string_lossy().into_owned();
+        let sources = [
+            ("LegitHelper", "src/legit.rs"),
+            ("LinkedHelper", "src/linked.rs"),
+            ("HardHelper", "src/hard.rs"),
+            ("ClimbHelper", "../outside/climb.rs"),
+            ("AbsHelper", abs.as_str()),
+        ];
+        let mut graph = KnowledgeGraph::new();
+        for (name, path) in sources {
+            graph.add_node(GraphNode {
+                id: format!("Method:{name}"),
+                label: NodeLabel::Method,
+                properties: NodeProperties {
+                    name: name.to_string(),
+                    file_path: path.to_string(),
+                    start_line: Some(1),
+                    end_line: Some(5),
+                    ..Default::default()
+                },
+            });
+        }
+        let page = sources.map(|(name, _)| name).join(" ");
+        let evidence = collect_evidence(&graph, Path::new("helpers.md"), &repo, 8, &page);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(evidence.iter().any(|e| e.excerpt.contains("legit_marker")));
+        for e in &evidence {
+            assert!(
+                !e.excerpt.contains(CANARY),
+                "{} leaked {}",
+                e.title,
+                e.file_path
+            );
+        }
+    }
+    #[test]
+    fn regression_budget_is_shared_across_retries_and_models() {
+        let config = parse_llm_config(
+            r#"{"provider":"ollama","base_url":"http://127.0.0.1:11434/v1","model":"local","max_tokens":10}"#,
+        );
+        let body = json!({"messages":[{"role":"user","content":"bonjour"}],"max_tokens":10});
+        let reservation = serde_json::to_vec(&body).unwrap().len() as u64 + 10;
+        let config = prepare_config(
+            config,
+            &RunPolicy {
+                allow_external_ai: false,
+                token_budget: reservation * 2,
+            },
+        )
+        .unwrap();
+        reserve_request(&config, &body).unwrap();
+        let mut another_model = config.clone();
+        another_model.model = "another".into();
+        reserve_request(&another_model, &body).unwrap();
+        assert!(reserve_request(&config, &body)
+            .unwrap_err()
+            .to_string()
+            .contains("Plafond"));
+        let budget = config.budget.unwrap();
+        let b = budget.lock().unwrap();
+        assert_eq!(b.requests, 2);
+        assert_eq!(b.reserved, reservation * 2);
+    }
+    #[test]
+    fn regression_ollama_label_cannot_authorize_external_source_transfer() {
+        let config = parse_llm_config(
+            r#"{"provider":"ollama","base_url":"https://example.invalid/v1","model":"local","max_tokens":10}"#,
+        );
+        assert!(prepare_config(config, &RunPolicy::default()).is_err());
     }
 }

@@ -69,7 +69,6 @@ export function MermaidBlock({ text }: Props) {
           if (cancelled) return;
           const purified = DOMPurify.sanitize(fallback.svg, {
             USE_PROFILES: { svg: true, svgFilters: true },
-            ADD_TAGS: ['foreignObject'],
           });
           setRenderState({ text, theme, mode: 'fallback', svg: purified, error: null });
           return;
@@ -84,6 +83,7 @@ export function MermaidBlock({ text }: Props) {
             fontFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
             securityLevel: 'strict',
             flowchart: {
+              htmlLabels: false,
               curve: 'basis',
               padding: 18,
               useMaxWidth: false,
@@ -97,7 +97,6 @@ export function MermaidBlock({ text }: Props) {
         if (cancelled) return;
         const purified = DOMPurify.sanitize(rendered, {
           USE_PROFILES: { svg: true, svgFilters: true },
-          ADD_TAGS: ['foreignObject'],
         });
         setRenderState({ text, theme, mode: 'mermaid', svg: purified, error: null });
       } catch (e) {

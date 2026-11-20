@@ -437,9 +437,8 @@ fn compute_hotspot_intersection(
 }
 
 fn collect_changed_files(repo_path: &std::path::Path) -> Vec<String> {
-    let modified = std::process::Command::new("git")
+    let modified = code_explorer_core::storage::git::command(repo_path)
         .args(["diff", "--name-only", "HEAD"])
-        .current_dir(repo_path)
         .output();
     let mut files: Vec<String> = match modified {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
@@ -449,9 +448,8 @@ fn collect_changed_files(repo_path: &std::path::Path) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     };
-    let untracked = std::process::Command::new("git")
+    let untracked = code_explorer_core::storage::git::command(repo_path)
         .args(["ls-files", "--others", "--exclude-standard"])
-        .current_dir(repo_path)
         .output();
     if let Ok(o) = untracked {
         if o.status.success() {

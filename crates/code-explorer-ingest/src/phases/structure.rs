@@ -2,6 +2,7 @@ use std::path::Path;
 
 use code_explorer_core::config::exclusions::ExclusionRules;
 use code_explorer_core::config::languages::SupportedLanguage;
+use code_explorer_core::config::third_party::{classify, is_manifest_name, Manifests};
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
@@ -23,9 +24,32 @@ pub fn walk_repository(repo_path: &Path) -> Result<Vec<FileEntry>, crate::Ingest
     walk_repository_with(repo_path, &ExclusionRules::for_repo(repo_path))
 }
 
+/// Restore the exact walk rules saved by `analyze`, or use repository defaults
+/// for indexes written before those options were persisted.
+pub fn saved_exclusion_rules(
+    repo_path: &Path,
+    saved: &serde_json::Value,
+) -> code_explorer_core::config::exclusions::ExclusionRules {
+    use code_explorer_core::config::exclusions::ExclusionRules;
+    let options = &saved["source_options"];
+    let restored = || -> Option<ExclusionRules> {
+        let patterns: Vec<_> = options["exclude_patterns"]
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let includes: Vec<_> = options["include_patterns"]
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        Some(ExclusionRules::from_parts(false, &patterns, &includes))
+    };
+    restored().unwrap_or_else(|| ExclusionRules::for_repo(repo_path))
+}
+
 /// Build the walker every phase shares: `.gitignore` plus `rules`, with
-/// excluded directories **pruned** rather than filtered after the fact — a
-/// 2.2 GB `node_modules/` that git does not ignore is never descended into.
+/// explicitly excluded directories **pruned** rather than filtered after the fact.
 pub fn build_walker(repo_path: &Path, rules: &ExclusionRules) -> ignore::Walk {
     use ignore::WalkBuilder;
 
@@ -113,6 +137,9 @@ pub fn scan_candidates(
     let mut per_dir: HashMap<String, DirTally> = HashMap::new();
     let mut scan = CandidateScan::default();
 
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     for result in build_walker(repo_path, rules) {
         let entry = result.map_err(|e| crate::IngestError::PhaseError {
             phase: "structure".to_string(),
@@ -132,8 +159,8 @@ pub fn scan_candidates(
             .metadata()
             .map(|m| m.len())
             .unwrap_or_else(|_| std::fs::metadata(abs_path).map(|m| m.len()).unwrap_or(0));
-        let is_candidate = size <= 2 * 1024 * 1024
-            && detect_language_for_path(abs_path, &rel_path).is_some();
+        let is_candidate =
+            size <= max_bytes && detect_language_for_path(abs_path, &rel_path).is_some();
 
         let top = match rel_path.split_once('/') {
             Some((head, _)) => head.to_string(),
@@ -164,6 +191,40 @@ pub fn scan_candidates(
     Ok(scan)
 }
 
+/// The repository's indexable files (a supported language, within the configured size limit) as
+/// the indexer would see them now, relative with forward slashes. Compared
+/// with the manifest of the indexing run, it tells which files were added.
+pub fn list_indexable_files(
+    repo_path: &Path,
+    rules: &ExclusionRules,
+) -> Result<Vec<String>, crate::IngestError> {
+    let mut out = Vec::new();
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
+    for result in build_walker(repo_path, rules) {
+        let entry = result.map_err(|e| crate::IngestError::PhaseError {
+            phase: "structure".to_string(),
+            message: e.to_string(),
+        })?;
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let abs_path = entry.path();
+        let rel_path = abs_path
+            .strip_prefix(repo_path)
+            .unwrap_or(abs_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if size <= max_bytes && detect_language_for_path(abs_path, &rel_path).is_some() {
+            out.push(rel_path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Walk repository and discover all source files under explicit rules.
 pub fn walk_repository_with(
     repo_path: &Path,
@@ -171,6 +232,9 @@ pub fn walk_repository_with(
 ) -> Result<Vec<FileEntry>, crate::IngestError> {
     let mut entries = Vec::new();
 
+    let max_bytes = code_explorer_core::config::project::ProjectConfig::load(repo_path)
+        .ingestion
+        .max_file_size_bytes();
     for result in build_walker(repo_path, rules) {
         let entry = result.map_err(|e| crate::IngestError::PhaseError {
             phase: "structure".to_string(),
@@ -188,10 +252,10 @@ pub fn walk_repository_with(
             .to_string_lossy()
             .replace('\\', "/");
 
-        // Skip very large files (>2MB likely generated/minified)
+        // Apply the same configured size limit as candidate and manifest walks.
         let metadata = std::fs::metadata(abs_path).ok();
         let size = metadata.as_ref().map_or(0, |m| m.len() as usize);
-        if size > 2 * 1024 * 1024 {
+        if size as u64 > max_bytes {
             tracing::debug!("Skipping large file ({} KB): {}", size / 1024, rel_path);
             continue;
         }
@@ -200,7 +264,7 @@ pub fn walk_repository_with(
 
         // Only include files with supported languages
         if language.is_some() {
-            let content = match std::fs::read_to_string(abs_path) {
+            let content = match code_explorer_core::storage::text::read_text(abs_path) {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!("Cannot read {}: {}", rel_path, e);
@@ -220,14 +284,95 @@ pub fn walk_repository_with(
     Ok(entries)
 }
 
-/// Create File and Folder nodes with CONTAINS edges.
+/// `File`-node tag (kind, proof) for a vendored, minified or generated file.
+/// Only proven files get one: see `code_explorer_core::config::third_party`.
+fn third_party_tag(
+    path: &str,
+    content: &str,
+    manifests: &Manifests,
+) -> (Option<String>, Option<String>) {
+    // Preserve specific manifest/banner evidence before convention fallbacks.
+    let mut end = content.len().min(8192);
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(found) = classify(path, Some(&content[..end]), manifests) {
+        return (Some(found.kind.as_str().into()), Some(found.reason));
+    }
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    let explicit = if normalized
+        .split('/')
+        .any(|p| matches!(p, "vendor" | "third_party" | "node_modules"))
+    {
+        Some(("vendored", "répertoire tiers conventionnel"))
+    } else if normalized.ends_with(".min.js") || normalized.ends_with(".min.css") {
+        Some(("minified", "suffixe de fichier minifié"))
+    } else if normalized.ends_with(".pb.go") || normalized.ends_with(".g.cs") {
+        Some(("generated", "suffixe de générateur (.pb.go / .g.cs)"))
+    } else if content.lines().take(30).any(|line| {
+        let line = line.trim_start();
+        ["//", "#", "/*", "*"].iter().any(|prefix| {
+            line.strip_prefix(prefix)
+                .is_some_and(|comment| comment.trim_start().starts_with("@generated"))
+        })
+    }) {
+        Some(("generated", "marqueur @generated en commentaire d'en-tête"))
+    } else if content.chars().count() / content.lines().count().max(1) > 1000 {
+        Some((
+            "minified",
+            "longueur moyenne des lignes supérieure à 1000 caractères",
+        ))
+    } else {
+        None
+    };
+    if let Some((kind, reason)) = explicit {
+        return (Some(kind.into()), Some(reason.into()));
+    }
+    (None, None)
+}
+
+/// Read the dependency manifests (`packages.config`, `libman.json`,
+/// `package.json`, `bower.json`, composer / Go `vendor/` markers) of a
+/// repository: the evidence that makes a vendored library provable.
+pub fn scan_manifests(repo_path: &Path, rules: &ExclusionRules) -> Manifests {
+    let mut files: Vec<String> = Vec::new();
+    for entry in build_walker(repo_path, rules).flatten() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(repo_path) {
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let name = rel.rsplit('/').next().unwrap_or(&rel);
+            let marker = rel.ends_with("composer/installed.json")
+                || rel.ends_with("vendor/modules.txt")
+                || rel.ends_with("vendor/autoload.php");
+            if is_manifest_name(name) || marker {
+                files.push(rel);
+            }
+        }
+    }
+    Manifests::scan_dir(repo_path, &files)
+}
+
+/// Create File and Folder nodes with CONTAINS edges (no manifest evidence).
 pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
+    create_structure_nodes_with(graph, files, &Manifests::default());
+}
+
+/// Create File and Folder nodes with CONTAINS edges; `File` nodes carry the
+/// third-party tag when the file, or the manifests, prove it.
+pub fn create_structure_nodes_with(
+    graph: &mut KnowledgeGraph,
+    files: &[FileEntry],
+    manifests: &Manifests,
+) {
     let mut created_folders: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for file in files {
         let parts: Vec<&str> = file.path.split('/').collect();
         let mut current_path = String::new();
         let mut parent_id: Option<String> = None;
+        let tag = third_party_tag(&file.path, &file.content, manifests);
 
         for (i, part) in parts.iter().enumerate() {
             if !current_path.is_empty() {
@@ -252,6 +397,8 @@ pub fn create_structure_nodes(graph: &mut KnowledgeGraph, files: &[FileEntry]) {
                         name: part.to_string(),
                         file_path: current_path.clone(),
                         language: if is_file { file.language } else { None },
+                        third_party: tag.0.clone().filter(|_| is_file),
+                        third_party_reason: tag.1.clone().filter(|_| is_file),
                         ..Default::default()
                     },
                 };

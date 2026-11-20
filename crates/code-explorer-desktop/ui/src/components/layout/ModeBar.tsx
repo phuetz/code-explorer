@@ -54,9 +54,7 @@ export const ModeBar = memo(function ModeBar() {
     staleTime: 30_000,
   });
 
-  const llmConnected = chatConfig?.apiKey
-    ? chatConfig.apiKey.length > 0
-    : chatConfig?.provider === "ollama";
+  const llmConnected = !!chatConfig?.hasApiKey || chatConfig?.provider === "ollama";
 
   const healthGrade = health?.grade;
 

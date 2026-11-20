@@ -33,6 +33,9 @@ pub struct RepoMeta {
 /// Statistics about an indexed repository.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoStats {
+    /// Source candidates excluded before parsing, grouped by provenance kind.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub excluded_sources: std::collections::BTreeMap<String, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +109,41 @@ pub struct StoragePaths {
     pub lbug_path: PathBuf,
     pub meta_path: PathBuf,
     pub metrics_path: PathBuf,
+}
+
+/// `.codeexplorer` is created, written and cleaned by path throughout the
+/// tools. A repository can ship it as a link, absolute or relative, to any
+/// directory of the user: every index write and documentation cleanup would
+/// then land there. Refuse a path whose `.codeexplorer` component is a link
+/// or not a directory; a missing component is fine (it is created later).
+///
+/// This checks a pathname: a process of the same account that swaps the
+/// directory for a link after the check is not stopped here. The
+/// documentation tree, which is cleaned recursively, is instead replaced
+/// beneath a retained descriptor (`DocumentationDir::replace_tree`).
+pub fn ensure_storage_not_linked(path: &Path) -> std::io::Result<()> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if component.as_os_str() != CODE_EXPLORER_DIR {
+            continue;
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing to use {}: the index directory is a link or not a directory",
+                        current.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 pub fn get_storage_paths(repo_path: &Path) -> StoragePaths {
@@ -289,7 +327,38 @@ pub fn unregister_repo(repo_path: &Path) -> Result<()> {
 /// Check if a path has a Code Explorer index.
 pub fn has_index(repo_path: &Path) -> bool {
     let paths = get_storage_paths(repo_path);
-    paths.meta_path.exists()
+    paths.meta_path.is_file() && paths.storage_path.join("graph.bin").is_file()
+}
+
+/// Directory an index command should open for `start`.
+///
+/// Ancestors are visited from `start` upward. The first directory that
+/// already has an index wins. Otherwise the first directory that is its own
+/// Git root wins, and the walk stops: a nested clone without an index must
+/// not be reported as the parent's index. With neither, `start` is returned.
+///
+/// A Git root is a `.git` file, directory or symlink. Git itself is not
+/// spawned: a probe on every ancestor would be the wrong cost, and an empty
+/// `.git` marker is enough to fence a nested checkout.
+pub fn resolve_repo_root(start: &Path) -> PathBuf {
+    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    let mut current = start.clone();
+    loop {
+        if has_index(&current) {
+            return current;
+        }
+        if own_git_root(&current) {
+            return current;
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent.to_path_buf(),
+            _ => return start,
+        }
+    }
+}
+
+fn own_git_root(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".git")).is_ok()
 }
 
 /// Load metadata from an indexed repo.
@@ -313,6 +382,7 @@ pub fn load_meta(storage_path: &Path) -> Result<Option<RepoMeta>> {
 /// guarantees readers either see the previous contents or the complete new
 /// contents.
 pub fn save_meta(storage_path: &Path, meta: &RepoMeta) -> Result<()> {
+    ensure_storage_not_linked(storage_path)?;
     std::fs::create_dir_all(storage_path)?;
     let meta_path = storage_path.join("meta.json");
     // The writer is always the current build, so stamp the current layout
@@ -340,9 +410,7 @@ pub fn save_meta(storage_path: &Path, meta: &RepoMeta) -> Result<()> {
 }
 
 /// Load detailed indexing metrics, if a `metrics.json` exists.
-pub fn load_metrics(
-    storage_path: &Path,
-) -> Result<Option<crate::pipeline::types::IndexMetrics>> {
+pub fn load_metrics(storage_path: &Path) -> Result<Option<crate::pipeline::types::IndexMetrics>> {
     let metrics_path = storage_path.join("metrics.json");
     match std::fs::read_to_string(&metrics_path) {
         Ok(raw) => Ok(Some(serde_json::from_str(&raw)?)),
@@ -357,6 +425,7 @@ pub fn save_metrics(
     storage_path: &Path,
     metrics: &crate::pipeline::types::IndexMetrics,
 ) -> Result<()> {
+    ensure_storage_not_linked(storage_path)?;
     std::fs::create_dir_all(storage_path)?;
     let metrics_path = storage_path.join("metrics.json");
     let json = serde_json::to_string_pretty(metrics)?;
@@ -386,8 +455,8 @@ pub fn save_metrics(
 ///    `~/.codeexplorer/` then resolves to the kit's own directory rather than
 ///    the operator's `%USERPROFILE%\.codeexplorer`.
 /// 2. **`USERPROFILE`** (Windows) / **`HOME`** (other) — standard user home.
-/// 3. A safe sentinel fallback (`C:\Users\Default` / `/tmp`) — should never
-///    actually be hit; protects against panics if the environment is empty.
+/// 3. The OS temporary directory on Windows, or `/tmp` on other platforms —
+///    protects against panics if the environment is empty.
 fn dirs_or_home() -> PathBuf {
     if let Ok(override_path) = std::env::var("CODE_EXPLORER_HOME") {
         let trimmed = override_path.trim();
@@ -399,7 +468,7 @@ fn dirs_or_home() -> PathBuf {
     {
         std::env::var("USERPROFILE")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("C:\\Users\\Default"))
+            .unwrap_or_else(|_| std::env::temp_dir())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -441,6 +510,33 @@ fn normalize_repo_id_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_windows_profile_uses_temporary_directory() {
+        const CHILD: &str = "CE_TEST_HOME_FALLBACK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(dirs_or_home(), std::env::temp_dir());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "storage::repo_manager::tests::missing_windows_profile_uses_temporary_directory",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove("CODE_EXPLORER_HOME")
+            .env_remove("USERPROFILE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     fn entry(path: &str) -> RegistryEntry {
         RegistryEntry {
@@ -493,8 +589,14 @@ mod tests {
             indexed_at: "2026-06-21T00:00:00Z".to_string(),
             total_duration_ms: 1234,
             phases: vec![
-                PhaseTiming { name: "parsing".to_string(), duration_ms: 1000 },
-                PhaseTiming { name: "calls".to_string(), duration_ms: 234 },
+                PhaseTiming {
+                    name: "parsing".to_string(),
+                    duration_ms: 1000,
+                },
+                PhaseTiming {
+                    name: "calls".to_string(),
+                    duration_ms: 234,
+                },
             ],
             files: 10,
             nodes: 100,
@@ -514,5 +616,38 @@ mod tests {
         assert_eq!(loaded.nodes, 100);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn storage_directory_that_is_a_link_is_refused() {
+        let root = std::env::temp_dir().join(format!("ce-storage-link-{}", uuid::Uuid::new_v4()));
+        let outside = root.join("outside");
+        std::fs::create_dir_all(root.join("real/.codeexplorer")).unwrap();
+        std::fs::create_dir_all(root.join("absent")).unwrap();
+        std::fs::create_dir_all(root.join("file")).unwrap();
+        std::fs::create_dir_all(root.join("linked")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("file/.codeexplorer"), "x").unwrap();
+        std::os::unix::fs::symlink("../outside", root.join("linked/.codeexplorer")).unwrap();
+        let check = |repo: &str| {
+            ensure_storage_not_linked(&root.join(repo).join(".codeexplorer/graph.bin"))
+        };
+
+        assert!(check("real").is_ok());
+        assert!(check("absent").is_ok());
+        assert!(check("file").is_err());
+        assert!(check("linked").is_err());
+        let meta = RepoMeta {
+            repo_path: "x".to_string(),
+            last_commit: "c".to_string(),
+            indexed_at: "t".to_string(),
+            stats: None,
+            schema_version: None,
+        };
+        assert!(save_meta(&root.join("linked/.codeexplorer"), &meta).is_err());
+        let written: Vec<_> = std::fs::read_dir(&outside).unwrap().flatten().collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.is_empty(), "save_meta wrote through the link");
     }
 }

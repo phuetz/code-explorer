@@ -23,7 +23,8 @@ pub struct PipelineResult {
     /// Files actually passed to tree-sitter in this run.
     pub parsed_files: usize,
     pub incremental_fallback: Option<String>,
-    pub local_enrichments: std::collections::BTreeMap<String, phases::local_enrichment::LocalPhaseStats>,
+    pub local_enrichments:
+        std::collections::BTreeMap<String, phases::local_enrichment::LocalPhaseStats>,
     pub repo_path: String,
     pub total_file_count: usize,
     pub community_count: usize,
@@ -34,6 +35,8 @@ pub struct PipelineResult {
     pub total_duration_ms: u64,
     /// Per-phase wall-clock breakdown (empty for incremental runs that skip the full pipeline).
     pub phase_timings: Vec<PhaseTiming>,
+    /// Source candidates excluded before parsing, grouped by provenance kind.
+    pub excluded_sources: std::collections::BTreeMap<String, usize>,
 }
 
 /// Options for pipeline execution.
@@ -43,6 +46,8 @@ pub struct PipelineOptions {
     pub embeddings: bool,
     pub verbose: bool,
     pub skip_git: bool,
+    /// Parse generated, minified and vendored sources too (explicit opt-in).
+    pub include_generated: bool,
     /// If true and a manifest exists, use incremental indexing instead of full.
     pub incremental: bool,
     /// If Some, run Phase 8 LLM enrichment with the given config.
@@ -54,6 +59,9 @@ pub struct PipelineOptions {
     /// Directories to keep out of the walk. `None` resolves the repository's
     /// own rules (defaults + `.codeexplorer/config` + `code-explorer.toml`).
     pub exclusions: Option<code_explorer_core::config::exclusions::ExclusionRules>,
+    /// What the dead-code analysis does with proven third-party files
+    /// (`analyze --include-third-party`, `--include-file`, `--exclude-file`).
+    pub third_party: code_explorer_core::config::third_party::ThirdPartyPolicy,
 }
 
 /// Run the full ingestion pipeline on a repository.
@@ -61,6 +69,66 @@ pub async fn run_pipeline(
     repo_path: &Path,
     progress_tx: Option<ProgressSender>,
     options: PipelineOptions,
+) -> Result<PipelineResult, crate::IngestError> {
+    let pipeline_start = Instant::now();
+    let mut result = run_local_pipeline(repo_path, progress_tx.clone(), &options)?;
+    let send_progress = |phase, percent, message: &str| {
+        if let Some(tx) = &progress_tx {
+            let _ = tx.send(PipelineProgress {
+                phase,
+                percent,
+                message: message.to_string(),
+                detail: None,
+                stats: None,
+            });
+        }
+    };
+
+    // Phase 8: LLM Enrichment (optional, requires API key)
+    if let Some(ref llm_config) = options.llm_enrich {
+        send_progress(PipelinePhase::Enriching, 0.0, "Enriching with LLM...");
+        let phase_start = Instant::now();
+        let llm_stats = phases::llm_enrichment::enrich_with_llm(
+            &mut result.graph,
+            repo_path,
+            llm_config,
+            progress_tx.as_ref(),
+        )
+        .await?;
+        let duration = phase_start.elapsed();
+        tracing::info!(
+            phase = "llm_enrichment",
+            duration_ms = duration.as_millis() as u64,
+            enriched = llm_stats.symbols_enriched,
+            cached = llm_stats.symbols_skipped_cached,
+            batches = llm_stats.batches_sent,
+            tokens = llm_stats.tokens_used_estimate,
+            errors = llm_stats.errors,
+            "Phase complete"
+        );
+        result.phase_timings.push(PhaseTiming {
+            name: "llm_enrichment".into(),
+            duration_ms: duration.as_millis() as u64,
+        });
+        send_progress(
+            PipelinePhase::Enriching,
+            100.0,
+            &format!("Enriched {} symbols", llm_stats.symbols_enriched),
+        );
+    }
+
+    send_progress(PipelinePhase::Complete, 100.0, "Pipeline complete");
+
+    result.total_duration_ms = pipeline_start.elapsed().as_millis() as u64;
+    Ok(result)
+}
+
+/// The complete deterministic pipeline, also used by synchronous watch updates.
+/// Keeping a single phase sequence prevents watch from dropping derived products.
+pub(crate) fn run_local_pipeline(
+    repo_path: &Path,
+    progress_tx: Option<ProgressSender>,
+    options: &PipelineOptions,
 ) -> Result<PipelineResult, crate::IngestError> {
     let pipeline_start = Instant::now();
     let repo_path_str = repo_path.display().to_string();
@@ -86,13 +154,36 @@ pub async fn run_pipeline(
     let exclusions = options.exclusions.clone().unwrap_or_else(|| {
         code_explorer_core::config::exclusions::ExclusionRules::for_repo(repo_path)
     });
-    let file_entries = phases::structure::walk_repository_with(repo_path, &exclusions)?;
-    let total_files = file_entries.len();
+    let mut file_entries = phases::structure::walk_repository_with(repo_path, &exclusions)?;
+    let discovered_files = file_entries.len();
 
-    let mut graph = KnowledgeGraph::with_capacity(total_files * 5, total_files * 10);
+    let mut graph = KnowledgeGraph::with_capacity(discovered_files * 5, discovered_files * 10);
 
     // Phase 1b: Create File/Folder nodes
-    phases::structure::create_structure_nodes(&mut graph, &file_entries);
+    let manifests = phases::structure::scan_manifests(repo_path, &exclusions);
+    phases::structure::create_structure_nodes_with(&mut graph, &file_entries, &manifests);
+    // Preserve vendor and minified symbols for search. Generated or explicitly
+    // excluded files keep metadata but do not participate in AST extraction.
+    let mut excluded_sources = std::collections::BTreeMap::new();
+    if !options.include_generated && !options.third_party.include_all {
+        let policy = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+            &graph,
+            &options.third_party,
+        );
+        file_entries.retain(|file| {
+            if let Some((kind, _)) = policy.entry_of(&file.path) {
+                use code_explorer_core::config::third_party::ThirdPartyKind;
+                if matches!(kind, ThirdPartyKind::Generated | ThirdPartyKind::Declared) {
+                    *excluded_sources
+                        .entry(kind.as_str().to_string())
+                        .or_insert(0) += 1;
+                    return false;
+                }
+            }
+            true
+        });
+    }
+    let total_files = file_entries.len();
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "structure",
@@ -124,8 +215,7 @@ pub async fn run_pipeline(
     let doc_stats = if index_docs && !doc_entries.is_empty() {
         send_progress(PipelinePhase::Structure, 100.0, "Indexing documents...");
         phases::docs::load_document_contents(repo_path, &mut doc_entries);
-        let known_files: HashSet<String> =
-            file_entries.iter().map(|f| f.path.clone()).collect();
+        let known_files: HashSet<String> = file_entries.iter().map(|f| f.path.clone()).collect();
         let stats = phases::docs::create_document_nodes(&mut graph, &doc_entries, &known_files);
         tracing::info!(
             phase = "docs",
@@ -147,7 +237,9 @@ pub async fn run_pipeline(
     send_progress(PipelinePhase::Parsing, 0.0, "Parsing files...");
     let phase_start = Instant::now();
     let (extracted, parsed_files, incremental_fallback) = phases::parsing::parse_files_cached(
-        &mut graph, &file_entries, &repo_path.join(".codeexplorer"),
+        &mut graph,
+        &file_entries,
+        &repo_path.join(".codeexplorer"),
         options.incremental && !options.force,
     )?;
 
@@ -166,18 +258,28 @@ pub async fn run_pipeline(
     // type, which Go's rules make unambiguous. Cheap regex scan; only floating methods.
     if file_entries.iter().any(|f| f.path.ends_with(".go")) {
         let linked = phases::parsing::reconcile_cross_file_methods(&mut graph, &file_entries);
-        tracing::debug!(phase = "go_reconcile", linked, "Cross-file Go methods linked");
+        tracing::debug!(
+            phase = "go_reconcile",
+            linked,
+            "Cross-file Go methods linked"
+        );
     }
 
     // Phase 2e: C++ out-of-class method nesting (`void User::save()` in a .cpp links to
     // the User class declared in a header). Regex scan; only floating methods, endpoints
     // verified, so no dangling/duplicate edges.
-    if file_entries
-        .iter()
-        .any(|f| matches!(f.path.rsplit_once('.').map(|(_, e)| e), Some("cpp" | "cc" | "cxx" | "hpp" | "hh")))
-    {
+    if file_entries.iter().any(|f| {
+        matches!(
+            f.path.rsplit_once('.').map(|(_, e)| e),
+            Some("cpp" | "cc" | "cxx" | "hpp" | "hh")
+        )
+    }) {
         let linked = phases::parsing::reconcile_out_of_class_methods(&mut graph, &file_entries);
-        tracing::debug!(phase = "cpp_reconcile", linked, "C++ out-of-class methods linked");
+        tracing::debug!(
+            phase = "cpp_reconcile",
+            linked,
+            "C++ out-of-class methods linked"
+        );
     }
 
     // Build symbol table from graph
@@ -238,16 +340,19 @@ pub async fn run_pipeline(
         &package_map,
         &module_alias_map,
         &file_entries,
+        repo_path,
     )?;
     // Safety net: re-point any CALLS edge whose source node doesn't exist to its File
     // node (keeps best-effort source attribution, e.g. C/C++, from leaving orphan edges).
     let repointed = phases::calls::repoint_orphan_call_sources(&mut graph);
+    let dropped_into_tests = phases::calls::drop_calls_into_tests(&mut graph);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "calls",
         duration_ms = duration.as_millis() as u64,
         total_edges = graph.relationship_count(),
         repointed_orphan_sources = repointed,
+        dropped_calls_into_tests = dropped_into_tests,
         "Phase complete"
     );
     phase_timings.push(PhaseTiming {
@@ -267,6 +372,7 @@ pub async fn run_pipeline(
         &named_import_map,
         &re_export_map,
     )?;
+    phases::csharp_calls::CsharpIndex::build(&file_entries).link_implementations(&mut graph);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "heritage",
@@ -285,10 +391,15 @@ pub async fn run_pipeline(
     // neighbors, as well as neighbors stored with the previous artifacts.
     let phase_start = Instant::now();
     let mut local_enrichment = phases::local_enrichment::LocalEnrichment::new(
-        &repo_path.join(".codeexplorer"), &file_entries, options.incremental && !options.force,
+        &repo_path.join(".codeexplorer"),
+        &file_entries,
+        options.incremental && !options.force,
     );
     let (_, markers) = local_enrichment.run(
-        "todos", &mut graph, &file_entries, phases::todos::scan_todos,
+        "todos",
+        &mut graph,
+        &file_entries,
+        phases::todos::scan_todos,
     );
     let todo_stats = phases::todos::TodoStats { markers };
     let duration = phase_start.elapsed();
@@ -352,9 +463,15 @@ pub async fn run_pipeline(
     // files (owned by aspnet_mvc).
     let phase_start = Instant::now();
     let (per_file, endpoints) = local_enrichment.run(
-        "api_surface", &mut graph, &file_entries, phases::api_surface::extract_api_surface,
+        "api_surface",
+        &mut graph,
+        &file_entries,
+        phases::api_surface::extract_api_surface,
     );
-    let mut api_stats = phases::api_surface::ApiSurfaceStats { endpoints, ..Default::default() };
+    let mut api_stats = phases::api_surface::ApiSurfaceStats {
+        endpoints,
+        ..Default::default()
+    };
     for stats in per_file {
         api_stats.express_next += stats.express_next;
         api_stats.next_app_router += stats.next_app_router;
@@ -363,6 +480,7 @@ pub async fn run_pipeline(
         api_stats.go += stats.go;
         api_stats.php += stats.php;
         api_stats.ruby += stats.ruby;
+        api_stats.django += stats.django;
     }
     let duration = phase_start.elapsed();
     tracing::info!(
@@ -378,6 +496,21 @@ pub async fn run_pipeline(
     phase_timings.push(PhaseTiming {
         name: "api_surface".into(),
         duration_ms: duration.as_millis() as u64,
+    });
+
+    // Discover inline HTTP handlers, dependency registrations and CLI arms.
+    // These registrations are absent from the ordinary function AST.
+    let phase_start = Instant::now();
+    let entry_stats = phases::entry_points::extract_entry_points(&mut graph, &file_entries);
+    tracing::info!(
+        routes = entry_stats.routes,
+        registrations = entry_stats.registrations,
+        commands = entry_stats.commands,
+        "Entry points linked"
+    );
+    phase_timings.push(PhaseTiming {
+        name: "entry_points".into(),
+        duration_ms: phase_start.elapsed().as_millis() as u64,
     });
 
     // Phase 5d: DB schema extraction (Theme D).
@@ -463,7 +596,7 @@ pub async fn run_pipeline(
 
     // Phase 7: Dead code detection
     let phase_start = Instant::now();
-    phases::dead_code::mark_dead_code(&mut graph);
+    phases::dead_code::mark_dead_code_with_policy(&mut graph, &options.third_party);
     let duration = phase_start.elapsed();
     tracing::info!(
         phase = "dead_code",
@@ -474,41 +607,6 @@ pub async fn run_pipeline(
         name: "dead_code".into(),
         duration_ms: duration.as_millis() as u64,
     });
-
-    // Phase 8: LLM Enrichment (optional, requires API key)
-    if let Some(ref llm_config) = options.llm_enrich {
-        send_progress(PipelinePhase::Enriching, 0.0, "Enriching with LLM...");
-        let phase_start = Instant::now();
-        let llm_stats = phases::llm_enrichment::enrich_with_llm(
-            &mut graph,
-            repo_path,
-            llm_config,
-            progress_tx.as_ref(),
-        )
-        .await?;
-        let duration = phase_start.elapsed();
-        tracing::info!(
-            phase = "llm_enrichment",
-            duration_ms = duration.as_millis() as u64,
-            enriched = llm_stats.symbols_enriched,
-            cached = llm_stats.symbols_skipped_cached,
-            batches = llm_stats.batches_sent,
-            tokens = llm_stats.tokens_used_estimate,
-            errors = llm_stats.errors,
-            "Phase complete"
-        );
-        phase_timings.push(PhaseTiming {
-            name: "llm_enrichment".into(),
-            duration_ms: duration.as_millis() as u64,
-        });
-        send_progress(
-            PipelinePhase::Enriching,
-            100.0,
-            &format!("Enriched {} symbols", llm_stats.symbols_enriched),
-        );
-    }
-
-    send_progress(PipelinePhase::Complete, 100.0, "Pipeline complete");
 
     let phase_start = Instant::now();
     local_enrichment.save(&graph);
@@ -539,6 +637,7 @@ pub async fn run_pipeline(
         doc_stats,
         total_duration_ms,
         phase_timings,
+        excluded_sources,
     })
 }
 
@@ -734,6 +833,10 @@ mod integration_tests {
     use std::fs;
     use std::path::PathBuf;
 
+    fn reason_tier(reason: &str) -> &str {
+        reason.split(" @ ").next().unwrap_or(reason)
+    }
+
     fn create_test_dir() -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -799,6 +902,54 @@ public class HomeController : Controller
         });
         assert!(has_class, "Should detect HomeController class");
 
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_pipeline_javascript_template_constant_is_searchable() {
+        let dir = create_test_dir();
+        fs::write(dir.join("shader.js"), "const EARTH_FS = `ocean lighting color`;\nconst LIMIT = 42;\nconst SETTINGS = { enabled: true };\nconst VALUE = makeValue();\nconst run = () => 1;\nfunction local() { const HIDDEN = `private`; }\n").unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        let constant = result
+            .graph
+            .iter_nodes()
+            .find(|node| node.properties.name == "EARTH_FS")
+            .expect("top-level constant");
+        assert_eq!(constant.label, NodeLabel::Const);
+        assert!(constant
+            .properties
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ocean lighting"));
+        let fts = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph);
+        assert!(fts
+            .search(&result.graph, "ocean lighting", None, 5)
+            .iter()
+            .any(|hit| hit.name == "EARTH_FS"));
+        for name in ["LIMIT", "SETTINGS", "VALUE"] {
+            assert!(
+                result
+                    .graph
+                    .iter_nodes()
+                    .any(|node| node.label == NodeLabel::Const && node.properties.name == name),
+                "missing constant {name}"
+            );
+        }
+        assert!(result
+            .graph
+            .iter_nodes()
+            .any(|node| node.label == NodeLabel::Function && node.properties.name == "run"));
+        assert!(!result
+            .graph
+            .iter_nodes()
+            .any(|node| node.label == NodeLabel::Const && node.properties.name == "run"));
+        assert!(!result
+            .graph
+            .iter_nodes()
+            .any(|node| node.properties.name == "HIDDEN"));
         cleanup(&dir);
     }
 
@@ -895,7 +1046,7 @@ module.exports = { greet, processData };
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
         assert!(call.confidence >= 0.8);
 
         cleanup(&dir);
@@ -975,7 +1126,7 @@ export function load() {
             })
             .expect("runtime named imports should still resolve");
 
-        assert_eq!(runtime_call.reason, "named-import");
+        assert_eq!(reason_tier(&runtime_call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -1054,7 +1205,7 @@ export function load() {
             })
             .expect("runtime re-exported imports should still resolve");
 
-        assert_eq!(runtime_call.reason, "named-import");
+        assert_eq!(reason_tier(&runtime_call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -1092,7 +1243,9 @@ export class ServiceInstaller {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -1170,10 +1323,12 @@ export async function save() {
             helper_target.properties.file_path,
             helper_call.reason
         );
-        assert_eq!(helper_call.reason, "named-import");
+        assert_eq!(reason_tier(&helper_call.reason), "named-import");
 
         let bad_import_scoped_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "import-scoped" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "import-scoped"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -1247,7 +1402,9 @@ export function createPipelineCommand(): Command {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -1302,7 +1459,9 @@ export class WhatsAppChannel {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -1371,7 +1530,7 @@ export class WhatsAppChannel {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -1427,7 +1586,7 @@ export class WhatsAppChannel {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -1487,7 +1646,7 @@ export class WhatsAppChannel {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -1540,7 +1699,7 @@ export class WhatsAppChannel {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "module-alias:api:foo");
+        assert_eq!(reason_tier(&call.reason), "module-alias:api:foo");
 
         cleanup(&dir);
     }
@@ -1595,7 +1754,7 @@ export class WhatsAppChannel {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -1696,7 +1855,7 @@ export function load() {
                 && target.properties.name == "default"
         });
         assert!(
-            call_to_default_function.is_some_and(|rel| rel.reason == "named-import"),
+            call_to_default_function.is_some_and(|rel| reason_tier(&rel.reason) == "named-import"),
             "default function import should resolve via named-import"
         );
 
@@ -1819,7 +1978,10 @@ export function load() {
                     && target.properties.name == "hiddenTask"
             })
             .expect("default object member should resolve to aliased local function");
-        assert_eq!(run_task_call.reason, "default-object:apiDirect:runTask");
+        assert_eq!(
+            reason_tier(&run_task_call.reason),
+            "default-object:apiDirect:runTask"
+        );
 
         let direct_call = result
             .graph
@@ -1839,7 +2001,10 @@ export function load() {
                     && target.properties.name == "directTask"
             })
             .expect("barrel-exported default object should resolve shorthand member");
-        assert_eq!(direct_call.reason, "default-object:api:directTask");
+        assert_eq!(
+            reason_tier(&direct_call.reason),
+            "default-object:api:directTask"
+        );
 
         let static_call = result
             .graph
@@ -1860,7 +2025,7 @@ export function load() {
             })
             .expect("default object class member should resolve static method");
         assert_eq!(
-            static_call.reason,
+            reason_tier(&static_call.reason),
             "default-object-static:api:Service::create"
         );
 
@@ -1941,7 +2106,10 @@ export function load() {
                     && target.properties.name == "hiddenTask"
             })
             .expect("named object alias member should resolve to aliased local function");
-        assert_eq!(run_task_call.reason, "named-object:api:runTask");
+        assert_eq!(
+            reason_tier(&run_task_call.reason),
+            "named-object:api:runTask"
+        );
 
         let direct_call = result
             .graph
@@ -1961,7 +2129,10 @@ export function load() {
                     && target.properties.name == "directTask"
             })
             .expect("named object shorthand member should resolve");
-        assert_eq!(direct_call.reason, "named-object:api:directTask");
+        assert_eq!(
+            reason_tier(&direct_call.reason),
+            "named-object:api:directTask"
+        );
 
         let inline_call = result
             .graph
@@ -1981,7 +2152,7 @@ export function load() {
                     && target.properties.name == "inline"
             })
             .expect("named object inline function member should resolve");
-        assert_eq!(inline_call.reason, "named-object:api:inline");
+        assert_eq!(reason_tier(&inline_call.reason), "named-object:api:inline");
 
         let static_call = result
             .graph
@@ -2002,7 +2173,7 @@ export function load() {
             })
             .expect("named object class member should resolve static method");
         assert_eq!(
-            static_call.reason,
+            reason_tier(&static_call.reason),
             "named-object-static:api:Service::create"
         );
 
@@ -2066,7 +2237,10 @@ export function load() {
                     && target.properties.name == "hiddenTask"
             })
             .expect("wildcard js shim should expose named object aliased member");
-        assert_eq!(run_task_call.reason, "named-object:api:runTask");
+        assert_eq!(
+            reason_tier(&run_task_call.reason),
+            "named-object:api:runTask"
+        );
 
         let direct_call = result
             .graph
@@ -2086,7 +2260,10 @@ export function load() {
                     && target.properties.name == "directTask"
             })
             .expect("wildcard js shim should expose named object shorthand member");
-        assert_eq!(direct_call.reason, "named-object:api:directTask");
+        assert_eq!(
+            reason_tier(&direct_call.reason),
+            "named-object:api:directTask"
+        );
 
         cleanup(&dir);
     }
@@ -2159,7 +2336,10 @@ export function load() {
                     && target.properties.name == "hiddenTask"
             })
             .expect("separate named object export should expose aliased member");
-        assert_eq!(run_task_call.reason, "named-object:publicApi:runTask");
+        assert_eq!(
+            reason_tier(&run_task_call.reason),
+            "named-object:publicApi:runTask"
+        );
 
         let default_call = result
             .graph
@@ -2179,7 +2359,10 @@ export function load() {
                     && target.properties.name == "directTask"
             })
             .expect("separate default object export should expose shorthand member");
-        assert_eq!(default_call.reason, "default-object:defaultApi:directTask");
+        assert_eq!(
+            reason_tier(&default_call.reason),
+            "default-object:defaultApi:directTask"
+        );
 
         let static_call = result
             .graph
@@ -2200,7 +2383,7 @@ export function load() {
             })
             .expect("separate named object export should expose static class member");
         assert_eq!(
-            static_call.reason,
+            reason_tier(&static_call.reason),
             "named-object-static:publicApi:Service::create"
         );
 
@@ -2262,7 +2445,7 @@ export function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -2377,7 +2560,7 @@ export function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         let bad_alias_call = result.graph.iter_relationships().find(|rel| {
             if !matches!(rel.rel_type, RelationshipType::Calls) {
@@ -2449,7 +2632,7 @@ export function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         let bad_alias_call = result.graph.iter_relationships().find(|rel| {
             if !matches!(rel.rel_type, RelationshipType::Calls) {
@@ -2517,7 +2700,7 @@ export function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
         assert!(call.confidence >= 0.8);
 
         cleanup(&dir);
@@ -2574,7 +2757,7 @@ export function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -2650,7 +2833,7 @@ export function load() {
                 target.properties.file_path,
                 call.reason
             );
-            assert_eq!(call.reason, "named-import");
+            assert_eq!(reason_tier(&call.reason), "named-import");
         }
 
         cleanup(&dir);
@@ -2724,7 +2907,7 @@ export async function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -2765,7 +2948,9 @@ export function dispose() {
         .unwrap();
 
         let bad_import_scoped_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "import-scoped" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "import-scoped"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -2864,7 +3049,9 @@ export async function handleTool(target: { listener: FleetListener }, stream: bo
         }
 
         let bad_import_scoped_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "import-scoped" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "import-scoped"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -3043,7 +3230,7 @@ export function load() {
                 target.properties.file_path,
                 call.reason
             );
-            assert_eq!(call.reason, "named-import");
+            assert_eq!(reason_tier(&call.reason), "named-import");
         }
 
         cleanup(&dir);
@@ -3123,7 +3310,7 @@ export async function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         let settings_call = result
             .graph
@@ -3152,7 +3339,7 @@ export async function load() {
             settings_target.properties.file_path,
             settings_call.reason
         );
-        assert_eq!(settings_call.reason, "named-import");
+        assert_eq!(reason_tier(&settings_call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -3224,7 +3411,7 @@ export async function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -3297,7 +3484,7 @@ export async function load() {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -3505,7 +3692,7 @@ export const Panel = React.memo(function Panel() {
             call.source_id, panel.id,
             "CALLS source should point at the real Panel node"
         );
-        assert_eq!(call.reason, "same-file");
+        assert_eq!(reason_tier(&call.reason), "same-file");
 
         cleanup(&dir);
     }
@@ -3827,7 +4014,9 @@ export const tools = {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -3880,7 +4069,9 @@ export function formatMap(map: SemanticMap) {
         .unwrap();
 
         let bad_import_scoped_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "import-scoped" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "import-scoped"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -3962,10 +4153,15 @@ export function stop(server: { close(): void }) {
                     && target.properties.name == "warn"
             })
             .expect("named object member should still resolve before fuzzy fallback");
-        assert_eq!(logger_warn_call.reason, "named-object:logger:warn");
+        assert_eq!(
+            reason_tier(&logger_warn_call.reason),
+            "named-object:logger:warn"
+        );
 
         let bad_import_scoped_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "import-scoped" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "import-scoped"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4025,7 +4221,9 @@ export function collect(values: string[]) {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(target) = result.graph.get_node(&rel.target_id) else {
@@ -4104,7 +4302,9 @@ export function validate(value: string): Result<string> {
         );
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4169,7 +4369,9 @@ export function handleData(message: string) {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4220,7 +4422,9 @@ export function collect(elements: string[]) {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4279,7 +4483,9 @@ export class Store {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4333,7 +4539,9 @@ export async function info(filePath: string) {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4399,7 +4607,9 @@ export async function list(dir: string) {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(target) = result.graph.get_node(&rel.target_id) else {
@@ -4480,7 +4690,9 @@ export const provider = {
         .unwrap();
 
         let bad_same_file_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4538,7 +4750,9 @@ export function createUpdateCommand(): Command {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4598,7 +4812,9 @@ export async function complete() {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4650,7 +4866,9 @@ export async function complete() {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4703,7 +4921,9 @@ export async function complete() {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4779,7 +4999,7 @@ export function runBefore() {
 
         let target = result.graph.get_node(&call.target_id).unwrap();
         assert_eq!(target.properties.file_path, "middleware/types.ts");
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -4818,7 +5038,9 @@ export function compressContext(estimateTokens: (text: string) => number) {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4891,7 +5113,9 @@ export class Queue {
         .unwrap();
 
         let bad_executor_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4911,7 +5135,9 @@ export class Queue {
         );
 
         let member_property_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "same-file" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "same-file"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -4979,7 +5205,7 @@ export class Queue {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         cleanup(&dir);
     }
@@ -5034,7 +5260,7 @@ export class Queue {
             target.properties.file_path,
             call.reason
         );
-        assert_eq!(call.reason, "named-import");
+        assert_eq!(reason_tier(&call.reason), "named-import");
 
         let bad_alias_call = result.graph.iter_relationships().find(|rel| {
             if !matches!(rel.rel_type, RelationshipType::Calls) {
@@ -5083,7 +5309,9 @@ export class Queue {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -5135,7 +5363,9 @@ export class Queue {
         .unwrap();
 
         let bad_global_call = result.graph.iter_relationships().find(|rel| {
-            if !matches!(rel.rel_type, RelationshipType::Calls) || rel.reason != "global" {
+            if !matches!(rel.rel_type, RelationshipType::Calls)
+                || reason_tier(&rel.reason) != "global"
+            {
                 return false;
             }
             let Some(source) = result.graph.get_node(&rel.source_id) else {
@@ -5692,5 +5922,1043 @@ class Dog(Animal):
         assert_eq!(result.total_file_count, 3, "Should report exactly 3 files");
 
         cleanup(&dir);
+    }
+
+    fn calls_from_to(
+        graph: &code_explorer_core::graph::KnowledgeGraph,
+        source: &str,
+        target: &str,
+    ) -> Vec<String> {
+        graph
+            .iter_relationships()
+            .filter_map(|rel| {
+                if rel.rel_type != code_explorer_core::graph::RelationshipType::Calls {
+                    return None;
+                }
+                let src = graph.get_node(&rel.source_id)?;
+                let dst = graph.get_node(&rel.target_id)?;
+                if src.properties.name == source && dst.properties.name == target {
+                    Some(format!(
+                        "{} -> {} [{}]",
+                        src.properties.file_path, dst.properties.file_path, rel.reason
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Production code never calls into a test project (in .NET the test
+    /// project references the production one, not the reverse). NexusFile had
+    /// 61 such edges, mostly `_dialogService.ShowInputDialogAsync` resolved to a
+    /// fake in `tests/` because its file name contains `DialogService`;
+    /// PdfCommander had 84, mostly `Results.Ok(` / `Results.Json(` in Minimal
+    /// API handlers linked to test helpers named `Ok` and `Json`.
+    #[tokio::test]
+    async fn test_production_calls_never_resolve_into_tests() {
+        let dir = create_test_dir();
+        // As in NexusFile's NotepadCommander, the test project sits next to
+        // the production one, and sorts before it.
+        for sub in ["src/App", "src/App.Tests", "src/Server", "tests/App.Tests"] {
+            fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        fs::write(
+            dir.join("src/App.Tests/FakeDialogService.cs"),
+            "namespace App.Tests;\npublic class FakeDialogService : IDialogService\n{\n    \
+             public Task<string> ShowInputDialogAsync(string title) { return Task.FromResult(title); }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tests/App.Tests/ResultAssertions.cs"),
+            "namespace App.Tests;\npublic static class ResultAssertions\n{\n    \
+             public static void Ok(object value) { }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/App/IDialogService.cs"),
+            "namespace App;\npublic interface IDialogService\n{\n    \
+             Task<string> ShowInputDialogAsync(string title);\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/App/DialogService.cs"),
+            "namespace App;\npublic class DialogService : IDialogService\n{\n    \
+             public Task<string> ShowInputDialogAsync(string title) { return Task.FromResult(title); }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/App/ShellViewModel.cs"),
+            r#"namespace App;
+public class ShellViewModel
+{
+    private readonly IDialogService _dialogService;
+    public ShellViewModel(IDialogService dialogService) { _dialogService = dialogService; }
+    public async Task RenameAsync()
+    {
+        var name = await _dialogService.ShowInputDialogAsync("Renommer");
+    }
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/Server/Endpoints.cs"),
+            r#"namespace Server;
+public static class Endpoints
+{
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/health", () =>
+        {
+            return Results.Ok("up");
+        });
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("pipeline");
+        let graph = &result.graph;
+        let into_tests: Vec<String> = graph
+            .iter_relationships()
+            .filter(|rel| rel.rel_type == code_explorer_core::graph::RelationshipType::Calls)
+            .filter_map(|rel| {
+                let src = graph.get_node(&rel.source_id)?;
+                let dst = graph.get_node(&rel.target_id)?;
+                (!code_explorer_core::test_paths::is_test_path(&src.properties.file_path)
+                    && code_explorer_core::test_paths::is_test_path(&dst.properties.file_path))
+                .then(|| {
+                    format!(
+                        "{} -> {} [{}]",
+                        src.properties.name, dst.properties.file_path, rel.reason
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            into_tests.is_empty(),
+            "production code resolved into tests: {into_tests:?}"
+        );
+        let to_real = calls_from_to(graph, "RenameAsync", "ShowInputDialogAsync");
+        assert!(
+            to_real
+                .iter()
+                .any(|e| e.contains("src/App/IDialogService.cs")),
+            "the typed call should reach the production interface, got {to_real:?}"
+        );
+        assert!(
+            graph.iter_relationships().any(|rel| {
+                rel.rel_type == code_explorer_core::graph::RelationshipType::Implements
+                    && graph.get_node(&rel.source_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/DialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+                    && graph.get_node(&rel.target_id).is_some_and(|n| {
+                        n.properties.file_path == "src/App/IDialogService.cs"
+                            && n.properties.name == "ShowInputDialogAsync"
+                    })
+            }),
+            "the production implementation must dispatch through the interface"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_rust_qualified_calls_do_not_bind_homonyms() {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("src/transforms")).unwrap();
+        fs::create_dir_all(dir.join("src/dup")).unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            r#"
+mod transforms;
+mod other;
+mod dup;
+pub fn ambiguous_call() { crate::dup::run(); }
+pub fn bare_reinject() { reinject(); }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/transforms/mod.rs"),
+            "pub mod gate;\npub mod live;\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/transforms/gate.rs"), "pub fn reinject() {}\n").unwrap();
+        fs::write(
+            dir.join("src/transforms/live.rs"),
+            r#"
+pub fn dispatch() { crate::transforms::gate::reinject(); }
+pub fn via_super() { super::gate::reinject(); }
+pub fn via_alias() {
+    use crate::transforms::gate as g;
+    g::reinject();
+}
+"#,
+        )
+        .unwrap();
+        fs::write(dir.join("src/other.rs"), "pub fn reinject() {}\n").unwrap();
+        fs::write(dir.join("src/dup.rs"), "pub fn run() {}\n").unwrap();
+        fs::write(dir.join("src/dup/mod.rs"), "pub fn run() {}\n").unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("pipeline");
+        let graph = &result.graph;
+        let linked = calls_from_to(graph, "dispatch", "reinject");
+        assert!(
+            linked
+                .iter()
+                .any(|e| e.contains("transforms/gate.rs") && e.contains("rust-path:")),
+            "crate:: path should link gate, got {linked:?}"
+        );
+        assert!(
+            !linked.iter().any(|e| e.contains("other.rs")),
+            "must not link the homonym in other.rs: {linked:?}"
+        );
+        let via_super = calls_from_to(graph, "via_super", "reinject");
+        assert!(
+            via_super.iter().any(|e| e.contains("transforms/gate.rs")),
+            "super:: should link gate, got {via_super:?}"
+        );
+        let via_alias = calls_from_to(graph, "via_alias", "reinject");
+        assert!(
+            via_alias
+                .iter()
+                .any(|e| e.contains("transforms/gate.rs") && e.contains("rust-path:g::")),
+            "use alias should link gate, got {via_alias:?}"
+        );
+        let ambiguous = calls_from_to(graph, "ambiguous_call", "run");
+        assert!(
+            ambiguous.is_empty(),
+            "duplicate module files must not be linked: {ambiguous:?}"
+        );
+        let note = graph
+            .iter_nodes()
+            .find(|n| n.properties.name == "ambiguous_call");
+        let notes = note.and_then(|n| n.properties.ambiguous_calls.as_ref());
+        assert!(
+            notes.is_some_and(|n| n.iter().any(|s| s.contains("2 candidates"))),
+            "ambiguity should be declared, got {notes:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_rust_qualified_associated_type_call_keeps_same_file() {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            r#"
+pub struct S;
+impl S {
+    pub fn build() -> S { Self::fresh() }
+    pub fn fresh() -> S { S }
+    pub fn consume(&self) {}
+}
+pub fn make() { let _ = S::build(); }
+pub fn consume_it(s: S) { s.consume(); }
+pub fn local_free() {}
+pub fn call_free() { local_free(); }
+pub fn vec_new() { let _ = Vec::<u8>::new(); }
+pub fn missing_path() { crate::nope::run(); }
+pub mod child;
+pub fn via_mod() { crate::child::build(); }
+"#,
+        )
+        .unwrap();
+        fs::write(dir.join("src/child.rs"), "pub fn other_fn() {}\n").unwrap();
+        fs::write(
+            dir.join("src/other.rs"),
+            "pub fn new() {}\npub fn run() {}\npub fn build() {}\n",
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("pipeline");
+        let graph = &result.graph;
+
+        let make_build = calls_from_to(graph, "make", "build");
+        assert!(
+            make_build
+                .iter()
+                .any(|e| e.contains("src/lib.rs") && e.contains("same-file")),
+            "S::build() must keep the same-file link, got {make_build:?}"
+        );
+        assert!(
+            !make_build.iter().any(|e| e.contains("other.rs")),
+            "must not link the other.rs homonym, got {make_build:?}"
+        );
+        let self_fresh = calls_from_to(graph, "build", "fresh");
+        assert!(
+            self_fresh
+                .iter()
+                .any(|e| e.contains("src/lib.rs") && e.contains("same-file")),
+            "Self::fresh() must keep the same-file link, got {self_fresh:?}"
+        );
+        assert!(
+            calls_from_to(graph, "consume_it", "consume")
+                .iter()
+                .any(|e| e.contains("same-file")),
+            "method call must stay"
+        );
+        assert!(
+            calls_from_to(graph, "call_free", "local_free")
+                .iter()
+                .any(|e| e.contains("same-file")),
+            "bare call must stay"
+        );
+        assert!(
+            calls_from_to(graph, "vec_new", "new").is_empty(),
+            "Vec::new() must not attach to another file's new: {:?}",
+            calls_from_to(graph, "vec_new", "new")
+        );
+        assert!(
+            calls_from_to(graph, "missing_path", "run").is_empty(),
+            "unresolved crate:: path must not link a homonym: {:?}",
+            calls_from_to(graph, "missing_path", "run")
+        );
+        assert!(
+            calls_from_to(graph, "via_mod", "build").is_empty(),
+            "resolved module without the function must not fall back: {:?}",
+            calls_from_to(graph, "via_mod", "build")
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_rust_path_dependency_crate_name() {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ncore = { path = \"crates/core\" }\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("crates/core/src/transforms")).unwrap();
+        fs::write(
+            dir.join("crates/core/Cargo.toml"),
+            "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("crates/core/src/lib.rs"), "pub mod transforms;\n").unwrap();
+        fs::write(
+            dir.join("crates/core/src/transforms/mod.rs"),
+            "pub mod gate;\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("crates/core/src/transforms/gate.rs"),
+            "pub fn reinject() {}\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/gate.rs"), "pub fn reinject() {}\n").unwrap();
+        fs::write(
+            dir.join("src/main.rs"),
+            "mod gate;\nfn boot() { core::transforms::gate::reinject(); }\n",
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("pipeline");
+        let linked = calls_from_to(&result.graph, "boot", "reinject");
+        assert!(
+            linked
+                .iter()
+                .any(|e| e.contains("crates/core/src/transforms/gate.rs")),
+            "path dependency should link the dependency crate, got {linked:?}"
+        );
+        assert!(
+            !linked.iter().any(|e| e.contains("-> src/gate.rs")),
+            "must not link the local homonym, got {linked:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_csharp_minimal_api_lambda_calls() {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("AnswerCache.cs"),
+            "public class AnswerCache { public void Clear() {} public void InvalidateUser(string id) {} }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Other.cs"),
+            "public class Other { public void Clear() {} }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Program.cs"),
+            r#"
+var app = new App();
+app.MapPost("/feedback", (AnswerCache answerCache) => { answerCache.Clear(); });
+app.MapGet("/admin", (AnswerCache answers, Other other) => {
+    answers.InvalidateUser("u");
+    other.Clear();
+});
+"#,
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("Legacy")).unwrap();
+        fs::write(
+            dir.join("Widget.cs"),
+            "public class Widget { public void Run() {} }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Legacy/Widget.cs"),
+            "public class Widget { public void Run() {} }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Ambiguous.cs"),
+            "var app = new App();\napp.MapGet(\"/x\", (Widget widget) => { widget.Run(); });\n",
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("pipeline");
+        let graph = &result.graph;
+        let clear = calls_from_to(graph, "Program.cs", "Clear");
+        // Source of a top-level lambda is the file node, whose name is the file name.
+        let clear_named = graph
+            .iter_relationships()
+            .filter(|rel| {
+                rel.rel_type == code_explorer_core::graph::RelationshipType::Calls
+                    && rel.reason.starts_with("lambda-param:")
+            })
+            .filter_map(|rel| {
+                let src = graph.get_node(&rel.source_id)?;
+                let dst = graph.get_node(&rel.target_id)?;
+                Some(format!(
+                    "{} -> {} ({}) [{}]",
+                    src.properties.name, dst.properties.name, dst.properties.file_path, rel.reason
+                ))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            clear_named.iter().any(|e| e.contains("AnswerCache.cs")
+                && e.contains("Clear")
+                && e.contains("lambda-param:AnswerCache:")),
+            "answerCache.Clear should link AnswerCache, got {clear_named:?} file-callers {clear:?}"
+        );
+        assert!(
+            clear_named
+                .iter()
+                .any(|e| e.contains("Other.cs") && e.contains("lambda-param:Other:Clear")),
+            "other.Clear should link Other, got {clear_named:?}"
+        );
+        assert!(
+            clear_named
+                .iter()
+                .any(|e| e.contains("InvalidateUser") && e.contains("AnswerCache.cs")),
+            "InvalidateUser should link AnswerCache, got {clear_named:?}"
+        );
+        let widget_links = clear_named
+            .iter()
+            .filter(|e| e.contains("Run"))
+            .collect::<Vec<_>>();
+        assert!(
+            widget_links.is_empty(),
+            "two Widget.Run must not be linked: {widget_links:?}"
+        );
+        let declared = graph.iter_nodes().any(|n| {
+            n.properties.ambiguous_calls.as_ref().is_some_and(|notes| {
+                notes
+                    .iter()
+                    .any(|s| s.contains("widget.Run") && s.contains("2 candidates"))
+            })
+        });
+        assert!(
+            declared,
+            "Widget.Run ambiguity should be declared on the caller"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_pipeline_python_module_constants_and_js_object_keys_and_template_consts() {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("constantes.py"),
+            r#"
+PAYS_AMBIGUS = {
+    "FR": "France",
+    "BE": "Belgique",
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("config.js"),
+            r#"
+const MARK_FS = `
+void main() {
+    gl_FragColor = vec4(1.0);
+}
+`;
+
+const EFFECTS = {
+    blink: { duration: 0.15, interval: 4.0 },
+    point: 1,
+};
+
+function point(x, y) {
+    return { localNoise: x + y };
+}
+
+export { MARK_FS, EFFECTS, point };
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("constants.ts"),
+            r#"
+export const SERVER_CONSTANTS = {
+    DEFAULT_PORT: 3000,
+} as const;
+"#,
+        )
+        .unwrap();
+
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .expect("Pipeline should succeed");
+        let graph = &result.graph;
+
+        let names: Vec<(&str, NodeLabel)> = graph
+            .iter_nodes()
+            .map(|n| (n.properties.name.as_str(), n.label))
+            .collect();
+
+        assert!(
+            names.iter().any(|(name, _)| *name == "PAYS_AMBIGUS"),
+            "Should index Python module constant PAYS_AMBIGUS, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "MARK_FS"),
+            "Should index JS template literal constant MARK_FS, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "blink"),
+            "Should index JS module-level object key blink, found: {:?}",
+            names
+        );
+        assert!(
+            names.iter().any(|(name, _)| *name == "DEFAULT_PORT"),
+            "Should index TS as const module-level object key DEFAULT_PORT, found: {:?}",
+            names
+        );
+        assert!(
+            !names.iter().any(|(name, _)| *name == "localNoise"),
+            "Must NOT index inline local object key inside function, found: {:?}",
+            names
+        );
+
+        let fts = code_explorer_db::inmemory::fts::FtsIndex::build(graph);
+        for sym in ["PAYS_AMBIGUS", "MARK_FS", "blink", "DEFAULT_PORT"] {
+            let hits = fts.search(graph, sym, None, 10);
+            assert!(
+                hits.iter().any(|h| h.name == sym),
+                "FtsIndex::search('{sym}') must return '{sym}', got: {:?}",
+                hits
+            );
+        }
+
+        let point_hits = fts.search(graph, "point", None, 10);
+        assert!(
+            point_hits.len() >= 2,
+            "Expected both Function and Property for 'point', got: {:?}",
+            point_hits
+        );
+        assert_eq!(
+            point_hits[0].label, "Function",
+            "Function must rank ahead of Property of same name (label_weight 1.5 vs 0.8): {:?}",
+            point_hits
+        );
+
+        cleanup(&dir);
+    }
+
+    async fn symbol_regression_fixture() -> (std::path::PathBuf, PipelineResult) {
+        let dir = create_test_dir();
+        fs::write(
+            dir.join("constantes.py"),
+            "PAYS_AMBIGUS = {\"FR\": \"France\"}\n",
+        )
+        .unwrap();
+        fs::write(dir.join("config.js"), "const CONFIG = { driftGrip: 1, point: 2 };\nfunction point() { send({ queued: true }); }\n").unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        (dir, result)
+    }
+
+    #[tokio::test]
+    async fn regression_module_python_constant_search() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(
+            &result.graph,
+            "PAYS_AMBIGUS",
+            None,
+            10,
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.name == "PAYS_AMBIGUS" && h.label == "Const"),
+            "{hits:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_module_config_key_search() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(
+            &result.graph,
+            "driftGrip",
+            None,
+            10,
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.name == "driftGrip" && h.label == "Property"),
+            "{hits:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_local_call_argument_not_indexed() {
+        let (dir, result) = symbol_regression_fixture().await;
+        assert!(
+            result
+                .graph
+                .iter_nodes()
+                .any(|n| n.properties.name == "driftGrip" && n.label == NodeLabel::Property),
+            "module property must be indexed"
+        );
+        assert!(
+            !result
+                .graph
+                .iter_nodes()
+                .any(|n| n.properties.name == "queued" && n.label == NodeLabel::Property),
+            "local call argument must not be indexed"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_function_point_precedes_property() {
+        let (dir, result) = symbol_regression_fixture().await;
+        let hits = code_explorer_db::inmemory::fts::FtsIndex::build(&result.graph).search(
+            &result.graph,
+            "point",
+            None,
+            10,
+        );
+        let function = hits
+            .iter()
+            .position(|h| h.name == "point" && h.label == "Function");
+        let property = hits
+            .iter()
+            .position(|h| h.name == "point" && h.label == "Property");
+        assert!(
+            matches!((function, property), (Some(f), Some(p)) if f < p),
+            "{hits:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_global_constant_is_not_a_call_target() {
+        let dir = create_test_dir();
+        fs::write(dir.join("a.py"), "PAYS = 1\n").unwrap();
+        fs::write(
+            dir.join("b.py"),
+            "def main():\n    PAYS = lambda x: x\n    return PAYS(1)\n",
+        )
+        .unwrap();
+        let result = run_pipeline(&dir, None, PipelineOptions::default())
+            .await
+            .unwrap();
+        let graph = &result.graph;
+        assert!(graph
+            .iter_nodes()
+            .any(|n| n.label == NodeLabel::Const && n.properties.name == "PAYS"));
+        let false_calls: Vec<_> = graph
+            .iter_relationships()
+            .filter(|r| {
+                r.rel_type == RelationshipType::Calls
+                    && graph
+                        .get_node(&r.source_id)
+                        .is_some_and(|n| n.properties.name == "main")
+                    && graph
+                        .get_node(&r.target_id)
+                        .is_some_and(|n| n.label == NodeLabel::Const && n.properties.name == "PAYS")
+            })
+            .collect();
+        assert!(
+            false_calls.is_empty(),
+            "false global calls: {false_calls:?}"
+        );
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_and_no_local_call_argument() {
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("config.{extension}")),
+                "export const CONFIG = { driftGrip: 1 };\nfunction submit() { send({ queued: true }); }\n",
+            ).unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let properties: Vec<_> = result
+                .graph
+                .iter_nodes()
+                .filter(|n| n.label == NodeLabel::Property)
+                .map(|n| n.properties.name.as_str())
+                .collect();
+            let module_present = properties.contains(&"driftGrip");
+            let local_present = properties.contains(&"queued");
+            assert!(module_present && !local_present,
+                "{extension}: module_present={module_present}, local_present={local_present}, properties={properties:?}");
+            cleanup(&dir);
+        }
+    }
+
+    /// CALLS edges leaving every node named `source`, as
+    /// `(target label, target file, target name, resolution tier)`.
+    fn calls_from(
+        graph: &KnowledgeGraph,
+        source: &str,
+    ) -> Vec<(NodeLabel, String, String, String)> {
+        graph
+            .iter_relationships()
+            .filter(|rel| rel.rel_type == RelationshipType::Calls)
+            .filter(|rel| {
+                graph
+                    .get_node(&rel.source_id)
+                    .is_some_and(|node| node.properties.name == source)
+            })
+            .filter_map(|rel| {
+                let target = graph.get_node(&rel.target_id)?;
+                Some((
+                    target.label,
+                    target.properties.file_path.clone(),
+                    target.properties.name.clone(),
+                    reason_tier(&rel.reason).to_string(),
+                ))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_mask_named_import_call() {
+        // A free call names the imported binding, never a key of a module
+        // object, whether the object is a literal or a call argument
+        // (`createContext({ ... })`, as in a real React context file).
+        let declarations = [
+            "const TUNING = { compute: 1, speed: 2 };",
+            "const ThemeContext = createContext({ compute: false });",
+        ];
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            for declaration in declarations {
+                let dir = create_test_dir();
+                fs::write(
+                    dir.join(format!("util.{extension}")),
+                    "export function compute(value) { return value * 2; }\n",
+                )
+                .unwrap();
+                fs::write(
+                    dir.join(format!("config.{extension}")),
+                    format!(
+                        "import {{ compute }} from './util';\n{declaration}\nexport function run() {{ return compute(3); }}\n"
+                    ),
+                )
+                .unwrap();
+                let result = run_pipeline(&dir, None, PipelineOptions::default())
+                    .await
+                    .unwrap();
+                let graph = &result.graph;
+                let property_present = graph
+                    .iter_nodes()
+                    .any(|n| n.label == NodeLabel::Property && n.properties.name == "compute");
+                let calls = calls_from(graph, "run");
+                let util = format!("util.{extension}");
+                let imported = calls.len() == 1
+                    && calls.iter().all(|(label, file, name, tier)| {
+                        *label == NodeLabel::Function
+                            && *file == util
+                            && name == "compute"
+                            && tier == "named-import"
+                    });
+                if !(property_present && imported) {
+                    failures.push(format!(
+                        "{extension} `{declaration}`: property_present={property_present}, calls from run={calls:?}"
+                    ));
+                }
+                cleanup(&dir);
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_capture_imported_constructor() {
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("engine.{extension}")),
+                "export class Engine { start() { return 1; } }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("boot.{extension}")),
+                "import { Engine } from './engine';\nconst REGISTRY = { Engine: 'v8' };\nexport function boot() { return new Engine(); }\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "Engine");
+            let calls = calls_from(graph, "boot");
+            let engine = format!("engine.{extension}");
+            let imported = calls.len() == 1
+                && calls.iter().all(|(_, file, name, tier)| {
+                    *file == engine && name == "Engine" && tier == "named-import"
+                });
+            if !(property_present && imported) {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from boot={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_member_call_keeps_class_field_while_free_call_follows_import() {
+        // Same name, two call forms: `this.handler()` reads the class field,
+        // `handler()` reads the import. Neither may borrow the other's target.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("util.{extension}")),
+                "export function handler() { return 1; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("widget.{extension}")),
+                "import { handler } from './util';\nfunction makeHandler() { return () => 2; }\nexport class Widget {\n  handler = makeHandler();\n  viaField() { return this.handler(); }\n  viaImport() { return handler(); }\n}\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let util = format!("util.{extension}");
+            let widget = format!("widget.{extension}");
+            let via_field = calls_from(graph, "viaField");
+            let via_import = calls_from(graph, "viaImport");
+            let field_ok = via_field.len() == 1
+                && via_field.iter().all(|(label, file, name, _)| {
+                    *label == NodeLabel::Property && *file == widget && name == "handler"
+                });
+            let import_ok = via_import.len() == 1
+                && via_import.iter().all(|(label, file, name, tier)| {
+                    *label == NodeLabel::Function
+                        && *file == util
+                        && name == "handler"
+                        && tier == "named-import"
+                });
+            if !(field_ok && import_ok) {
+                failures.push(format!(
+                    "{extension}: viaField={via_field:?}, viaImport={via_import:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_mask_default_object_member() {
+        // `api.run()` follows `export default { run: execute }` back to the
+        // identifier `execute` in api, which names the import, not the key
+        // of `LIMITS`.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("impl.{extension}")),
+                "export function execute() { return 1; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("api.{extension}")),
+                "import { execute } from './impl';\nconst LIMITS = { execute: 3 };\nexport default { run: execute };\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("main.{extension}")),
+                "import api from './api';\nexport function load() { return api.run(); }\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "execute");
+            let calls = calls_from(graph, "load");
+            let implementation = format!("impl.{extension}");
+            let imported = calls.len() == 1
+                && calls.iter().all(|(label, file, name, _)| {
+                    *label == NodeLabel::Function && *file == implementation && name == "execute"
+                });
+            if !(property_present && imported) {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from load={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_module_property_does_not_capture_heritage() {
+        // `class Child extends Base` names two identifiers; the keys of
+        // `KINDS` spelled the same are neither the class nor its parent.
+        let mut failures = Vec::new();
+        for extension in ["js", "ts"] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("base.{extension}")),
+                "export class Base { run() { return 1; } }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("child.{extension}")),
+                "import { Base } from './base';\nconst KINDS = { Base: 'b', Child: 'c' };\nexport class Child extends Base {}\n",
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let keys = graph
+                .iter_nodes()
+                .filter(|n| {
+                    n.label == NodeLabel::Property
+                        && matches!(n.properties.name.as_str(), "Base" | "Child")
+                })
+                .count();
+            let heritage: Vec<_> = graph
+                .iter_relationships()
+                .filter(|rel| {
+                    matches!(
+                        rel.rel_type,
+                        RelationshipType::Extends | RelationshipType::Implements
+                    )
+                })
+                .map(|rel| (rel.source_id.clone(), rel.target_id.clone()))
+                .collect();
+            let expected = vec![(
+                format!("Class:child.{extension}:Child"),
+                format!("Class:base.{extension}:Base"),
+            )];
+            if keys != 2 || heritage != expected {
+                failures.push(format!("{extension}: keys={keys}, heritage={heritage:?}"));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_skipped_property_does_not_guess_imported_module_member() {
+        // `onUpdate` is a destructured parameter, which the index does not
+        // hold. Skipping the homonymous property must not turn the call into
+        // a name-only match on `sync`, imported for `connect` only.
+        let mut failures = Vec::new();
+        for (extension, declaration, parameter) in [
+            ("js", "const DEFAULTS = { onUpdate: null };", "{ onUpdate }"),
+            (
+                "ts",
+                "interface DialogProps { onUpdate: () => void; }",
+                "{ onUpdate }: DialogProps",
+            ),
+        ] {
+            let dir = create_test_dir();
+            fs::write(
+                dir.join(format!("sync.{extension}")),
+                "export function connect() { return 1; }\nexport function onUpdate() { return 2; }\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.join(format!("dialog.{extension}")),
+                format!(
+                    "import {{ connect }} from './sync';\n{declaration}\nexport function useDialog({parameter}) {{ connect(); onUpdate(); }}\n"
+                ),
+            )
+            .unwrap();
+            let result = run_pipeline(&dir, None, PipelineOptions::default())
+                .await
+                .unwrap();
+            let graph = &result.graph;
+            let property_present = graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Property && n.properties.name == "onUpdate");
+            let calls = calls_from(graph, "useDialog");
+            let expected = vec![(
+                NodeLabel::Function,
+                format!("sync.{extension}"),
+                "connect".to_string(),
+                "named-import".to_string(),
+            )];
+            if !property_present || calls != expected {
+                failures.push(format!(
+                    "{extension}: property_present={property_present}, calls from useDialog={calls:?}"
+                ));
+            }
+            cleanup(&dir);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

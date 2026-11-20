@@ -41,11 +41,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+#[cfg(not(unix))]
 use tower_http::services::ServeDir;
 
 use code_explorer_core::storage::repo_manager::{registry_entry_id, RegistryEntry};
 use code_explorer_mcp::backend::local::LocalBackend;
-use code_explorer_mcp::transport::http::{mcp_http_router, SharedBackend};
+use code_explorer_mcp::transport::http::{mcp_http_router_with_auth, SharedBackend};
 
 const MAX_CHAT_QUESTION_CHARS: usize = 16_000;
 const MAX_CHAT_HISTORY_MESSAGES: usize = 12;
@@ -300,13 +301,13 @@ async fn auth_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value == token.as_str())
+        .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
         .unwrap_or(false)
         || request
             .headers()
             .get("x-api-key")
             .and_then(|value| value.to_str().ok())
-            .map(|value| value == token.as_str())
+            .map(|value| code_explorer_core::secret_store::constant_time_eq(value, token.as_str()))
             .unwrap_or(false);
 
     if !authorized {
@@ -320,21 +321,345 @@ async fn auth_middleware(
     next.run(request).await
 }
 
-pub async fn run(port: u16, host: &str) -> anyhow::Result<()> {
-    let auth_token = http_auth_token();
-    if auth_token.is_none() {
-        if is_loopback_host(host) {
-            eprintln!(
-                "Warning: CODE_EXPLORER_HTTP_TOKEN is not set; HTTP APIs are only intended for this local machine."
-            );
+/// How `serve` authenticates callers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AuthPolicy {
+    /// Every protected route requires this token.
+    Token(Arc<String>),
+    /// No authentication (explicit opt-in, loopback only).
+    Disabled,
+}
+
+/// Decide how `serve` authenticates, before binding anything.
+///
+/// Binding to `127.0.0.1` does not isolate the server from other accounts of
+/// the same machine, and the API reads any file of an indexed repository
+/// (`.env` included) and drives the stored LLM key. A token is therefore
+/// required by default; running without one is an explicit, loopback-only
+/// opt-in (`--insecure-no-auth`).
+fn resolve_auth_policy(
+    host: &str,
+    token: Option<Arc<String>>,
+    insecure_no_auth: bool,
+) -> Result<AuthPolicy, String> {
+    if insecure_no_auth && !is_loopback_host(host) {
+        return Err("--no-auth / --insecure-no-auth is only accepted on a loopback host".into());
+    }
+    if let Some(token) = token {
+        return Ok(AuthPolicy::Token(token));
+    }
+    if insecure_no_auth {
+        return Ok(AuthPolicy::Disabled);
+    }
+    Ok(AuthPolicy::Token(Arc::new(
+        code_explorer_core::secret_store::generate_http_token(),
+    )))
+}
+
+/// Decode `%XX` escapes of a URL path. `None` when the result is not UTF-8 or
+/// carries a NUL.
+fn percent_decode_path(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
         } else {
-            anyhow::bail!(
-                "Refusing to start HTTP server on non-loopback host '{host}' without CODE_EXPLORER_HTTP_TOKEN. Set CODE_EXPLORER_HTTP_TOKEN or bind to 127.0.0.1."
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.contains('\0')).then_some(decoded)
+}
+
+/// Whether the file a request path maps to stays inside `root` once symlinks
+/// are resolved. A path that does not exist is left to the file service (404).
+#[cfg(not(unix))]
+fn static_request_stays_inside(root: &Path, request_path: &str, allow_hard_links: bool) -> bool {
+    let Some(decoded) = percent_decode_path(request_path) else {
+        return false;
+    };
+    if decoded.contains('\\') {
+        return false;
+    }
+    let mut candidate = root.to_path_buf();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return false,
+            part => candidate.push(part),
+        }
+    }
+    let Ok(resolved) = candidate.canonicalize() else {
+        return true;
+    };
+    if !resolved.starts_with(root) || !is_servable_file_or_dir(&resolved, allow_hard_links) {
+        return false;
+    }
+    // A directory is answered with its `index.html`, which may itself be a link.
+    if resolved.is_dir() {
+        if let Ok(index) = resolved.join("index.html").canonicalize() {
+            return index.starts_with(root) && is_servable_file_or_dir(&index, allow_hard_links);
+        }
+    }
+    true
+}
+
+/// A hard link has no target to resolve: `canonicalize` cannot tell a second
+/// name for a file elsewhere on the disk from a regular file. Files with more
+/// than one name are therefore not served, unless the operator opts in with
+/// `CODE_EXPLORER_ALLOW_HARDLINKED_STATIC=1` (trees built with `cp -l`,
+/// `rsync --link-dest`, pnpm-style stores...).
+#[cfg(not(unix))]
+fn is_servable_file_or_dir(path: &Path, allow_hard_links: bool) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !allow_hard_links {
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.is_file() && meta.nlink() > 1 {
+                    return false;
+                }
+            }
+        }
+    }
+    let _ = (path, allow_hard_links);
+    true
+}
+
+fn allow_hardlinked_static() -> bool {
+    std::env::var("CODE_EXPLORER_ALLOW_HARDLINKED_STATIC").is_ok_and(|v| v == "1")
+}
+
+/// The public shell and generated documentation retain their root descriptor.
+/// Path resolution may help preserve an internal symlink alias, but only the
+/// file opened below this descriptor is inspected and read.
+#[cfg(unix)]
+struct StaticRoot {
+    dir: Option<std::fs::File>,
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+fn open_static_file(
+    root: &StaticRoot,
+    request_path: &str,
+    allow_hard_links: bool,
+) -> std::io::Result<std::fs::File> {
+    use code_explorer_core::confined_fs::open_beneath;
+    use std::os::unix::fs::MetadataExt;
+    let invalid = || std::io::Error::new(std::io::ErrorKind::NotFound, "static file unavailable");
+    let dir = root.dir.as_ref().ok_or_else(invalid)?;
+    let decoded = percent_decode_path(request_path).ok_or_else(invalid)?;
+    if decoded.contains('\\') {
+        return Err(invalid());
+    }
+    let mut relative = PathBuf::new();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err(invalid()),
+            name => relative.push(name),
+        }
+    }
+    let mut file = open_beneath(dir, &relative).or_else(|_| {
+        // Preserve aliases into this tree. The canonical name is translated
+        // to a relative path, then opened again with nofollow *below the FD*.
+        // Never hand the original or canonical pathname to a file service.
+        let resolved = root.path.join(&relative).canonicalize()?;
+        let inside = resolved.strip_prefix(&root.path).map_err(|_| invalid())?;
+        open_beneath(dir, inside)
+    })?;
+    if file.metadata()?.is_dir() {
+        file = open_beneath(&file, Path::new("index.html"))?;
+    }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || (!allow_hard_links && metadata.nlink() > 1) {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+async fn static_from_descriptor(State(root): State<Arc<StaticRoot>>, request: Request) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let Ok(file) = open_static_file(&root, request.uri().path(), allow_hardlinked_static()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(metadata) = file.metadata() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let decoded = percent_decode_path(request.uri().path()).unwrap_or_default();
+    let mime = match Path::new(&decoded).extension().and_then(|e| e.to_str()) {
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("txt" | "md" | "csv") => "text/plain; charset=utf-8",
+        Some("json" | "map") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("wasm") => "application/wasm",
+        Some("pdf") => "application/pdf",
+        Some("html") | None => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    let size = metadata.len();
+    let mut selection = None;
+    if request.method() == Method::GET {
+        if let Some(range) = request
+            .headers()
+            .get(header::RANGE)
+            .and_then(|h| h.to_str().ok())
+            .and_then(|r| r.strip_prefix("bytes="))
+        {
+            // Multiple ranges may be ignored per HTTP semantics: return the full
+            // representation. Single ranges cover browser PDF/media readers.
+            if !range.contains(',') {
+                let bounds = range.split_once('-').and_then(|(start, end)| {
+                    if start.is_empty() {
+                        let count = end.parse::<u64>().ok()?.min(size);
+                        (count > 0).then(|| (size - count, size - 1))
+                    } else {
+                        let start = start.parse::<u64>().ok()?;
+                        let end = if end.is_empty() {
+                            size.checked_sub(1)?
+                        } else {
+                            end.parse::<u64>().ok()?.min(size.checked_sub(1)?)
+                        };
+                        (start < size && start <= end).then_some((start, end))
+                    }
+                });
+                let Some(bounds) = bounds else {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                        .body(Body::empty())
+                        .unwrap();
+                };
+                selection = Some(bounds);
+            }
+        }
+    }
+    let (offset, length) = selection
+        .map(|(start, end)| (start, end - start + 1))
+        .unwrap_or((0, size));
+    let body = if request.method() == Method::HEAD {
+        Body::empty()
+    } else {
+        let mut file = tokio::fs::File::from_std(file);
+        if file.seek(std::io::SeekFrom::Start(offset)).await.is_err() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let stream = futures_util::stream::try_unfold(file.take(length), |mut file| async move {
+            let mut buffer = vec![0; 64 * 1024];
+            let count = file.read(&mut buffer).await?;
+            if count == 0 {
+                Ok::<_, std::io::Error>(None)
+            } else {
+                buffer.truncate(count);
+                Ok(Some((Bytes::from(buffer), file)))
+            }
+        });
+        Body::from_stream(stream)
+    };
+    let mut response = Response::builder()
+        .status(if selection.is_some() {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, length)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header("x-content-type-options", "nosniff");
+    if let Some((start, end)) = selection {
+        response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+    }
+    response.body(body).unwrap()
+}
+
+#[cfg(not(unix))]
+async fn contain_static_middleware(
+    State(root): State<Arc<PathBuf>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if static_request_stays_inside(&root, request.uri().path(), allow_hardlinked_static()) {
+        next.run(request).await
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+/// Generated docs require the API token; the bundled web shell is public.
+fn static_fallback(dir: PathBuf, token: Option<Arc<String>>) -> Router {
+    #[cfg(unix)]
+    let router = {
+        let opened = code_explorer_core::confined_fs::open_directory(&dir).ok();
+        let root = Arc::new(StaticRoot {
+            dir: opened,
+            path: dir.canonicalize().unwrap_or(dir),
+        });
+        Router::new()
+            .fallback(static_from_descriptor)
+            .with_state(root)
+    };
+    #[cfg(not(unix))]
+    let router =
+        {
+            let root = Arc::new(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+            Router::new().fallback_service(ServeDir::new(dir)).layer(
+                middleware::from_fn_with_state(root, contain_static_middleware),
+            )
+        };
+    match token {
+        Some(token) => router.layer(middleware::from_fn_with_state(token, auth_middleware)),
+        None => router,
+    }
+}
+
+pub async fn run(
+    port: u16,
+    host: &str,
+    insecure_no_auth: bool,
+    sfd_tools: bool,
+    all_tools: bool,
+) -> anyhow::Result<()> {
+    let configured_token = http_auth_token();
+    let generated_token = configured_token.is_none() && !insecure_no_auth;
+    let auth_token = match resolve_auth_policy(host, configured_token, insecure_no_auth)
+        .map_err(anyhow::Error::msg)?
+    {
+        AuthPolicy::Token(token) => Some(token),
+        AuthPolicy::Disabled => {
+            eprintln!(
+                "WARNING: --insecure-no-auth: the HTTP API on {host} is NOT authenticated. Every local account can read the indexed repositories and use the stored LLM key."
             );
+            None
+        }
+    };
+
+    if generated_token {
+        if let Some(token) = &auth_token {
+            eprintln!("Session HTTP token (Authorization: Bearer): {token}");
         }
     }
 
-    let mut backend = LocalBackend::new();
+    let mut backend = LocalBackend::new()
+        .with_sfd_tools(sfd_tools)
+        .with_all_tools(all_tools);
     if let Err(e) = backend.init() {
         eprintln!("Warning: failed to initialize backend: {e}");
     }
@@ -378,7 +703,7 @@ pub async fn run(port: u16, host: &str) -> anyhow::Result<()> {
             "/api/workdocs/state/:id",
             get(workdoc_get_state_handler).delete(workdoc_delete_state_handler),
         );
-    let chat_routes = if let Some(token) = auth_token {
+    let chat_routes = if let Some(token) = auth_token.clone() {
         chat_routes.route_layer(middleware::from_fn_with_state(token, auth_middleware))
     } else {
         chat_routes
@@ -386,7 +711,9 @@ pub async fn run(port: u16, host: &str) -> anyhow::Result<()> {
 
     // Base router from MCP, plus the chat endpoint using the same optional
     // bearer token gate (`CODE_EXPLORER_HTTP_TOKEN`) as the MCP HTTP routes.
-    let app = mcp_http_router().merge(chat_routes).layer(cors);
+    let app = mcp_http_router_with_auth(auth_token.clone())
+        .merge(chat_routes)
+        .layer(cors);
 
     // Static file serving — two candidates, first match wins.
     //
@@ -403,10 +730,10 @@ pub async fn run(port: u16, host: &str) -> anyhow::Result<()> {
 
     let app = if let Some(web_dir) = bin_web_dir {
         println!("Serving chat-ui from {}", web_dir.display());
-        app.fallback_service(ServeDir::new(web_dir))
+        app.fallback_service(static_fallback(web_dir, None))
     } else if cwd_docs_dir.exists() {
         println!("Serving documentation from {}", cwd_docs_dir.display());
-        app.fallback_service(ServeDir::new(cwd_docs_dir))
+        app.fallback_service(static_fallback(cwd_docs_dir, auth_token))
     } else {
         app
     };
@@ -561,12 +888,13 @@ async fn workdoc_extract_handler(
     let temp_path = write_workdoc_temp_file(&body)
         .await
         .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
-    let markdown = code_explorer_rag::docx::docx_to_markdown_with_images(&temp_path).map_err(|err| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("Impossible de lire le document DOCX: {err}"),
-        )
-    });
+    let markdown =
+        code_explorer_rag::docx::docx_to_markdown_with_images(&temp_path).map_err(|err| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Impossible de lire le document DOCX: {err}"),
+            )
+        });
     let colored_paragraphs =
         code_explorer_rag::docx::docx_colored_paragraphs(&temp_path).unwrap_or_default();
     let _ = tokio::fs::remove_file(&temp_path).await;
@@ -1037,10 +1365,7 @@ async fn workdoc_temp_output_path(extension: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn extract_workdoc_questions(markdown: &str) -> Vec<WorkdocQuestion> {
-    let lines: Vec<String> = markdown
-        .lines()
-        .map(normalize_workdoc_line)
-        .collect();
+    let lines: Vec<String> = markdown.lines().map(normalize_workdoc_line).collect();
 
     let candidates = collect_workdoc_question_candidates(&lines);
 
@@ -1437,15 +1762,12 @@ fn resolve_chat_repo_entry(
 ) -> Result<RegistryEntry, (StatusCode, String)> {
     let requested_repo = requested_repo.trim();
     if requested_repo.is_empty() {
-        return registry
-            .first()
-            .cloned()
-            .ok_or_else(|| {
-                (
-                    StatusCode::NOT_FOUND,
-                    "No repository found. Run 'code-explorer analyze' first.".to_string(),
-                )
-            });
+        return registry.first().cloned().ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "No repository found. Run 'code-explorer analyze' first.".to_string(),
+            )
+        });
     }
 
     backend.resolve_repo(Some(requested_repo)).map_err(|_| {
@@ -1470,9 +1792,10 @@ mod tests {
     use super::{
         collect_workdoc_question_groups, delete_workdoc_state_at, extract_workdoc_questions,
         is_loopback_host, is_loopback_origin, list_workdoc_states_at, load_workdoc_state_at,
-        parse_workdoc_question_line, sanitize_workdoc_export_filename, sanitize_workdoc_filename,
-        upsert_workdoc_state_at, validate_workdoc_export_payload, workdoc_export_docx_handler,
-        workdoc_extract_handler, WorkdocExportRequest, WorkdocExtractQuery, WorkdocQuestion,
+        parse_workdoc_question_line, resolve_auth_policy, sanitize_workdoc_export_filename,
+        sanitize_workdoc_filename, static_fallback, upsert_workdoc_state_at,
+        validate_workdoc_export_payload, workdoc_export_docx_handler, workdoc_extract_handler,
+        AuthPolicy, WorkdocExportRequest, WorkdocExtractQuery, WorkdocQuestion,
     };
     use axum::{
         body::{to_bytes, Bytes},
@@ -1599,7 +1922,7 @@ mod tests {
     fn loopback_host_detection_rejects_network_binds() {
         assert!(!is_loopback_host("0.0.0.0"));
         assert!(!is_loopback_host("::"));
-        assert!(!is_loopback_host("192.168.1.10"));
+        assert!(!is_loopback_host("192.0.2.10"));
     }
 
     #[test]
@@ -1611,7 +1934,7 @@ mod tests {
 
     #[test]
     fn loopback_origin_detection_rejects_remote_and_non_http_origins() {
-        assert!(!is_loopback_origin("http://192.168.1.10:5175"));
+        assert!(!is_loopback_origin("http://192.0.2.10:5175"));
         assert!(!is_loopback_origin("https://example.com"));
         assert!(!is_loopback_origin("file://localhost/tmp"));
         assert!(!is_loopback_origin("null"));
@@ -1652,9 +1975,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            parse_workdoc_question_line(
-                "https://example.test/records/Details?id=12345"
-            ),
+            parse_workdoc_question_line("https://example.test/records/Details?id=12345"),
             None
         );
     }
@@ -1944,5 +2265,344 @@ Contexte technique.
             sanitize_workdoc_export_filename(Some("   "), "docx"),
             "code-explorer-document-travail.docx"
         );
+    }
+
+    // --- B2 (audit Grok 2026-10-08): authentication by default -----------------
+
+    fn token(value: &str) -> Option<std::sync::Arc<String>> {
+        Some(std::sync::Arc::new(value.to_string()))
+    }
+
+    #[test]
+    fn serve_generates_authentication_by_default() {
+        for host in ["127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0"] {
+            let AuthPolicy::Token(token) = resolve_auth_policy(host, None, false).unwrap() else {
+                panic!("missing authentication")
+            };
+            assert_eq!(token.len(), 64);
+        }
+    }
+
+    #[test]
+    fn insecure_no_auth_is_an_explicit_loopback_only_opt_in() {
+        assert_eq!(
+            resolve_auth_policy("127.0.0.1", None, true),
+            Ok(AuthPolicy::Disabled)
+        );
+        for host in ["0.0.0.0", "::", "192.0.2.10", "example.com"] {
+            assert!(
+                resolve_auth_policy(host, None, true).is_err(),
+                "--insecure-no-auth ne doit jamais ouvrir {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn configured_tokens_do_not_relax_the_loopback_only_opt_out() {
+        for insecure in [false, true] {
+            assert_eq!(
+                resolve_auth_policy("127.0.0.1", token("t"), insecure),
+                Ok(AuthPolicy::Token(token("t").unwrap()))
+            );
+            let external = resolve_auth_policy("0.0.0.0", token("t"), insecure);
+            if insecure {
+                assert!(external.is_err());
+            } else {
+                assert_eq!(external, Ok(AuthPolicy::Token(token("t").unwrap())));
+            }
+        }
+    }
+
+    /// Generated docs embed method bodies and author names: with a token set
+    /// they must not be served anonymously by the static fallback.
+    #[tokio::test]
+    async fn generated_docs_require_the_token_when_one_is_set() {
+        let dir = std::env::temp_dir().join(format!(
+            "code-explorer-docs-fallback-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<p>SECRET-BODY</p>").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = static_fallback(dir.clone(), token("s3cret"));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/index.html");
+
+        let anonymous = client.get(&url).send().await.unwrap();
+        assert_eq!(anonymous.status().as_u16(), 401);
+        assert!(!anonymous.text().await.unwrap().contains("SECRET-BODY"));
+
+        let wrong = client.get(&url).bearer_auth("nope").send().await.unwrap();
+        assert_eq!(wrong.status().as_u16(), 401);
+
+        let ok = client.get(&url).bearer_auth("s3cret").send().await.unwrap();
+        assert_eq!(ok.status().as_u16(), 200);
+        assert!(ok.text().await.unwrap().contains("SECRET-BODY"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- Review 2026-10-08 (B2 second entry point): static directories ------
+
+    #[cfg(unix)]
+    async fn raw_get(
+        addr: std::net::SocketAddr,
+        path: &str,
+        bearer: Option<&str>,
+    ) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let auth = bearer
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n");
+        conn.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        conn.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .unwrap_or("")
+            .to_string();
+        (status, body)
+    }
+
+    #[cfg(unix)]
+    async fn serve_static(dir: PathBuf, token: Option<&str>) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = static_fallback(dir, token.map(|t| std::sync::Arc::new(t.to_string())));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    #[cfg(unix)]
+    fn temp_tree(label: &str) -> (PathBuf, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let root = std::env::temp_dir().join(format!(
+            "code-explorer-static-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let web = root.join("web");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "CANARY-OUTSIDE-FILE").unwrap();
+        std::fs::write(web.join("index.html"), "<p>CANARY-WEB-INDEX</p>").unwrap();
+        std::fs::write(web.join("app.js"), "console.log('ok')").unwrap();
+        (web, outside)
+    }
+
+    /// A symlink inside the served directory must not hand out files that live
+    /// outside it, with or without a token (the API refuses the same links).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directories_do_not_follow_links_out_of_the_served_tree() {
+        let (web, outside) = temp_tree("links");
+        std::os::unix::fs::symlink(outside.join("secret.txt"), web.join("leak-outside")).unwrap();
+        std::os::unix::fs::symlink(&outside, web.join("dirlink")).unwrap();
+
+        for token in [None, Some("s3cret")] {
+            let addr = serve_static(web.clone(), token).await;
+            let bearer = token;
+            for path in [
+                "/leak-outside",
+                "/dirlink/secret.txt",
+                "/dirlink/../outside/secret.txt",
+            ] {
+                let (status, body) = raw_get(addr, path, bearer).await;
+                assert_eq!(status, 404, "{path} (token={token:?}): {body}");
+                assert!(!body.contains("CANARY-OUTSIDE-FILE"), "{path}: fuite");
+            }
+        }
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
+    }
+
+    /// Review 2026-10-08 (reprise 2): a hard link has no "target" to resolve, so
+    /// `canonicalize` cannot tell it from a regular file. A file with several
+    /// names is not served unless the operator opts in.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directories_do_not_serve_hard_links() {
+        let (web, outside) = temp_tree("hard");
+        std::fs::hard_link(outside.join("secret.txt"), web.join("hard.txt")).unwrap();
+        let addr = serve_static(web.clone(), None).await;
+        let (status, body) = raw_get(addr, "/hard.txt", None).await;
+        assert_eq!(status, 404, "{body}");
+        assert!(!body.contains("CANARY-OUTSIDE-FILE"));
+        // The explicit opt-in (function level: the environment is process-wide).
+        let root = web.canonicalize().unwrap();
+        let opened = super::StaticRoot {
+            dir: Some(code_explorer_core::confined_fs::open_directory(&root).unwrap()),
+            path: root,
+        };
+        assert!(super::open_static_file(&opened, "/hard.txt", false).is_err());
+        assert!(super::open_static_file(&opened, "/hard.txt", true).is_ok());
+        assert!(super::open_static_file(&opened, "/app.js", false).is_ok());
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directories_keep_serving_regular_files_and_inner_links() {
+        let (web, _outside) = temp_tree("legit");
+        std::os::unix::fs::symlink(web.join("app.js"), web.join("alias.js")).unwrap();
+        let addr = serve_static(web.clone(), None).await;
+
+        for (path, expect) in [
+            ("/", "CANARY-WEB-INDEX"),
+            ("/index.html", "CANARY-WEB-INDEX"),
+            ("/app.js", "console.log"),
+            ("/alias.js", "console.log"),
+        ] {
+            let (status, body) = raw_get(addr, path, None).await;
+            assert_eq!(status, 200, "{path}: {body}");
+            assert!(body.contains(expect), "{path}: {body}");
+        }
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_directory_index_symlinked_outside_is_not_served() {
+        let (web, outside) = temp_tree("index");
+        std::fs::remove_file(web.join("index.html")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), web.join("index.html")).unwrap();
+        let addr = serve_static(web.clone(), None).await;
+        let (status, body) = raw_get(addr, "/", None).await;
+        assert_ne!(status, 200, "{body}");
+        assert!(!body.contains("CANARY-OUTSIDE-FILE"));
+        let _ = std::fs::remove_dir_all(web.parent().unwrap());
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_server_keeps_open_root_when_name_is_swapped() {
+        let (web, outside) = temp_tree("root-race");
+        let app = static_fallback(web.clone(), None);
+        let real = web.with_file_name("web.real");
+        std::fs::rename(&web, &real).unwrap();
+        std::os::unix::fs::symlink(&outside, &web).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (status, body) = raw_get(addr, "/secret.txt", None).await;
+        task.abort();
+        let _ = task.await;
+        std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
+        assert_eq!(status, 404, "{body}");
+        assert!(!body.contains("CANARY-OUTSIDE-FILE"), "{body}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_file_race_never_serves_outside_canary() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (web, outside) = temp_tree("file-race");
+        let addr = serve_static(web.clone(), None).await;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let name = web.join("race.txt");
+        let secret = outside.join("secret.txt");
+        let attacker = std::thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                let _ = std::os::unix::fs::symlink(&secret, &name);
+                std::thread::yield_now();
+                let _ = std::fs::remove_file(&name);
+            }
+        });
+        let mut leaked = false;
+        for _ in 0..1000 {
+            let (_, body) = raw_get(addr, "/race.txt", None).await;
+            if body.contains("CANARY-OUTSIDE-FILE") {
+                leaked = true;
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        attacker.join().unwrap();
+        std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
+        assert!(
+            !leaked,
+            "CANARY-OUTSIDE-FILE served anonymously during swap"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn descriptor_static_keeps_head_and_range_downloads() {
+        let (web, _) = temp_tree("range");
+        let addr = serve_static(web.clone(), None).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/app.js");
+        let head = client.head(&url).send().await.unwrap();
+        assert_eq!(head.status(), 200);
+        assert_eq!(head.headers()["content-length"], "17");
+        assert!(head.bytes().await.unwrap().is_empty());
+        let response = client
+            .get(&url)
+            .header("Range", "bytes=0-6")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["content-range"], "bytes 0-6/17");
+        assert_eq!(response.text().await.unwrap(), "console");
+        let suffix = client
+            .get(&url)
+            .header("Range", "bytes=-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(suffix.status(), 206);
+        assert_eq!(suffix.text().await.unwrap(), "k')");
+        let invalid = client
+            .get(&url)
+            .header("Range", "bytes=99-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), 416);
+        std::fs::remove_dir_all(web.parent().unwrap()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod argon_auth_tests {
+    use super::*;
+    #[test]
+    fn argon_serve_generates_a_unique_32_byte_session_token() {
+        let AuthPolicy::Token(first) = resolve_auth_policy("127.0.0.1", None, false).unwrap()
+        else {
+            panic!("authentication must be enabled")
+        };
+        let AuthPolicy::Token(second) = resolve_auth_policy("127.0.0.1", None, false).unwrap()
+        else {
+            panic!("authentication must be enabled")
+        };
+        assert_eq!(first.len(), 64);
+        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(first, second);
+        assert!(resolve_auth_policy("0.0.0.0", token(), true).is_err());
+    }
+    fn token() -> Option<Arc<String>> {
+        Some(Arc::new("configured-secret".into()))
     }
 }

@@ -1,0 +1,3 @@
+# Ancienne liste de valeurs synthétiques dans is_allowed_fixture.
+# Empreinte limitée à ce diff historique, cette règle et cette ligne.
+01c55107b7ca5111788aa725cd8e2407b4cdb2bf:crates/code-explorer-cli/tests/secret_scan.rs:generic-api-key:147

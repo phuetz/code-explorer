@@ -1,13 +1,14 @@
 {
   "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-utils/schema.json",
   "productName": "Code Explorer",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "identifier": "com.codeexplorer.desktop",
   "build": {
+    "features": ["desktop-app"],
     "frontendDist": "ui/dist",
     "devUrl": "http://localhost:1421",
     "beforeDevCommand": "npm run dev -- --port 1421 --strictPort",
-    "beforeBuildCommand": "npm run --prefix ui build"
+    "beforeBuildCommand": "node ../scripts/prepare-sidecar.mjs && npm run build"
   },
   "app": {
     "windows": [
@@ -23,12 +24,13 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:*; img-src 'self' data: blob:; font-src 'self' data:"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:*; img-src 'self' data: blob:; font-src 'self' data:"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/icon.ico"]
+    "externalBin": ["binaries/code-explorer"],
+    "icon": ["icons/icon.png", "icons/icon.ico"]
   }
 }

@@ -176,8 +176,8 @@ async fn maybe_rerank_with_chat_config(
     fts_results: Vec<FtsResult>,
 ) -> Vec<FtsResult> {
     let config = state.chat_config().await;
-    let (base_url, model, api_key) = match config {
-        Some(c) if !c.api_key.is_empty() => (c.base_url, c.model, c.api_key),
+    let (base_url, model, api_key, temperature) = match config {
+        Some(c) if !c.api_key.is_empty() => (c.base_url, c.model, c.api_key, c.temperature),
         _ => {
             tracing::warn!(
                 "search rerank requested but chat config missing or API key empty; using BM25 order"
@@ -202,7 +202,7 @@ async fn maybe_rerank_with_chat_config(
         })
         .collect();
 
-    let reranker = LlmReranker::new(base_url, model, Some(api_key));
+    let reranker = LlmReranker::new(base_url, model, Some(api_key)).with_temperature(temperature);
     let q = query.to_string();
     let reranked = match tokio::task::spawn_blocking(move || reranker.rerank(&q, candidates)).await
     {

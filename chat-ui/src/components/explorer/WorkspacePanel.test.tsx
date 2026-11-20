@@ -2,6 +2,19 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspacePanel } from './WorkspacePanel';
 import { useChatStore } from '../../stores/chat-store';
+import { mcpClient } from '../../api/mcp-client';
+
+it('loads further file pages on demand and merges common folders', async () => {
+  useChatStore.setState({ selectedRepo: 'repo_sample', selectedRepoName: 'sample-app', workspaceTab: 'sources' });
+  const page = vi.spyOn(mcpClient, 'filePage').mockResolvedValueOnce({ files: [{ name:'src', path:'src', isDir:true, children:[{ name:'a.py', path:'src/a.py', isDir:false, children:[] }] }], nextOffset:500 })
+    .mockResolvedValueOnce({ files: [{ name:'src', path:'src', isDir:true, children:[{ name:'b.py', path:'src/b.py', isDir:false, children:[] }] }], nextOffset:null });
+  render(<WorkspacePanel onClose={() => {}} />);
+  fireEvent.click(await screen.findByText('Charger plus de fichiers'));
+  await waitFor(() => expect(page).toHaveBeenCalledTimes(2));
+  expect(page).toHaveBeenLastCalledWith('repo_sample', { offset:500, q:'' });
+  await waitFor(() => expect(screen.queryByText('Charger plus de fichiers')).toBeNull());
+  page.mockRestore();
+});
 
 function jsonResponse(body: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(body), {

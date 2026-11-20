@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Reject private host details in tracked content, including gzip assets.
+
+Private names are loaded from an external JSON file through
+CODE_EXPLORER_PRIVATE_MARKERS_FILE. Public CI explicitly uses --network-only.
+The three shared-address examples below are project fixtures.
+"""
+import argparse
+import gzip
+import hashlib
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+import unittest
+import zipfile
+import zlib
+from unittest.mock import patch
+
+
+def private_markers(network_only=False):
+    if network_only:
+        return ()
+    filename = os.environ.get('CODE_EXPLORER_PRIVATE_MARKERS_FILE')
+    if not filename:
+        raise ValueError('CODE_EXPLORER_PRIVATE_MARKERS_FILE required; use --network-only for an IP-only scan')
+    markers = json.loads(Path(filename).read_text(encoding='utf-8'))
+    if not isinstance(markers, list) or not markers or any(not isinstance(x, str) or not x.strip() for x in markers):
+        raise ValueError('Private markers must be a JSON list of nonempty strings')
+    return tuple(marker.casefold() for marker in markers)
+
+
+SHARED = ipaddress.ip_network('100.' + '64.0.0/10')
+EXAMPLES = {'100.64.0.1', '100.64.0.10', '100.64.0.11'}
+INTERNAL = tuple(ipaddress.ip_network(prefix + rest) for prefix, rest in [
+    ('10.', '0.0.0/8'), ('172.', '16.0.0/12'), ('192.', '168.0.0/16')])
+IPV4 = re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')
+
+# No private names are embedded here. Match profile paths in ASCII and UTF-16LE.
+USER_PATHS = (
+    re.compile(rb'(?<![\w/])/home/[^/\x00\s"\'\[\]]+'),
+    re.compile(rb'(?i)(?<![\w/])/users/[A-Za-z0-9_.-][^/\x00\s"\']*'),
+    re.compile(rb'(?i)[a-z]:/{1,2}users/{1,2}[^/\x00\s"\']+'),
+    re.compile(rb'(?i)[a-z]:\\\\users\\\\[^\\\x00\s"\']+'),
+    re.compile(rb'(?i)[a-z]:\\users\\[^\\\x00\s"\']+'),
+    re.compile('/home/'.encode('utf-16le') + rb'(?:(?![/\x00]\x00).{2})+', re.DOTALL),
+    re.compile('/Users/'.encode('utf-16le') + rb'(?:(?![/\x00]\x00).{2})+', re.DOTALL | re.IGNORECASE),
+    re.compile(rb'(?i)[a-z]\x00:\x00\\\x00u\x00s\x00e\x00r\x00s\x00\\\x00(?:(?![\\/\x00]\x00).{2})+', re.DOTALL),
+)
+
+
+EMAIL_PATTERNS = (
+    (re.compile(rb'(?i)(?<![\w.+-])[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}(?![\w.-])'), 'utf-8'),
+    (re.compile(rb'(?i)(?:[a-z0-9._%+-]\x00){1,64}@\x00(?:[a-z0-9.-]\x00){1,253}\.\x00(?:[a-z]\x00){2,63}'), 'utf-16le'),
+    (re.compile(rb'(?i)(?:\x00[a-z0-9._%+-]){1,64}\x00@(?:\x00[a-z0-9.-]){1,253}\x00\.(?:\x00[a-z]){2,63}'), 'utf-16be'),
+)
+EXAMPLE_EMAIL_DOMAINS = {'example.com', 'example.org', 'example.net', 'y.tld'}
+# These strings are asset/template syntax in the tracked source, not addresses.
+FALSE_EMAIL_DOMAINS = {'2x.png', 'html.partial'}
+
+
+def email_violations(data):
+    """Yield offsets only; address values are never copied into diagnostics."""
+    for pattern, encoding in EMAIL_PATTERNS:
+        for match in pattern.finditer(data):
+            value = match.group().decode(encoding).casefold()
+            domain = value.rsplit('@', 1)[-1]
+            if domain not in EXAMPLE_EMAIL_DOMAINS and domain not in FALSE_EMAIL_DOMAINS and not domain.endswith('.invalid'):
+                yield match.start()
+
+
+def payload_email_violations(label, data, notices_digest):
+    # The legal inventory pins the complete upstream attribution text.
+    if label.split('!')[-1].removeprefix('./') == 'THIRD-PARTY-NOTICES' and notices_digest:
+        if hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest() == notices_digest:
+            return
+    yield from email_violations(data)
+
+
+def user_path_violations(data):
+    for pattern in USER_PATHS:
+        for match in pattern.finditer(data):
+            yield match.start()
+
+
+
+def violations(data, markers=()):
+    if data.startswith(b'\x1f\x8b'):
+        data = gzip.decompress(data)
+    # UTF-16 markers can occur in native Windows resources at either alignment.
+    # The ordinary UTF-8 line scan below remains authoritative for text files.
+    for marker in markers:
+        if marker.isascii():
+            for encoding in ('utf-16le', 'utf-16be'):
+                if re.search(re.escape(marker.encode(encoding)), data, re.IGNORECASE):
+                    yield 0, marker
+        else:
+            for encoding in ('utf-16le', 'utf-16be'):
+                for alignment in (0, 1):
+                    if marker in data[alignment:].decode(encoding, 'ignore').casefold():
+                        yield 0, marker
+                        break
+    # Decode binary files too: embedded ASCII private paths must not bypass CI.
+    for number, line in enumerate(data.decode('utf-8', 'replace').splitlines(), 1):
+        for marker in markers:
+            if marker in line.casefold():
+                yield number, marker
+        for match in IPV4.finditer(line):
+            try:
+                address = ipaddress.ip_address(".".join(str(int(part)) for part in match.group().split(".")))
+            except ValueError:
+                continue
+            if ((address in SHARED and str(address) not in EXAMPLES)
+                    or any(address in network for network in INTERNAL)):
+                yield number, str(address)
+
+
+def archive_members(label, data, depth=0):
+    """Yield payloads without extracting files from ZIP, tar or gzip archives."""
+    if depth > 8:
+        raise ValueError(f'{label}: archive nesting too deep')
+    lower = label.lower()
+    zip_header = data.startswith((b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08'))
+    if lower.endswith('.zip') and not zip_header:
+        raise ValueError(f'{label}: invalid ZIP header')
+    if lower.endswith(('.gz', '.tgz')) and not data.startswith(b'\x1f\x8b'):
+        raise ValueError(f'{label}: invalid gzip header')
+    if zip_header:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for member in archive.infolist():
+                if not member.is_dir():
+                    yield from archive_members(f'{label}!{member.filename}', archive.read(member), depth + 1)
+    elif data.startswith(b'\x1f\x8b'):
+        uncompressed_label = label[:-3] if lower.endswith('.gz') else (label[:-4] + '.tar' if lower.endswith('.tgz') else label)
+        for child_label, payload in archive_members(uncompressed_label, gzip.decompress(data), depth + 1):
+            yield label + child_label[len(uncompressed_label):], payload
+    elif lower.endswith('.tar') or (len(data) >= 512 and data[257:262] == b'ustar'):
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
+            for member in archive:
+                if member.isfile():
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise ValueError(f'{label}!{member.name}: cannot read member')
+                    yield from archive_members(f'{label}!{member.name}', stream.read(), depth + 1)
+    else:
+        yield label, data
+
+
+def archive_metadata(label, data, depth=0, neutral_owner=False):
+    """Inspect archive names, comments, PAX fields and ownership without extracting."""
+    if depth > 8:
+        raise ValueError(f'{label}: archive nesting too deep')
+    lower = label.lower()
+    if data.startswith((b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08')):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            yield f'{label}!metadata', archive.comment
+            for member in archive.infolist():
+                metadata = member.filename.encode('utf-8') + b'\0' + member.comment + b'\0' + member.extra
+                yield f'{label}!member metadata', metadata
+                if not member.is_dir():
+                    yield from archive_metadata(f'{label}!{member.filename}', archive.read(member), depth + 1, neutral_owner)
+    elif data.startswith(b'\x1f\x8b'):
+        if len(data) < 10:
+            raise ValueError(f'{label}: incomplete gzip header')
+        flags = data[3]
+        pos = 10
+        if flags & 4:
+            if pos + 2 > len(data):
+                raise ValueError(f'{label}: incomplete gzip extra length')
+            length = int.from_bytes(data[pos:pos + 2], 'little')
+            pos += 2
+            if pos + length > len(data):
+                raise ValueError(f'{label}: incomplete gzip extra')
+            yield f'{label}!gzip metadata', data[pos:pos + length]
+            pos += length
+        for bit in (8, 16):
+            if flags & bit:
+                end = data.find(b'\0', pos)
+                if end < 0:
+                    raise ValueError(f'{label}: unterminated gzip header')
+                yield f'{label}!gzip metadata', data[pos:end]
+                pos = end + 1
+        inner = label[:-3] if lower.endswith('.gz') else (label[:-4] + '.tar' if lower.endswith('.tgz') else label)
+        yield from archive_metadata(inner, gzip.decompress(data), depth + 1, neutral_owner)
+    elif lower.endswith('.tar') or (len(data) >= 512 and data[257:262] == b'ustar'):
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
+            yield f'{label}!archive metadata', json.dumps(archive.pax_headers, ensure_ascii=False).encode()
+            for member in archive:
+                if neutral_owner and (member.uid != 0 or member.gid != 0 or member.uname or member.gname):
+                    raise ValueError(f'{label}: non-neutral tar ownership')
+                fields = (member.name, member.linkname, member.uname, member.gname,
+                          json.dumps(member.pax_headers, ensure_ascii=False))
+                yield f'{label}!member metadata', '\0'.join(fields).encode('utf-8')
+                if member.isfile():
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise ValueError(f'{label}: cannot read member')
+                    yield from archive_metadata(f'{label}!{member.name}', stream.read(), depth + 1, neutral_owner)
+
+
+class GuardTests(unittest.TestCase):
+    def test_absent_markers_fail_unless_network_only_is_explicit(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ValueError):
+                private_markers()
+            self.assertEqual(private_markers(network_only=True), ())
+
+
+    def test_external_policy_is_loaded_and_casefolded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            policy = Path(folder) / 'markers.json'
+            policy.write_text('["Example Internal Project"]')
+            with patch.dict(os.environ, {'CODE_EXPLORER_PRIVATE_MARKERS_FILE': str(policy)}):
+                self.assertTrue(list(violations(b'EXAMPLE INTERNAL PROJECT', private_markers())))
+                policy.write_text('{"invalid": "shape"}')
+                with self.assertRaises(ValueError):
+                    private_markers()
+
+    def test_private_markers_case_insensitive(self):
+        for marker in ('internal-example-host', '/private/example-operator'):
+            with self.subTest(marker=marker):
+                self.assertTrue(list(violations(marker.upper().encode(), (marker,))))
+
+    def test_shared_range_boundaries(self):
+        for address in ['100.' + '64.0.0', '100.' + '64.0.2', '100.' + '127.255.255']:
+            self.assertTrue(list(violations(address.encode())))
+        for address in [*EXAMPLES, '100.63.255.255', '100.128.0.0', '192.0.2.1']:
+            self.assertFalse(list(violations(address.encode())))
+
+    def test_rfc1918_addresses_are_not_public_examples(self):
+        for address in ['10.' + '0.0.1', '172.' + '16.0.1', '192.' + '168.1.10']:
+            with self.subTest(address=address):
+                self.assertTrue(list(violations(address.encode())))
+        self.assertFalse(list(violations(b'192.0.2.10')))
+
+    def test_padded_shared_address_is_not_an_escape(self):
+        self.assertTrue(list(violations(f"100.{64:03d}.0.2".encode())))
+
+    def test_binary_and_gzip(self):
+        private = b'internal-example-host'
+        self.assertTrue(list(violations(b'\x00' + private, (private.decode(),))))
+        self.assertTrue(list(violations(gzip.compress(private), (private.decode(),))))
+
+
+def source_paths(root):
+    """Use tracked paths only in this tree, never in an ancestor checkout."""
+    try:
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=root,
+                             capture_output=True, text=True)
+        if top.returncode == 0 and Path(top.stdout.strip()).resolve() == root.resolve():
+            paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root)
+            return [Path(os.fsdecode(path)) for path in paths.split(b'\0') if path]
+    except FileNotFoundError:
+        pass  # Git itself is optional for exported source archives.
+    ignored = {'.git', 'target', 'node_modules', '_qa', '.codeexplorer', '__pycache__', '.venv'}
+    paths = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs[:]:
+            path = Path(base) / name
+            if path.is_symlink():
+                paths.append(path.relative_to(root))  # main rejects links
+            if name in ignored or path.is_symlink():
+                dirs.remove(name)
+        paths.extend((Path(base) / name).relative_to(root) for name in files)
+    return sorted(paths)
+
+
+def main(root=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--network-only', action='store_true', help='Explicitly scan IP addresses only, without private markers')
+    parser.add_argument('--artifact', action='append', type=Path, default=[],
+                        help='Also scan a release archive or binary; repeat for each artifact')
+    parser.add_argument('--reject-user-paths', action='store_true',
+                        help='Reject user profile paths in release artifacts')
+    parser.add_argument('--reject-emails', action='store_true',
+                        help='Reject unqualified email-like strings in sources and artifacts')
+    parser.add_argument('--require-notices', action='store_true',
+                        help='Require LICENSE and THIRD-PARTY-NOTICES at each archive root')
+    args = parser.parse_args()
+    if args.require_notices and not args.artifact:
+        parser.error('--require-notices requires --artifact')
+    if args.self_test:
+        result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(GuardTests))
+        if not result.wasSuccessful():
+            return 1
+    root = root or Path(__file__).resolve().parents[1]
+    paths = source_paths(root)
+    notices_digest = None
+    inventory = root / 'licenses/inventory.json'
+    if args.reject_emails and inventory.is_file():
+        notices_digest = json.loads(inventory.read_text(encoding='utf-8'))['notices_sha256']
+    try:
+        markers = private_markers(args.network_only)
+    except (ValueError, OSError) as error:
+        print(f'Publication guard configuration error: {error}')
+        return 2
+    failures = 0
+    count = 0
+    for path in paths:
+        count += 1
+        try:
+            if (root / path).is_symlink() or not (root / path).resolve().is_relative_to(root):
+                raise OSError("refusing linked path")
+            source_data = (root / path).read_bytes()
+            for label, metadata in archive_metadata(str(path), source_data):
+                for offset in user_path_violations(metadata):
+                    print(f'{label}: byte {offset}: user profile path')
+                    failures += 1
+                if args.reject_emails:
+                    for offset in email_violations(metadata):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        failures += 1
+                for number, _ in violations(metadata, markers):
+                    print(f'{label}:{number}: forbidden private detail')
+                    failures += 1
+            for label, data in archive_members(str(path), source_data):
+                for offset in user_path_violations(data):
+                    print(f'{label}: byte {offset}: user profile path')
+                    failures += 1
+                if args.reject_emails:
+                    for offset in payload_email_violations(label, data, notices_digest):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        failures += 1
+                for number, marker in violations(data, markers):
+                    print(f'{label}:{number}: forbidden private detail')
+                    failures += 1
+        except (OSError, EOFError, ValueError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, zlib.error) as error:
+            print(f'{path}: scan failed: {error}')
+            failures += 1
+    for artifact in args.artifact:
+        try:
+            root_members = {}
+            artifact_data = artifact.read_bytes()
+            for label, metadata in archive_metadata(str(artifact), artifact_data, neutral_owner=args.require_notices):
+                if args.reject_user_paths:
+                    for offset in user_path_violations(metadata):
+                        print(f'{label}: byte {offset}: user profile path')
+                        failures += 1
+                if args.reject_emails:
+                    for offset in email_violations(metadata):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        failures += 1
+                for number, _ in violations(metadata, markers):
+                    print(f'{label}:{number}: forbidden private detail')
+                    failures += 1
+            for label, payload in archive_members(str(artifact), artifact_data):
+                parts = label.split('!')
+                if len(parts) == 2:
+                    name = parts[1]
+                    while name.startswith('./'):
+                        name = name[2:]
+                    if name in {'LICENSE', 'THIRD-PARTY-NOTICES'}:
+                        root_members.setdefault(name, []).append(len(payload))
+                if args.reject_user_paths:
+                    for offset in user_path_violations(payload):
+                        print(f'{label}: byte {offset}: user profile path')
+                        failures += 1
+                if args.reject_emails:
+                    for offset in payload_email_violations(label, payload, notices_digest):
+                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        failures += 1
+                for number, _ in violations(payload, markers):
+                    print(f'{label}:{number}: forbidden private detail')
+                    failures += 1
+            if args.require_notices:
+                for name in sorted({'LICENSE', 'THIRD-PARTY-NOTICES'}):
+                    if name not in root_members:
+                        print(f'{artifact}: required file missing: {name}')
+                        failures += 1
+                    elif len(root_members[name]) != 1 or root_members[name][0] == 0:
+                        print(f'{artifact}: required file empty or duplicated: {name}')
+                        failures += 1
+        except (OSError, EOFError, ValueError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, zlib.error) as error:
+            print(f'{artifact}: scan failed: {error}')
+            failures += 1
+    print(f'Publication guard: {count} tracked files, {len(args.artifact)} artifact(s), {failures} violation(s)')
+    return int(failures != 0)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -102,7 +102,11 @@ pub fn resolve_imports(
 
                 // Extract named bindings
                 let binding_text = imp.binding_text.as_deref().unwrap_or(&imp.raw_import_path);
-                let is_re_export = is_re_export_statement(binding_text);
+                // Python imports bind attributes on their containing module,
+                // including package __init__.py reexports (and aliased chains).
+                let is_re_export = is_re_export_statement(binding_text)
+                    || (lang == SupportedLanguage::Python
+                        && binding_text.trim_start().starts_with("from "));
                 if let Some(bindings) = provider.extract_named_bindings(binding_text) {
                     for binding in bindings {
                         if let Some(first_file) = resolved_files.first() {
@@ -835,7 +839,398 @@ fn build_import_configs(repo_path: &Path) -> ImportConfigs {
         configs.ts_paths = Some(ts_paths);
     }
 
+    configs.workspace_packages = discover_workspace_packages(repo_path);
     configs
+}
+
+/// Source files tried before a published `dist/` path, then the published path.
+const WORKSPACE_SOURCE_EXTS: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"];
+
+/// Used when a package root has no export that is actually indexed.
+const WORKSPACE_CONVENTIONAL: &[&str] = &[
+    "src/index.ts",
+    "src/index.tsx",
+    "src/index.mts",
+    "src/index.cts",
+    "src/index.js",
+    "src/index.mjs",
+    "src/index.cjs",
+    "index.ts",
+    "index.tsx",
+    "index.js",
+    "index.mjs",
+];
+
+fn discover_workspace_packages(
+    repo_path: &Path,
+) -> HashMap<String, code_explorer_lang::import_resolvers::types::WorkspacePackage> {
+    use code_explorer_lang::import_resolvers::types::WorkspacePackage;
+
+    let globs = read_workspace_globs(repo_path);
+    let mut found: HashMap<String, Vec<WorkspacePackage>> = HashMap::new();
+    if let Some((name, package)) = read_workspace_package(repo_path, repo_path) {
+        found.entry(name).or_default().push(package);
+    }
+    if !globs.is_empty() {
+        walk_workspace_packages(repo_path, repo_path, 0, &globs, &mut found);
+    }
+    found
+        .into_iter()
+        .filter_map(|(name, packages)| {
+            if packages.len() == 1 {
+                Some((name, packages.into_iter().next().unwrap()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn walk_workspace_packages(
+    repo: &Path,
+    dir: &Path,
+    depth: usize,
+    globs: &[String],
+    found: &mut HashMap<String, Vec<code_explorer_lang::import_resolvers::types::WorkspacePackage>>,
+) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() || !kind.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if matches!(
+            name.as_ref(),
+            "node_modules" | ".git" | "target" | "dist" | ".codeexplorer"
+        ) {
+            continue;
+        }
+        let child = entry.path();
+        let rel = child
+            .strip_prefix(repo)
+            .unwrap_or(&child)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if globs.iter().any(|glob| workspace_glob_match(glob, &rel)) {
+            if let Some((pkg_name, package)) = read_workspace_package(repo, &child) {
+                found.entry(pkg_name).or_default().push(package);
+            }
+        }
+        walk_workspace_packages(repo, &child, depth + 1, globs, found);
+    }
+}
+
+fn read_workspace_globs(repo: &Path) -> Vec<String> {
+    let mut globs = Vec::new();
+    if let Some(value) = parse_json_like_file(&repo.join("package.json")) {
+        if let Some(workspaces) = value.get("workspaces") {
+            push_workspace_list(workspaces, &mut globs);
+            if let Some(packages) = workspaces.get("packages") {
+                push_workspace_list(packages, &mut globs);
+            }
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(repo.join("pnpm-workspace.yaml")) {
+        globs.extend(pnpm_package_globs(&text));
+    }
+    globs
+}
+
+fn push_workspace_list(value: &Value, globs: &mut Vec<String>) {
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    for item in items {
+        if let Some(glob) = item.as_str() {
+            let glob = glob.trim().trim_matches('/').to_string();
+            if !glob.is_empty() && !globs.contains(&glob) {
+                globs.push(glob);
+            }
+        }
+    }
+}
+
+/// The `packages:` list of a pnpm-workspace.yaml. Only that list is read.
+///
+/// Both shapes are accepted, without a YAML crate:
+/// a block (`packages:` then `- 'packages/*'`) and a one-line list
+/// (`packages: ['packages/*']` or `packages: ["packages/*"]`).
+/// A `#` outside quotes is a comment, so `packages: # monorepo` still opens
+/// the block, and `# don't` is not read as a glob.
+fn pnpm_package_globs(text: &str) -> Vec<String> {
+    let mut globs = Vec::new();
+    let mut in_packages = false;
+    for line in text.lines() {
+        let visible = strip_yaml_comment(line);
+        let trimmed = visible.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let top_level = !line.starts_with(' ') && !line.starts_with('\t');
+        if top_level {
+            if let Some(rest) = packages_key_rest(trimmed) {
+                let rest = rest.trim();
+                if rest.is_empty() {
+                    in_packages = true;
+                } else {
+                    // The value is complete on this line. Indented lines that
+                    // follow belong to another key, not to this list.
+                    in_packages = false;
+                    push_quoted_pnpm_items(rest, &mut globs);
+                }
+            } else {
+                in_packages = false;
+            }
+            continue;
+        }
+        if !in_packages {
+            continue;
+        }
+        let item = trimmed.trim_start_matches('-').trim();
+        let item = item.trim_matches(|c| c == '"' || c == '\'' || c == ',');
+        if !item.is_empty() {
+            globs.push(item.to_string());
+        }
+    }
+    globs
+}
+
+/// YAML 1.2: `#` starts a comment only outside quotes, and only at the
+/// start of the line or after whitespace. The returned slice has no comment.
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut prev_ws = true;
+    for (i, ch) in line.char_indices() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            prev_ws = false;
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            prev_ws = false;
+            continue;
+        }
+        if ch == '#' && prev_ws {
+            return line[..i].trim_end();
+        }
+        prev_ws = ch.is_whitespace();
+    }
+    line.trim_end()
+}
+
+/// `packages:` or `packages :` at the start of a trimmed line.
+/// The remainder is the inline value, empty when the list is a block.
+fn packages_key_rest(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("packages")?;
+    rest.trim_start().strip_prefix(':')
+}
+
+/// Quoted globs inside `['packages/*', "apps/*"]`. Unquoted tokens are left
+/// out: pnpm quotes these globs, and reading the quotes needs no parser.
+fn push_quoted_pnpm_items(text: &str, globs: &mut Vec<String>) {
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\'' && ch != '"' {
+            continue;
+        }
+        let mut item = String::new();
+        for next in chars.by_ref() {
+            if next == ch {
+                break;
+            }
+            item.push(next);
+        }
+        let item = item.trim().trim_matches('/');
+        if !item.is_empty() && !globs.iter().any(|existing| existing == item) {
+            globs.push(item.to_string());
+        }
+    }
+}
+
+fn workspace_glob_match(pattern: &str, path: &str) -> bool {
+    fn rec(pattern: &[&str], value: &[&str]) -> bool {
+        if pattern.is_empty() {
+            return value.is_empty();
+        }
+        if pattern[0] == "**" {
+            return rec(&pattern[1..], value) || (!value.is_empty() && rec(pattern, &value[1..]));
+        }
+        if value.is_empty() {
+            return false;
+        }
+        segment_glob(pattern[0], value[0]) && rec(&pattern[1..], &value[1..])
+    }
+    let pattern: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let value: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    rec(&pattern, &value)
+}
+
+fn segment_glob(pattern: &str, value: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == value;
+    }
+    let mut rest = value;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            if !rest.starts_with(part) {
+                return false;
+            }
+            rest = &rest[part.len()..];
+            continue;
+        }
+        if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        }
+        match rest.find(part) {
+            Some(pos) => rest = &rest[pos + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+fn read_workspace_package(
+    repo: &Path,
+    dir: &Path,
+) -> Option<(
+    String,
+    code_explorer_lang::import_resolvers::types::WorkspacePackage,
+)> {
+    use code_explorer_lang::import_resolvers::types::WorkspacePackage;
+
+    let value = parse_json_like_file(&dir.join("package.json"))?;
+    let name = value.get("name").and_then(Value::as_str)?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let rel_dir = dir
+        .strip_prefix(repo)
+        .unwrap_or(dir)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let rel_dir = rel_dir.trim_matches('/').to_string();
+    let mut entries: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(exports) = value.get("exports") {
+        if let Some(map) = exports.as_object() {
+            if map.keys().any(|key| key.starts_with('.')) {
+                for (key, target) in map {
+                    if !key.starts_with('.') {
+                        continue;
+                    }
+                    let sub = if key == "." {
+                        String::new()
+                    } else {
+                        key.trim_start_matches("./").to_string()
+                    };
+                    let mut paths = Vec::new();
+                    collect_export_paths(target, &mut paths);
+                    entries.insert(sub, expand_export_paths(&rel_dir, &paths));
+                }
+            } else {
+                let mut paths = Vec::new();
+                collect_export_paths(exports, &mut paths);
+                entries.insert(String::new(), expand_export_paths(&rel_dir, &paths));
+            }
+        } else {
+            let mut paths = Vec::new();
+            collect_export_paths(exports, &mut paths);
+            entries.insert(String::new(), expand_export_paths(&rel_dir, &paths));
+        }
+    }
+    if !entries.contains_key("") {
+        let mut paths = Vec::new();
+        for field in ["main", "module"] {
+            if let Some(path) = value.get(field).and_then(Value::as_str) {
+                paths.push(path.to_string());
+            }
+        }
+        if !paths.is_empty() {
+            entries.insert(String::new(), expand_export_paths(&rel_dir, &paths));
+        }
+    }
+    let root = entries.entry(String::new()).or_default();
+    for rel in WORKSPACE_CONVENTIONAL {
+        push_unique(root, join_repo(&rel_dir, rel));
+    }
+    Some((
+        name.to_string(),
+        WorkspacePackage {
+            dir: rel_dir,
+            entries,
+        },
+    ))
+}
+
+fn collect_export_paths(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(path) if path.starts_with('.') => out.push(path.clone()),
+        Value::Array(items) => {
+            for item in items {
+                collect_export_paths(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for target in map.values() {
+                collect_export_paths(target, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expand_export_paths(dir: &str, published: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for path in published {
+        let rel = path.trim_start_matches("./");
+        if let Some(rest) = rel.strip_prefix("dist/") {
+            if let Some(stem) = strip_js_extension(rest) {
+                for ext in WORKSPACE_SOURCE_EXTS {
+                    push_unique(&mut out, join_repo(dir, &format!("src/{stem}{ext}")));
+                }
+            }
+        }
+        push_unique(&mut out, join_repo(dir, rel));
+    }
+    out
+}
+
+fn strip_js_extension(path: &str) -> Option<&str> {
+    [".mjs", ".cjs", ".js", ".mts", ".cts", ".ts", ".tsx", ".jsx"]
+        .iter()
+        .find_map(|ext| path.strip_suffix(ext))
+}
+
+fn join_repo(dir: &str, rel: &str) -> String {
+    if dir.is_empty() {
+        rel.to_string()
+    } else {
+        format!("{dir}/{rel}")
+    }
+}
+
+fn push_unique(out: &mut Vec<String>, item: String) {
+    if !item.is_empty() && !out.contains(&item) {
+        out.push(item);
+    }
 }
 
 fn discover_ts_config_paths(repo_path: &Path) -> Vec<PathBuf> {
@@ -1128,6 +1523,195 @@ mod tests {
                 ("logger.debug".to_string(), "debug".to_string()),
                 ("logger.warn".to_string(), "warn".to_string())
             ]
+        );
+    }
+
+    #[test]
+    fn workspace_package_names_come_from_package_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce-ws-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let write = |rel: &str, body: &str| {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n");
+        write("package.json", r#"{"name":"@acme/root"}"#);
+        write(
+            "packages/app/package.json",
+            r#"{"name":"@acme/app","exports":"./dist/index.mjs"}"#,
+        );
+        write(
+            "packages/tools/package.json",
+            r#"{"name":"@acme/tools","exports":{".":"./dist/index.mjs","./changelog":"./dist/changelog.mjs"}}"#,
+        );
+        write(
+            "packages/cli/package.json",
+            r#"{"name":"@acme/cli","exports":"./dist/index.mjs"}"#,
+        );
+        write(
+            "packages/decoy-cli/package.json",
+            r#"{"name":"@acme/cli","exports":"./dist/index.mjs"}"#,
+        );
+        write(
+            "node_modules/left-pad/package.json",
+            r#"{"name":"left-pad"}"#,
+        );
+        write("skipped/pkg/package.json", r#"{"name":"@acme/skipped"}"#);
+
+        let configs = build_import_configs(&dir);
+        let app = configs
+            .workspace_packages
+            .get("@acme/app")
+            .expect("app name");
+        assert_eq!(app.dir, "packages/app");
+        let root = app.entries.get("").expect("package root");
+        assert_eq!(
+            root.first().map(String::as_str),
+            Some("packages/app/src/index.ts"),
+            "source rewrite comes before the published dist path: {root:?}"
+        );
+        assert!(root.iter().any(|p| p.ends_with("dist/index.mjs")));
+        let tools = configs
+            .workspace_packages
+            .get("@acme/tools")
+            .expect("tools");
+        assert_eq!(
+            tools
+                .entries
+                .get("changelog")
+                .and_then(|v| v.first())
+                .map(String::as_str),
+            Some("packages/tools/src/changelog.ts")
+        );
+        assert!(configs.workspace_packages.contains_key("@acme/root"));
+        assert!(
+            !configs.workspace_packages.contains_key("@acme/cli"),
+            "a duplicated name is omitted"
+        );
+        assert!(!configs.workspace_packages.contains_key("left-pad"));
+        assert!(!configs.workspace_packages.contains_key("@acme/skipped"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `@w/lib` must become an IMPORTS edge for the block list and for the
+    /// one-line list, with single or double quotes.
+    #[test]
+    fn scoped_import_is_an_imports_edge_for_block_and_inline_pnpm_workspace() {
+        for yaml in [
+            "packages:\n  - 'packages/*'\n",
+            "packages: ['packages/*']\n",
+            "packages: [\"packages/*\"]\n",
+            "packages: # monorepo packages\n  - 'packages/*'\n",
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "ce-pnpm-inline-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let write = |rel: &str, body: &str| {
+                let path = dir.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, body).unwrap();
+            };
+            write("pnpm-workspace.yaml", yaml);
+            write("packages/lib/package.json", r#"{"name":"@w/lib"}"#);
+            write("packages/lib/src/index.ts", "export const value = 1;\n");
+            write(
+                "packages/app/src/main.ts",
+                "import { value } from \"@w/lib\";\n",
+            );
+
+            let lib = "packages/lib/src/index.ts";
+            let app = "packages/app/src/main.ts";
+            let files = vec![
+                FileEntry {
+                    path: lib.to_string(),
+                    content: "export const value = 1;\n".to_string(),
+                    size: 24,
+                    language: Some(SupportedLanguage::TypeScript),
+                },
+                FileEntry {
+                    path: app.to_string(),
+                    content: "import { value } from \"@w/lib\";\n".to_string(),
+                    size: 34,
+                    language: Some(SupportedLanguage::TypeScript),
+                },
+            ];
+            let extracted = ExtractedData {
+                imports: vec![crate::phases::parsing::ExtractedImport {
+                    file_path: app.to_string(),
+                    raw_import_path: "@w/lib".to_string(),
+                    binding_text: Some("import { value } from \"@w/lib\";".to_string()),
+                    language: "typescript".to_string(),
+                }],
+                ..Default::default()
+            };
+            let mut graph = KnowledgeGraph::new();
+            let symbols = SymbolTable::new();
+            resolve_imports(&mut graph, &dir, &files, &extracted, &symbols)
+                .unwrap_or_else(|err| panic!("resolve_imports failed for {yaml:?}: {err}"));
+
+            let imports: Vec<_> = graph
+                .iter_relationships()
+                .filter(|rel| rel.rel_type == RelationshipType::Imports)
+                .collect();
+            assert_eq!(
+                imports.len(),
+                1,
+                "yaml {yaml:?} must resolve @w/lib to one IMPORTS edge, got {imports:?}"
+            );
+            assert_eq!(imports[0].source_id, generate_id("File", app));
+            assert_eq!(imports[0].target_id, generate_id("File", lib));
+            assert_eq!(imports[0].confidence, 0.9);
+
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    /// A `#` outside quotes is a YAML comment. `701b2614` read the block under
+    /// `packages: # …`. The inline reader must not treat that comment as the
+    /// whole list, nor an apostrophe in `# don't` as a quoted glob.
+    #[test]
+    fn pnpm_comment_keeps_the_block_list_and_ignores_a_trailing_note() {
+        assert_eq!(
+            pnpm_package_globs("packages: # monorepo packages\n  - 'packages/*'\n"),
+            vec!["packages/*".to_string()],
+            "a comment on the packages key must not hide the block list"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: # 'not-a-glob'\n  - 'packages/*'\n"),
+            vec!["packages/*".to_string()],
+            "quotes inside the key comment are not globs"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: ['packages/*'] # don't\n"),
+            vec!["packages/*".to_string()],
+            "an apostrophe in the trailing comment must not become a glob"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: [\"packages/*\"] # don't\n"),
+            vec!["packages/*".to_string()]
+        );
+        assert_eq!(
+            pnpm_package_globs("packages:\n  - 'packages/*' # don't\n"),
+            vec!["packages/*".to_string()],
+            "a comment on a block item must not be part of the glob"
+        );
+        assert_eq!(
+            pnpm_package_globs("packages: ['pkg#foo/*']\n"),
+            vec!["pkg#foo/*".to_string()],
+            "a hash inside quotes stays in the glob"
         );
     }
 

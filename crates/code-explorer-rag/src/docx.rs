@@ -19,6 +19,33 @@ use base64::{engine::general_purpose, Engine as _};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
+// Bound actual reads, not just the ZIP's untrusted uncompressed-size header.
+const MAX_XML_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MARKDOWN_BYTES: usize = 32 * 1024 * 1024;
+
+fn read_bounded(reader: impl Read, limit: u64, name: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= limit,
+        "DOCX {name} exceeds {limit} bytes"
+    );
+    Ok(bytes)
+}
+
+fn read_document(archive: &mut zip::ZipArchive<File>) -> Result<String> {
+    let entry = archive
+        .by_name("word/document.xml")
+        .context("missing word/document.xml")?;
+    Ok(String::from_utf8(read_bounded(
+        entry,
+        MAX_XML_BYTES,
+        "document XML",
+    )?)?)
+}
+
 /// Visual color marker found on a Word run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocxColorMark {
@@ -41,13 +68,7 @@ pub fn docx_to_markdown(path: &Path) -> Result<String> {
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("not a valid .docx (zip) file: {}", path.display()))?;
 
-    let mut doc_xml = String::new();
-    {
-        let mut entry = archive
-            .by_name("word/document.xml")
-            .with_context(|| format!("missing word/document.xml in {}", path.display()))?;
-        entry.read_to_string(&mut doc_xml)?;
-    }
+    let doc_xml = read_document(&mut archive)?;
 
     parse_document_xml(&doc_xml)
 }
@@ -63,13 +84,7 @@ pub fn docx_to_markdown_with_images(path: &Path) -> Result<String> {
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("not a valid .docx (zip) file: {}", path.display()))?;
 
-    let mut doc_xml = String::new();
-    {
-        let mut entry = archive
-            .by_name("word/document.xml")
-            .with_context(|| format!("missing word/document.xml in {}", path.display()))?;
-        entry.read_to_string(&mut doc_xml)?;
-    }
+    let doc_xml = read_document(&mut archive)?;
 
     let images = read_document_images(&mut archive)?;
     parse_document_xml_with_images(&doc_xml, &images)
@@ -83,13 +98,7 @@ pub fn docx_colored_paragraphs(path: &Path) -> Result<Vec<DocxColoredParagraph>>
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("not a valid .docx (zip) file: {}", path.display()))?;
 
-    let mut doc_xml = String::new();
-    {
-        let mut entry = archive
-            .by_name("word/document.xml")
-            .with_context(|| format!("missing word/document.xml in {}", path.display()))?;
-        entry.read_to_string(&mut doc_xml)?;
-    }
+    let doc_xml = read_document(&mut archive)?;
 
     parse_colored_paragraphs_xml(&doc_xml)
 }
@@ -119,6 +128,7 @@ fn parse_document_xml_with_images(
     let mut in_t = false;
     let mut in_body = false;
     let mut image_count = 0usize;
+    let mut pending_image_bytes = 0usize;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -147,7 +157,9 @@ fn parse_document_xml_with_images(
                             images,
                             &mut image_count,
                             &mut para_images,
-                        );
+                            &mut pending_image_bytes,
+                            out.len() + para_text.len(),
+                        )?;
                     }
                     _ => {}
                 }
@@ -175,7 +187,9 @@ fn parse_document_xml_with_images(
                             images,
                             &mut image_count,
                             &mut para_images,
-                        );
+                            &mut pending_image_bytes,
+                            out.len() + para_text.len(),
+                        )?;
                     }
                     _ => {}
                 }
@@ -187,6 +201,12 @@ fn parse_document_xml_with_images(
                     b"w:body" => in_body = false,
                     b"w:t" => in_t = false,
                     b"w:p" if in_body => {
+                        anyhow::ensure!(
+                            out.len() + para_text.len() + pending_image_bytes + 10
+                                <= MAX_MARKDOWN_BYTES,
+                            "DOCX Markdown exceeds output limit"
+                        );
+                        pending_image_bytes = 0;
                         flush_paragraph_with_images(
                             &mut out,
                             &mut para_text,
@@ -223,9 +243,17 @@ fn parse_document_xml_with_images(
 
             Ok(_) => {}
         }
+        anyhow::ensure!(
+            out.len() + para_text.len() + pending_image_bytes <= MAX_MARKDOWN_BYTES,
+            "DOCX Markdown exceeds output limit"
+        );
         buf.clear();
     }
 
+    anyhow::ensure!(
+        out.len() + para_text.len() + pending_image_bytes + 10 <= MAX_MARKDOWN_BYTES,
+        "DOCX Markdown exceeds output limit"
+    );
     // Final flush in case the document ends without a closing body event
     // (shouldn't happen for valid OOXML, but be defensive).
     flush_paragraph_with_images(
@@ -498,14 +526,14 @@ struct MarkdownImage {
 fn read_document_images(
     archive: &mut zip::ZipArchive<File>,
 ) -> Result<HashMap<String, MarkdownImage>> {
-    let mut rels_xml = String::new();
-    match archive.by_name("word/_rels/document.xml.rels") {
-        Ok(mut entry) => entry.read_to_string(&mut rels_xml)?,
-        Err(_) => return Ok(HashMap::new()),
+    let rels_xml = match archive.by_name("word/_rels/document.xml.rels") {
+        Ok(entry) => String::from_utf8(read_bounded(entry, MAX_XML_BYTES, "relationships XML")?)?,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(HashMap::new()),
+        Err(error) => return Err(error.into()),
     };
-
     let relationships = parse_image_relationships(&rels_xml)?;
     let mut images = HashMap::new();
+    let mut total_media = 0usize;
     for (rid, target) in relationships {
         let Some(zip_path) = relationship_target_to_zip_path(&target) else {
             continue;
@@ -513,11 +541,18 @@ fn read_document_images(
         let Some(mime) = image_mime_for_path(&zip_path) else {
             continue;
         };
-        let mut bytes = Vec::new();
-        let Ok(mut entry) = archive.by_name(&zip_path) else {
-            continue;
+        let entry = match archive.by_name(&zip_path) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => continue,
+            Err(error) => return Err(error.into()),
         };
-        entry.read_to_end(&mut bytes)?;
+        let bytes = read_bounded(
+            entry,
+            MAX_IMAGE_BYTES.min((MAX_MEDIA_BYTES - total_media) as u64),
+            "image/media",
+        )?;
+        // Include repeated relationship targets in the cumulative budget too.
+        total_media += bytes.len();
         let encoded = general_purpose::STANDARD.encode(bytes);
         images.insert(
             rid,
@@ -611,7 +646,9 @@ fn append_markdown_image_from_blip(
     images: &HashMap<String, MarkdownImage>,
     image_count: &mut usize,
     para_images: &mut Vec<String>,
-) {
+    pending_bytes: &mut usize,
+    output_bytes: usize,
+) -> Result<()> {
     let mut rid = None;
     for attr_res in e.attributes() {
         let Ok(attr) = attr_res else { continue };
@@ -620,13 +657,20 @@ fn append_markdown_image_from_blip(
             break;
         }
     }
-    let Some(rid) = rid else { return };
+    let Some(rid) = rid else { return Ok(()) };
     let Some(image) = images.get(&rid) else {
-        return;
+        return Ok(());
     };
     *image_count += 1;
     let alt = format!("Capture fonctionnelle {}", *image_count);
+    let bytes = alt.len() + image.data_uri.len() + 7; // Markdown syntax and paragraph break
+    anyhow::ensure!(
+        output_bytes + *pending_bytes + bytes <= MAX_MARKDOWN_BYTES,
+        "DOCX Markdown exceeds output limit"
+    );
+    *pending_bytes += bytes;
     para_images.push(format!("![{alt}]({})", image.data_uri));
+    Ok(())
 }
 
 /// Extract the heading level from a `<w:pStyle w:val="...">` element, if its

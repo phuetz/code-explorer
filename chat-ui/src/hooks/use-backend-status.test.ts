@@ -5,8 +5,8 @@ describe('formatBackendOfflineMessage', () => {
   it('points users to the chat launcher when the backend was never reached', () => {
     const message = formatBackendOfflineMessage('Failed to fetch', null);
 
-    expect(message).toContain('.\\code-explorer.cmd chat -RestartBackend');
-    expect(message).toContain('.\\code-explorer.cmd doctor');
+    expect(message).toContain('code-explorer serve-chat --repo <chemin-indexé>');
+    expect(message).toContain('code-explorer status');
     expect(message).toContain('Failed to fetch');
   });
 
@@ -14,8 +14,7 @@ describe('formatBackendOfflineMessage', () => {
     const message = formatBackendOfflineMessage('HTTP 502 Bad Gateway', 65_000);
 
     expect(message).toContain('Serveur injoignable depuis 1 min');
-    expect(message).toContain('proxy Vite');
-    expect(message).toContain('mauvais port');
+    expect(message).toContain('passerelle');
     expect(message).toContain('HTTP 502 Bad Gateway');
   });
 });

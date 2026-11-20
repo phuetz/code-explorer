@@ -175,12 +175,12 @@ function formatAge(ms: number): string {
 
 export function formatBackendOfflineMessage(reason: string, offlineForMs: number | null): string {
   const proxyHint = /\b502\b|bad gateway/i.test(reason)
-    ? ' Un 502 indique souvent que le proxy Vite pointe vers un backend arrêté ou vers le mauvais port.'
+    ? ' Un HTTP 502 signale un serveur ou une passerelle indisponible.'
     : '';
 
   if (offlineForMs !== null) {
     return `Serveur injoignable depuis ${formatAge(offlineForMs)}.${proxyHint} ${reason}`.trim();
   }
 
-  return `Serveur injoignable.${proxyHint} Lance \`.\\code-explorer.cmd chat -RestartBackend\` depuis le dépôt, ou \`.\\code-explorer.cmd doctor\` pour vérifier les ports. (${reason})`;
+  return `Serveur injoignable.${proxyHint} Lance \`code-explorer serve-chat --repo <chemin-indexé>\` depuis le dépôt, ou \`code-explorer status\` pour vérifier l’index. (${reason})`;
 }

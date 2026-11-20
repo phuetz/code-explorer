@@ -90,8 +90,8 @@ describe('useChat', () => {
     await waitFor(() => {
       const session = useChatStore.getState().sessions[0];
       const assistant = session?.messages.find((message) => message.role === 'assistant');
-      expect(assistant?.content).toContain('.\\code-explorer.cmd doctor');
-      expect(assistant?.content).toContain('.\\code-explorer.cmd chat -RestartBackend');
+      expect(assistant?.content).toContain('code-explorer status');
+      expect(assistant?.content).toContain('code-explorer serve-chat --repo <chemin-indexé>');
       expect(useChatStore.getState().isStreaming).toBe(false);
     });
   });

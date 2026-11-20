@@ -11,16 +11,59 @@ const path = require("path");
 const fs = require("fs");
 const { chromium } = require("playwright");
 
+// Chromium's sandbox is on by default. The HTML comes from an API caller, so
+// the renderer must stay sandboxed; hosts where it cannot start (containers,
+// root, restricted user namespaces) can opt out explicitly.
+function launchArgs() {
+  const args = [];
+  if (process.env.CODE_EXPLORER_PDF_NO_SANDBOX === "1") {
+    args.push("--no-sandbox", "--disable-setuid-sandbox");
+  }
+  return args;
+}
+
+// Only inline resources are allowed: the document is self-contained (SVGs and
+// images are embedded), so anything that would touch the network or the
+// filesystem (`file:`, `http:`, `ftp:`...) is aborted.
+function isInlineResource(url) {
+  return url === "about:blank" || url.startsWith("data:") || url.startsWith("blob:");
+}
+
 async function printPdf(htmlPath, pdfPath) {
   const browser = await chromium.launch({
     headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    chromiumSandbox: process.env.CODE_EXPLORER_PDF_NO_SANDBOX !== "1",
+    args: launchArgs(),
+  }).catch((err) => {
+    throw new Error(
+      `${err && err.message ? err.message : err}\n` +
+        "If Chromium cannot start its sandbox on this host, set CODE_EXPLORER_PDF_NO_SANDBOX=1."
+    );
   });
 
   try {
-    const page = await browser.newPage({ viewport: { width: 1240, height: 1754 } });
-    const fileUrl = `file://${path.resolve(htmlPath)}`;
-    await page.goto(fileUrl, { waitUntil: "networkidle", timeout: 60000 });
+    const context = await browser.newContext({
+      viewport: { width: 1240, height: 1754 },
+      serviceWorkers: "block",
+      // The document is self-contained: no network at all. `offline` also
+      // covers what request interception does not see (WebSocket, beacons).
+      offline: true,
+    });
+    if (typeof context.routeWebSocket === "function") {
+      await context.routeWebSocket(/.*/, (ws) => ws.close());
+    }
+    await context.route("**/*", (route) => {
+      if (isInlineResource(route.request().url())) {
+        return route.continue();
+      }
+      return route.abort("blockedbyclient");
+    });
+    const page = await context.newPage();
+    // Load the HTML as inline content (opaque `about:blank` origin) rather than
+    // navigating to `file://<path>`: a page served from `file:` may embed other
+    // local files (`<iframe src="file:///...">`) and would end up in the PDF.
+    const html = fs.readFileSync(path.resolve(htmlPath), "utf8");
+    await page.setContent(html, { waitUntil: "load", timeout: 60000 });
     await page.emulateMedia({ media: "print" });
     await waitForPrintableAssets(page);
 

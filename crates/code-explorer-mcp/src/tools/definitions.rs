@@ -13,7 +13,15 @@ pub struct ToolDefinition {
 
 /// Return definitions for all MCP tools.
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    tool_definitions_with_sfd(false)
+}
+
+pub fn is_sfd_tool(name: &str) -> bool {
+    matches!(name, "list_sfd_pages" | "write_sfd_draft" | "validate_sfd")
+}
+
+pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
+    let mut definitions = vec![
         ToolDefinition {
             name: "list_repos",
             description: "List all indexed repositories with their stats and last-indexed timestamps.",
@@ -64,7 +72,12 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Symbol name to look up (function, class, method, etc.)"
+                        "description": "Case-sensitive symbol name, Type.member, file:member or exact node ID. Ambiguity returns explicit candidates."
+                    },
+                    "exclude_tests": {
+                        "type": "boolean",
+                        "description": "Exclude recognised test files and inline test symbols before selection and traversal (default: false)",
+                        "default": false
                     },
                     "repo": {
                         "type": "string",
@@ -93,6 +106,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "type": "string",
                         "description": "Symbol name or node ID to analyze"
                     },
+                    "exclude_tests": {
+                        "type": "boolean",
+                        "description": "Exclude recognised test files and inline test symbols before selection and traversal (default: false)",
+                        "default": false
+                    },
                     "repo": {
                         "type": "string",
                         "description": "Repository name or path"
@@ -102,6 +120,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "enum": ["upstream", "downstream", "both"],
                         "description": "Analysis direction (default: both)",
                         "default": "both"
+                    },
+                    "expand_owners": {
+                        "type": "boolean",
+                        "description": "Expand upstream through owning classes/structs (default: false). True includes broader type consumers and constructor-mediated callers.",
+                        "default": false
                     },
                     "max_depth": {
                         "type": "number",
@@ -248,7 +271,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "coverage",
-            description: "Analyze tracing coverage and dead code: shows which methods have tracing instrumentation and which have zero incoming calls (dead code candidates).",
+            description: "Analyze static instrumentation and liveness provenance. Zero incoming calls means unknown usage; runtime coverage is not measured.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -348,7 +371,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         // ── New tools (search_code, read_file, get_insights, save_memory) ──
         ToolDefinition {
             name: "search_code",
-            description: "Full-text search across the codebase. Returns matching code symbols with actual source code snippets, callers, and callees. More detailed than `query` which returns graph metadata only. Pass `rerank: true` for post-retrieval LLM reranking (requires ~/.codeexplorer/chat-config.json) and/or `hybrid: true` to fuse BM25 with semantic embeddings via RRF (requires running `code-explorer embed` first). Both fall back gracefully to plain BM25 on any failure.",
+            description: "Search symbols with source snippets, callers, and callees (up to 5 per direction, with totals/truncation flags). If no symbols match, search case-sensitive literal text in indexed readable files up to 1 MiB; literal hits contain filePath, startLine, snippet and matchType=literal. This does not scan unindexed or sensitive files. Pass `rerank: true` for LLM reranking (requires ~/.codeexplorer/chat-config.json) and/or `hybrid: true` for BM25 + embeddings (requires code-explorer embed). Both fall back to BM25 on failure.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -409,7 +432,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_insights",
-            description: "Get enrichment insights for a symbol: complexity, dead code status, tracing coverage, code smells, design patterns, risk score, refactoring suggestions, and community context.",
+            description: "Get enrichment insights for an exact case-sensitive symbol: liveness provenance, call evidence, complexity, instrumentation and community context. Ambiguous names return candidates.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -454,7 +477,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         // ── Code Quality Suite (Theme A) ───────────────────────────
         ToolDefinition {
             name: "find_cycles",
-            description: "Detect circular dependencies via strongly connected components (Tarjan). Scope: 'imports' (File→File) or 'calls' (Method→Method). Returns ordered node lists with severity (low/medium/high).",
+            description: "Detect circular dependencies via strongly connected components (Tarjan). Scope: 'imports' (File→File) or 'calls' (Method→Method). Returns sorted component members and edge evidence, confidence and possible interface dispatch. Severity describes size, not runtime risk.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -712,14 +735,44 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
         },
-    ]
+    ];
+    definitions.retain(|tool| sfd_tools || !is_sfd_tool(tool.name));
+    definitions
 }
 
 /// Convert tool definitions to the JSON format expected by MCP tools/list.
 pub fn tools_list_json() -> Value {
-    let tools: Vec<Value> = tool_definitions()
+    tools_list_json_for_profile(false, false)
+}
+
+pub fn tools_list_json_with_sfd(sfd_tools: bool) -> Value {
+    tools_list_json_for_profile(sfd_tools, false)
+}
+
+pub fn is_essential_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_repos" | "query" | "context" | "impact" | "cypher" | "search_code" | "read_file"
+    )
+}
+
+pub fn tool_enabled(name: &str, sfd_tools: bool, all_tools: bool) -> bool {
+    if is_sfd_tool(name) {
+        sfd_tools
+    } else {
+        all_tools || is_essential_tool(name)
+    }
+}
+
+/// Keep the complete catalog opt-in. Compact essential descriptions retain all arguments.
+pub fn tools_list_json_for_profile(sfd_tools: bool, all_tools: bool) -> Value {
+    let tools: Vec<Value> = tool_definitions_with_sfd(sfd_tools)
         .into_iter()
-        .map(|t| {
+        .filter(|t| tool_enabled(t.name, sfd_tools, all_tools))
+        .map(|mut t| {
+            if !all_tools {
+                compact_essential(&mut t);
+            }
             json!({
                 "name": t.name,
                 "description": t.description,
@@ -731,13 +784,50 @@ pub fn tools_list_json() -> Value {
     json!({ "tools": tools })
 }
 
+fn compact_essential(tool: &mut ToolDefinition) {
+    tool.description = match tool.name {
+        "list_repos" => "List indexed repositories.",
+        "query" => "Find code by natural language. Returns symbols and execution flows.",
+        "context" => {
+            "Symbol context: callers, callees, inheritance. Ambiguous names return candidates."
+        }
+        "impact" => "Transitive callers/callees. Set expand_owners=false for call-only chains.",
+        "cypher" => "Read-only Cypher over the graph; use File nodes for paths.",
+        "search_code" => {
+            "Search code with snippets. Optional hybrid/rerank need configured models."
+        }
+        "read_file" => "Read source lines with symbol context.",
+        _ => return,
+    };
+    if let Some(props) = tool.input_schema["properties"].as_object_mut() {
+        for (name, schema) in props {
+            let description = match name.as_str() {
+                "repo" => Some("Repository name/path; defaults to launch directory."),
+                "name" | "target" => Some("Symbol, Type.member, file:member or node ID."),
+                "expand_owners" => Some("Include owning classes/structs."),
+                "group_by_process" => Some("Group by execution flow."),
+                "uid" => Some("Exact node ID."),
+                "file" => Some("File path filter."),
+                "hybrid" => Some("Fuse embeddings with BM25."),
+                "rerank" => Some("LLM reranking."),
+                _ => None,
+            };
+            if let Some(description) = description {
+                schema["description"] = json!(description);
+            } else if let Some(object) = schema.as_object_mut() {
+                object.remove("description");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn test_tool_definitions_count() {
-        assert_eq!(tool_definitions().len(), 30);
+        assert_eq!(tool_definitions().len(), 27);
     }
 
     #[test]
@@ -773,21 +863,56 @@ mod tests {
         assert!(names.contains(&"list_env_vars"));
         assert!(names.contains(&"get_endpoint_handler"));
         // SFD doc-authoring workflow (P1.1)
-        assert!(names.contains(&"list_sfd_pages"));
-        assert!(names.contains(&"write_sfd_draft"));
-        assert!(names.contains(&"validate_sfd"));
+        assert!(!names.contains(&"list_sfd_pages"));
+        assert!(!names.contains(&"write_sfd_draft"));
+        assert!(!names.contains(&"validate_sfd"));
     }
 
     #[test]
     fn test_tools_list_json() {
         let json = tools_list_json();
         let tools = json["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 7);
         for tool in tools {
             assert!(tool.get("name").is_some());
             assert!(tool.get("description").is_some());
             assert!(tool.get("inputSchema").is_some());
         }
+    }
+
+    #[test]
+    fn essential_catalog_budget_and_full_opt_in() {
+        let essential = tools_list_json();
+        let names: Vec<_> = essential["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 7);
+        assert!(names.iter().all(|name| is_essential_tool(name)));
+        assert!(serde_json::to_vec(&essential).unwrap().len() < 4_000);
+        assert_eq!(
+            tools_list_json_for_profile(false, true)["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            27
+        );
+        assert_eq!(
+            tools_list_json_for_profile(true, true)["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            30
+        );
+        assert_eq!(
+            tools_list_json_with_sfd(true)["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
     }
 
     #[test]

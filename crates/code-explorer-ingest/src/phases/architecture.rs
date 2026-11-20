@@ -1,6 +1,6 @@
 //! Architecture analysis phase: circular dependency detection and layer violation checking.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
@@ -38,7 +38,7 @@ pub struct ArchitectureResult {
 /// Looks at Imports/DependsOn edges between File nodes and reports cycles.
 pub fn detect_circular_dependencies(graph: &KnowledgeGraph) -> Vec<CircularDependency> {
     // Build adjacency list: file_path -> set of imported file_paths
-    let mut adj: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for rel in graph.iter_relationships() {
         if matches!(
@@ -95,7 +95,7 @@ const MAX_DFS_DEPTH: usize = 100;
 
 fn dfs_find_cycles(
     node: &str,
-    adj: &HashMap<String, HashSet<String>>,
+    adj: &BTreeMap<String, BTreeSet<String>>,
     visited: &mut HashSet<String>,
     rec_stack: &mut HashSet<String>,
     path: &mut Vec<String>,
@@ -225,6 +225,20 @@ pub fn detect_layer_violations(graph: &KnowledgeGraph) -> Vec<LayerViolation> {
         }
     }
 
+    violations.sort_by(|a, b| {
+        (
+            &a.source_file,
+            &a.source_name,
+            &a.target_file,
+            &a.target_name,
+        )
+            .cmp(&(
+                &b.source_file,
+                &b.source_name,
+                &b.target_file,
+                &b.target_name,
+            ))
+    });
     // Limit to first 50 violations
     violations.truncate(50);
     violations
@@ -241,6 +255,55 @@ pub fn analyze_architecture(graph: &KnowledgeGraph) -> ArchitectureResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doc_delivery_cycles_are_reproducible() {
+        use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
+        let mut graph = KnowledgeGraph::new();
+        for name in ["a", "b", "c", "d"] {
+            graph.add_node(GraphNode {
+                id: name.into(),
+                label: NodeLabel::File,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: name.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        for (i, (a, b)) in [
+            ("a", "b"),
+            ("b", "a"),
+            ("a", "c"),
+            ("c", "a"),
+            ("b", "d"),
+            ("d", "b"),
+            ("c", "d"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            graph.add_relationship(GraphRelationship {
+                id: i.to_string(),
+                source_id: (*a).into(),
+                target_id: (*b).into(),
+                rel_type: RelationshipType::Imports,
+                confidence: 1.0,
+                reason: String::new(),
+                step: None,
+            });
+        }
+        let snapshot = || {
+            detect_circular_dependencies(&graph)
+                .into_iter()
+                .map(|c| c.cycle)
+                .collect::<Vec<_>>()
+        };
+        let expected = snapshot();
+        for _ in 0..30 {
+            assert_eq!(snapshot(), expected);
+        }
+    }
 
     #[test]
     fn test_layer_classification() {

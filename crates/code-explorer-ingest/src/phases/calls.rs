@@ -7,6 +7,7 @@ use code_explorer_core::id::generate_id;
 use code_explorer_core::resolution::context::ResolutionContext;
 use code_explorer_core::resolution::types::*;
 use code_explorer_core::symbol::SymbolTable;
+use code_explorer_core::test_paths::crosses_into_tests;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::sync::Arc;
@@ -15,31 +16,6 @@ use tree_sitter::{Node, Parser};
 use crate::phases::parsing::{CallForm, ExtractedCall, ExtractedData};
 use crate::type_env::TypeEnvironment;
 use crate::IngestError;
-
-// Pattern 1: Field declarations like "LetterService letterService = null;"
-static FIELD_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(
-        r"(?:private|protected|public|internal)?\s*([A-Z]\w+(?:Service|Repository|Manager|Helper|Provider|Client|Handler))\s+(\w+)\s*[=;]"
-    ).expect("FIELD_RE must compile")
-});
-
-// Pattern 2: Constructor DI params like "public Foo(ILetterService letterService)"
-static CLASS_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?:public|internal|private)?\s*(?:partial\s+)?class\s+(\w+)")
-        .expect("CLASS_RE must compile")
-});
-
-// Pattern 3: C# 'using' statement: using (var x = new LetterService(...))
-static USING_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"using\s*\(\s*(?:var|[A-Z]\w+)\s+(\w+)\s*=\s*new\s+([A-Z]\w+)\s*\(")
-        .expect("USING_RE must compile")
-});
-
-// Pattern 4: Local variable instantiation: var x = new SomeService(...)
-static LOCAL_NEW_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?:var|[A-Z]\w+)\s+(\w+)\s*=\s*new\s+([A-Z]\w+)\s*[\(\{]")
-        .expect("LOCAL_NEW_RE must compile")
-});
 
 static TS_EXPLICIT_TYPE_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -213,81 +189,21 @@ struct TsBoundMethodAlias {
     member_name: String,
 }
 
-/// Build a map of (file_path, field_name) → interface_type from constructor parameters.
-/// Scans .cs files for class constructors with DI-injected parameters.
-fn build_field_type_map(
-    file_entries: &[crate::phases::structure::FileEntry],
-) -> HashMap<(String, String), String> {
-    let mut map = HashMap::new();
-    let mut class_count = 0u32;
-
-    for file in file_entries {
-        if !file.path.ends_with(".cs") {
-            continue;
-        }
-        let fp = file.path.clone();
-
-        // Extract field declarations (legacy ASP.NET pattern without DI)
-        for cap in FIELD_RE.captures_iter(&file.content) {
-            if let (Some(type_name), Some(field_name)) = (cap.get(1), cap.get(2)) {
-                let type_name = type_name.as_str().to_string();
-                let field_name = field_name.as_str().to_string();
-                map.insert((fp.clone(), field_name.clone()), type_name.clone());
-                // Also with _ prefix
-                map.insert((fp.clone(), format!("_{}", field_name)), type_name.clone());
-                class_count += 1;
-            }
-        }
-
-        // Extract constructor DI params (modern pattern)
-        for cap in CLASS_RE.captures_iter(&file.content) {
-            if let Some(class_name) = cap.get(1) {
-                let deps =
-                    code_explorer_lang::route_extractors::csharp::extract_constructor_dependencies(
-                        &file.content,
-                        class_name.as_str(),
-                    );
-                for (iface_type, param_name) in deps {
-                    map.insert((fp.clone(), param_name.clone()), iface_type.clone());
-                    map.insert((fp.clone(), format!("_{}", param_name)), iface_type.clone());
-                }
-            }
-        }
-
-        // Extract 'using' pattern: using (var svc = new LetterService(...))
-        for cap in USING_RE.captures_iter(&file.content) {
-            if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
-                map.insert(
-                    (fp.clone(), var_name.as_str().to_string()),
-                    type_name.as_str().to_string(),
-                );
-            }
-        }
-
-        // Extract local instantiation: var x = new SomeService(...)
-        for cap in LOCAL_NEW_RE.captures_iter(&file.content) {
-            if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
-                map.insert(
-                    (fp.clone(), var_name.as_str().to_string()),
-                    type_name.as_str().to_string(),
-                );
-            }
-        }
-    }
-
-    tracing::debug!(
-        "Built field type map: {} entries from {} classes with DI",
-        map.len(),
-        class_count
-    );
-    map
+struct TsTypeEnvs {
+    envs: HashMap<String, TypeEnvironment>,
+    callable_parameter_names: HashMap<String, HashSet<String>>,
+    opaque_local_callable_names: HashMap<String, HashSet<String>>,
+    scopes_by_file: HashMap<String, Vec<TsScopeRange>>,
 }
 
 fn build_ts_type_envs(
     file_entries: &[crate::phases::structure::FileEntry],
     ts_external_imported_type_names: &HashMap<String, HashSet<String>>,
-) -> HashMap<String, TypeEnvironment> {
+) -> TsTypeEnvs {
     let mut envs = HashMap::new();
+    let mut callable_parameter_names = HashMap::new();
+    let mut opaque_local_callable_names = HashMap::new();
+    let mut scopes_by_file = HashMap::new();
 
     for file in file_entries {
         if !is_ts_like_file(&file.path) {
@@ -295,7 +211,7 @@ fn build_ts_type_envs(
         }
 
         let mut env = TypeEnvironment::new();
-        let scope_ranges = build_ts_scope_ranges(file);
+        let mut scope_ranges = Vec::new();
 
         let Some(lang @ (SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)) =
             file.language
@@ -306,11 +222,30 @@ fn build_ts_type_envs(
         let mut parser = Parser::new();
         if parser.set_language(&ts_language).is_ok() {
             if let Some(tree) = parser.parse(&file.content, None) {
+                let root = tree.root_node();
+                collect_ts_scope_ranges(
+                    root,
+                    &file.path,
+                    file.content.as_bytes(),
+                    &mut scope_ranges,
+                );
                 collect_ts_parameter_type_bindings(
-                    tree.root_node(),
+                    root,
                     &file.path,
                     file.content.as_bytes(),
                     &mut env,
+                );
+                collect_ts_callable_parameter_names(
+                    root,
+                    &file.path,
+                    file.content.as_bytes(),
+                    &mut callable_parameter_names,
+                );
+                collect_ts_opaque_local_callable_names(
+                    root,
+                    &file.path,
+                    file.content.as_bytes(),
+                    &mut opaque_local_callable_names,
                 );
             }
         }
@@ -368,13 +303,20 @@ fn build_ts_type_envs(
         }
 
         envs.insert(file.path.clone(), env);
+        scopes_by_file.insert(file.path.clone(), scope_ranges);
     }
 
-    envs
+    TsTypeEnvs {
+        envs,
+        callable_parameter_names,
+        opaque_local_callable_names,
+        scopes_by_file,
+    }
 }
 
 fn build_ts_external_receiver_envs(
     file_entries: &[crate::phases::structure::FileEntry],
+    scopes_by_file: &HashMap<String, Vec<TsScopeRange>>,
 ) -> HashMap<String, TypeEnvironment> {
     let mut envs = HashMap::new();
 
@@ -385,18 +327,21 @@ fn build_ts_external_receiver_envs(
 
         let fs_aliases = collect_ts_node_fs_aliases(&file.content);
         let mut env = TypeEnvironment::new();
-        let scope_ranges = build_ts_scope_ranges(file);
+        let scope_ranges = scopes_by_file
+            .get(&file.path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
 
-        bind_ts_node_fs_stats_receivers(file, &scope_ranges, &fs_aliases, &mut env);
-        bind_ts_node_fs_dirent_arrays(file, &scope_ranges, &fs_aliases, &mut env);
-        bind_ts_external_array_derivatives(file, &scope_ranges, &mut env);
-        bind_ts_external_array_loop_items(file, &scope_ranges, &mut env);
-        bind_ts_external_array_index_items(file, &scope_ranges, &mut env);
-        bind_ts_external_array_callback_params(file, &scope_ranges, &mut env);
-        bind_ts_fetch_response_receivers(file, &scope_ranges, &mut env);
-        bind_ts_external_response_parameters(file, &scope_ranges, &mut env);
-        bind_ts_express_router_response_parameters(file, &scope_ranges, &mut env);
-        bind_ts_node_event_receivers(file, &scope_ranges, &mut env);
+        bind_ts_node_fs_stats_receivers(file, scope_ranges, &fs_aliases, &mut env);
+        bind_ts_node_fs_dirent_arrays(file, scope_ranges, &fs_aliases, &mut env);
+        bind_ts_external_array_derivatives(file, scope_ranges, &mut env);
+        bind_ts_external_array_loop_items(file, scope_ranges, &mut env);
+        bind_ts_external_array_index_items(file, scope_ranges, &mut env);
+        bind_ts_external_array_callback_params(file, scope_ranges, &mut env);
+        bind_ts_fetch_response_receivers(file, scope_ranges, &mut env);
+        bind_ts_external_response_parameters(file, scope_ranges, &mut env);
+        bind_ts_express_router_response_parameters(file, scope_ranges, &mut env);
+        bind_ts_node_event_receivers(file, scope_ranges, &mut env);
 
         envs.insert(file.path.clone(), env);
     }
@@ -736,33 +681,6 @@ fn extract_balanced_parenthesized(content: &str, open_paren_byte: usize) -> Opti
     None
 }
 
-fn build_ts_scope_ranges(file: &crate::phases::structure::FileEntry) -> Vec<TsScopeRange> {
-    let Some(lang @ (SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)) =
-        file.language
-    else {
-        return Vec::new();
-    };
-
-    let ts_language = crate::grammar::get_language_for_file(lang, &file.path);
-    let mut parser = Parser::new();
-    if parser.set_language(&ts_language).is_err() {
-        return Vec::new();
-    }
-
-    let Some(tree) = parser.parse(&file.content, None) else {
-        return Vec::new();
-    };
-
-    let mut ranges = Vec::new();
-    collect_ts_scope_ranges(
-        tree.root_node(),
-        &file.path,
-        file.content.as_bytes(),
-        &mut ranges,
-    );
-    ranges
-}
-
 fn collect_ts_scope_ranges(
     node: Node,
     file_path: &str,
@@ -880,6 +798,7 @@ pub fn resolve_calls(
     package_map: &PackageMap,
     module_alias_map: &ModuleAliasMap,
     file_entries: &[crate::phases::structure::FileEntry],
+    repo_path: &std::path::Path,
 ) -> Result<(), IngestError> {
     let mut ctx = ResolutionContext::new(
         symbol_table,
@@ -890,11 +809,17 @@ pub fn resolve_calls(
         module_alias_map,
     );
 
-    // Build field→type map for receiver-aware resolution (C# DI)
-    let field_type_map = build_field_type_map(file_entries);
+    let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
+    let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
+    let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
     let ts_external_imported_type_names = build_ts_external_imported_type_names(extracted);
-    let ts_type_envs = build_ts_type_envs(file_entries, &ts_external_imported_type_names);
-    let ts_external_receiver_envs = build_ts_external_receiver_envs(file_entries);
+    let TsTypeEnvs {
+        envs: ts_type_envs,
+        callable_parameter_names: ts_callable_parameter_names,
+        opaque_local_callable_names: ts_opaque_local_callable_names,
+        scopes_by_file: ts_scopes,
+    } = build_ts_type_envs(file_entries, &ts_external_imported_type_names);
+    let ts_external_receiver_envs = build_ts_external_receiver_envs(file_entries, &ts_scopes);
     let ts_global_fallback_blocked_names = build_ts_global_fallback_blocked_names(
         extracted,
         named_import_map,
@@ -902,13 +827,31 @@ pub fn resolve_calls(
         symbol_table,
         file_entries,
     );
-    let ts_callable_parameter_names = build_ts_callable_parameter_names(file_entries);
-    let ts_opaque_local_callable_names = build_ts_opaque_local_callable_names(file_entries);
-    let ts_bound_method_aliases = build_ts_bound_method_aliases(file_entries);
+    let ts_bound_method_aliases = build_ts_bound_method_aliases(file_entries, &ts_scopes);
     let ts_imported_binding_names = build_ts_imported_binding_names(extracted);
     let mut receiver_resolved = 0u32;
 
     let mut edge_count = 0;
+    let file_set: HashSet<String> = file_entries.iter().map(|f| f.path.clone()).collect();
+    let rust_ws = crate::phases::rust_qualified::RustWorkspace::load(repo_path, &file_set);
+    let content_by_path: HashMap<&str, &str> = file_entries
+        .iter()
+        .map(|f| (f.path.as_str(), f.content.as_str()))
+        .collect();
+    let mut line_offsets: HashMap<String, Vec<usize>> = HashMap::new();
+    // File texts stay on disk (`RustWorkspace` reads them once per file).
+    // Copying every source into the workspace doubled the analyze heap.
+    let mut csharp_lambda_types: HashMap<(String, String), String> = HashMap::new();
+    for file in file_entries {
+        if !file.path.ends_with(".cs") {
+            continue;
+        }
+        for (name, ty) in crate::phases::rust_qualified::csharp_lambda_parameters(&file.content) {
+            csharp_lambda_types
+                .entry((file.path.clone(), name))
+                .or_insert(ty);
+        }
+    }
 
     // Debug: count how many calls have receivers
     let with_receiver = extracted
@@ -930,41 +873,338 @@ pub fn resolve_calls(
 
     for call in &extracted.calls {
         ctx.enable_cache(&call.file_path);
+        let evidence = call_site_evidence(call, &content_by_path, &mut line_offsets, graph);
 
-        // Tier 0: Field-type-aware resolution for C# files
-        // If the call has a receiver (e.g., _letterService.CreateLetter()),
-        // look up the receiver's type from the field map and resolve the method
-        // in that specific service type's file.
+        if call.file_path.ends_with(".go") {
+            let (candidates, confidence, reason) = go_index.resolve(call, symbol_table, graph);
+            let candidates: Vec<_> = candidates
+                .into_iter()
+                .filter(|d| !crosses_into_tests(&call.file_path, &d.file_path))
+                .collect();
+            if candidates.len() == 1 {
+                let target = &candidates[0];
+                let edge_id = format!("calls_{}_{}", call.source_id, target.node_id);
+                if graph.get_relationship(&edge_id).is_none() {
+                    graph.add_relationship(GraphRelationship {
+                        id: edge_id,
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence,
+                        reason: format!("{reason} @ {evidence}"),
+                        step: None,
+                    });
+                    edge_count += 1;
+                }
+            } else if call.receiver_name.is_some() || candidates.len() > 1 {
+                note_ambiguous_call(
+                    graph,
+                    &call.source_id,
+                    &call.file_path,
+                    &format!(
+                        "{reason}:{} ({} candidates) @ {evidence}",
+                        call.called_name,
+                        candidates.len()
+                    ),
+                );
+            }
+            continue;
+        }
+
+        if call.file_path.ends_with(".rs") {
+            let content = content_by_path
+                .get(call.file_path.as_str())
+                .copied()
+                .unwrap_or("");
+            let has_declared_receiver_type = call.receiver_type_name.is_some();
+            let typed = call.receiver_type_name.as_deref().map(|ty| {
+                rust_ws.decide_receiver_type_at(
+                    &call.file_path,
+                    content,
+                    ty,
+                    &call.called_name,
+                    symbol_table,
+                    call.start_byte,
+                )
+            });
+            let imported = if call.receiver_name.is_none() {
+                Some(rust_ws.decide_at(
+                    &call.file_path,
+                    content,
+                    "",
+                    &call.called_name,
+                    symbol_table,
+                    call.start_byte,
+                ))
+            } else {
+                None
+            };
+            if let Some(decision) = typed.or(imported) {
+                match decision {
+                    crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
+                        let edge_id = format!("calls_rusttype_{}_{}", call.source_id, node_id);
+                        if graph.get_relationship(&edge_id).is_none() {
+                            graph.add_relationship(GraphRelationship {
+                                id: edge_id,
+                                source_id: call.source_id.clone(),
+                                target_id: node_id,
+                                rel_type: RelationshipType::Calls,
+                                confidence: 0.93,
+                                reason: format!("{reason} @ {evidence}"),
+                                step: None,
+                            });
+                            edge_count += 1;
+                        }
+                        continue;
+                    }
+                    crate::phases::rust_qualified::RustCallDecision::Ambiguous { note } => {
+                        note_ambiguous_call(graph, &call.source_id, &call.file_path, &note);
+                        continue;
+                    }
+                    crate::phases::rust_qualified::RustCallDecision::Unresolved => {
+                        // A declared receiver type or an explicit import rules out
+                        // a bare-name guess in a different file.
+                        if has_declared_receiver_type || call.receiver_name.is_none() {
+                            continue;
+                        }
+                    }
+                    crate::phases::rust_qualified::RustCallDecision::NotAModule => {}
+                }
+            }
+        }
+
+        // Qualified Rust paths (`crate::`, `self::`, `super::`, modules, use aliases,
+        // path-dependencies). A path that does not land stays unresolved: no
+        // homonym. A bare type name (`S::build`, `Self::new`) is not a module
+        // and keeps the historical same-file tier only — not import-scoped,
+        // which used to tie `Vec::new()` to another file's `new`.
+        if call.file_path.ends_with(".rs") {
+            if let Some(qualifier) = call.receiver_name.as_deref().filter(|q| !q.is_empty()) {
+                let content = content_by_path
+                    .get(call.file_path.as_str())
+                    .copied()
+                    .unwrap_or("");
+                match rust_ws.decide_at(
+                    &call.file_path,
+                    content,
+                    qualifier,
+                    &call.called_name,
+                    symbol_table,
+                    call.start_byte,
+                ) {
+                    crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
+                        let edge_id = format!("calls_rustq_{}_{}", call.source_id, node_id);
+                        if graph.get_relationship(&edge_id).is_none() {
+                            graph.add_relationship(GraphRelationship {
+                                id: edge_id,
+                                source_id: call.source_id.clone(),
+                                target_id: node_id,
+                                rel_type: RelationshipType::Calls,
+                                confidence: 0.95,
+                                reason: format!("{reason} @ {evidence}"),
+                                step: None,
+                            });
+                            edge_count += 1;
+                        }
+                        continue;
+                    }
+                    crate::phases::rust_qualified::RustCallDecision::Ambiguous { note } => {
+                        note_ambiguous_call(graph, &call.source_id, &call.file_path, &note);
+                        continue;
+                    }
+                    crate::phases::rust_qualified::RustCallDecision::Unresolved => continue,
+                    crate::phases::rust_qualified::RustCallDecision::NotAModule => {
+                        // Same-file only for Self in the enclosing impl, a type or
+                        // trait that owns the function in this file, or an inline
+                        // module. External crates, std aliases and foreign types
+                        // (`Vec::new`, `fs::write`, `serde_json::from_str`) get no edge.
+                        if let Some(decision) = rust_ws.same_file_target(
+                            &call.file_path,
+                            content,
+                            qualifier,
+                            &call.called_name,
+                            call.start_byte,
+                            symbol_table,
+                        ) {
+                            match decision {
+                                crate::phases::rust_qualified::RustCallDecision::Link {
+                                    node_id,
+                                    ..
+                                } => {
+                                    let edge_id = format!("calls_{}_{}", call.source_id, node_id);
+                                    if graph.get_relationship(&edge_id).is_none() {
+                                        graph.add_relationship(GraphRelationship {
+                                            id: edge_id,
+                                            source_id: call.source_id.clone(),
+                                            target_id: node_id,
+                                            rel_type: RelationshipType::Calls,
+                                            confidence: ResolutionTier::SameFile.confidence(),
+                                            reason: format!(
+                                                "{} @ {evidence}",
+                                                ResolutionTier::SameFile.as_str()
+                                            ),
+                                            step: None,
+                                        });
+                                        edge_count += 1;
+                                    }
+                                }
+                                crate::phases::rust_qualified::RustCallDecision::Ambiguous {
+                                    note,
+                                } => {
+                                    note_ambiguous_call(
+                                        graph,
+                                        &call.source_id,
+                                        &call.file_path,
+                                        &note,
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if call.file_path.ends_with(".py") && call.receiver_name.is_some() {
+            let receiver = call.receiver_name.as_deref().unwrap();
+            if let Some(module) = module_alias_map
+                .get(&call.file_path)
+                .and_then(|aliases| aliases.get(receiver))
+            {
+                // A lexically shadowed module binding is not evidence for an
+                // imported function. Never fall back to a global homonym.
+                let targets = if python_index.module_binding_visible(call) {
+                    ctx.resolve_module_export(module, &call.called_name, &mut HashSet::new())
+                } else {
+                    Vec::new()
+                };
+                if targets.len() == 1 {
+                    let target = &targets[0];
+                    graph.add_relationship(GraphRelationship {
+                        id: format!("calls_python_module_{}_{}", call.source_id, target.node_id),
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.95,
+                        reason: format!(
+                            "python-module-export:{receiver}.{} @ {evidence}",
+                            call.called_name
+                        ),
+                        step: None,
+                    });
+                    edge_count += 1;
+                } else {
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!(
+                            "unresolved-python-module-export:{receiver}.{} ({} candidates)",
+                            call.called_name,
+                            targets.len()
+                        ),
+                    );
+                }
+                continue;
+            }
+            if let Some(targets) = python_index.resolve(call, graph) {
+                for target in targets {
+                    graph.add_relationship(GraphRelationship {
+                        id: format!("calls_python_{}_{}", call.source_id, target),
+                        source_id: call.source_id.clone(),
+                        target_id: target,
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.9,
+                        reason: format!(
+                            "python-receiver-type:{} @ {evidence}",
+                            call.receiver_name.as_deref().unwrap_or("")
+                        ),
+                        step: None,
+                    });
+                    edge_count += 1;
+                }
+                continue;
+            }
+        }
+
         if call.file_path.ends_with(".cs") {
-            if let Some(ref receiver) = call.receiver_name {
-                // Look up the specific receiver's type from the field map
-                if let Some(svc_type) =
-                    field_type_map.get(&(call.file_path.clone(), receiver.clone()))
-                {
-                    if let Some(candidates) = symbol_table.lookup_global(&call.called_name) {
-                        let impl_name = svc_type.strip_prefix('I').unwrap_or(svc_type);
-                        let target = candidates.iter().find(|def| {
-                            (def.symbol_type == NodeLabel::Method
-                                || def.symbol_type == NodeLabel::Function)
-                                && (def.file_path.contains(impl_name)
-                                    || def
-                                        .owner_id
-                                        .as_deref()
-                                        .map(|o| o.contains(impl_name))
-                                        .unwrap_or(false))
+            if let Some((targets, ambiguous)) = csharp_index.resolve(call) {
+                if ambiguous {
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!(
+                            "{}: {} viable overloads on the declared type",
+                            call.called_name,
+                            targets.len()
+                        ),
+                    );
+                }
+                let (type_evidence, type_confidence) = csharp_index.call_evidence(call);
+                for target in targets {
+                    if graph.get_node(&target).is_none() {
+                        continue;
+                    }
+                    let id = format!("calls_csharp_{}_{}", call.source_id, target);
+                    if graph.get_relationship(&id).is_none() {
+                        graph.add_relationship(GraphRelationship {
+                            id,
+                            source_id: call.source_id.clone(),
+                            target_id: target,
+                            rel_type: RelationshipType::Calls,
+                            confidence: if ambiguous { 0.65 } else { type_confidence },
+                            reason: format!(
+                                "{} @ {evidence}",
+                                if ambiguous {
+                                    "csharp-overload-candidate"
+                                } else {
+                                    &type_evidence
+                                }
+                            ),
+                            step: None,
                         });
+                        edge_count += 1;
+                        receiver_resolved += 1;
+                    }
+                }
+                continue;
+            }
+        }
 
-                        if let Some(target_def) = target {
-                            let edge_id =
-                                format!("calls_di_{}_{}", call.source_id, target_def.node_id);
+        // C# lambda parameters of minimal APIs: `(AnswerCache cache) => cache.Clear()`.
+        // The receiver is not a field. Bind it to that type's method, or declare
+        // ambiguity when several classes of that name define the method.
+        if call.file_path.ends_with(".cs") {
+            if let Some(receiver) = call.receiver_name.as_deref() {
+                if let Some(ty) =
+                    csharp_lambda_types.get(&(call.file_path.clone(), receiver.to_string()))
+                {
+                    let targets = crate::phases::rust_qualified::csharp_methods_of_type(
+                        symbol_table,
+                        ty,
+                        &call.called_name,
+                    );
+                    match targets.len() {
+                        1 => {
+                            let target_def = &targets[0];
+                            let edge_id = format!(
+                                "calls_cs_lambda_{}_{}",
+                                call.source_id, target_def.node_id
+                            );
                             if graph.get_relationship(&edge_id).is_none() {
                                 graph.add_relationship(GraphRelationship {
                                     id: edge_id,
                                     source_id: call.source_id.clone(),
                                     target_id: target_def.node_id.clone(),
                                     rel_type: RelationshipType::Calls,
-                                    confidence: 0.85,
-                                    reason: format!("field-type:{}:{}", receiver, call.called_name),
+                                    confidence: 0.9,
+                                    reason: format!(
+                                        "lambda-param:{ty}:{} @ {evidence}",
+                                        call.called_name
+                                    ),
                                     step: None,
                                 });
                                 edge_count += 1;
@@ -972,57 +1212,24 @@ pub fn resolve_calls(
                             }
                             continue;
                         }
-                    }
-                }
-            }
-        }
-
-        // Tier 0.5: Static method calls — receiver is a class name, not a field/variable
-        // e.g., BulkLetterRules.LetterGenerationProcess(...)
-        if call.file_path.ends_with(".cs") {
-            if let Some(ref receiver) = call.receiver_name {
-                // Check if the receiver matches a known Class/Struct name
-                if let Some(class_defs) = symbol_table.lookup_global(receiver) {
-                    let class_files: Vec<&str> = class_defs
-                        .iter()
-                        .filter(|d| matches!(d.symbol_type, NodeLabel::Class | NodeLabel::Struct))
-                        .map(|d| d.file_path.as_str())
-                        .collect();
-
-                    if !class_files.is_empty() {
-                        if let Some(method_defs) = symbol_table.lookup_global(&call.called_name) {
-                            let target = method_defs.iter().find(|d| {
-                                matches!(
-                                    d.symbol_type,
-                                    NodeLabel::Method
-                                        | NodeLabel::Function
-                                        | NodeLabel::Constructor
-                                ) && class_files.contains(&d.file_path.as_str())
-                            });
-                            if let Some(target_def) = target {
-                                let edge_id = format!(
-                                    "calls_static_{}_{}",
-                                    call.source_id, target_def.node_id
-                                );
-                                if graph.get_relationship(&edge_id).is_none() {
-                                    graph.add_relationship(GraphRelationship {
-                                        id: edge_id,
-                                        source_id: call.source_id.clone(),
-                                        target_id: target_def.node_id.clone(),
-                                        rel_type: RelationshipType::Calls,
-                                        confidence: 0.80,
-                                        reason: format!(
-                                            "static-call:{}::{}",
-                                            receiver, call.called_name
-                                        ),
-                                        step: None,
-                                    });
-                                    edge_count += 1;
-                                    receiver_resolved += 1;
-                                }
-                                continue;
-                            }
+                        n if n > 1 => {
+                            let files = targets
+                                .iter()
+                                .map(|d| d.file_path.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            note_ambiguous_call(
+                                graph,
+                                &call.source_id,
+                                &call.file_path,
+                                &format!(
+                                    "{receiver}.{} ({n} candidates: {files})",
+                                    call.called_name
+                                ),
+                            );
+                            continue;
                         }
+                        _ => {}
                     }
                 }
             }
@@ -1060,7 +1267,7 @@ pub fn resolve_calls(
                         target_id: target_def.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence: 0.94,
-                        reason,
+                        reason: format!("{reason} @ {evidence}"),
                         step: None,
                     });
                     edge_count += 1;
@@ -1101,7 +1308,7 @@ pub fn resolve_calls(
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.90,
                                 reason: format!(
-                                    "receiver-type:{}:{}:{}",
+                                    "receiver-type:{}:{}:{} @ {evidence}",
                                     receiver_root, type_name, call.called_name
                                 ),
                                 step: None,
@@ -1145,7 +1352,7 @@ pub fn resolve_calls(
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.88,
                                 reason: format!(
-                                    "static-call-ts:{}::{}",
+                                    "static-call-ts:{}::{} @ {evidence}",
                                     receiver_root, call.called_name
                                 ),
                                 step: None,
@@ -1196,7 +1403,7 @@ pub fn resolve_calls(
                                     rel_type: RelationshipType::Calls,
                                     confidence: 0.93,
                                     reason: format!(
-                                        "module-alias:{}:{}",
+                                        "module-alias:{}:{} @ {evidence}",
                                         receiver_root, call.called_name
                                     ),
                                     step: None,
@@ -1242,7 +1449,7 @@ pub fn resolve_calls(
                     target_id: target_def.node_id.clone(),
                     rel_type: RelationshipType::Calls,
                     confidence: 0.89,
-                    reason,
+                    reason: format!("{reason} @ {evidence}"),
                     step: None,
                 });
                 edge_count += 1;
@@ -1251,8 +1458,14 @@ pub fn resolve_calls(
             continue;
         }
 
-        // Tiers 1-3: Standard resolution
-        if let Some(resolved) = ctx.resolve(&call.called_name, &call.file_path) {
+        // Tiers 1-3: Standard resolution. A member name (`this.x()`) may be a
+        // same-file property; a free call or `new X()` reads a lexical binding.
+        let resolved = if matches!(call.call_form, CallForm::Member) {
+            ctx.resolve(&call.called_name, &call.file_path)
+        } else {
+            ctx.resolve_lexical(&call.called_name, &call.file_path)
+        };
+        if let Some(resolved) = resolved {
             if should_skip_ts_global_fallback(call, &resolved, &ts_global_fallback_blocked_names) {
                 continue;
             }
@@ -1271,6 +1484,42 @@ pub fn resolve_calls(
             );
 
             if let Some(target_def) = target {
+                if call.file_path.ends_with(".py") {
+                    let member = target_def.owner_id.is_some();
+                    if member
+                        && !(target_def.symbol_type == NodeLabel::Property
+                            && python_index.attribute_callable_alias(call))
+                    {
+                        note_ambiguous_call(
+                            graph,
+                            &call.source_id,
+                            &call.file_path,
+                            &format!(
+                                "unresolved-python-bound-member-without-type:{}",
+                                call.called_name
+                            ),
+                        );
+                        continue;
+                    }
+                    if let Some(receiver) = &call.receiver_name {
+                        if !python_index.module_receiver(
+                            &call.file_path,
+                            receiver,
+                            &target_def.file_path,
+                        ) {
+                            note_ambiguous_call(
+                                graph,
+                                &call.source_id,
+                                &call.file_path,
+                                &format!(
+                                    "unresolved-python-receiver:{receiver}.{}",
+                                    call.called_name
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                }
                 let edge_id = format!("calls_{}_{}", call.source_id, target_def.node_id);
                 // Skip if this exact edge already exists
                 if graph.get_relationship(&edge_id).is_none() {
@@ -1280,7 +1529,7 @@ pub fn resolve_calls(
                         target_id: target_def.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence,
-                        reason,
+                        reason: format!("{reason} @ {evidence}"),
                         step: None,
                     });
                     edge_count += 1;
@@ -1295,6 +1544,37 @@ pub fn resolve_calls(
         receiver_resolved
     );
     Ok(())
+}
+
+fn call_site_evidence(
+    call: &ExtractedCall,
+    content_by_path: &HashMap<&str, &str>,
+    line_offsets: &mut HashMap<String, Vec<usize>>,
+    graph: &KnowledgeGraph,
+) -> String {
+    let line = call
+        .start_byte
+        .and_then(|byte| {
+            content_by_path.get(call.file_path.as_str()).map(|content| {
+                if !line_offsets.contains_key(call.file_path.as_str()) {
+                    let mut starts = vec![0];
+                    for (index, &ch) in content.as_bytes().iter().enumerate() {
+                        if ch == b'\n' {
+                            starts.push(index + 1);
+                        }
+                    }
+                    line_offsets.insert(call.file_path.clone(), starts);
+                }
+                line_offsets[call.file_path.as_str()].partition_point(|&start| start <= byte)
+            })
+        })
+        .or_else(|| {
+            graph
+                .get_node(&call.source_id)
+                .and_then(|node| node.properties.start_line.map(|line| line as usize))
+        })
+        .unwrap_or(1);
+    format!("{}:{line}", call.file_path)
 }
 
 /// Safety net: re-point any `CALLS` edge whose `source_id` node doesn't exist to the
@@ -1322,24 +1602,45 @@ pub fn repoint_orphan_call_sources(graph: &mut KnowledgeGraph) -> usize {
 
     let mut fixed = 0;
     for (old_id, target, file_id) in fixes {
-        graph.remove_relationship(&old_id);
+        let Some(mut edge) = graph.remove_relationship(&old_id) else {
+            continue;
+        };
         if let Some(fid) = file_id {
             let new_id = format!("calls_{fid}_{target}");
             if graph.get_relationship(&new_id).is_none() {
-                graph.add_relationship(GraphRelationship {
-                    id: new_id,
-                    source_id: fid,
-                    target_id: target,
-                    rel_type: RelationshipType::Calls,
-                    confidence: 1.0,
-                    reason: "repointed_orphan_source".to_string(),
-                    step: None,
-                });
+                edge.id = new_id;
+                edge.source_id = fid;
+                graph.add_relationship(edge);
             }
         }
         fixed += 1;
     }
     fixed
+}
+
+/// Safety net: remove any `CALLS` edge from production code into test code,
+/// whatever resolution tier produced it (see [`crosses_into_tests`]). A
+/// missing edge is less harmful than a call the code does not make, drawn in
+/// the architecture and sequence diagrams. Returns the number removed.
+pub fn drop_calls_into_tests(graph: &mut KnowledgeGraph) -> usize {
+    let doomed: Vec<String> = graph
+        .iter_relationships()
+        .filter(|r| r.rel_type == RelationshipType::Calls)
+        .filter(
+            |r| match (graph.get_node(&r.source_id), graph.get_node(&r.target_id)) {
+                (Some(src), Some(dst)) => {
+                    !code_explorer_core::test_paths::is_test_symbol(&src.properties)
+                        && code_explorer_core::test_paths::is_test_symbol(&dst.properties)
+                }
+                _ => false,
+            },
+        )
+        .map(|r| r.id.clone())
+        .collect();
+    for id in &doomed {
+        graph.remove_relationship(id);
+    }
+    doomed.len()
 }
 
 /// `"{Label}:{filepath}:{name}"` -> `Some("File:{filepath}")` (filepath = everything
@@ -1485,7 +1786,8 @@ fn resolve_ts_exported_object_member_call_target(
         &call.called_name,
         &mut HashSet::new(),
     )?;
-    let resolved = ctx.resolve(&local_name, &source_file)?;
+    // `{ run: execute }` reads the identifier `execute` in its module.
+    let resolved = ctx.resolve_lexical(&local_name, &source_file)?;
     let target_def = select_call_target(
         call,
         &resolved,
@@ -1623,6 +1925,7 @@ fn select_call_target<'a>(
     let mut candidates: Vec<_> = resolved
         .candidates
         .iter()
+        .filter(|candidate| !crosses_into_tests(&call.file_path, &candidate.file_path))
         .filter(|candidate| {
             !should_skip_ts_call_candidate(
                 call,
@@ -1947,39 +2250,6 @@ fn is_ts_known_global_receiver(receiver: &str) -> bool {
     )
 }
 
-fn build_ts_callable_parameter_names(
-    file_entries: &[crate::phases::structure::FileEntry],
-) -> HashMap<String, HashSet<String>> {
-    let mut names_by_source: HashMap<String, HashSet<String>> = HashMap::new();
-
-    for file in file_entries {
-        let Some(lang @ (SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)) =
-            file.language
-        else {
-            continue;
-        };
-
-        let ts_language = crate::grammar::get_language_for_file(lang, &file.path);
-        let mut parser = Parser::new();
-        if parser.set_language(&ts_language).is_err() {
-            continue;
-        }
-
-        let Some(tree) = parser.parse(&file.content, None) else {
-            continue;
-        };
-
-        collect_ts_callable_parameter_names(
-            tree.root_node(),
-            &file.path,
-            file.content.as_bytes(),
-            &mut names_by_source,
-        );
-    }
-
-    names_by_source
-}
-
 fn collect_ts_callable_parameter_names(
     node: Node,
     file_path: &str,
@@ -2001,39 +2271,6 @@ fn collect_ts_callable_parameter_names(
     for child in node.children(&mut cursor) {
         collect_ts_callable_parameter_names(child, file_path, content, names_by_source);
     }
-}
-
-fn build_ts_opaque_local_callable_names(
-    file_entries: &[crate::phases::structure::FileEntry],
-) -> HashMap<String, HashSet<String>> {
-    let mut names_by_source: HashMap<String, HashSet<String>> = HashMap::new();
-
-    for file in file_entries {
-        let Some(lang @ (SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)) =
-            file.language
-        else {
-            continue;
-        };
-
-        let ts_language = crate::grammar::get_language_for_file(lang, &file.path);
-        let mut parser = Parser::new();
-        if parser.set_language(&ts_language).is_err() {
-            continue;
-        }
-
-        let Some(tree) = parser.parse(&file.content, None) else {
-            continue;
-        };
-
-        collect_ts_opaque_local_callable_names(
-            tree.root_node(),
-            &file.path,
-            file.content.as_bytes(),
-            &mut names_by_source,
-        );
-    }
-
-    names_by_source
 }
 
 fn collect_ts_opaque_local_callable_names(
@@ -2083,6 +2320,7 @@ fn collect_ts_opaque_local_callable_names_in_scope(
 
 fn build_ts_bound_method_aliases(
     file_entries: &[crate::phases::structure::FileEntry],
+    scopes_by_file: &HashMap<String, Vec<TsScopeRange>>,
 ) -> HashMap<String, HashMap<String, TsBoundMethodAlias>> {
     let mut aliases_by_source: HashMap<String, HashMap<String, TsBoundMethodAlias>> =
         HashMap::new();
@@ -2093,7 +2331,10 @@ fn build_ts_bound_method_aliases(
             continue;
         };
 
-        let scope_ranges = build_ts_scope_ranges(file);
+        let scope_ranges = scopes_by_file
+            .get(&file.path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         for cap in TS_BOUND_METHOD_ALIAS_RE.captures_iter(&file.content) {
             let Some(full_match) = cap.get(0) else {
                 continue;
@@ -2103,7 +2344,7 @@ fn build_ts_bound_method_aliases(
                 continue;
             };
 
-            let scope = ts_scope_at_byte(&scope_ranges, full_match.start());
+            let scope = ts_scope_at_byte(scope_ranges, full_match.start());
             if scope.is_empty() {
                 continue;
             }
@@ -2377,15 +2618,15 @@ fn is_ts_type_only_module_export(
 
     if let Some(bindings) = named_import_map.get(module_file) {
         if let Some(binding) = bindings.get(exported_name) {
-            if binding.is_type_only {
-                saw_type_only = true;
-            } else if is_ts_type_only_module_export(
-                &binding.source_path,
-                &binding.exported_name,
-                named_import_map,
-                re_export_map,
-                visited,
-            ) {
+            if binding.is_type_only
+                || is_ts_type_only_module_export(
+                    &binding.source_path,
+                    &binding.exported_name,
+                    named_import_map,
+                    re_export_map,
+                    visited,
+                )
+            {
                 saw_type_only = true;
             } else {
                 saw_runtime = true;
@@ -2822,7 +3063,7 @@ fn resolve_type_member_target<'a>(
     type_name: &str,
     member_name: &str,
 ) -> Option<&'a Arc<code_explorer_core::symbol::SymbolDefinition>> {
-    let (type_ids, type_files) = collect_type_candidates(
+    let candidates = collect_type_candidates(
         symbol_table,
         named_import_map,
         re_export_map,
@@ -2830,7 +3071,7 @@ fn resolve_type_member_target<'a>(
         from_file,
         type_name,
     );
-    if type_ids.is_empty() && type_files.is_empty() {
+    if candidates.ids.is_empty() && candidates.files.is_empty() {
         return None;
     }
 
@@ -2847,14 +3088,20 @@ fn resolve_type_member_target<'a>(
             ) && def
                 .owner_id
                 .as_deref()
-                .is_some_and(|owner| type_ids.contains(owner))
+                .is_some_and(|owner| candidates.ids.contains(owner))
         })
         .or_else(|| {
             member_defs.iter().find(|def| {
                 matches!(def.symbol_type, NodeLabel::Method | NodeLabel::Property)
-                    && type_files.contains(&def.file_path)
+                    && candidates.files.contains(&def.file_path)
             })
         })
+}
+
+#[derive(Default)]
+struct TypeCandidates {
+    ids: HashSet<String>,
+    files: HashSet<String>,
 }
 
 fn collect_type_candidates(
@@ -2864,9 +3111,8 @@ fn collect_type_candidates(
     import_map: &ImportMap,
     from_file: &str,
     type_name: &str,
-) -> (HashSet<String>, HashSet<String>) {
-    let mut ids = HashSet::new();
-    let mut files = HashSet::new();
+) -> TypeCandidates {
+    let mut candidates = TypeCandidates::default();
     let short_name = type_name.rsplit('.').next().unwrap_or(type_name);
 
     if let Some(bindings) = named_import_map.get(from_file) {
@@ -2878,20 +3124,19 @@ fn collect_type_candidates(
                 &binding.source_path,
                 &binding.exported_name,
                 &mut HashSet::new(),
-                &mut ids,
-                &mut files,
+                &mut candidates,
             );
         }
     }
 
     if let Some(defs) = symbol_table.lookup_in_file(from_file, short_name) {
-        add_type_defs(defs, &mut ids, &mut files);
+        add_type_defs(defs, &mut candidates);
     }
 
     if let Some(imported_files) = import_map.get(from_file) {
         for imported_file in imported_files {
             if let Some(defs) = symbol_table.lookup_in_file(imported_file, short_name) {
-                add_type_defs(defs, &mut ids, &mut files);
+                add_type_defs(defs, &mut candidates);
             }
             add_module_export_type_defs(
                 symbol_table,
@@ -2900,25 +3145,23 @@ fn collect_type_candidates(
                 imported_file,
                 short_name,
                 &mut HashSet::new(),
-                &mut ids,
-                &mut files,
+                &mut candidates,
             );
         }
     }
 
-    if ids.is_empty() {
+    if candidates.ids.is_empty() {
         if let Some(defs) = symbol_table.lookup_global(short_name) {
-            add_type_defs(defs, &mut ids, &mut files);
+            add_type_defs(defs, &mut candidates);
         }
     }
 
-    (ids, files)
+    candidates
 }
 
 fn add_type_defs(
     defs: &[Arc<code_explorer_core::symbol::SymbolDefinition>],
-    ids: &mut HashSet<String>,
-    files: &mut HashSet<String>,
+    candidates: &mut TypeCandidates,
 ) {
     for def in defs {
         if matches!(
@@ -2929,8 +3172,8 @@ fn add_type_defs(
                 | NodeLabel::TypeAlias
                 | NodeLabel::Enum
         ) {
-            ids.insert(def.node_id.clone());
-            files.insert(def.file_path.clone());
+            candidates.ids.insert(def.node_id.clone());
+            candidates.files.insert(def.file_path.clone());
         }
     }
 }
@@ -2942,15 +3185,14 @@ fn add_module_export_type_defs(
     module_file: &str,
     type_name: &str,
     visited: &mut HashSet<(String, String)>,
-    ids: &mut HashSet<String>,
-    files: &mut HashSet<String>,
+    candidates: &mut TypeCandidates,
 ) {
     if !visited.insert((module_file.to_string(), type_name.to_string())) {
         return;
     }
 
     if let Some(defs) = symbol_table.lookup_in_file(module_file, type_name) {
-        add_type_defs(defs, ids, files);
+        add_type_defs(defs, candidates);
     }
 
     let Some(re_exports) = re_export_map.get(module_file) else {
@@ -2971,8 +3213,7 @@ fn add_module_export_type_defs(
                             &binding.source_path,
                             &binding.exported_name,
                             visited,
-                            ids,
-                            files,
+                            candidates,
                         );
                         continue;
                     }
@@ -2984,8 +3225,7 @@ fn add_module_export_type_defs(
                     &re_export.source_path,
                     exported,
                     visited,
-                    ids,
-                    files,
+                    candidates,
                 );
             }
             (None, None) => {
@@ -2996,8 +3236,7 @@ fn add_module_export_type_defs(
                     &re_export.source_path,
                     type_name,
                     visited,
-                    ids,
-                    files,
+                    candidates,
                 );
             }
             _ => {}
@@ -3057,6 +3296,24 @@ fn normalize_ts_type_name(type_name: &str) -> Option<&str> {
     }
 }
 
+fn note_ambiguous_call(graph: &mut KnowledgeGraph, source_id: &str, file_path: &str, note: &str) {
+    let file_id = generate_id("File", file_path);
+    let id = if graph.get_node(source_id).is_some() {
+        source_id.to_string()
+    } else if graph.get_node(&file_id).is_some() {
+        file_id
+    } else {
+        return;
+    };
+    let Some(node) = graph.get_node_mut(&id) else {
+        return;
+    };
+    let notes = node.properties.ambiguous_calls.get_or_insert_with(Vec::new);
+    if !notes.iter().any(|existing| existing == note) {
+        notes.push(note.to_string());
+    }
+}
+
 #[cfg(test)]
 mod orphan_source_tests {
     use super::*;
@@ -3094,8 +3351,8 @@ mod orphan_source_tests {
             source_id: src.to_string(),
             target_id: tgt.to_string(),
             rel_type: RelationshipType::Calls,
-            confidence: 1.0,
-            reason: "test".to_string(),
+            confidence: 0.8,
+            reason: "test @ x.cpp:4".to_string(),
             step: None,
         };
         // Orphan: source node `Method:x.cpp:save` does not exist.
@@ -3121,6 +3378,8 @@ mod orphan_source_tests {
             r.rel_type == RelationshipType::Calls
                 && r.source_id == "File:x.cpp"
                 && r.target_id == "Function:x.cpp:callee"
+                && r.confidence == 0.8
+                && r.reason == "test @ x.cpp:4"
         }));
         // No CALLS edge has a missing source anymore.
         let ids: std::collections::HashSet<&str> =

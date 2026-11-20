@@ -54,7 +54,7 @@ pub fn prompt_definitions() -> Value {
             },
             {
                 "name": "find_dead_code",
-                "description": "Find methods with zero incoming calls (dead code candidates) and assess tracing coverage",
+                "description": "Assess static liveness and instrumentation; zero incoming calls means unknown usage",
                 "arguments": [
                     {
                         "name": "target",
@@ -210,12 +210,12 @@ pub fn get_prompt(name: &str, args: &Value) -> Option<Value> {
                     "content": {
                         "type": "text",
                         "text": format!(
-                            "Find dead code and assess tracing coverage{target}.\n\n\
+                            "Assess static usage and instrumentation{target}.\n\n\
                              Please:\n\
-                             1. Use the `coverage` tool to get dead code candidates and tracing stats\n\
-                             2. For each dead code candidate, use `context` to verify it's truly unused\n\
-                             3. Check if dead methods are test helpers, entry points, or framework callbacks (false positives)\n\
-                             4. Summarize findings: truly dead code vs false positives vs missing tracing"
+                             1. Use the `coverage` tool to get liveness provenance and instrumentation stats\n\
+                             2. For each unknown usage, inspect `context` and call resolution evidence\n\
+                             3. Check public APIs, test entry points, interface dispatch and framework callbacks\n\
+                             4. Summarize referenced code, entry points and unknown usage; do not infer safe deletion or runtime coverage from absent calls or instrumentation"
                         )
                     }
                 }]

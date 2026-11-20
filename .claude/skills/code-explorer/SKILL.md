@@ -111,13 +111,11 @@ code-explorer shell                           # REPL with tab completion
 ### 11. MCP server (for AI agents)
 
 ```bash
-code-explorer mcp                                  # Start MCP server (stdio, JSON-RPC 2.0)
-# 30 tools, including: list_repos, query, context, impact, detect_changes, rename,
-#   cypher, search_code, read_file, find_cycles, find_similar_code, hotspots, coupling,
-#   ownership, coverage, diagram, report, analyze_execution_trace, get_complexity,
-#   list_todos, list_endpoints, list_db_tables, list_env_vars, get_endpoint_handler,
-#   get_insights, save_memory
-code-explorer mcp-install                          # Auto-configure the MCP server for Claude Code
+code-explorer mcp                                  # Seven essential tools (stdio)
+# list_repos, query, context, impact, cypher (including paths), search_code, read_file
+code-explorer mcp --all-tools                      # Full 27-tool analysis catalog
+code-explorer mcp --sfd-tools                      # Add three SFD authoring tools
+code-explorer mcp-install --scope project          # MCP config + CLAUDE.md / AGENTS.md guidance
 ```
 
 ### 12. HTTP server (REST API)

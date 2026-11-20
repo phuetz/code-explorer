@@ -34,11 +34,11 @@ impl CycleScope {
     }
 }
 
-/// A single cycle: an ordered list of node IDs forming the loop.
+/// A strongly connected component, not an ordered execution path.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cycle {
-    /// Node IDs in the cycle (order is one valid traversal; not canonical).
+    /// Sorted members of the SCC; consecutive members need not share an edge.
     pub nodes: Vec<String>,
     /// Human-readable names for the nodes (parallel to `nodes`).
     pub names: Vec<String>,
@@ -48,6 +48,22 @@ pub struct Cycle {
     pub length: usize,
     /// Coarse severity: "low" (≤3), "medium" (≤6), "high" (>6).
     pub severity: String,
+    pub kind: String,
+    pub interpretation: String,
+    pub edges: Vec<CycleEdge>,
+    pub confidence: f64,
+    pub limitation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CycleEdge {
+    pub source_id: String,
+    pub target_id: String,
+    pub relationship: String,
+    pub confidence: f64,
+    pub reason: String,
+    pub dispatch: bool,
 }
 
 fn severity_for(len: usize) -> &'static str {
@@ -72,7 +88,8 @@ pub fn find_cycles(graph: &KnowledgeGraph, scope: CycleScope) -> Vec<Cycle> {
 
     // 3. Keep only SCCs that are actual cycles (size ≥ 2, or size 1 with self-loop).
     let mut cycles: Vec<Cycle> = Vec::new();
-    for scc in sccs {
+    for mut scc in sccs {
+        scc.sort();
         let is_cycle = scc.len() >= 2
             || (scc.len() == 1
                 && adj
@@ -95,12 +112,28 @@ pub fn find_cycles(graph: &KnowledgeGraph, scope: CycleScope) -> Vec<Cycle> {
             })
             .unzip();
 
+        let mut edges: Vec<_> = scoped_edges(graph, scope)
+            .into_iter()
+            .filter(|e| scc.contains(&e.source_id) && scc.contains(&e.target_id))
+            .collect();
+        edges.sort_by(|a, b| {
+            a.source_id
+                .cmp(&b.source_id)
+                .then(a.target_id.cmp(&b.target_id))
+                .then(a.reason.cmp(&b.reason))
+        });
+        let dispatch = edges.iter().any(|e| e.dispatch);
+        let confidence = edges.iter().map(|e| e.confidence).fold(1.0, f64::min);
         cycles.push(Cycle {
             nodes: scc,
             names,
             file_paths,
             length: len,
             severity: severity_for(len).to_string(),
+            kind: "strongly-connected-component".into(),
+            interpretation: if dispatch { "possible-dispatch-cycle" } else { "static-structural-cycle" }.into(),
+            edges, confidence,
+            limitation: "Static dependency evidence; does not prove a runtime loop, execution order, or a removable dependency. Severity describes component size only.".into(),
         });
     }
 
@@ -127,11 +160,6 @@ fn build_scoped_adjacency(graph: &KnowledgeGraph, scope: CycleScope) -> (Adjacen
         ),
     };
 
-    let keep_rel = |rt: RelationshipType| match scope {
-        CycleScope::Imports => rt == RelationshipType::Imports,
-        CycleScope::Calls => rt == RelationshipType::Calls,
-    };
-
     for node in graph.iter_nodes() {
         if keep_node(node) {
             info.insert(
@@ -145,19 +173,59 @@ fn build_scoped_adjacency(graph: &KnowledgeGraph, scope: CycleScope) -> (Adjacen
         }
     }
 
-    for rel in graph.iter_relationships() {
-        if !keep_rel(rel.rel_type) {
-            continue;
+    for edge in scoped_edges(graph, scope) {
+        if info.contains_key(&edge.source_id) && info.contains_key(&edge.target_id) {
+            adj.entry(edge.source_id).or_default().push(edge.target_id);
         }
-        if !info.contains_key(&rel.source_id) || !info.contains_key(&rel.target_id) {
-            continue;
-        }
-        adj.entry(rel.source_id.clone())
-            .or_default()
-            .push(rel.target_id.clone());
     }
 
     (adj, info)
+}
+
+fn scoped_edges(graph: &KnowledgeGraph, scope: CycleScope) -> Vec<CycleEdge> {
+    graph
+        .iter_relationships()
+        .filter_map(|r| {
+            let dispatch = scope == CycleScope::Calls
+                && r.rel_type == RelationshipType::Implements
+                && graph
+                    .get_node(&r.source_id)
+                    .is_some_and(|n| n.label == NodeLabel::Method)
+                && graph
+                    .get_node(&r.target_id)
+                    .is_some_and(|n| n.label == NodeLabel::Method);
+            let keep = dispatch
+                || match scope {
+                    CycleScope::Imports => r.rel_type == RelationshipType::Imports,
+                    CycleScope::Calls => matches!(
+                        r.rel_type,
+                        RelationshipType::Calls
+                            | RelationshipType::CallsAction
+                            | RelationshipType::CallsService
+                    ),
+                };
+            keep.then(|| CycleEdge {
+                source_id: if dispatch {
+                    r.target_id.clone()
+                } else {
+                    r.source_id.clone()
+                },
+                target_id: if dispatch {
+                    r.source_id.clone()
+                } else {
+                    r.target_id.clone()
+                },
+                relationship: if dispatch {
+                    "DISPATCHES_TO".into()
+                } else {
+                    r.rel_type.as_str().into()
+                },
+                confidence: r.confidence,
+                reason: r.reason.clone(),
+                dispatch,
+            })
+        })
+        .collect()
 }
 
 /// Iterative Tarjan's strongly connected components.
@@ -290,6 +358,62 @@ mod tests {
             reason: "test".to_string(),
             step: None,
         }
+    }
+
+    #[test]
+    fn call_cycles_include_possible_dispatch_with_provenance() {
+        let mut g = KnowledgeGraph::new();
+        for id in ["contract", "implementation", "caller"] {
+            g.add_node(GraphNode {
+                id: id.into(),
+                label: NodeLabel::Method,
+                properties: NodeProperties {
+                    name: id.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        for (id, src, dst, ty, confidence) in [
+            ("call", "caller", "contract", RelationshipType::Calls, 0.95),
+            (
+                "dispatch",
+                "implementation",
+                "contract",
+                RelationshipType::Implements,
+                0.75,
+            ),
+            (
+                "return",
+                "implementation",
+                "caller",
+                RelationshipType::Calls,
+                0.9,
+            ),
+        ] {
+            g.add_relationship(GraphRelationship {
+                id: id.into(),
+                source_id: src.into(),
+                target_id: dst.into(),
+                rel_type: ty,
+                confidence,
+                reason: "source:12".into(),
+                step: None,
+            });
+        }
+        let cycles = find_cycles(&g, CycleScope::Calls);
+        assert_eq!(
+            cycles.len(),
+            1,
+            "possible interface dispatch closes this structural SCC"
+        );
+        let value = serde_json::to_value(&cycles[0]).unwrap();
+        assert_eq!(value["kind"], "strongly-connected-component");
+        assert_eq!(value["interpretation"], "possible-dispatch-cycle");
+        let edges = value["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert!(edges
+            .iter()
+            .all(|e| e["confidence"].is_number() && e["reason"] == "source:12"));
     }
 
     #[test]
