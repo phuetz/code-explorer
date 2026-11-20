@@ -153,8 +153,9 @@ pub fn incremental_update(
         .iter()
         .any(|path| docs_phase::DocKind::from_path(path).is_none());
     if code_changed {
-        let kept: Vec<String> = serde_json::from_value(saved["source_options"]["include_file"].clone())
-            .unwrap_or_default();
+        let kept: Vec<String> =
+            serde_json::from_value(saved["source_options"]["include_file"].clone())
+                .unwrap_or_default();
         let dropped: Vec<String> =
             serde_json::from_value(saved["source_options"]["exclude_file"].clone())
                 .unwrap_or_default();
@@ -177,9 +178,7 @@ pub fn incremental_update(
         let rebuilt = crate::pipeline::run_local_pipeline(repo_path, None, &options)?;
         result.folders_pruned = graph
             .iter_nodes()
-            .filter(|n| {
-                n.label == NodeLabel::Folder && rebuilt.graph.get_node(&n.id).is_none()
-            })
+            .filter(|n| n.label == NodeLabel::Folder && rebuilt.graph.get_node(&n.id).is_none())
             .count();
         result.nodes_removed = graph.node_count();
         result.nodes_added = rebuilt.graph.node_count();

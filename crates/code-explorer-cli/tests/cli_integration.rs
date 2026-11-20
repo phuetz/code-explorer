@@ -1986,10 +1986,7 @@ fn argon_docx_never_contacts_kroki_by_default() {
         default_attempts, 0,
         "a default export attempted outbound HTTP through the local recording proxy"
     );
-    assert!(
-        explicit_attempts > 0,
-        "explicit endpoint must be contacted"
-    );
+    assert!(explicit_attempts > 0, "explicit endpoint must be contacted");
     // Both paths reach local rendering (the opt-in endpoint returns 502).
     // Validate the deliberate prerequisite failure, not an arbitrary error.
     // On hosts without Node, find_node fails before runtime validation.
@@ -2003,8 +2000,7 @@ fn argon_docx_never_contacts_kroki_by_default() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{operation} must fail locally");
         assert!(
-            stderr.contains("Runtime d'export incomplet")
-                || stderr.contains("Node.js not found"),
+            stderr.contains("Runtime d'export incomplet") || stderr.contains("Node.js not found"),
             "{operation}: expected the deliberate local prerequisite failure: {stderr}"
         );
     }
