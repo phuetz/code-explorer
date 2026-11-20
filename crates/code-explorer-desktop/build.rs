@@ -1,5 +1,11 @@
 fn main() {
     if std::env::var_os("CARGO_FEATURE_DESKTOP_APP").is_none() {
+        // The library test executable also imports TaskDialogIndirect. Tauri
+        // embeds the common-controls v6 manifest only in the application binary.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+            println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
+        }
         // Tauri copies externalBin even for library tests. Never manufacture a
         // fake executable: only the non-runnable library build omits bundling.
         let mut config: serde_json::Value = std::env::var("TAURI_CONFIG")
