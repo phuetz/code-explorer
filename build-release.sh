@@ -44,6 +44,7 @@ BUILD_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 info "Checking prerequisites..."
 
 command -v cargo >/dev/null 2>&1 || err "cargo not found. Install Rust: https://rustup.rs"
+command -v python3 >/dev/null 2>&1 || err "python3 not found"
 
 if [[ "$MODE" == "all" || "$MODE" == "desktop" ]]; then
     command -v npm >/dev/null 2>&1 || err "npm not found. Install Node.js: https://nodejs.org"
@@ -59,7 +60,7 @@ ok "Prerequisites OK"
 
 if [[ "$MODE" == "all" || "$MODE" == "cli" || "$MODE" == "desktop" ]]; then
     info "Building CLI (release)..."
-    cargo build --release -p code-explorer-cli
+    python3 scripts/build-release-cli.py
 
     # Locate binary
     if [[ -f "$BUILD_TARGET_DIR/release/code-explorer.exe" ]]; then

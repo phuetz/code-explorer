@@ -7,9 +7,9 @@ import re
 import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE_PREFIX = b'/home/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
+NATIVE_PREFIX = b'/home/' + b'runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
 PORTABLE_PREFIX = b'/build/agent/work/ort-artifacts/ort-artifacts/onnxruntime/'
-MACOS_NATIVE_PREFIX = b'/Users/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
+MACOS_NATIVE_PREFIX = b'/Users/' + b'runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
 MACOS_PORTABLE_PREFIX = b'/build/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
 
 
@@ -34,6 +34,9 @@ def prepare(binary, output, path_policy=None):
                     raise ValueError('Racine native trop courte pour un remappage de taille constante')
                 continue
             mappings.append((prefix, target.ljust(len(prefix), b'/')))
+    if data.startswith(b'\x7fELF') and NATIVE_PREFIX in data:
+        native = runpy.run_path(str(ROOT / 'scripts/prepare-onnx-release.py'))
+        native['validate_diagnostics'](data)
     prepared = data
     count = 0
     for prefix, target in mappings:

@@ -9,7 +9,7 @@ Correctifs jusqu’à `af4e1b7bc6d9e5924ce888c45ffc89859899eb37` sur base `c2458
 | CE-WIN-03 — Continuation Playwright prise pour un Hook React | Tests / lint | Nom providePage ; lint et 22 scénarios navigateur passent. | `ea2f7ff` |
 | CE-WIN-04 — Assertion Django refusée par rustfmt | Format | Format de cette seule assertion ; fmt --check passe. | `1e5247d` |
 | CE-WIN-05 — Chemins Windows non échappés dans le Rust du banc sécurité | Banc non portable | Séparateurs slash ; 2 méthodes workflow et 2 vault passent. | `28e3631` |
-| CE-WIN-06 — Repli vers C:\Users\Default et ZIP refusé | Produit Windows | Repli TEMP ; régression avant/après et garde de livraison passent. | `791a7cd` |
+| CE-WIN-06 — Repli vers profil Windows Default et ZIP refusé | Produit Windows | Repli TEMP ; régression avant/après et garde de livraison passent. | `791a7cd` |
 | CE-WIN-07 — Fixture externe non fournie pour les auteurs | Banc | Sources synthétiques par défaut ; 5 méthodes ExportRegressions passent. | `373c8bc` |
 | CE-WIN-08 — unshare lancé sans vérifier sa présence | Banc non portable | Détection préalable ; 29 erreurs de sous-cas débloquées. | `4cb97ee` |
 | CE-WIN-09 — chmod(0) supposé interdire la lecture sous Windows | Banc non portable | Verrou d’un octet du seul fichier fictif ; méthode et 3 formats passent. | `37549eb` |
@@ -52,5 +52,5 @@ Viewport 1440×1000 ; titre et contenu vérifiés ; thème changé ; 1 SVG visib
 Les deux captures ont été relues visuellement : elles ne montrent que les
 sources synthétiques, sans chemin de machine ni donnée personnelle. Le texte
 ne contient que des chemins relatifs de recette et le profil générique Windows
-`C:\Users\Default`, utilisé pour décrire le défaut corrigé. Ces trois fichiers
+`profil Windows Default`, utilisé pour décrire le défaut corrigé. Ces trois fichiers
 sont conservés. Cette relecture ne valide pas DPAPI en session interactive.

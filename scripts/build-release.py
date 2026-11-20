@@ -35,6 +35,8 @@ def build(path_policy, target=None):
     flags = (env['CARGO_ENCODED_RUSTFLAGS'].split('\x1f') if env.get('CARGO_ENCODED_RUSTFLAGS')
              else env.get('RUSTFLAGS', '').split())
     env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags + paths['rust_flags'](policy))
+    native = runpy.run_path(str(ROOT / 'scripts/build-release-cli.py'))
+    native['configure_native'](env, [(item['from'], item['to']) for item in policy['remaps']], target)
     command = ['cargo', 'build', '--locked', '--release', '-p', 'code-explorer-cli']
     if target:
         command += ['--target', target]

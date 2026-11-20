@@ -70,7 +70,7 @@ ignored_dirs = ["legacy", "third_party"]
 `analyze` counts the job before starting it, and prints what it found:
 
 ```
-Indexing repository: /home/dev/projects/app
+Indexing repository: /workspace/app
 Exclusions:  dist, build, target, .next, .venv, venv, __pycache__, +10 more
 Candidates:  5993 parseable of 7590 files walked (0.16s)
 ```

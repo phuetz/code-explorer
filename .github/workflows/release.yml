@@ -94,6 +94,12 @@ jobs:
         shell: pwsh
         run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}" --output "${{ matrix.asset }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
 
+      # Refuse archives missing legal notices or matching the default privacy guard.
+      # The private marker policy is kept outside the repository and must also be
+      # applied in the private release verification before publication.
+      - name: Check packaged release
+        run: python scripts/check-publication.py --network-only --artifact "${{ matrix.asset }}" --reject-user-paths --reject-emails --require-notices
+
       # Checksum next to each archive: `sha256sum -c <asset>.sha256` (Linux),
       # `shasum -a 256 -c <asset>.sha256` (macOS), `Get-FileHash` (Windows).
       - name: Checksum (unix)

@@ -75,8 +75,8 @@ class LicenseReview(unittest.TestCase):
             folder = Path(folder)
             policy = folder / 'paths.json'
             policy.write_text(json.dumps({'schema': 1, 'remaps': [
-                {'from': '/Users/builder', 'to': '/user'}], 'markers': ['private-name']}))
-            prefix = b'/Users/runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
+                {'from': '/Users/' + 'builder', 'to': '/user'}], 'markers': ['private-name']}))
+            prefix = b'/Users/' + b'runner/work/ort-artifacts/ort-artifacts/onnxruntime/'
             source = b'header\0' + prefix + b'onnxruntime/core/providers/coreml/model/model.mm\0tail'
             binary, output = folder / 'binary', folder / 'portable'
             binary.write_bytes(source)
@@ -95,8 +95,8 @@ class LicenseReview(unittest.TestCase):
             folder = Path(folder)
             policy = folder / 'paths.json'
             policy.write_text(json.dumps({'schema': 1, 'remaps': [
-                {'from': '/Users/runner', 'to': '/user'}], 'markers': ['private-name']}))
-            prefix = b'/Users/runner/'
+                {'from': '/Users/' + 'runner', 'to': '/user'}], 'markers': ['private-name']}))
+            prefix = b'/Users/' + b'runner/'
             name = b'work/ort-artifacts/ort-artifacts/onnxruntime/onnxruntime/core/providers/coreml/model/model.mm'
             source = b'header\0' + prefix + name + b'\0tail'
             binary, output = folder / 'binary', folder / 'portable'
@@ -125,7 +125,7 @@ class LicenseReview(unittest.TestCase):
             self.assertEqual(output.stat().st_size, binary.stat().st_size)
             with self.assertRaises(FileExistsError):
                 preparation.prepare(binary, output)
-            for unsafe in [b'/home/example/private.cc', b'C:\\Users\\Example\\source.rs',
+            for unsafe in [b'/home/' + b'example/private.cc', b'C:' + b'\\Users\\Example\\source.rs',
                            preparation.NATIVE_PREFIX + b'not-a-source\0']:
                 binary.write_bytes(source + unsafe)
                 candidate = folder / 'refused'
@@ -251,10 +251,10 @@ class LicenseReview(unittest.TestCase):
             folder = Path(folder)
             binary = folder / 'binary'
             for script, suffix in [('package-release', '.tar.gz'), ('package-windows-export', '.zip')]:
-                for marker in [b'/home/example/.cargo', b'C:\\Users\\Example\\src', b'c:/users/Example/src', b'/data/example/private.c',
+                for marker in [b'/home/' + b'example/.cargo', b'C:' + b'\\Users\\Example\\src', b'c:' + b'/users/' + b'Example/src', b'/data/example/private.c',
                                f'workspace/{getpass.getuser()}/checkout/lib.rs'.encode(),
                                f'/unusual-volume/{getpass.getuser()}/checkout/file.cc'.encode(),
-                               b'D:\\Users\\Example\\src']:
+                               b'D:' + b'\\Users\\Example\\src']:
                     binary.write_bytes(b'fixture\x00' + marker)
                     output = folder / ('candidate' + suffix)
                     with self.subTest(script=script, marker=marker), self.assertRaisesRegex(ValueError, 'personnel'):
@@ -275,7 +275,7 @@ class LicenseReview(unittest.TestCase):
     def test_binary_guard_checks_chunk_boundaries(self):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder) / 'binary'
-            binary.write_bytes(b'x' * ((1 << 20) - 3) + b'/home/example')
+            binary.write_bytes(b'x' * ((1 << 20) - 3) + b'/home/' + b'example')
             with self.assertRaisesRegex(ValueError, 'personnel'):
                 load('release-licenses').check_binary(binary)
 

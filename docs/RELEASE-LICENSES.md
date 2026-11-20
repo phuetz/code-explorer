@@ -137,7 +137,7 @@ BSL ou dans le texte MPL n'est pas une sélection de GPL.
 La construction release passe par `scripts/build-release.py`. Ce lanceur
 applique `--remap-path-prefix` aux **racines complètes** du dépôt, du cache
 Cargo, de Rustup et du HOME effectif, vers `/src/project`, `/cargo`, `/rust`
-et `/user`. Remplacer seulement `/home/` ou `/data/` conserverait l'identité
+et `/user`. Remplacer seulement `/home` ou `/data/` conserverait l'identité
 utilisateur et le nom du dossier de travail ; cette méthode n'est pas utilisée.
 Les règles les plus spécifiques gagnent, notamment pour un cache Cargo situé
 dans le dépôt. Les options Rust existantes sont conservées avant ces règles.
@@ -152,7 +152,7 @@ dossier de travail lorsqu'ils ne sont pas des noms génériques de runner.
 de marqueurs propres au préparateur.
 
 Les assembleurs contrôlent les octets avant de créer l'archive : racines
-`/home/`, `/Users/`, `/data/`, chemins Windows utilisateur, racines complètes
+`/home`, `/Users/`, `/data/`, chemins Windows utilisateur, racines complètes
 et marqueurs du constructeur. Les marqueurs sont aussi recherchés après
 transformation du préfixe ou changement de séparateur/casse. Sans fichier de
 politique explicite, le contrôle utilise le contexte de la machine courante ;

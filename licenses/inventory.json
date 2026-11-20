@@ -7,7 +7,7 @@
   ],
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
-    ".github/workflows/release.yml": "f911fd2de49190f09fed05822668a01eff07b6e36117fced2004a44ee1ac9ed4",
+    ".github/workflows/release.yml": "72572568b5709cd7f0ff80d50c76ac19bb625fa5d1aaeafeea37b248f1184fb4",
     "Cargo.lock": "a3f9502683a5ff0b11aa0ff1d8a17cbb4b7351e5e9813319695fbed7469a59b4",
     "Cargo.toml": "bd44a45f473156efd7fead8d4a92aafbcc148438e654e07aa2a5033993aeff08",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
@@ -29,15 +29,17 @@
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "b8812b2c7367bf4c5d124a408f50efc32c2e47947566b6c476d4de852630f5fe",
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
-    "docs/RELEASE-LICENSES.md": "4811c739769372dc63dce5397421babf7867f1b1b3d71442c430df96d109a1e5",
+    "docs/RELEASE-LICENSES.md": "bd28584807a215db58ed497a9c4ee385155656beb3586f35d159b2f92ff1cb12",
     "export-runtime/package-lock.json": "f10c79f74c76af472fb7163f08624ab0256466176228017a3cd372d37ec29842",
     "licenses/cargo-excluded.json": "27dcd42717f35934d06f8859887f9c156e42a84d22624840742f70ea15b46a40",
-    "scripts/build-release.py": "e14307e2d77d6c3813d289509162ad20801e68da49f593ec7586b73564e91189",
+    "scripts/build-release-cli.py": "e68b666b3153d81dcee09dede65efb268a3bd04275a8125cd5d813828b1a01cb",
+    "scripts/build-release.py": "0634af4d72454e6aa9c3c1d16d1107665015f2c90dc5e6e56cdfbcdbe3eacb3d",
     "scripts/package-release.py": "59d2fe452d639fa518b71436c6619728f5ae44f1b5ec0e713e1484ee3e10d7ba",
     "scripts/package-windows-export.py": "08d5f5421676029523a73a394b4b58626eb4922a2289e6eb571ca2ac32928dba",
-    "scripts/prepare-release-binary.py": "f0b57393e50815a3f0a9699e9e8fa107e927c3b0ec1d4ad70955d9f7d9369b1b",
-    "scripts/release-licenses.py": "ec4305b6c94c5a19e99f0e3d24fa0c56608e4807f25f136f85f0b0253f221ff5",
-    "scripts/release-paths.py": "661b7ed5a34b712dfd4a1bebd510959261a1da7714d0a0453e988bc2bcfc42fe"
+    "scripts/prepare-onnx-release.py": "e1d176136a40e5da1d43b4085d66048987be708e7c7fd5b394708de93f4c8c7c",
+    "scripts/prepare-release-binary.py": "85eeda02d6c1d534ce353d1f0d3baec3a49af1210783e2017f1ad508486c035c",
+    "scripts/release-licenses.py": "300ff5bd007bd9edbba9142856b060b6dd8e5d8960843d91dbf0806b67ce0d79",
+    "scripts/release-paths.py": "b7ef1791c3c88f7871c74bb84bab6fca380dedf88723a20be4c83c228cb499ef"
   },
   "notices_sha256": "da3cb90b10de35ff18b8e7d38587f039325e8c900913e42c379184fedccb7501",
   "components": [

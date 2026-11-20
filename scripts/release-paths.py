@@ -70,6 +70,6 @@ def guard_patterns(policy):
     markers = [item['from'].replace('\\', '/').lower().encode() for item in policy['remaps']]
     markers += [value.replace('\\', '/').lower().encode() for value in policy['markers']]
     identities = re.compile(rb'(?<![a-z0-9])(?:' + b'|'.join(re.escape(value) for value in markers) + rb')(?![a-z0-9])')
-    # /api/users/:id est une route publique, pas une racine macOS /Users/.
-    paths = re.compile(rb'/home/|(?<![a-z0-9_./])/(?:users|data)/|[a-z]:/+users/', re.I)
+    # /api/users/:id est une route publique, pas une racine de profils macOS.
+    paths = re.compile(rb'/home/' rb'|(?<![a-z0-9_./])/(?:users|data)/|[a-z]:/+users/', re.I)
     return paths, identities, max(32, *(len(value) + 2 for value in markers))

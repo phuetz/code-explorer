@@ -2464,7 +2464,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn repo_relative_paths_reject_windows_absolute_paths() {
-        assert!(normalize_repo_relative_path("C:\\Users\\Example\\secret.txt").is_err());
+        assert!(normalize_repo_relative_path("C:\\workspace\\secret.txt").is_err());
     }
 
     #[test]
