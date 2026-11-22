@@ -22,6 +22,26 @@ les embeddings et certains rendus demandent des dépendances ou services supplé
 Un graphe statique reste une approximation : les appels dynamiques et les relations
 non résolues doivent être vérifiés dans le code.
 
+## Langages pris en charge
+
+Quatorze langages sont analysés par tree-sitter : Python, JavaScript, TypeScript
+(et TSX), Java, Kotlin, Go, Rust, C, C++, C#, PHP, Ruby, Swift et Razor
+(`.cshtml`, `.razor`). Mesure du 22 novembre 2026 sur des dépôts de deux fichiers
+(une fonction définie dans l’un, appelée depuis l’autre), binaire Linux de cette
+version :
+
+| Ce qui est vérifié | Langages |
+|---|---|
+| Définition indexée et appel résolu vers le bon fichier | les 14 sauf Razor : 13 |
+| `impact` retrouve l’appelant | les mêmes 13 (C et C++ : préciser l’identifiant, déclaration et définition portant le même nom) |
+| Lien d’import fichier → fichier | Python, JavaScript, TypeScript, Java, Rust, C, C++, Ruby |
+| Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, PHP, Swift : l’appel reste résolu |
+
+Razor : la page est indexée, mais un appel d’une vue `.cshtml` vers une méthode
+C# n’est pas encore relié. Pour ASP.NET, Code Explorer relève aussi contrôleurs,
+vues, routes, `Web.config` et modèles EDMX. VB6, Fortran et COBOL ne font pas
+partie de cette version.
+
 ## Installer la CLI
 
 **Windows PowerShell** : suivre le [parcours Windows](INSTALLATION.md#windows-x64--archive-précompilée)
