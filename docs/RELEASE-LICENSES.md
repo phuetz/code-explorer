@@ -41,7 +41,7 @@ pas la licence propre du paquet à sa racine ; `license_file` explicite est
 aussi pris en compte. Les liens exacts sont dans
 l'inventaire. Pour khroma 2.1.0, le manifeste omet la licence ; le fichier
 `package/license` déclare MIT et justifie l'exception explicite du générateur.
-Le paquet tree-sitter-swift 0.7.1 omet aussi LICENSE et marque sa source
+Le paquet tree-sitter-swift 0.6.0 omet aussi LICENSE et marque sa source
 `dirty` : le texte MIT récupéré à sa révision déclarée est joint, mais la
 correspondance avec cette source modifiée reste signalée à la relecture.
 La collecte conserve aussi les pluriels LICENSES/NOTICES, ThirdPartyNotices,

@@ -8,8 +8,8 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "72572568b5709cd7f0ff80d50c76ac19bb625fa5d1aaeafeea37b248f1184fb4",
-    "Cargo.lock": "a3f9502683a5ff0b11aa0ff1d8a17cbb4b7351e5e9813319695fbed7469a59b4",
-    "Cargo.toml": "bd44a45f473156efd7fead8d4a92aafbcc148438e654e07aa2a5033993aeff08",
+    "Cargo.lock": "b76cc15be44011c2e31ce9bb837e3a9c2f73a9d89c1a224e1b35613cd4b10c4d",
+    "Cargo.toml": "ee9cf765c85dc1dbabc202ec5ff7b789ae36e8ef6173f7c7c8c6aba6964d5f52",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
     "crates/code-explorer-cli/Cargo.toml": "9752511e2d53a124d9b55e64729584e4c337551bc3fdcf466259609b069ebdb3",
@@ -29,7 +29,7 @@
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "b8812b2c7367bf4c5d124a408f50efc32c2e47947566b6c476d4de852630f5fe",
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
-    "docs/RELEASE-LICENSES.md": "bd28584807a215db58ed497a9c4ee385155656beb3586f35d159b2f92ff1cb12",
+    "docs/RELEASE-LICENSES.md": "cfd2ddd28b73aa838fcb7b1e3cd88bc4691c2a099618e4fd69772d4748275737",
     "export-runtime/package-lock.json": "f10c79f74c76af472fb7163f08624ab0256466176228017a3cd372d37ec29842",
     "licenses/cargo-excluded.json": "27dcd42717f35934d06f8859887f9c156e42a84d22624840742f70ea15b46a40",
     "scripts/build-release-cli.py": "e68b666b3153d81dcee09dede65efb268a3bd04275a8125cd5d813828b1a01cb",
@@ -41,7 +41,7 @@
     "scripts/release-licenses.py": "300ff5bd007bd9edbba9142856b060b6dd8e5d8960843d91dbf0806b67ce0d79",
     "scripts/release-paths.py": "b7ef1791c3c88f7871c74bb84bab6fca380dedf88723a20be4c83c228cb499ef"
   },
-  "notices_sha256": "da3cb90b10de35ff18b8e7d38587f039325e8c900913e42c379184fedccb7501",
+  "notices_sha256": "4e190e746b785654c9629d57be636c30964adfd4e0eb687599d7813294d0ab06",
   "components": [
     {
       "ecosystem": "cargo",
@@ -7973,7 +7973,7 @@
     {
       "ecosystem": "cargo",
       "name": "tree-sitter-swift",
-      "version": "0.7.1",
+      "version": "0.6.0",
       "license": "MIT",
       "selected": "MIT",
       "targets": [
@@ -7981,14 +7981,14 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/tree-sitter-swift/0.7.1/download",
-      "crate_sha256": "4ef216011c3e3df4fa864736f347cb8d509b1066cf0c8549fb1fd81ac9832e59",
-      "source_revision": "41824f66157ad02f70ba26cd12c8c0c86d9e23a8",
+      "source": "https://crates.io/api/v1/crates/tree-sitter-swift/0.6.0/download",
+      "crate_sha256": "d65aeb41726119416567d0333ec17580ac4abfb96db1f67c4bd638c65f9992fe",
+      "source_revision": "caa953d26c9479d18a373873125733f01342c40a",
       "source_dirty": true,
       "repository": "https://github.com/alex-pinkus/tree-sitter-swift",
       "documents": [
         {
-          "source": "https://raw.githubusercontent.com/alex-pinkus/tree-sitter-swift/41824f66157ad02f70ba26cd12c8c0c86d9e23a8/LICENSE",
+          "source": "https://raw.githubusercontent.com/alex-pinkus/tree-sitter-swift/caa953d26c9479d18a373873125733f01342c40a/LICENSE",
           "sha256": "3533cec129bb4bba015c0d61d86dd7c3b7e82110e4d2ff7837a01eff5bad5ccc"
         }
       ],

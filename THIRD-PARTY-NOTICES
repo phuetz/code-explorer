@@ -2072,11 +2072,11 @@ Selected: MIT
 Source: https://crates.io/api/v1/crates/tree-sitter-rust/0.23.3/download
   TEXT 31d5b6f4243d5c7c6e1c4ebbbb9f6407bd1457a08bcc4f706521710341acba36 — https://raw.githubusercontent.com/tree-sitter/tree-sitter-rust/3d087c3df25286140393ddecc339208fae107149/LICENSE
 
-cargo: tree-sitter-swift@0.7.1
+cargo: tree-sitter-swift@0.6.0
 Declared: MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/tree-sitter-swift/0.7.1/download
-  TEXT 3533cec129bb4bba015c0d61d86dd7c3b7e82110e4d2ff7837a01eff5bad5ccc — https://raw.githubusercontent.com/alex-pinkus/tree-sitter-swift/41824f66157ad02f70ba26cd12c8c0c86d9e23a8/LICENSE
+Source: https://crates.io/api/v1/crates/tree-sitter-swift/0.6.0/download
+  TEXT 3533cec129bb4bba015c0d61d86dd7c3b7e82110e4d2ff7837a01eff5bad5ccc — https://raw.githubusercontent.com/alex-pinkus/tree-sitter-swift/caa953d26c9479d18a373873125733f01342c40a/LICENSE
 
 cargo: tree-sitter-typescript@0.23.2
 Declared: MIT

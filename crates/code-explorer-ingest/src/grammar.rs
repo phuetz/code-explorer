@@ -93,6 +93,27 @@ mod tests {
         assert!(!is_language_available(SupportedLanguage::Swift));
     }
 
+    /// Every grammar compiled into the binary must match the tree-sitter ABI
+    /// of the core library and accept its symbol queries. A grammar built for a
+    /// newer ABI is refused at `set_language`, and indexing then silently
+    /// yields zero symbols for that language (seen with tree-sitter-swift 0.7).
+    #[test]
+    fn test_every_available_grammar_loads_and_compiles_its_queries() {
+        for lang in SupportedLanguage::all() {
+            if !is_language_available(*lang) {
+                continue;
+            }
+            let ts_lang = get_language(*lang);
+            let mut parser = tree_sitter::Parser::new();
+            parser
+                .set_language(&ts_lang)
+                .unwrap_or_else(|e| panic!("grammar {lang:?} refused by tree-sitter: {e}"));
+            let queries = code_explorer_lang::registry::get_provider(*lang).tree_sitter_queries();
+            tree_sitter::Query::new(&ts_lang, queries)
+                .unwrap_or_else(|e| panic!("queries of {lang:?} do not compile: {e}"));
+        }
+    }
+
     #[test]
     fn test_parser_can_use_language() {
         let lang = get_language(SupportedLanguage::JavaScript);
