@@ -202,6 +202,19 @@ class EmailGuardTests(unittest.TestCase):
         for data in (b'contact'+b'@'+b'example.com', b'128x128'+b'@'+b'2x.png', b'n'+b'@'+b'Html.Partial'):
             self.assertFalse(list(guard.email_violations(data)))
 
+    def test_compiled_cryptogams_banner_is_qualified_only_in_its_exact_form(self):
+        # ring embeds the upstream CRYPTOGAMS attribution in every compiled
+        # binary; only that exact banner is qualified, never the bare address.
+        address = b'appro' + b'@' + b'openssl.org'
+        banner = b'\0ChaCha20 for x86_64, CRYPTOGAMS by <' + address + b'>\0'
+        self.assertFalse(list(guard.email_violations(banner)))
+        self.assertFalse(list(guard.email_violations(b'GHASH, CRYPTOGAMS by <' + address + b'>')))
+        for data in (b'X' + address + b'\0', b'CRYPTOGAMS by ' + address,
+                     b'CRYPTOGAMS by <' + address + b'.evil>', b'NOTCRYPTOGAMS by <' + address + b'>',
+                     b'CRYPTOGAMS by <contact' + b'@' + b'privacy.test>'):
+            with self.subTest(data=data):
+                self.assertTrue(list(guard.email_violations(data)))
+
     def test_email_candidates_in_archive_are_refused_without_printing_value(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as folder:

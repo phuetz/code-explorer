@@ -62,6 +62,20 @@ EMAIL_PATTERNS = (
 EXAMPLE_EMAIL_DOMAINS = {'example.com', 'example.org', 'example.net', 'y.tld'}
 # These strings are asset/template syntax in the tracked source, not addresses.
 FALSE_EMAIL_DOMAINS = {'2x.png', 'html.partial'}
+# Upstream attributions compiled into every release binary, qualified by their
+# exact surrounding text only (ring 0.17 assembly banners: "<algorithm>,
+# CRYPTOGAMS by <...>"; ring is listed in THIRD-PARTY-NOTICES).
+QUALIFIED_BINARY_ATTRIBUTIONS = ((b'CRYPTOGAMS by <', 'appro' + '@' + 'openssl.org', b'>'),)
+
+
+def qualified_attribution(data, start, end, value):
+    for prefix, address, suffix in QUALIFIED_BINARY_ATTRIBUTIONS:
+        head = start - len(prefix)
+        if (value == address and head >= 0 and data[head:start] == prefix
+                and data[end:end + len(suffix)] == suffix
+                and (head == 0 or not chr(data[head - 1]).isalnum())):
+            return True
+    return False
 
 
 def email_violations(data):
@@ -70,6 +84,8 @@ def email_violations(data):
         for match in pattern.finditer(data):
             value = match.group().decode(encoding).casefold()
             domain = value.rsplit('@', 1)[-1]
+            if encoding == 'utf-8' and qualified_attribution(data, match.start(), match.end(), value):
+                continue
             if domain not in EXAMPLE_EMAIL_DOMAINS and domain not in FALSE_EMAIL_DOMAINS and not domain.endswith('.invalid'):
                 yield match.start()
 
