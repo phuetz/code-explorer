@@ -1,21 +1,14 @@
 //! Launch regressions: test real CLI output on an indexed, deterministic call graph.
 use std::fs;
-use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-struct Repo(PathBuf);
+struct Repo(tempfile::TempDir);
 impl Repo {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "ce-launch-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("ce-launch-")
+            .tempdir()
+            .unwrap();
         let mut source = String::from("export function dependency() {}\nexport function sanitizeModelOutput() { dependency(); }\nexport function Fatalf() {}\n");
         for i in 0..20 {
             source.push_str(&format!(
@@ -26,7 +19,7 @@ impl Repo {
         for i in 0..10 {
             source.push_str(&format!("export function logOnly{i}() {{ Fatalf(); }}\n"));
         }
-        fs::write(root.join("app.js"), source).unwrap();
+        fs::write(root.path().join("app.js"), source).unwrap();
         let repo = Self(root);
         repo.run(&["analyze", ".", "--skip-git"]);
         repo
@@ -37,19 +30,14 @@ impl Repo {
                 .unwrap_or_else(|| env!("CARGO_BIN_EXE_code-explorer").into()),
         );
         command
-            .current_dir(&self.0)
-            .env("CODE_EXPLORER_HOME", self.0.join("ce-home"));
+            .current_dir(self.0.path())
+            .env("CODE_EXPLORER_HOME", self.0.path().join("ce-home"));
         command
     }
     fn run(&self, args: &[&str]) -> String {
         let output = self.command().args(args).output().unwrap();
         assert_ok(&output);
         String::from_utf8(output.stdout).unwrap()
-    }
-}
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 fn assert_ok(output: &Output) {
