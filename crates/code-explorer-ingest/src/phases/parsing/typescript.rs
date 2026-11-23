@@ -1551,6 +1551,19 @@ fn process_script_default_exports(
                 relationships,
             );
         }
+        "class" if node.is_named() && node.child_by_field_name("name").is_none() => {
+            super::create_synthetic_definition_node(
+                NodeLabel::Class,
+                &format!("@{}", node.start_byte()),
+                &node,
+                None,
+                file,
+                lang,
+                file_node_id,
+                nodes,
+                relationships,
+            );
+        }
         _ => {}
     }
 

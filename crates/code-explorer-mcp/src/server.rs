@@ -274,7 +274,7 @@ mod tests {
         let response = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
         assert_eq!(
             response.result.unwrap()["tools"].as_array().unwrap().len(),
-            27
+            28
         );
         let response = handle_request(&request, &mut backend).await;
         assert_ne!(response.error.unwrap().message, "Unknown tool: rename");
@@ -285,8 +285,8 @@ mod tests {
         for (all_tools, sfd_tools, count) in [
             (false, false, 7),
             (false, true, 10),
-            (true, false, 27),
-            (true, true, 30),
+            (true, false, 28),
+            (true, true, 31),
         ] {
             let mut backend = LocalBackend::new()
                 .with_all_tools(all_tools)

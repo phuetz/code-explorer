@@ -2,6 +2,7 @@ pub const QUERIES: &str = r#"
 ; Classes, Interfaces, Enums, Annotations
 (class_declaration name: (identifier) @name) @definition.class
 (interface_declaration name: (identifier) @name) @definition.interface
+(record_declaration name: (identifier) @name) @definition.record
 (enum_declaration name: (identifier) @name) @definition.enum
 (annotation_type_declaration name: (identifier) @name) @definition.annotation
 

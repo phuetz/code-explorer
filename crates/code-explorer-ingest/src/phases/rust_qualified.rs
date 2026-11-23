@@ -49,6 +49,7 @@ use scan::{
 
 const PUB_USE_MAX_DEPTH: usize = 8;
 
+use code_explorer_core::graph::NodeLabel;
 use code_explorer_core::symbol::{SymbolDefinition, SymbolTable};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,8 @@ pub struct Package {
     pub src: String,
     /// Path dependencies: extern name → package directory.
     pub deps: Vec<(String, String)>,
+    /// Indexed crate roots explicitly declared by the Cargo manifest.
+    target_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -924,12 +927,12 @@ impl RustWorkspace {
                             .is_some_and(|m| m.functions.iter().any(|n| n == called_name))
                     });
                     if listed {
-                        push_callables(symbols, file, called_name, &mut out, &mut ids);
+                        push_module_functions(symbols, file, called_name, &mut out, &mut ids);
                     }
                 }
                 Loc::File(file) => {
                     let before = out.len();
-                    push_callables(symbols, file, called_name, &mut out, &mut ids);
+                    push_module_functions(symbols, file, called_name, &mut out, &mut ids);
                     if out.len() == before {
                         out.extend(self.follow_pub_use(
                             file,
@@ -985,7 +988,7 @@ impl RustWorkspace {
             }
             for loc in loc_files(&locs) {
                 let before = out.len();
-                push_callables(symbols, &loc, item, &mut out, ids);
+                push_module_functions(symbols, &loc, item, &mut out, ids);
                 if out.len() == before && item == called_name {
                     out.extend(self.follow_pub_use(
                         &loc,
@@ -1005,6 +1008,33 @@ impl RustWorkspace {
         let Some(pkg) = self.owner(from_file) else {
             return Vec::new();
         };
+        if pkg.target_roots.iter().any(|root| root == from_file) {
+            return vec![from_file.into()];
+        }
+        let mut declared: Vec<_> = pkg
+            .target_roots
+            .iter()
+            .filter_map(|root| {
+                let dir = root.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let contains_file = dir.is_empty()
+                    || from_file
+                        .strip_prefix(dir)
+                        .is_some_and(|rest| rest.starts_with('/'));
+                contains_file.then_some((dir.len(), root))
+            })
+            .collect();
+        if let Some(depth) = declared.iter().map(|(depth, _)| *depth).max() {
+            // Keep the usual src/ root when a manifest declares only a
+            // shallower target elsewhere in the same package.
+            let in_src = !pkg.src.is_empty()
+                && from_file
+                    .strip_prefix(&pkg.src)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if !in_src || depth >= pkg.src.len() {
+                declared.retain(|(candidate, _)| *candidate == depth);
+                return declared.into_iter().map(|(_, root)| root.clone()).collect();
+            }
+        }
         let rel = from_file
             .strip_prefix(&format!("{}/", pkg.src))
             .unwrap_or("");
@@ -1064,7 +1094,7 @@ impl RustWorkspace {
     }
 
     fn parents(&self, file: &str) -> Vec<String> {
-        if is_crate_root_file(file) {
+        if is_crate_root_file(file) || self.is_declared_root(file) {
             return Vec::new();
         }
         if file.ends_with("/mod.rs") || file == "mod.rs" {
@@ -1165,7 +1195,7 @@ impl RustWorkspace {
     }
 
     fn default_children(&self, module_file: &str, name: &str) -> Vec<String> {
-        let base = if is_dir_module(module_file) {
+        let base = if is_dir_module(module_file) || self.is_declared_root(module_file) {
             parent_dir(module_file)
         } else {
             module_file.trim_end_matches(".rs").to_string()
@@ -1181,6 +1211,11 @@ impl RustWorkspace {
             format!("{base}/{name}/mod.rs")
         };
         self.existing(&[rs, mod_rs])
+    }
+
+    fn is_declared_root(&self, file: &str) -> bool {
+        self.owner(file)
+            .is_some_and(|pkg| pkg.target_roots.iter().any(|root| root == file))
     }
 
     fn existing(&self, candidates: &[String]) -> Vec<String> {
@@ -1294,6 +1329,25 @@ fn push_callables(
                 out.push(Arc::clone(def));
             }
         }
+    }
+}
+
+fn push_module_functions(
+    symbols: &SymbolTable,
+    file: &str,
+    name: &str,
+    out: &mut Vec<Arc<SymbolDefinition>>,
+    seen: &mut HashSet<String>,
+) {
+    let id = format!("Function:{file}:{name}");
+    if let Some(defs) = symbols.lookup_in_file(file, name) {
+        out.extend(
+            defs.iter()
+                .filter(|def| {
+                    def.node_id == id && def.owner_id.is_none() && seen.insert(def.node_id.clone())
+                })
+                .cloned(),
+        );
     }
 }
 
@@ -1725,11 +1779,20 @@ fn ingest_manifest(
             }
         }
         let dep_dirs: Vec<String> = deps.iter().map(|(_, d)| d.clone()).collect();
+        let mut target_roots: Vec<_> = info
+            .target_paths
+            .iter()
+            .filter_map(|path| normalize_rel(&join_rel(dir, path)))
+            .filter(|path| files.contains(path))
+            .collect();
+        target_roots.sort();
+        target_roots.dedup();
         packages.push(Package {
             name: rust_extern_name(&name),
             dir: dir.to_string(),
             src,
             deps,
+            target_roots,
         });
         for dep_dir in dep_dirs {
             ingest_manifest(repo, &dep_dir, files, packages, seen, &table);
@@ -1819,6 +1882,7 @@ struct CargoInfo {
     workspace_deps: Vec<(String, String)>,
     workspace_inherited: Vec<String>,
     is_workspace: bool,
+    target_paths: Vec<String>,
 }
 
 enum ArrKind {
@@ -1840,6 +1904,7 @@ fn parse_cargo_toml(text: &str) -> CargoInfo {
     let mut workspace_deps = Vec::new();
     let mut workspace_inherited = Vec::new();
     let mut is_workspace = false;
+    let mut target_paths = Vec::new();
     let mut arr_buf: Option<(ArrKind, String)> = None;
     let mut dep_buf: Option<(DepKind, String, String)> = None;
 
@@ -1856,7 +1921,9 @@ fn parse_cargo_toml(text: &str) -> CargoInfo {
                 &mut workspace_deps,
                 &mut workspace_inherited,
             );
-            if let Some(end) = line.find(']') {
+            if line.starts_with("[[bin]]") {
+                section = "bin".to_string();
+            } else if let Some(end) = line.find(']') {
                 section = line[1..end].trim().to_string();
             }
             if section == "workspace" || section.starts_with("workspace.") {
@@ -1889,6 +1956,10 @@ fn parse_cargo_toml(text: &str) -> CargoInfo {
             if let Some(name) = assign_string(line, "name") {
                 package_name = Some(name);
             }
+            continue;
+        }
+        if matches!(section.as_str(), "lib" | "bin") {
+            target_paths.extend(assign_string(line, "path"));
             continue;
         }
         if section == "workspace" && (line.starts_with("members") || line.starts_with("exclude")) {
@@ -1945,6 +2016,7 @@ fn parse_cargo_toml(text: &str) -> CargoInfo {
         workspace_deps,
         workspace_inherited,
         is_workspace,
+        target_paths,
     }
 }
 
@@ -2118,6 +2190,13 @@ fn strip_visibility(line: &str) -> &str {
 }
 
 fn binding_paths(stmt: &str) -> Vec<(String, String)> {
+    binding_paths_at_depth(stmt, 0)
+}
+
+fn binding_paths_at_depth(stmt: &str, depth: usize) -> Vec<(String, String)> {
+    if depth > 32 {
+        return Vec::new();
+    }
     let stmt = stmt.trim().trim_end_matches(';').trim();
     if let Some(open) = stmt.find('{') {
         let Some(close) = stmt.rfind('}') else {
@@ -2131,7 +2210,16 @@ fn binding_paths(stmt: &str) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for part in split_top_commas(inner) {
             let part = part.trim();
-            if part.is_empty() || part.contains('{') {
+            if part.is_empty() {
+                continue;
+            }
+            if part.contains('{') {
+                let nested = if prefix.is_empty() {
+                    part.to_string()
+                } else {
+                    format!("{prefix}::{part}")
+                };
+                out.extend(binding_paths_at_depth(&nested, depth + 1));
                 continue;
             }
             let (tail, alias) = split_as(part);
@@ -2356,7 +2444,6 @@ fn class_files(symbols: &SymbolTable, type_name: &str) -> Vec<String> {
 }
 
 fn files_named(symbols: &SymbolTable, type_name: &str) -> Vec<String> {
-    use code_explorer_core::graph::types::NodeLabel;
     let mut files = Vec::new();
     if let Some(defs) = symbols.lookup_global(type_name) {
         for def in defs {
@@ -2388,6 +2475,7 @@ mod tests {
             name: name.to_string(),
             dir: dir.to_string(),
             src: src.to_string(),
+            target_roots: Vec::new(),
             deps: deps
                 .iter()
                 .map(|(n, d)| (n.to_string(), d.to_string()))

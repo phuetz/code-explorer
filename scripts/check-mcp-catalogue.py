@@ -20,14 +20,15 @@ import tempfile
 PROFILES = {
     "essential": ([], 7),
     "essential-sfd": (["--sfd-tools"], 10),
-    "full": (["--all-tools"], 27),
-    "full-sfd": (["--all-tools", "--sfd-tools"], 30),
+    "full": (["--all-tools"], 28),
+    "full-sfd": (["--all-tools", "--sfd-tools"], 31),
 }
 ARGUMENTS = {
     "list_repos": {},
     "query": {"query": "route"},
     "context": {"name": "route"},
     "impact": {"target": "route"},
+    "path": {"from": "route", "to": "route"},
     "detect_changes": {},
     "rename": {"target": "route", "new_name": "renamed_route", "dry_run": True},
     "cypher": {"query": "MATCH (n:Function) RETURN n.name LIMIT 1"},

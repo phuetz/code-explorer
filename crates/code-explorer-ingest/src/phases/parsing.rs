@@ -1073,7 +1073,25 @@ fn create_definition_node(
     nodes: &mut Vec<GraphNode>,
     relationships: &mut Vec<GraphRelationship>,
 ) {
-    let qualified_name = format!("{}:{}", file.path, name);
+    let content = file.content.as_bytes();
+    let is_script = matches!(
+        lang,
+        SupportedLanguage::JavaScript | SupportedLanguage::TypeScript
+    );
+    let expression = is_script
+        && label == NodeLabel::Class
+        && node
+            .parent()
+            .is_some_and(|declaration| script_class_expression(declaration, content));
+    let scoped_name = if is_script && label == NodeLabel::Method {
+        script_method_name(*node, name, content)
+    } else if expression {
+        node.parent()
+            .and_then(|parent| script_class_name(parent, content))
+    } else {
+        None
+    };
+    let qualified_name = format!("{}:{}", file.path, scoped_name.as_deref().unwrap_or(name));
     let node_id = if lang == SupportedLanguage::CSharp
         && matches!(
             label,
@@ -1099,6 +1117,9 @@ fn create_definition_node(
             label.as_str(),
         )
         .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
+    } else if lang == SupportedLanguage::Rust && label == NodeLabel::Function {
+        rust::function_id(*node, &file.path, content)
+            .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
     } else {
         generate_id(label.as_str(), &qualified_name)
     };
@@ -1129,7 +1150,7 @@ fn create_definition_node(
         .unwrap_or_default();
 
     let ancestors = [parent_type.as_str(), grandparent_type.as_str()];
-    let is_exported = provider.check_export(name, node.kind(), &ancestors);
+    let is_exported = !expression && provider.check_export(name, node.kind(), &ancestors);
 
     let start_line = node.start_position().row as u32 + 1;
     let end_line = node
@@ -1210,7 +1231,12 @@ fn create_definition_node(
         target_id: node_id,
         rel_type: RelationshipType::Defines,
         confidence: 1.0,
-        reason: "ast".to_string(),
+        reason: if expression {
+            "ast_class_expression"
+        } else {
+            "ast"
+        }
+        .to_string(),
         step: None,
     });
 }
@@ -1252,7 +1278,7 @@ pub(super) fn create_synthetic_definition_node(
             start_line: Some(node.start_position().row as u32 + 1),
             end_line: Some(node.end_position().row as u32 + 1),
             language: Some(lang),
-            is_exported: Some(true),
+            is_exported: Some(name == "default"),
             parameter_count,
             complexity,
             ..Default::default()
@@ -1266,7 +1292,12 @@ pub(super) fn create_synthetic_definition_node(
         target_id: node_id,
         rel_type: RelationshipType::Defines,
         confidence: 1.0,
-        reason: "ast_synthetic_default".to_string(),
+        reason: if name == "default" {
+            "ast_synthetic_default"
+        } else {
+            "ast_class_expression"
+        }
+        .to_string(),
         step: None,
     });
 }
@@ -1352,6 +1383,8 @@ fn find_enclosing_class_id(
         "struct_declaration",
         "interface_declaration",
         "record_declaration",
+        "abstract_class_declaration",
+        "enum_declaration",
         // Java
         "annotation_type_declaration",
         // Python
@@ -1375,16 +1408,19 @@ fn find_enclosing_class_id(
     let mut cursor = node.parent();
     while let Some(ancestor) = cursor {
         let kind = ancestor.kind();
-        if CONTAINER_KINDS.contains(&kind) {
-            // Extract the class/struct/interface name via the "name" field child
-            let synthetic_default = matches!(kind, "class_declaration" | "class")
-                && ancestor.child_by_field_name("name").is_none()
-                && ancestor
-                    .parent()
-                    .is_some_and(|parent| is_default_export_statement(parent, content));
+        if is_script_path(file_path) {
+            if kind == "object" {
+                return None;
+            }
+            if let Some(name) = script_class_name(ancestor, content) {
+                return Some(generate_id("Class", &format!("{file_path}:{name}")));
+            }
+        }
+        if ancestor.is_named() && CONTAINER_KINDS.contains(&kind) {
             if let Some(name_node) = ancestor.child_by_field_name("name") {
                 let class_name = name_node.utf8_text(content).ok()?;
                 let label_str = match kind {
+                    "annotation_type_declaration" => "Annotation",
                     k if k.contains("interface") => "Interface",
                     k if k.contains("struct") => "Struct",
                     k if k.contains("record") => "Record",
@@ -1393,19 +1429,67 @@ fn find_enclosing_class_id(
                     k if k.contains("enum") => "Enum",
                     _ => "Class",
                 };
-                if file_path.ends_with(".cs") {
+                if file_path.ends_with(".cs") && kind != "enum_declaration" {
                     return crate::phases::csharp_calls::type_id(
                         ancestor, file_path, content, label_str,
                     );
                 }
                 let qualified = format!("{}:{}", file_path, class_name);
                 return Some(generate_id(label_str, &qualified));
-            } else if synthetic_default {
-                let qualified = format!("{}:default", file_path);
-                return Some(generate_id("Class", &qualified));
             }
         }
         cursor = ancestor.parent();
+    }
+    None
+}
+
+pub(super) fn is_script_path(path: &str) -> bool {
+    matches!(
+        SupportedLanguage::from_filename(path),
+        Some(SupportedLanguage::JavaScript | SupportedLanguage::TypeScript)
+    )
+}
+
+fn script_class_expression(node: tree_sitter::Node, content: &[u8]) -> bool {
+    node.kind() == "class"
+        && node.is_named()
+        && !node
+            .parent()
+            .is_some_and(|parent| is_default_export_statement(parent, content))
+}
+
+pub(super) fn script_class_name(node: tree_sitter::Node, content: &[u8]) -> Option<String> {
+    if !node.is_named()
+        || !matches!(
+            node.kind(),
+            "class" | "class_declaration" | "abstract_class_declaration"
+        )
+    {
+        return None;
+    }
+    let name = node
+        .child_by_field_name("name")
+        .and_then(|name| name.utf8_text(content).ok());
+    if script_class_expression(node, content) {
+        return Some(format!("{}@{}", name.unwrap_or(""), node.start_byte()));
+    }
+    name.map(str::to_owned).or_else(|| {
+        node.parent()
+            .filter(|parent| is_default_export_statement(*parent, content))
+            .map(|_| "default".to_string())
+    })
+}
+
+fn script_method_name(name_node: tree_sitter::Node, name: &str, content: &[u8]) -> Option<String> {
+    let mut cursor = name_node.parent();
+    while let Some(node) = cursor {
+        if node.kind() == "object" {
+            return None;
+        }
+        if let Some(owner) = script_class_name(node, content) {
+            return Some(format!("{owner}.{name}"));
+        }
+        cursor = node.parent();
     }
     None
 }
@@ -1486,6 +1570,14 @@ pub(super) fn find_enclosing_method_id(
                     return crate::phases::csharp_calls::callable_id(
                         name_node, file_path, content, label_str,
                     );
+                }
+                if label_str == "Method" && is_script_path(file_path) {
+                    if let Some(name) = script_method_name(name_node, method_name, content) {
+                        return Some(generate_id(label_str, &format!("{file_path}:{name}")));
+                    }
+                }
+                if kind == "function_item" && file_path.ends_with(".rs") {
+                    return rust::function_id(name_node, file_path, content);
                 }
                 let qualified = format!("{}:{}", file_path, method_name);
                 return Some(generate_id(label_str, &qualified));
@@ -2015,11 +2107,10 @@ fn extract_call(
     });
 }
 
-/// Read a Rust receiver's explicit type from the containing function. Local
-/// declarations closer to the call take precedence over function parameters.
+/// Resolve a Rust receiver from its nearest visible declaration or constructor.
 fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8]) -> Option<String> {
     if receiver == "self" {
-        return Some("Self".to_string());
+        return Some("Self".into());
     }
     if !receiver
         .bytes()
@@ -2027,49 +2118,69 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
     {
         return None;
     }
-    let mut current = call.parent();
-    let function = loop {
-        let node = current?;
-        if node.kind() == "function_item" {
-            break node;
-        }
-        current = node.parent();
-    };
-    let mut found = None;
-    if let Some(params) = function.child_by_field_name("parameters") {
-        let mut cursor = params.walk();
-        for param in params.named_children(&mut cursor) {
-            if let (Some(pattern), Some(ty)) = (
-                param.child_by_field_name("pattern"),
-                param.child_by_field_name("type"),
-            ) {
-                if pattern.utf8_text(source).ok()? == receiver {
-                    found = rust_type_base(ty.utf8_text(source).ok()?);
+    // Search only visible lexical blocks, newest declaration first. A binding
+    // inside a sibling block or a nested function does not type this receiver.
+    let mut current = call;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "block" {
+            let mut cursor = parent.walk();
+            let statements: Vec<_> = parent.named_children(&mut cursor).collect();
+            for statement in statements
+                .into_iter()
+                .rev()
+                .filter(|n| n.end_byte() <= current.start_byte())
+            {
+                if statement.kind() == "let_declaration" {
+                    let Some(pattern) = statement.child_by_field_name("pattern") else {
+                        continue;
+                    };
+                    if pattern.utf8_text(source).ok()? == receiver {
+                        if let Some(ty) = statement.child_by_field_name("type") {
+                            return rust_type_base(ty.utf8_text(source).ok()?);
+                        }
+                        // An opaque local shadows any older declaration/type.
+                        return statement
+                            .child_by_field_name("value")
+                            .and_then(|value| rust_constructor_type(value, source));
+                    }
+                }
+                let expression = if statement.kind() == "expression_statement" {
+                    statement.named_child(0).unwrap_or(statement)
+                } else {
+                    statement
+                };
+                if expression.kind() == "assignment_expression"
+                    && expression
+                        .child_by_field_name("left")
+                        .and_then(|n| n.utf8_text(source).ok())
+                        == Some(receiver)
+                {
+                    return expression
+                        .child_by_field_name("right")
+                        .and_then(|value| rust_constructor_type(value, source));
                 }
             }
         }
-    }
-    let mut stack = vec![function];
-    while let Some(node) = stack.pop() {
-        if node.start_byte() >= call.start_byte() {
-            continue;
-        }
-        if node.kind() == "let_declaration" {
-            if let (Some(pattern), Some(ty)) = (
-                node.child_by_field_name("pattern"),
-                node.child_by_field_name("type"),
-            ) {
-                if pattern.utf8_text(source).ok()? == receiver {
-                    found = rust_type_base(ty.utf8_text(source).ok()?);
+        if parent.kind() == "function_item" {
+            let params = parent.child_by_field_name("parameters")?;
+            let mut cursor = params.walk();
+            for param in params.named_children(&mut cursor) {
+                if param
+                    .child_by_field_name("pattern")
+                    .and_then(|n| n.utf8_text(source).ok())
+                    == Some(receiver)
+                {
+                    return param
+                        .child_by_field_name("type")
+                        .and_then(|n| n.utf8_text(source).ok())
+                        .and_then(rust_type_base);
                 }
             }
+            return None;
         }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            stack.push(child);
-        }
+        current = parent;
     }
-    found
+    None
 }
 
 fn rust_type_base(ty: &str) -> Option<String> {
@@ -2079,11 +2190,46 @@ fn rust_type_base(ty: &str) -> Option<String> {
         .split_whitespace()
         .last()?
         .trim_start_matches('&');
-    let base = base.rsplit("::").next()?;
-    if base.is_empty() || !base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        None
-    } else {
-        Some(base.to_string())
+    (!base.is_empty()
+        && base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+    .then(|| base.to_string())
+}
+
+fn rust_constructor_type(value: tree_sitter::Node, source: &[u8]) -> Option<String> {
+    match value.kind() {
+        "reference_expression" | "parenthesized_expression" => rust_constructor_type(
+            value
+                .child_by_field_name("value")
+                .or_else(|| value.named_child(0))?,
+            source,
+        ),
+        "struct_expression" => value
+            .child_by_field_name("name")?
+            .utf8_text(source)
+            .ok()
+            .map(str::to_string),
+        "call_expression" => {
+            let function = value.child_by_field_name("function")?;
+            let name = function
+                .child_by_field_name("name")?
+                .utf8_text(source)
+                .ok()?;
+            if !matches!(name, "new" | "default") {
+                return None;
+            }
+            let path = function
+                .child_by_field_name("path")?
+                .utf8_text(source)
+                .ok()?;
+            let base = path.rsplit("::").next()?;
+            base.chars()
+                .next()?
+                .is_ascii_uppercase()
+                .then(|| path.to_string())
+        }
+        _ => None,
     }
 }
 
@@ -2210,6 +2356,15 @@ pub fn build_symbol_table(graph: &KnowledgeGraph, table: &mut SymbolTable) {
         })
         .map(|rel| (rel.target_id.as_str(), rel.source_id.as_str()))
         .collect();
+    // Expression names are local to their own body. Keep the class in the
+    // graph to record ownership, and exclude it from ambient name resolution.
+    let expression_classes: HashSet<_> = graph
+        .iter_relationships()
+        .filter(|rel| {
+            rel.rel_type == RelationshipType::Defines && rel.reason == "ast_class_expression"
+        })
+        .map(|rel| rel.target_id.as_str())
+        .collect();
     graph.for_each_node(|node| match node.label {
         NodeLabel::Function
         | NodeLabel::Method
@@ -2225,6 +2380,9 @@ pub fn build_symbol_table(graph: &KnowledgeGraph, table: &mut SymbolTable) {
         | NodeLabel::Const
         | NodeLabel::Static
         | NodeLabel::Macro => {
+            if expression_classes.contains(node.id.as_str()) {
+                return;
+            }
             let def = SymbolDefinition {
                 node_id: node.id.clone(),
                 file_path: node.properties.file_path.clone(),
@@ -2383,30 +2541,31 @@ trait T {
 
         // Inherent impl methods nest under the Struct (not the Impl node).
         assert!(
-            has_method("Struct:lib.rs:Foo", "Function:lib.rs:bar"),
+            has_method("Struct:lib.rs:Foo", "Function:lib.rs:Foo.bar"),
             "inherent method `bar` should nest under Struct Foo"
         );
         assert!(
-            has_method("Struct:lib.rs:Foo", "Function:lib.rs:baz"),
+            has_method("Struct:lib.rs:Foo", "Function:lib.rs:Foo.baz"),
             "associated fn `baz` should nest under Struct Foo"
         );
         // Generic impl `impl<T> Foo<T>` resolves to base type `Foo`.
         assert!(
-            has_method("Struct:lib.rs:Foo", "Function:lib.rs:generic_method"),
+            has_method("Struct:lib.rs:Foo", "Function:lib.rs:Foo.generic_method"),
             "generic-impl method should nest under base Struct Foo"
         );
         // Enum impl methods nest under the Enum.
         assert!(
-            has_method("Enum:lib.rs:E", "Function:lib.rs:variant_count"),
+            has_method("Enum:lib.rs:E", "Function:lib.rs:E.variant_count"),
             "enum method `variant_count` should nest under Enum E"
         );
         // Trait default-bodied method nests under the Trait; bodyless one is not a node.
         assert!(
-            has_method("Trait:lib.rs:T", "Function:lib.rs:provided"),
+            has_method("Trait:lib.rs:T", "Function:lib.rs:T.provided"),
             "trait default method `provided` should nest under Trait T"
         );
         assert!(
-            graph.get_node("Function:lib.rs:required").is_none(),
+            graph.get_node("Function:lib.rs:T.required").is_none()
+                && graph.get_node("Function:lib.rs:required").is_none(),
             "bodyless trait method `required` is not extracted as a Function node"
         );
 

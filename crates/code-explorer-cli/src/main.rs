@@ -289,6 +289,25 @@ enum Commands {
         #[arg(long)]
         exclude_tests: bool,
     },
+    /// Find a directed path between two symbols along one relationship type
+    Path {
+        /// Source symbol name or node ID
+        from: String,
+        /// Target symbol name or node ID
+        to: String,
+        /// Relationship to follow
+        #[arg(long, default_value = "CALLS")]
+        rel: String,
+        /// Maximum number of edges
+        #[arg(long, default_value_t = code_explorer_core::path::DEFAULT_MAX_DEPTH)]
+        max_depth: usize,
+        /// Repository name or path
+        #[arg(short, long)]
+        repo: Option<String>,
+        /// Emit machine-readable results
+        #[arg(long)]
+        json: bool,
+    },
     /// Execute a raw Cypher query
     #[command(
         after_help = "Examples:\n  code-explorer cypher \"MATCH (a)-[r:CALLS]->(b) RETURN r.confidence, r.reason LIMIT 5\"\n  code-explorer cypher \"MATCH (c)-[:EXTENDS*1..3]->(b) RETURN c.name, b.name\"\n\nVariable paths require explicit bounds (0..32 hops); traversal fails above 100000 expansions."
@@ -843,6 +862,14 @@ async fn async_main() -> anyhow::Result<()> {
             )
             .await
         }
+        Commands::Path {
+            from,
+            to,
+            rel,
+            max_depth,
+            repo,
+            json,
+        } => commands::path_cmd::run(&from, &to, &rel, max_depth, repo.as_deref(), json).await,
         Commands::Cypher { query, repo } => {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }

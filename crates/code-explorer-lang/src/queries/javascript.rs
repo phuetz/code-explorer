@@ -2,11 +2,13 @@ pub const QUERIES: &str = r#"
 (class_declaration
   name: (identifier) @name) @definition.class
 
+(class name: (identifier) @name) @definition.class
+
 (function_declaration
   name: (identifier) @name) @definition.function
 
 (method_definition
-  name: (property_identifier) @name) @definition.method
+  name: [(property_identifier) (private_property_identifier)] @name) @definition.method
 
 ; Top-level constants; callable declarations are handled by function patterns.
 (program

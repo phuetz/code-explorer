@@ -137,6 +137,24 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "path",
+            description: "Find a shortest directed path along one relationship type. Returns ordered nodes and edge evidence.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from": {"type": "string", "description": "Source symbol name or node ID"},
+                    "to": {"type": "string", "description": "Target symbol name or node ID"},
+                    "rel": {"type": "string", "default": "CALLS"},
+                    "max_depth": {"type": "integer", "minimum": 0,
+                        "maximum": code_explorer_core::path::MAX_DEPTH,
+                        "default": code_explorer_core::path::DEFAULT_MAX_DEPTH},
+                    "repo": {"type": "string", "description": "Repository name or path"}
+                },
+                "required": ["from", "to"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
             name: "detect_changes",
             description: "Analyze uncommitted changes: parse git diff hunks, map to affected symbols, BFS upstream to impacted processes, and classify risk (none/low/medium/high).",
             input_schema: json!({
@@ -827,7 +845,7 @@ mod tests {
 
     #[test]
     fn test_tool_definitions_count() {
-        assert_eq!(tool_definitions().len(), 27);
+        assert_eq!(tool_definitions().len(), 28);
     }
 
     #[test]
@@ -838,6 +856,7 @@ mod tests {
         assert!(names.contains(&"query"));
         assert!(names.contains(&"context"));
         assert!(names.contains(&"impact"));
+        assert!(names.contains(&"path"));
         assert!(names.contains(&"detect_changes"));
         assert!(names.contains(&"rename"));
         assert!(names.contains(&"cypher"));
@@ -897,14 +916,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            27
+            28
         );
         assert_eq!(
             tools_list_json_for_profile(true, true)["tools"]
                 .as_array()
                 .unwrap()
                 .len(),
-            30
+            31
         );
         assert_eq!(
             tools_list_json_with_sfd(true)["tools"]

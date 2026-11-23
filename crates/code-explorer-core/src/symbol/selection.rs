@@ -1,5 +1,6 @@
 //! Stable symbol lookup shared by commands that accept a symbol argument.
 
+use crate::config::languages::SupportedLanguage;
 use crate::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use crate::graph::KnowledgeGraph;
 use std::collections::HashMap;
@@ -13,7 +14,23 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
     }
 
     let normalized = input.replace('\\', "/");
-    let (file, qualified) = normalized
+    // Recognize old method IDs after a rebuild assigns an owner-qualified ID.
+    let legacy_member = normalized.split_once(':').and_then(|(label, rest)| {
+        let (file, name) = rest.rsplit_once(':')?;
+        if name.contains('.') {
+            return None;
+        }
+        let label = match (label, SupportedLanguage::from_filename(file)?) {
+            ("Method", SupportedLanguage::JavaScript | SupportedLanguage::TypeScript) => {
+                NodeLabel::Method
+            }
+            ("Function", SupportedLanguage::Rust) => NodeLabel::Function,
+            _ => return None,
+        };
+        Some((label, rest))
+    });
+    let (file, qualified) = legacy_member
+        .map_or(normalized.as_str(), |(_, rest)| rest)
         .rsplit_once(':')
         .filter(|(path, _)| path.contains('/') || path.contains('.'))
         .map(|(path, name)| (Some(path), name))
@@ -27,9 +44,14 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
     let mut matches: Vec<_> = graph
         .iter_nodes()
         .filter(|node| {
+            if legacy_member.is_some_and(|(label, _)| node.label != label) {
+                return false;
+            }
             if let Some(path) = file {
                 let node_path = node.properties.file_path.replace('\\', "/");
-                if node_path != path && !node_path.ends_with(&format!("/{path}")) {
+                if node_path != path
+                    && (legacy_member.is_some() || !node_path.ends_with(&format!("/{path}")))
+                {
                     return false;
                 }
             }
