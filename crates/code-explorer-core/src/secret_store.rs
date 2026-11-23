@@ -301,6 +301,23 @@ mod windows_dpapi {
 mod tests {
     use super::*;
 
+    fn encode_for_storage_test(payload: &[u8]) -> Option<Vec<u8>> {
+        let encoded = encode_secret_for_storage(payload);
+        // The Windows test runner can opt in after independently confirming
+        // that CurrentUser DPAPI denies access in its logon session.
+        #[cfg(windows)]
+        if std::env::var("CODE_EXPLORER_TEST_EXPECT_DPAPI_ACCESS_DENIED").as_deref() == Ok("1") {
+            let error = encoded.expect_err("expected DPAPI to deny access in this test session");
+            assert!(
+                matches!(&error, SecretStoreError::WindowsDpapiAccessDenied(source)
+                    if source.raw_os_error() == Some(5)),
+                "expected DPAPI access denied (OS code 5), got {error:?}"
+            );
+            return None;
+        }
+        Some(encoded.expect("secret encoding failed"))
+    }
+
     #[cfg(windows)]
     #[test]
     fn dpapi_access_denied_is_actionable_and_keeps_the_os_error() {
@@ -355,7 +372,9 @@ mod tests {
     #[test]
     fn storage_roundtrip_preserves_payload() {
         let payload = br#"{"access_token":"secret-token"}"#;
-        let stored = encode_secret_for_storage(payload).unwrap();
+        let Some(stored) = encode_for_storage_test(payload) else {
+            return;
+        };
         let decoded = decode_secret_from_storage(&stored).unwrap();
         assert_eq!(decoded, payload);
     }
@@ -377,7 +396,9 @@ mod tests {
     #[test]
     fn windows_storage_is_not_plaintext() {
         let payload = br#"{"access_token":"secret-token"}"#;
-        let stored = encode_secret_for_storage(payload).unwrap();
+        let Some(stored) = encode_for_storage_test(payload) else {
+            return;
+        };
         assert_ne!(stored, payload);
         assert!(stored.starts_with(DPAPI_MAGIC));
     }
