@@ -1,3 +1,5 @@
 # Ancienne liste de valeurs synthétiques dans is_allowed_fixture.
 # Empreinte limitée à ce diff historique, cette règle et cette ligne.
 01c55107b7ca5111788aa725cd8e2407b4cdb2bf:crates/code-explorer-cli/tests/secret_scan.rs:generic-api-key:147
+# Clé factice du test MCP secret_config, limitée à ce diff historique.
+965734ce8ff1b4af90574e7f43d663a0c39b6669:crates/code-explorer-mcp/src/llm_config.rs:generic-api-key:290
