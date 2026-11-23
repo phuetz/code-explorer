@@ -279,6 +279,7 @@ async fn every_published_mcp_tool_is_callable_in_chat_scope() {
                 "query" | "search_code" => json!({"query": "route"}),
                 "context" => json!({"name": "route"}),
                 "impact" => json!({"target": "route"}),
+                "path" => json!({"from": "route", "to": "route"}),
                 "cypher" => json!({"query": "MATCH (n:Function) RETURN n.name LIMIT 1"}),
                 "read_file" => json!({"path": "src/app.py", "start_line": 1, "end_line": 2}),
                 "list_repos" | "find_cycles" | "get_complexity" | "list_endpoints" => json!({}),
@@ -303,8 +304,8 @@ async fn every_published_mcp_tool_is_callable_in_chat_scope() {
             );
             assert_ne!(result["result"]["isError"], true, "{name}: {result}");
         }
-        assert_eq!(tools.len(), if all_tools { 10 } else { 7 });
-        for name in ["find_cycles", "get_complexity", "list_endpoints"] {
+        assert_eq!(tools.len(), if all_tools { 11 } else { 7 });
+        for name in ["find_cycles", "get_complexity", "list_endpoints", "path"] {
             assert_eq!(tools.iter().any(|tool| tool["name"] == name), all_tools);
             if !all_tools {
                 let payload = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",

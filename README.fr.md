@@ -35,7 +35,8 @@ version :
 | Définition indexée et appel résolu vers le bon fichier | les 14 sauf Razor : 13 |
 | `impact` retrouve l’appelant | les mêmes 13 (C et C++ : préciser l’identifiant, déclaration et définition portant le même nom) |
 | Lien d’import fichier → fichier | Python, JavaScript, TypeScript, Java, Rust, C, C++, Ruby |
-| Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, PHP, Swift : l’appel reste résolu |
+| Lien d’import fichier → fichier via un espace de noms PSR-4 | PHP |
+| Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, Swift : l’appel reste résolu |
 
 Razor : la page est indexée, mais un appel d’une vue `.cshtml` vers une méthode
 C# n’est pas encore relié. Pour ASP.NET, Code Explorer relève aussi contrôleurs,

@@ -11,7 +11,7 @@ use code_explorer_core::test_paths::crosses_into_tests;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::sync::Arc;
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, Parser, Tree};
 
 use crate::phases::parsing::{CallForm, ExtractedCall, ExtractedData};
 use crate::type_env::TypeEnvironment;
@@ -194,6 +194,7 @@ struct TsTypeEnvs {
     callable_parameter_names: HashMap<String, HashSet<String>>,
     opaque_local_callable_names: HashMap<String, HashSet<String>>,
     scopes_by_file: HashMap<String, Vec<TsScopeRange>>,
+    this_trees: HashMap<String, Tree>,
 }
 
 fn build_ts_type_envs(
@@ -204,6 +205,7 @@ fn build_ts_type_envs(
     let mut callable_parameter_names = HashMap::new();
     let mut opaque_local_callable_names = HashMap::new();
     let mut scopes_by_file = HashMap::new();
+    let mut this_trees = HashMap::new();
 
     for file in file_entries {
         if !is_ts_like_file(&file.path) {
@@ -247,6 +249,9 @@ fn build_ts_type_envs(
                     file.content.as_bytes(),
                     &mut opaque_local_callable_names,
                 );
+                if file.content.contains("this") {
+                    this_trees.insert(file.path.clone(), tree);
+                }
             }
         }
 
@@ -311,6 +316,60 @@ fn build_ts_type_envs(
         callable_parameter_names,
         opaque_local_callable_names,
         scopes_by_file,
+        this_trees,
+    }
+}
+
+enum ScriptThis {
+    Class(String),
+    Object,
+    Unbound,
+}
+
+fn script_this_at(tree: &Tree, call: &ExtractedCall, content: &[u8]) -> Option<ScriptThis> {
+    let byte = call.start_byte?;
+    let mut cursor = tree.root_node().descendant_for_byte_range(byte, byte);
+    while let Some(node) = cursor {
+        match node.kind() {
+            "function_declaration"
+            | "function_expression"
+            | "generator_function"
+            | "generator_function_declaration" => return Some(ScriptThis::Unbound),
+            "method_definition"
+                if node
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == "object") =>
+            {
+                return Some(ScriptThis::Object);
+            }
+            "class_body" => {
+                let name = super::parsing::script_class_name(node.parent()?, content)?;
+                return Some(ScriptThis::Class(generate_id(
+                    "Class",
+                    &format!("{}:{name}", call.file_path),
+                )));
+            }
+            _ => {}
+        }
+        cursor = node.parent();
+    }
+    Some(ScriptThis::Unbound)
+}
+
+fn keep_lexical_this_candidates(resolved: &mut TieredCandidates, scope: ScriptThis) {
+    match scope {
+        ScriptThis::Class(id) => resolved
+            .candidates
+            .retain(|candidate| candidate.owner_id.as_deref() == Some(id.as_str())),
+        ScriptThis::Object => {
+            resolved.candidates.retain(|candidate| {
+                candidate.owner_id.is_none() && candidate.symbol_type == NodeLabel::Method
+            });
+            if resolved.candidates.len() != 1 {
+                resolved.candidates.clear();
+            }
+        }
+        ScriptThis::Unbound => resolved.candidates.clear(),
     }
 }
 
@@ -818,6 +877,7 @@ pub fn resolve_calls(
         callable_parameter_names: ts_callable_parameter_names,
         opaque_local_callable_names: ts_opaque_local_callable_names,
         scopes_by_file: ts_scopes,
+        this_trees,
     } = build_ts_type_envs(file_entries, &ts_external_imported_type_names);
     let ts_external_receiver_envs = build_ts_external_receiver_envs(file_entries, &ts_scopes);
     let ts_global_fallback_blocked_names = build_ts_global_fallback_blocked_names(
@@ -1465,7 +1525,18 @@ pub fn resolve_calls(
         } else {
             ctx.resolve_lexical(&call.called_name, &call.file_path)
         };
-        if let Some(resolved) = resolved {
+        if let Some(mut resolved) = resolved {
+            if call.receiver_name.as_deref() == Some("this") {
+                if let Some(scope) = this_trees.get(&call.file_path).and_then(|tree| {
+                    script_this_at(
+                        tree,
+                        call,
+                        content_by_path[call.file_path.as_str()].as_bytes(),
+                    )
+                }) {
+                    keep_lexical_this_candidates(&mut resolved, scope);
+                }
+            }
             if should_skip_ts_global_fallback(call, &resolved, &ts_global_fallback_blocked_names) {
                 continue;
             }

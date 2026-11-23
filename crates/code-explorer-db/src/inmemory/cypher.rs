@@ -926,8 +926,6 @@ struct Binding<'a> {
 }
 
 type RelationshipAdjacency<'a> = HashMap<&'a str, Vec<&'a GraphRelationship>>;
-type RelationshipPath<'a> = (String, Vec<&'a GraphRelationship>);
-
 /// Enumerate bounded trails: an edge may appear only once in each path.
 /// A shared work budget fails explicitly rather than silently truncating paths.
 fn bounded_paths<'a>(
@@ -938,12 +936,12 @@ fn bounded_paths<'a>(
     outgoing: &RelationshipAdjacency<'a>,
     incoming: &RelationshipAdjacency<'a>,
     work: &mut usize,
-) -> Result<Vec<RelationshipPath<'a>>, DbError> {
+    mut visit: impl FnMut(&str, &[&'a GraphRelationship]) -> bool,
+) -> Result<(), DbError> {
     let mut stack = vec![(start.to_owned(), Vec::<&GraphRelationship>::new())];
-    let mut result = Vec::new();
     while let Some((node, path)) = stack.pop() {
-        if path.len() >= hops.0 {
-            result.push((node.clone(), path.clone()));
+        if path.len() >= hops.0 && !visit(&node, &path) {
+            break;
         }
         if path.len() == hops.1 {
             continue;
@@ -979,7 +977,7 @@ fn bounded_paths<'a>(
             stack.push((target.clone(), trail));
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 fn execute_match(
@@ -1015,8 +1013,27 @@ fn execute_match(
         }
     }
 
+    let early_limit = if matches!(
+        &mq.patterns[..],
+        [Pattern::Relationship { hops: Some(_), .. }]
+    ) && mq.order_by.is_none()
+        && !mq.return_clause.distinct
+        && !mq
+            .return_clause
+            .items
+            .iter()
+            .any(|item| matches!(item, ReturnItem::Count(_)))
+    {
+        mq.limit
+    } else {
+        None
+    };
+    if early_limit == Some(0) {
+        return Ok(Vec::new());
+    }
+
     let mut traversal_work = 0usize;
-    for pattern in &mq.patterns {
+    'patterns: for pattern in &mq.patterns {
         match pattern {
             Pattern::Node { var, label } => {
                 let candidates = get_label_candidates(label.as_deref(), indexes, graph);
@@ -1054,7 +1071,20 @@ fn execute_match(
 
                 for src_id in &src_candidates {
                     if let Some(hops) = hops {
-                        for (tid, path) in bounded_paths(
+                        if let Some(expr @ WhereExpr::Eq(var, ..)) = &mq.where_clause {
+                            if var == src_var && src_var != dst_var && rel_var.as_ref() != Some(var)
+                            {
+                                let source = Binding {
+                                    nodes: HashMap::from([(src_var.clone(), src_id.clone())]),
+                                    relationships: HashMap::new(),
+                                    paths: HashMap::new(),
+                                };
+                                if !eval_where(expr, &source, graph) {
+                                    continue;
+                                }
+                            }
+                        }
+                        bounded_paths(
                             src_id,
                             *hops,
                             *direction,
@@ -1062,29 +1092,40 @@ fn execute_match(
                             &outgoing_relationships,
                             &incoming_relationships,
                             &mut traversal_work,
-                        )? {
-                            if dst_label.as_deref().is_some_and(|label| {
-                                graph
-                                    .get_node(&tid)
-                                    .is_none_or(|n| n.label.as_str() != label)
-                            }) {
-                                continue;
-                            }
-                            if src_var == dst_var && src_id != &tid {
-                                continue;
-                            }
-                            let mut nodes = HashMap::new();
-                            nodes.insert(src_var.clone(), src_id.clone());
-                            nodes.insert(dst_var.clone(), tid);
-                            let mut paths = HashMap::new();
-                            if let Some(var) = rel_var {
-                                paths.insert(var.clone(), path);
-                            }
-                            bindings.push(Binding {
-                                nodes,
-                                relationships: HashMap::new(),
-                                paths,
-                            });
+                            |tid, path| {
+                                if dst_label.as_deref().is_some_and(|label| {
+                                    graph
+                                        .get_node(tid)
+                                        .is_none_or(|n| n.label.as_str() != label)
+                                }) || (src_var == dst_var && src_id != tid)
+                                {
+                                    return true;
+                                }
+                                let binding = Binding {
+                                    nodes: HashMap::from([
+                                        (src_var.clone(), src_id.clone()),
+                                        (dst_var.clone(), tid.to_owned()),
+                                    ]),
+                                    relationships: HashMap::new(),
+                                    paths: rel_var
+                                        .iter()
+                                        .map(|var| (var.clone(), path.to_vec()))
+                                        .collect(),
+                                };
+                                if early_limit.is_some()
+                                    && mq
+                                        .where_clause
+                                        .as_ref()
+                                        .is_some_and(|expr| !eval_where(expr, &binding, graph))
+                                {
+                                    return true;
+                                }
+                                bindings.push(binding);
+                                early_limit.is_none_or(|limit| bindings.len() < limit)
+                            },
+                        )?;
+                        if early_limit.is_some_and(|limit| bindings.len() == limit) {
+                            break 'patterns;
                         }
                         continue;
                     }
@@ -1169,8 +1210,10 @@ fn execute_match(
     }
 
     // Apply WHERE clause filter
-    if let Some(where_expr) = &mq.where_clause {
-        bindings.retain(|b| eval_where(where_expr, b, graph));
+    if early_limit.is_none() {
+        if let Some(where_expr) = &mq.where_clause {
+            bindings.retain(|b| eval_where(where_expr, b, graph));
+        }
     }
 
     // Special case: count aggregation (BEFORE ORDER BY and LIMIT, per SQL semantics)
@@ -1681,6 +1724,103 @@ mod tests {
         });
 
         g
+    }
+
+    fn complete_graph(size: usize) -> KnowledgeGraph {
+        let mut graph = KnowledgeGraph::new();
+        for i in 0..size {
+            graph.add_node(GraphNode {
+                id: format!("f{i}"),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: format!("f{i}"),
+                    ..Default::default()
+                },
+            });
+        }
+        for i in 0..size {
+            for j in 0..size {
+                if i != j {
+                    graph.add_relationship(GraphRelationship {
+                        id: format!("{i}-{j}"),
+                        source_id: format!("f{i}"),
+                        target_id: format!("f{j}"),
+                        rel_type: RelationshipType::Calls,
+                        confidence: 1.0,
+                        reason: String::new(),
+                        step: None,
+                    });
+                }
+            }
+        }
+        graph
+    }
+
+    fn guarded_query(size: usize, query: &'static str) -> Result<Vec<Value>, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let graph = complete_graph(size);
+            let indexes = GraphIndexes::build(&graph);
+            let fts = super::super::fts::FtsIndex::new();
+            let result =
+                execute(&parse(query).unwrap(), &graph, &indexes, &fts).map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(1))
+            .expect("variable-length query exceeded one second")
+    }
+
+    #[test]
+    fn variable_length_limit_is_fast_on_complete_graphs() {
+        for size in [5, 7] {
+            let rows = guarded_query(
+                size,
+                "MATCH (a)-[:CALLS*1..16]->(b) WHERE a.name='f0' RETURN b.name LIMIT 1",
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 1);
+        }
+    }
+
+    #[test]
+    fn variable_length_budget_exhaustion_is_reported() {
+        let error = guarded_query(
+            7,
+            "MATCH (a)-[:CALLS*1..16]->(b) WHERE a.name='f0' RETURN b.name ORDER BY b.name LIMIT 1",
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("Path traversal exceeded 100000 expansions"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn variable_length_limit_preserves_filter_distinct_count_and_order() {
+        let graph = complete_graph(3);
+        let indexes = GraphIndexes::build(&graph);
+        let fts = super::super::fts::FtsIndex::new();
+        let run = |query| execute(&parse(query).unwrap(), &graph, &indexes, &fts).unwrap();
+        let rows = run(
+            "MATCH (a)-[:CALLS*1..2]->(b) WHERE a.name='f0' AND b.name='f1' RETURN b.name LIMIT 1",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["b.name"], "f1");
+        let rows = run(
+            "MATCH (a)-[p:CALLS*1..2]->(b) WHERE a.name='f0' AND p.confidence >= 1 RETURN p LIMIT 1",
+        );
+        assert!(!rows[0]["p"].as_array().unwrap().is_empty());
+        let rows = run("MATCH (a)-[:CALLS*1..2]->(b) RETURN b.name LIMIT 0");
+        assert!(rows.is_empty());
+        let rows =
+            run("MATCH (a)-[:CALLS*1..2]->(b) WHERE a.name='f0' RETURN DISTINCT b.name LIMIT 3");
+        assert_eq!(rows.len(), 3);
+        let rows = run("MATCH (a)-[:CALLS*1..2]->(b) WHERE a.name='f0' RETURN count(b) LIMIT 1");
+        assert_eq!(rows[0]["count"], 6);
+        let rows = run(
+            "MATCH (a)-[:CALLS*1..2]->(b) WHERE a.name='f0' RETURN b.name ORDER BY b.name LIMIT 1",
+        );
+        assert_eq!(rows[0]["b.name"], "f0");
     }
 
     #[test]

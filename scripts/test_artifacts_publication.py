@@ -206,14 +206,21 @@ class EmailGuardTests(unittest.TestCase):
         # ring embeds the upstream CRYPTOGAMS attribution in every compiled
         # binary; only that exact banner is qualified, never the bare address.
         address = b'appro' + b'@' + b'openssl.org'
-        banner = b'\0ChaCha20 for x86_64, CRYPTOGAMS by <' + address + b'>\0'
-        self.assertFalse(list(guard.email_violations(banner)))
-        self.assertFalse(list(guard.email_violations(b'GHASH, CRYPTOGAMS by <' + address + b'>')))
+        banner = b'\x7fELF\0ChaCha20 for x86_64, CRYPTOGAMS by <' + address + b'>\0'
+        scan = guard.payload_email_violations
+        self.assertFalse(list(scan('package!code-explorer', banner, None, artifact=True)))
+        self.assertTrue(list(scan('tracked', banner, None)))
+        self.assertTrue(list(scan('package!text', banner[4:], None, artifact=True)))
+        self.assertTrue(list(guard.email_violations(banner)))
         for data in (b'X' + address + b'\0', b'CRYPTOGAMS by ' + address,
                      b'CRYPTOGAMS by <' + address + b'.evil>', b'NOTCRYPTOGAMS by <' + address + b'>',
+                     b'FOO_CRYPTOGAMS by <' + address + b'>\0',
+                     b'FOO-CRYPTOGAMS by <' + address + b'>\0',
+                     b'GHASH, CRYPTOGAMS by <' + address.upper() + b'>\0',
+                     b'GHASH, CRYPTOGAMS by <' + address + b'>',
                      b'CRYPTOGAMS by <contact' + b'@' + b'privacy.test>'):
             with self.subTest(data=data):
-                self.assertTrue(list(guard.email_violations(data)))
+                self.assertTrue(list(scan('package!code-explorer', b'\x7fELF\0' + data, None, artifact=True)))
 
     def test_email_candidates_in_archive_are_refused_without_printing_value(self):
         from unittest.mock import patch

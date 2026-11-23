@@ -21,6 +21,7 @@ pub mod list;
 pub mod mcp;
 pub mod mcp_install;
 pub mod ownership_cmd;
+pub mod path_cmd;
 pub mod query_cmd;
 pub mod rag_import;
 pub mod render_engine;

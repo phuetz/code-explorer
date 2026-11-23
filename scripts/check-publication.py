@@ -65,37 +65,45 @@ FALSE_EMAIL_DOMAINS = {'2x.png', 'html.partial'}
 # Upstream attributions compiled into every release binary, qualified by their
 # exact surrounding text only (ring 0.17 assembly banners: "<algorithm>,
 # CRYPTOGAMS by <...>"; ring is listed in THIRD-PARTY-NOTICES).
-QUALIFIED_BINARY_ATTRIBUTIONS = ((b'CRYPTOGAMS by <', 'appro' + '@' + 'openssl.org', b'>'),)
+CRYPTOGAMS_PREFIX = b', CRYPTOGAMS by <'
+CRYPTOGAMS_ADDRESS = b'appro' + b'@' + b'openssl.org'
+NATIVE_BINARY_MAGIC = (
+    b'\x7fELF', b'MZ',
+    b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe',
+    b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe',
+    b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca',
+    b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca',
+)
 
 
-def qualified_attribution(data, start, end, value):
-    for prefix, address, suffix in QUALIFIED_BINARY_ATTRIBUTIONS:
-        head = start - len(prefix)
-        if (value == address and head >= 0 and data[head:start] == prefix
-                and data[end:end + len(suffix)] == suffix
-                and (head == 0 or not chr(data[head - 1]).isalnum())):
-            return True
-    return False
+def qualified_attribution(data, start, end):
+    head = start - len(CRYPTOGAMS_PREFIX)
+    return (head >= 0 and data[head:start] == CRYPTOGAMS_PREFIX
+            and data[start:end] == CRYPTOGAMS_ADDRESS
+            and data[end:end + 2] == b'>\0')
 
 
-def email_violations(data):
+def email_violations(data, *, compiled_attributions=False):
     """Yield offsets only; address values are never copied into diagnostics."""
     for pattern, encoding in EMAIL_PATTERNS:
         for match in pattern.finditer(data):
             value = match.group().decode(encoding).casefold()
             domain = value.rsplit('@', 1)[-1]
-            if encoding == 'utf-8' and qualified_attribution(data, match.start(), match.end(), value):
+            if (compiled_attributions and encoding == 'utf-8'
+                    and qualified_attribution(data, match.start(), match.end())):
                 continue
             if domain not in EXAMPLE_EMAIL_DOMAINS and domain not in FALSE_EMAIL_DOMAINS and not domain.endswith('.invalid'):
                 yield match.start()
 
 
-def payload_email_violations(label, data, notices_digest):
+def payload_email_violations(label, data, notices_digest, *, artifact=False):
     # The legal inventory pins the complete upstream attribution text.
     if label.split('!')[-1].removeprefix('./') == 'THIRD-PARTY-NOTICES' and notices_digest:
         if hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest() == notices_digest:
             return
-    yield from email_violations(data)
+    yield from email_violations(
+        data, compiled_attributions=artifact and data.startswith(NATIVE_BINARY_MAGIC)
+    )
 
 
 def user_path_violations(data):
@@ -378,7 +386,7 @@ def main(root=None):
                         print(f'{label}: byte {offset}: user profile path')
                         failures += 1
                 if args.reject_emails:
-                    for offset in payload_email_violations(label, payload, notices_digest):
+                    for offset in payload_email_violations(label, payload, notices_digest, artifact=True):
                         print(f'{label}: byte {offset}: unqualified email candidate')
                         failures += 1
                 for number, _ in violations(payload, markers):

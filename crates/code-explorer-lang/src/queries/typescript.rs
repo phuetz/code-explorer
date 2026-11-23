@@ -2,6 +2,9 @@ pub const QUERIES: &str = r#"
 (class_declaration
   name: (type_identifier) @name) @definition.class
 
+(class name: (type_identifier) @name) @definition.class
+(abstract_class_declaration name: (type_identifier) @name) @definition.class
+
 (interface_declaration
   name: (type_identifier) @name) @definition.interface
 
@@ -19,7 +22,10 @@ pub const QUERIES: &str = r#"
   name: (identifier) @name) @definition.function
 
 (method_definition
-  name: (property_identifier) @name) @definition.method
+  name: [(property_identifier) (private_property_identifier)] @name) @definition.method
+
+(abstract_method_signature
+  name: [(property_identifier) (private_property_identifier)] @name) @definition.method
 
 ; Class field functions: `run = () => ...` / `run = function () { ... }`
 ; They behave like callable instance methods for graph navigation.

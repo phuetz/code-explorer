@@ -28,6 +28,19 @@ retrouve `init.go:27` et 12 appels des tests, sans les trois faux appels via
 `errors.New`. `AddLeadingSlash` garde ses 15 appelants. Les 307 tests existants
 d’ingestion et le test `go_first_hour` passent.
 
+## Appels JavaScript et TypeScript
+
+Dans une classe, `this.m()` suit le propriétaire lexical, y compris depuis une
+fonction fléchée. Une classe abstraite expose ses signatures. Un appel peut
+pointer vers le contrat abstrait lorsque le corps exécuté reste indéterminé.
+Les méthodes homonymes de classes distinctes ont des identifiants distincts.
+Relancer `code-explorer analyze . --force` pour mettre à jour les index existants.
+
+`code-explorer path début arrivée --rel CALLS --max-depth 8` affiche un plus
+court chemin dirigé et les éléments qui justifient chaque arête. On peut
+utiliser aussi les identifiants exacts affichés par `context`. Le même outil
+est disponible dans le profil MCP `--all-tools`.
+
 ## Recherche en phrase
 
 Les mots vides anglais et français sont retirés de la requête seulement. Les noms
@@ -51,7 +64,7 @@ inscrits au registre. `mcp --repo <nom-ou-chemin>` fixe un défaut explicite ; l
 inscrit est conservé. Le chat web garde son périmètre de dépôt unique.
 
 Le catalogue par défaut contient 7 outils essentiels. `mcp --all-tools` active
-le catalogue complet de 27 outils d’analyse. `mcp --sfd-tools` ajoute trois
+le catalogue complet de 28 outils d’analyse. `mcp --sfd-tools` ajoute trois
 outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) au catalogue choisi
 et active leur exécution.
 L’API HTTP accepte la même activation explicite : `code-explorer serve --sfd-tools`.

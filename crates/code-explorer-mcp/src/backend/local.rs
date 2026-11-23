@@ -322,6 +322,7 @@ impl LocalBackend {
                     | "query"
                     | "context"
                     | "impact"
+                    | "path"
                     | "search_code"
                     | "read_file"
                     | "cypher"
@@ -790,6 +791,7 @@ impl LocalBackend {
             "query" => self.tool_query(args).await,
             "context" => self.tool_context(args).await,
             "impact" => self.tool_impact(args).await,
+            "path" => self.tool_path(args).await,
             "detect_changes" => self.tool_detect_changes(args).await,
             "rename" => self.tool_rename(args).await,
             "cypher" => self.tool_cypher(args).await,
@@ -826,6 +828,7 @@ impl LocalBackend {
             "query"
                 | "context"
                 | "impact"
+                | "path"
                 | "detect_changes"
                 | "rename"
                 | "cypher"
@@ -1234,6 +1237,71 @@ impl LocalBackend {
                 "durationMs": duration.as_millis() as u64,
                 "enrichment": enrichment
             }
+        }))
+    }
+
+    async fn tool_path(&mut self, args: &Value) -> Result<Value> {
+        let invalid = |reason: String| McpError::InvalidArguments {
+            tool: "path".into(),
+            reason,
+        };
+        let parameters = args
+            .as_object()
+            .ok_or_else(|| invalid("Parameters must be an object".into()))?;
+        for name in parameters.keys() {
+            if !matches!(name.as_str(), "from" | "to" | "rel" | "max_depth" | "repo") {
+                return Err(invalid(format!(
+                    "Unknown parameter '{name}'; use 'rel' for the relationship"
+                ))
+                .into());
+            }
+        }
+        if args.get("repo").is_some_and(|value| !value.is_string()) {
+            return Err(invalid("repo must be a string".into()).into());
+        }
+        let from = args
+            .get("from")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Missing required 'from' parameter".into()))?;
+        let to = args
+            .get("to")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Missing required 'to' parameter".into()))?;
+        let rel = match args.get("rel") {
+            None => "CALLS",
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| invalid("rel must be a relationship name".into()))?,
+        };
+        let relation = RelationshipType::from_str_type(rel)
+            .ok_or_else(|| invalid(format!("Unknown relationship '{rel}'")))?;
+        let max_depth = match args.get("max_depth") {
+            None => code_explorer_core::path::DEFAULT_MAX_DEPTH,
+            Some(value) => value
+                .as_u64()
+                .filter(|n| *n <= code_explorer_core::path::MAX_DEPTH as u64)
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "max_depth must be an integer between 0 and {}",
+                        code_explorer_core::path::MAX_DEPTH
+                    ))
+                })? as usize,
+        };
+        let snap_path = {
+            let entry = self.resolve_repo(args.get("repo").and_then(Value::as_str))?;
+            std::path::Path::new(&entry.storage_path).join("graph.bin")
+        };
+        let graph = self.load_cached_snapshot(&snap_path)?;
+        let result = code_explorer_core::path::find_path(&graph, from, to, relation, max_depth)
+            .map_err(|e| match e {
+                code_explorer_core::path::PathError::Ambiguous(ambiguity) => {
+                    McpError::AmbiguousSymbol(ambiguity)
+                }
+                other => invalid(other.to_string()),
+            })?;
+        Ok(json!({
+            "content": [{"type": "text", "text": serde_json::to_string_pretty(&result)?}],
+            "_meta": {"found": result.found, "relation": rel, "maxDepth": max_depth}
         }))
     }
 

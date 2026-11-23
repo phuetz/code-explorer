@@ -76,15 +76,9 @@ pub(super) fn post_parse(
                         let Some(name_node) = child.child_by_field_name("name") else {
                             continue;
                         };
-                        let Ok(method_name) = name_node.utf8_text(content) else {
+                        let Some(method_id) = function_id(name_node, &file.path, content) else {
                             continue;
                         };
-                        let method_id =
-                            generate_id("Function", &format!("{}:{}", file.path, method_name));
-                        // Key the edge on the owning type too, so two impls in one file
-                        // that both define e.g. `new` each get their own HasMethod edge.
-                        // (The target Function node is still shared across same-named
-                        // methods in a file — a pre-existing id-model limitation.)
                         let edge_id = format!(
                             "{}_{}_{}",
                             RelationshipType::HasMethod.as_str().to_lowercase(),
@@ -113,6 +107,27 @@ pub(super) fn post_parse(
             stack.push(child);
         }
     }
+}
+
+pub(super) fn function_id(name: tree_sitter::Node, path: &str, content: &[u8]) -> Option<String> {
+    let simple = name.utf8_text(content).ok()?;
+    let owner = name.parent().and_then(|function| {
+        let block = function.parent()?;
+        let container = block.parent()?;
+        match container.kind() {
+            "impl_item" => rust_impl_type_base_name(&container, content),
+            "trait_item" => container
+                .child_by_field_name("name")?
+                .utf8_text(content)
+                .ok(),
+            _ => None,
+        }
+    });
+    let qualified = match owner {
+        Some(owner) => format!("{path}:{owner}.{simple}"),
+        None => format!("{path}:{simple}"),
+    };
+    Some(generate_id("Function", &qualified))
 }
 
 /// Base type name of an `impl` block: the `type` field, unwrapping a `generic_type`
