@@ -2226,7 +2226,11 @@ fn reprise_docx_contains_rendered_mermaid_images() {
     let images: Vec<_> = (0..zip.len())
         .filter_map(|i| {
             let mut file = zip.by_index(i).unwrap();
-            if !file.name().starts_with("word/media/image") {
+            if !file
+                .name()
+                .expect("valid ZIP entry name")
+                .starts_with("word/media/image")
+            {
                 return None;
             }
             let mut bytes = Vec::new();
