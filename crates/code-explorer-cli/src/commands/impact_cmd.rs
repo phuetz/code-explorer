@@ -107,4 +107,7 @@ fn bfs_print(
     }
 
     println!("  Total {total_label}: {} symbols", result.total());
+    if result.total() == 0 {
+        println!("  Warning: 0 is not proof of absence; static analysis can miss relationships.");
+    }
 }

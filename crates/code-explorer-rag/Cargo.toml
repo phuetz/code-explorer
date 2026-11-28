@@ -20,7 +20,7 @@ pulldown-cmark = "0.9"
 base64 = "0.22"
 # DOCX ingestion (Open XML = ZIP + XML)
 zip.workspace = true
-quick-xml = "0.38"
+quick-xml = "0.41"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

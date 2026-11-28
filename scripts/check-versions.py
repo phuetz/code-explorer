@@ -36,6 +36,10 @@ def check(binary=None):
                 verify(f'{directory}/{filename}:root', data['packages']['']['version'])
     for filename in ['nexus-brain/src-tauri/tauri.conf.json', 'crates/code-explorer-desktop/tauri.conf.json']:
         verify(filename, json.loads((ROOT / filename).read_text())['version'])
+    verify('.claude-plugin/plugin.json', json.loads((ROOT / '.claude-plugin/plugin.json').read_text())['version'])
+    marketplace = json.loads((ROOT / '.claude-plugin/marketplace.json').read_text())
+    for plugin in marketplace['plugins']:
+        verify('.claude-plugin/marketplace.json:' + plugin['name'], plugin['version'])
     if binary:
         verify('--version', subprocess.check_output([str(Path(binary).resolve()), '--version'], text=True).strip().split()[-1])
     print(f'Version coherence: {len(checked)} checks passed ({expected})')

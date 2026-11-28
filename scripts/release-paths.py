@@ -34,7 +34,7 @@ def build_paths(root=ROOT, environ=None, username=None):
     # Les racines les plus spécifiques gagnent dans rustc (dernière règle).
     remaps = [{'from': source, 'to': target} for source, target in
               sorted(mappings.items(), key=lambda item: (len(item[0]), item[0]))]
-    names = {username if username is not None else getpass.getuser(), Path(root).name}
+    names = {username if username is not None else getpass.getuser()}
     markers = sorted(name for name in names if len(name) >= 3 and name.casefold() not in GENERIC_NAMES)
     filename = env.get('CODE_EXPLORER_PRIVATE_MARKERS_FILE')
     if filename:

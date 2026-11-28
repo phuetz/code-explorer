@@ -37,7 +37,7 @@ const readyState: LlmConfigState = {
     hosts: [
       {
         hostName: 'TAILNET-HOST',
-        dnsName: 'tailnet-host.tail2a752c.ts.net',
+        dnsName: 'tailnet-host.tail-example.ts.net',
         os: 'windows',
         tailscaleIp: '100.64.0.10',
         online: true,
@@ -45,7 +45,7 @@ const readyState: LlmConfigState = {
       },
       {
         hostName: 'workstation-linux',
-        dnsName: 'workstation-linux.tail2a752c.ts.net',
+        dnsName: 'workstation-linux.tail-example.ts.net',
         os: 'linux',
         tailscaleIp: '100.64.0.11',
         online: true,

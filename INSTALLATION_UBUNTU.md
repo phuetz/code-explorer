@@ -1,5 +1,7 @@
 # Installation de Code Explorer sur Ubuntu
 
+Le binaire Linux précompilé examiné lors de la recette exige GLIBC 2.39 ou plus ; vérifier séparément le binaire de la CI.
+
 Derniere mise a jour: 2026-05-11
 
 Ce guide decrit l'installation de Code Explorer sur une machine Ubuntu neuve. Il

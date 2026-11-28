@@ -868,6 +868,46 @@ pub fn resolve_calls(
         module_alias_map,
     );
 
+    // Package declarations are read from the Java syntax tree, not guessed from
+    // directory names. The unnamed package remains confined to its directory.
+    let java_trees: HashMap<&str, Tree> = file_entries
+        .iter()
+        .filter(|f| f.path.ends_with(".java"))
+        .filter_map(|f| {
+            let mut parser = Parser::new();
+            parser
+                .set_language(&crate::grammar::get_language(SupportedLanguage::Java))
+                .ok()?;
+            Some((f.path.as_str(), parser.parse(&f.content, None)?))
+        })
+        .collect();
+    let java_packages: HashMap<&str, String> = file_entries
+        .iter()
+        .filter(|f| f.path.ends_with(".java"))
+        .filter_map(|f| {
+            let root = java_trees.get(f.path.as_str())?.root_node();
+            let mut cursor = root.walk();
+            let package = root
+                .named_children(&mut cursor)
+                .find(|n| n.kind() == "package_declaration")
+                .and_then(|n| n.utf8_text(f.content.as_bytes()).ok())
+                .map(|text| {
+                    text.trim_start_matches("package")
+                        .trim()
+                        .trim_end_matches(';')
+                        .trim()
+                        .to_string()
+                })
+                .unwrap_or_else(|| {
+                    format!(
+                        "<unnamed:{}>",
+                        f.path.rsplit_once('/').map_or("", |(dir, _)| dir)
+                    )
+                });
+            Some((f.path.as_str(), package))
+        })
+        .collect();
+
     let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
     let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
@@ -934,6 +974,95 @@ pub fn resolve_calls(
     for call in &extracted.calls {
         ctx.enable_cache(&call.file_path);
         let evidence = call_site_evidence(call, &content_by_path, &mut line_offsets, graph);
+
+        // Resolve a qualified Java class call within its own package only when
+        // the class and member identify exactly one indexed definition.
+        if call.file_path.ends_with(".java") {
+            let receiver = call.receiver_name.as_deref().or_else(|| {
+                let offset = call.start_byte?;
+                let mut node = java_trees
+                    .get(call.file_path.as_str())?
+                    .root_node()
+                    .descendant_for_byte_range(offset, offset + 1)?;
+                while node.kind() != "method_invocation" || node.start_byte() != offset {
+                    node = node.parent()?;
+                }
+                node.child_by_field_name("object")?
+                    .utf8_text(content_by_path.get(call.file_path.as_str())?.as_bytes())
+                    .ok()
+            });
+            if let Some(receiver) = receiver.filter(|name| {
+                // An explicit import can name another class with the same simple
+                // name; leave that case to the existing import resolver.
+                let imported = java_trees.get(call.file_path.as_str()).is_some_and(|tree| {
+                    let root = tree.root_node();
+                    let mut cursor = root.walk();
+                    let found = root.named_children(&mut cursor).any(|node| {
+                        node.kind() == "import_declaration"
+                            && node
+                                .utf8_text(content_by_path[call.file_path.as_str()].as_bytes())
+                                .ok()
+                                .is_some_and(|text| {
+                                    let import = text
+                                        .trim_start_matches("import")
+                                        .trim()
+                                        .trim_end_matches(';')
+                                        .trim();
+                                    !import.starts_with("static ")
+                                        && import.rsplit('.').next() == Some(*name)
+                                })
+                    });
+                    found
+                });
+                !imported
+                    && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            }) {
+                let candidates: Vec<_> = symbol_table
+                    .lookup_global(&call.called_name)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|def| {
+                        def.symbol_type == NodeLabel::Method
+                            && !crosses_into_tests(&call.file_path, &def.file_path)
+                            && java_packages.get(call.file_path.as_str()).is_some()
+                            && java_packages.get(call.file_path.as_str())
+                                == java_packages.get(def.file_path.as_str())
+                            && def
+                                .owner_id
+                                .as_ref()
+                                .and_then(|id| graph.get_node(id))
+                                .is_some_and(|owner| owner.properties.name == receiver)
+                            && call
+                                .arg_count
+                                .zip(def.parameter_count)
+                                .is_none_or(|(a, b)| a == b)
+                    })
+                    .collect();
+                if let [target] = candidates.as_slice() {
+                    let edge_id =
+                        format!("calls_java_package_{}_{}", call.source_id, target.node_id);
+                    if graph.get_relationship(&edge_id).is_none() {
+                        graph.add_relationship(GraphRelationship {
+                            id: edge_id,
+                            source_id: call.source_id.clone(),
+                            target_id: target.node_id.clone(),
+                            rel_type: RelationshipType::Calls,
+                            confidence: 0.85,
+                            reason: format!(
+                                "java-same-package:{receiver}:{} @ {evidence}",
+                                call.called_name
+                            ),
+                            step: None,
+                        });
+                        edge_count += 1;
+                    }
+                    continue;
+                }
+            }
+        }
 
         if call.file_path.ends_with(".go") {
             let (candidates, confidence, reason) = go_index.resolve(call, symbol_table, graph);

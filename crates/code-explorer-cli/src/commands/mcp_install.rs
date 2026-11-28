@@ -105,6 +105,7 @@ fn install_claude_project(exe_path: &str) -> anyhow::Result<()> {
     println!("  Created: {}", mcp_json_path.display());
     println!();
     println!("Restart Claude Code to pick up the new MCP server.");
+    println!("Note: .mcp.json contains this machine’s executable path; review it before committing or sharing.");
 
     Ok(())
 }

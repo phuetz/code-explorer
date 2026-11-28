@@ -1,6 +1,6 @@
 # Code Explorer
 
-Version 0.2.2 · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
+Version 0.2.3 · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
 
 Code Explorer construit une carte locale d’un dépôt : fichiers, symboles, imports,
 appels et héritage. Sa CLI et son serveur MCP permettent de chercher une définition,
@@ -37,6 +37,10 @@ version :
 | Lien d’import fichier → fichier | Python, JavaScript, TypeScript, Java, Rust, C, C++, Ruby |
 | Lien d’import fichier → fichier via un espace de noms PSR-4 | PHP |
 | Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, Swift : l’appel reste résolu |
+
+Java : les cas vérifiés couvrent une classe importée explicitement depuis un autre paquet et des appels statiques de classe dans le même paquet ou le même dossier sans paquet. Les appels sur instance et les imports statiques peuvent manquer. Un résultat `impact` nul ne prouve pas l’absence d’appelants.
+
+Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binaire produit par la CI doit être vérifié séparément.
 
 Razor : la page est indexée, mais un appel d’une vue `.cshtml` vers une méthode
 C# n’est pas encore relié. Pour ASP.NET, Code Explorer relève aussi contrôleurs,
@@ -175,7 +179,7 @@ Le [banc des appelants Go](docs/bench/ollama-callers.md) fournit un corpus épin
 un oracle et les commandes de comptage. Le [résultat versionné](docs/bench/ollama-callers-results.json)
 compare une seule question sur Ollama :
 
-| Texte compté | 0.2.1 | 0.3.0 | Unité |
+| Texte compté | 0.2.1 historique | 0.3.0 historique | Unité |
 |---|---:|---:|---|
 | Réponse MCP `context` | 2 071 | 3 739 | jetons `o200k_base` |
 | Réponse CLI `context` | 403 | 1 890 | jetons `o200k_base` |

@@ -29,6 +29,7 @@ def package(binary, output, path_policy=None):
         with gzip.GzipFile(fileobj=stream, mode='wb', filename='', mtime=0) as compressed:
             with tarfile.open(fileobj=compressed, mode='w', dereference=True) as archive:
                 archive.add(binary, arcname='code-explorer', filter=portable_metadata)
+                archive.add(ROOT / 'README-RELEASE.md', arcname='README.md', filter=portable_metadata)
                 for name in files:
                     archive.add(ROOT / name, arcname=name, filter=portable_metadata)
     print(f'Paquet candidat (non publié) : {output}')

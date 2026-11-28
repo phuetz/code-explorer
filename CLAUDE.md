@@ -75,7 +75,7 @@ cargo clippy --workspace
 
 ```
 code-explorer-cli (binary: "code-explorer")
-  ├── code-explorer-mcp        (MCP server: 7 tools by default, 30 with --all-tools --sfd-tools; stdio/HTTP transport, JSON-RPC 2.0)
+  ├── code-explorer-mcp        (MCP server: 7 tools by default, 31 with --all-tools --sfd-tools; stdio/HTTP transport, JSON-RPC 2.0)
   ├── code-explorer-search      (Hybrid search: BM25 + optional ONNX semantic + RRF fusion)
   ├── code-explorer-db          (Database adapter: InMemory backend or optional KuzuDB)
   ├── code-explorer-ingest      (7 static phases plus optional enrichment as phase 8, parallel with rayon)
@@ -121,7 +121,7 @@ Uses rayon for parallel file processing with a 20MB chunk budget and LRU AST cac
 
 **Search** (`code-explorer-search`): Reciprocal Rank Fusion (K=60) merging BM25 lexical results with optional ONNX-based semantic embeddings. Optional LLM reranker (`reranker-llm` feature) post-processes top-K candidates by sending them to an OpenAI-compatible endpoint (reuses `~/.codeexplorer/chat-config.json`). Gracefully degrades without any optional feature.
 
-**MCP** (`code-explorer-mcp`): Implements MCP protocol version 2024-11-05. Thirty tools dispatched in `backend/local.rs`:
+**MCP** (`code-explorer-mcp`): Implements MCP protocol version 2024-11-05. Thirty-one tools dispatched in `backend/local.rs`:
 - **Graph & query**: `list_repos`, `query`, `context`, `impact`, `detect_changes`, `rename`, `cypher`, `search_code`, `read_file`, `find_cycles`, `find_similar_code`
 - **Analytics**: `hotspots`, `coupling`, `ownership`, `coverage`, `diagram`, `report`, `analyze_execution_trace`, `get_complexity`
 - **Codebase introspection**: `list_todos`, `list_endpoints`, `list_db_tables`, `list_env_vars`, `get_endpoint_handler`

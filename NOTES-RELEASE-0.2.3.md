@@ -1,4 +1,4 @@
-# Code Explorer 0.2.2
+# Code Explorer 0.2.3
 
 Cette version élargit l’analyse des dépôts et rend ses limites plus visibles.
 
@@ -16,8 +16,8 @@ Cette version élargit l’analyse des dépôts et rend ses limites plus visible
 
 Le workflow prépare Linux x86_64, macOS Apple Silicon et Windows x86_64, avec notices de dépendances, sommes SHA-256 et attestations. Vérifier la présence effective de chaque archive sur cette release avant téléchargement.
 
-La reprise Windows a vérifié les 325 tests unitaires CLI, dont le calcul du retard de l’index, et les 59 tests Python (4 ignorés). Sur Linux x86_64, la suite Rust couvre aussi la réutilisation du cache quand une mise à jour retire le nom de l’exécutable en cours d’analyse. La découverte Python y compte 59 tests, dont 8 ignorés, sans échec. Les diagnostics natifs macOS sont remappés sans changer la taille du binaire ; les chemins privés restent refusés. Aucun gain de performance chiffré n’est revendiqué ici.
+La validation du 27 novembre sur la révision précédente a réussi : 90 tests Python (8 ignorés) sur Linux et la suite Rust Windows sur host-b. Les résultats de la présente version doivent être confirmés par sa recette propre. Le binaire Linux examiné exige GLIBC 2.39 ; celui de la CI doit encore être contrôlé.
 
 ## Limites
 
-La suite complète Windows reste en échec sur deux tests DPAPI dans le contexte de validation utilisé. Le binaire macOS lié et la recette finale des trois plateformes restent à confirmer avant publication. Le build release Windows réussit localement avec et sans la préparation des dossiers ort-sys : le rouge historique lié aux liens symboliques du runner CI n’a pas été reproduit par ce build local ; la régression est couverte par des tests synthétiques. Mac Intel, Windows ARM64, installateurs et SmartScreen ne sont pas validés par cette reprise. Les candidats au code mort demandent une revue humaine ; voir `docs/AUDIT-REPORT.md` et `docs/windows-export.md`.
+Le binaire macOS lié et la recette finale des trois plateformes restent à confirmer avant publication. Le build release Windows réussit localement avec et sans la préparation des dossiers ort-sys : le rouge historique lié aux liens symboliques du runner CI n’a pas été reproduit par ce build local ; la régression est couverte par des tests synthétiques. Mac Intel, Windows ARM64, installateurs et SmartScreen ne sont pas validés par cette reprise. Les candidats au code mort demandent une revue humaine ; voir `docs/AUDIT-REPORT.md` et `docs/windows-export.md`.

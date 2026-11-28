@@ -1405,6 +1405,7 @@ impl LocalBackend {
             }],
             "_meta": {
                 "hint": hints::hint_for("impact"),
+                "warning": "A zero count is not proof of absence; static analysis can miss relationships.",
                 "target": target,
                 "direction": direction,
                 "maxDepth": max_depth,
