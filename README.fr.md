@@ -40,6 +40,8 @@ version :
 
 Pour Java, `impact` retrouve les appels simples sur une classe du même paquet, une classe importée explicitement, une variable locale ou un champ de type déclaré. Il reconnaît aussi les imports statiques explicites. Les portées imbriquées, les motifs, l’héritage, les surcharges et les appels chaînés peuvent laisser des appelants hors du graphe. Un résultat nul ne garantit pas l’absence d’appelants.
 
+Sur Linux, l’indexation d’Apache Commons Lang 3.14.0 avec quatre threads a atteint un pic de mémoire résidente de 300 Mio (médiane de trois indexations complètes, historique Git exclu).
+
 Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binaire produit par la CI doit être vérifié séparément.
 
 Razor : la page est indexée, mais un appel d’une vue `.cshtml` vers une méthode
