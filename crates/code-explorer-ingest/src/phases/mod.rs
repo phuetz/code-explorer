@@ -13,6 +13,7 @@ pub mod file_type;
 pub(crate) mod go_calls;
 pub mod heritage;
 pub mod imports;
+pub(crate) mod java_calls;
 pub mod llm_enrichment;
 pub mod local_enrichment;
 pub mod parsing;

@@ -300,3 +300,77 @@ async fn unambiguous_static_enum_method_remains_resolved() {
             && r.source_id == "Method:App.java:run"
             && r.target_id == "Method:Color.java:parse"));
 }
+
+/// Owners checked with javac --release 21 and javap -c. For flow-sensitive
+/// bindings the index may abstain. A homonymous method is never acceptable.
+#[tokio::test]
+async fn java_shadowing_matches_bytecode_or_abstains() {
+    let cases = [
+        ("simple field", "int run() { return item.total(); }", "Order", true),
+        ("enhanced for", "int run(Invoice[] all) { for (Invoice item : all) { return item.total(); } return 0; }", "Invoice", true),
+        ("for initializer", "int run() { for (Invoice item = new Invoice();;) { return item.total(); } }", "Invoice", true),
+        ("try resource", "int run() { try (Invoice item = new Invoice()) { return item.total(); } }", "Invoice", false),
+        ("instanceof", "int run(Object o) { if (o instanceof Invoice item) return item.total(); return 0; }", "Invoice", false),
+        ("catch", "int run() { try { return 0; } catch (Boom item) { return item.total(); } }", "Boom", false),
+        ("switch block", "int run(int k) { switch(k) { case 1: Invoice item = new Invoice(); return item.total(); default: return 0; } }", "Invoice", false),
+        ("switch pattern", "int run(Object o) { return switch(o) { case Invoice item -> item.total(); default -> 0; }; }", "Invoice", false),
+        ("anonymous field", "Object run() { return new Object() { Invoice item; int go() { return item.total(); } }; }", "Invoice", false),
+        ("anonymous capture", "Runnable make() { Invoice item = new Invoice(); return new Runnable() { public void run() { item.total(); } }; }", "Invoice", false),
+        ("nested type", "static class Order { int total() { return 2; } } int run(Order o) { return o.total(); }", "App", true),
+        ("type parameter", "int run() { return item.total(); }", "Invoice", false),
+        ("static nested type", "static class Helper { static int total() { return 2; } } int run() { return Helper.total(); }", "App", true),
+        ("inherited field", "int run() { return Item.total(); }", "Invoice", false),
+        ("nested inherited field", "class Inner extends Base { int run() { return item.total(); } }", "Invoice", false),
+        ("record pattern", "int run(Object o) { if (o instanceof Box(Invoice item)) return item.total(); return 0; }", "Invoice", false),
+        ("flow after guard", "int run(Object o) { if (!(o instanceof Invoice item)) return 0; return item.total(); }", "Invoice", false),
+    ];
+    for (case, member, owner, required) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let header = match case {
+            "type parameter" => "class App<Order extends Invoice> { Order item;",
+            "inherited field" => "class App extends Base {",
+            _ => "class App { Order item;",
+        };
+        let app = format!("{header} {member} }}");
+        for (file, source) in [
+            ("App", app.as_str()),
+            ("Order", "class Order { int total() { return 1; } }"),
+            ("Invoice", "class Invoice implements AutoCloseable { int total() { return 2; } public void close() {} }"),
+            ("Boom", "class Boom extends RuntimeException { int total() { return 3; } }"),
+            ("Helper", "class Helper { static int total() { return 4; } }"),
+            ("Item", "class Item { static int total() { return 5; } }"),
+            ("Base", "class Base { Invoice Item; Invoice item; }"),
+            ("Box", "record Box(Invoice inner) {}"),
+        ] {
+            fs::write(tmp.path().join(format!("{file}.java")), source).unwrap();
+        }
+        let graph = run_pipeline(
+            tmp.path(),
+            None,
+            PipelineOptions {
+                skip_git: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .graph;
+        let targets: Vec<_> = graph
+            .iter_relationships()
+            .filter(|r| {
+                r.rel_type == RelationshipType::Calls
+                    && r.source_id.contains(":App.java")
+                    && r.target_id.ends_with(":total")
+            })
+            .map(|r| &r.target_id)
+            .collect();
+        let expected = format!("Method:{owner}.java:total");
+        assert!(
+            targets.iter().all(|id| **id == expected),
+            "{case}: {targets:?}, expected {expected} or no edge"
+        );
+        if required {
+            assert_eq!(targets, [&expected], "{case}");
+        }
+    }
+}

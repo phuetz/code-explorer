@@ -38,7 +38,7 @@ version :
 | Lien d’import fichier → fichier via un espace de noms PSR-4 | PHP |
 | Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, Swift : l’appel reste résolu |
 
-Java : les cas vérifiés couvrent une classe importée explicitement depuis un autre paquet et des appels statiques de classe dans le même paquet ou le même dossier sans paquet. Les appels sur instance à type simple et les imports statiques explicites sont aussi pris en charge ; les types complexes, héritages, surcharges et appels chaînés peuvent manquer ou rester ambigus. Un résultat `impact` nul ne prouve pas l’absence d’appelants. Une mesure sur commons-lang de la première implémentation a montré environ 53 % de mémoire résidente supplémentaire et 35 % de CPU utilisateur en plus ; la version corrigée n’a pas encore été remesurée.
+Pour Java, `impact` retrouve les appels simples sur une classe du même paquet, une classe importée explicitement, une variable locale ou un champ de type déclaré. Il reconnaît aussi les imports statiques explicites. Les portées imbriquées, les motifs, l’héritage, les surcharges et les appels chaînés peuvent laisser des appelants hors du graphe. Un résultat nul ne garantit pas l’absence d’appelants.
 
 Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binaire produit par la CI doit être vérifié séparément.
 
