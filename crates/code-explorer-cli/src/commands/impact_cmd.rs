@@ -65,6 +65,8 @@ pub async fn run(
         bfs_print(&graph, &impact.upstream, "potentially impacted");
     }
 
+    println!("Warning: results may be incomplete; 0 is not proof of absence because static analysis can miss relationships.");
+
     Ok(())
 }
 
@@ -107,7 +109,4 @@ fn bfs_print(
     }
 
     println!("  Total {total_label}: {} symbols", result.total());
-    if result.total() == 0 {
-        println!("  Warning: 0 is not proof of absence; static analysis can miss relationships.");
-    }
 }

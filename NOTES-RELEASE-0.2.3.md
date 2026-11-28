@@ -4,19 +4,14 @@ Cette version élargit l’analyse des dépôts et rend ses limites plus visible
 
 ## Ce qui change
 
-- Résolution des appels Rust qualifiés, des interfaces C# et des imports TypeScript en monorepo ; détection des routes Django.
-- Recherche par nom exact, sous-mots camelCase et accents ; constantes et fonctions shell recherchables. Les extraits devenus décalés sont signalés.
-- Sept outils MCP par défaut, avec sélection explicite du dépôt en cas d’ambiguïté et indications de fraîcheur et de troncature.
-- Rapports d’audit HTML, Markdown, PDF et JSON : cycles, complexité, points chauds, couplage et candidats au code mort, avec annotations des faux positifs.
-- Fraîcheur fondée sur les sources, y compris non commitées ; `watch` conserve les relations des fichiers inchangés et les exclusions choisies.
-- Exports avec Mermaid local, corrections des listes et tableaux DOCX, lanceurs Windows réparés.
-- `serve` exige un jeton, y compris en local ; clés séparées par fournisseur, sandbox Chromium et erreurs DPAPI explicites.
+- Résolution Java améliorée pour certains appels de classe du même paquet ; l’analyse reste partielle et `impact` indique que des relations peuvent manquer.
+- Avertissements d’impact affichés dans la CLI et dans les réponses MCP ; diagnostics d’export et outils de vérification corrigés.
+- Dépendances de lecture DOCX et de connexions TLS mises à jour ; notices tierces actualisées.
+- Archives accompagnées d’un guide, contrôle des versions du greffon et chemins de construction mieux vérifiés.
 
 ## Distribution et vérifications
 
-Le workflow prépare Linux x86_64, macOS Apple Silicon et Windows x86_64, avec notices de dépendances, sommes SHA-256 et attestations. Vérifier la présence effective de chaque archive sur cette release avant téléchargement.
-
-La validation du 27 novembre sur la révision précédente a réussi : 90 tests Python (8 ignorés) sur Linux et la suite Rust Windows sur host-b. Les résultats de la présente version doivent être confirmés par sa recette propre. Le binaire Linux examiné exige GLIBC 2.39 ; celui de la CI doit encore être contrôlé.
+Le workflow prépare des archives Linux x86_64, macOS Apple Silicon et Windows x86_64. Vérifiez les fichiers et attestations effectivement disponibles avant téléchargement. Le binaire Linux examiné exige GLIBC 2.39 ; celui construit par la CI doit être vérifié séparément.
 
 ## Limites
 

@@ -8,8 +8,8 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "2e63b75b3847354a6802ffc1402c37986db0dbee948004324b329330ac056866",
-    "Cargo.toml": "0e5a5aa35f9c5b930786fc33ee4216dc93ff614c1fb0c1b087ed0324bb0e3e6f",
+    "Cargo.lock": "3a97c1e2f84df85efc648d636c43a7b753aa8b7db713e24d5936870dd7e58b27",
+    "Cargo.toml": "b77360df3a088cae118b4962beb6a610a0423e29f5fbfd9d7a3ec670ed9bfcf4",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
     "crates/code-explorer-cli/Cargo.toml": "9752511e2d53a124d9b55e64729584e4c337551bc3fdcf466259609b069ebdb3",
@@ -31,7 +31,7 @@
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
     "docs/RELEASE-LICENSES.md": "cfd2ddd28b73aa838fcb7b1e3cd88bc4691c2a099618e4fd69772d4748275737",
     "export-runtime/package-lock.json": "04cb40d645d7514d2aa28fa9181570d7af4cee9bc1a00aff77a06aec215b07d2",
-    "licenses/cargo-excluded.json": "0fcfa56f77cea168f39b1074af9d442f0e2c11de57a9c5854efc70ff5c19eb19",
+    "licenses/cargo-excluded.json": "14dc785b2e8075790343359c39579ab7c0488fb75c1382fe3e379311ca9677dd",
     "scripts/build-release-cli.py": "e68b666b3153d81dcee09dede65efb268a3bd04275a8125cd5d813828b1a01cb",
     "scripts/build-release.py": "0634af4d72454e6aa9c3c1d16d1107665015f2c90dc5e6e56cdfbcdbe3eacb3d",
     "scripts/package-release.py": "855a7cdf597e451ccde6c4bdd7f00b2e55b83567b7e5b7248284950c81965187",
@@ -41,39 +41,8 @@
     "scripts/release-licenses.py": "300ff5bd007bd9edbba9142856b060b6dd8e5d8960843d91dbf0806b67ce0d79",
     "scripts/release-paths.py": "58d48e9738aee9096a5fa9850ba8ce6a2cdb1c41eddc6f852d6400e5f7e31ecb"
   },
-  "notices_sha256": "464334d55dafa48b7418a3bf3295c5a8a86c6811b1f92f9d0f625a58a40320bf",
+  "notices_sha256": "9ed79b087b02052afcb53a0a069591df7182208b506fe5fb6a5553d3a0c304cf",
   "components": [
-    {
-      "ecosystem": "cargo",
-      "name": "adler2",
-      "version": "2.0.1",
-      "license": "0BSD OR MIT OR Apache-2.0",
-      "selected": "MIT",
-      "targets": [
-        "aarch64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "x86_64-unknown-linux-gnu"
-      ],
-      "source": "https://crates.io/api/v1/crates/adler2/2.0.1/download",
-      "crate_sha256": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
-      "source_revision": "89a031a0f42eeff31c70dc598b398cbf31f1680f",
-      "source_dirty": false,
-      "repository": "https://github.com/oyvindln/adler2",
-      "documents": [
-        {
-          "source": "crate:adler2@2.0.1/LICENSE-0BSD",
-          "sha256": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17"
-        },
-        {
-          "source": "crate:adler2@2.0.1/LICENSE-APACHE",
-          "sha256": "56a24963c5251611729d1b6cdd6510dd409e7a7a4ddb1955cd319c3a50678b31"
-        },
-        {
-          "source": "crate:adler2@2.0.1/LICENSE-MIT",
-          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
-        }
-      ]
-    },
     {
       "ecosystem": "cargo",
       "name": "ahash",
@@ -829,25 +798,25 @@
     {
       "ecosystem": "cargo",
       "name": "cfg_aliases",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "license": "MIT",
       "selected": "MIT",
       "targets": [
         "aarch64-apple-darwin",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/cfg_aliases/0.2.1/download",
-      "crate_sha256": "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724",
-      "source_revision": "3d55ba79872b61265a7176110a5200df0c9d9e54",
+      "source": "https://crates.io/api/v1/crates/cfg_aliases/0.2.2/download",
+      "crate_sha256": "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527",
+      "source_revision": "e069ce61e00fee423ac1dbe6a897f228f1774716",
       "source_dirty": false,
       "repository": "https://github.com/katharostech/cfg_aliases",
       "documents": [
         {
-          "source": "crate:cfg_aliases@0.2.1/LICENSE",
+          "source": "crate:cfg_aliases@0.2.2/LICENSE",
           "sha256": "31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812"
         },
         {
-          "source": "crate:cfg_aliases@0.2.1/NOTICES.md",
+          "source": "crate:cfg_aliases@0.2.2/NOTICES.md",
           "sha256": "1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee"
         }
       ]
@@ -3806,7 +3775,7 @@
     {
       "ecosystem": "cargo",
       "name": "libc",
-      "version": "0.2.183",
+      "version": "0.2.191",
       "license": "MIT OR Apache-2.0",
       "selected": "MIT",
       "targets": [
@@ -3814,18 +3783,18 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/libc/0.2.183/download",
-      "crate_sha256": "b5b646652bf6661599e1da8901b3b9522896f01e736bad5f723fe7a3a27f899d",
-      "source_revision": "5660e6fc058d1c6c27788e3ea2bc7d3e79d3c22d",
+      "source": "https://crates.io/api/v1/crates/libc/0.2.191/download",
+      "crate_sha256": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+      "source_revision": "ccc2ff4aaab962f7fde7b8edda7379c045b1ca12",
       "source_dirty": false,
       "repository": "https://github.com/rust-lang/libc",
       "documents": [
         {
-          "source": "crate:libc@0.2.183/LICENSE-APACHE",
+          "source": "crate:libc@0.2.191/LICENSE-APACHE",
           "sha256": "b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e"
         },
         {
-          "source": "crate:libc@0.2.183/LICENSE-MIT",
+          "source": "crate:libc@0.2.191/LICENSE-MIT",
           "sha256": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"
         }
       ]
@@ -4276,41 +4245,6 @@
     },
     {
       "ecosystem": "cargo",
-      "name": "miniz_oxide",
-      "version": "0.8.9",
-      "license": "MIT OR Zlib OR Apache-2.0",
-      "selected": "MIT",
-      "targets": [
-        "aarch64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "x86_64-unknown-linux-gnu"
-      ],
-      "source": "https://crates.io/api/v1/crates/miniz_oxide/0.8.9/download",
-      "crate_sha256": "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316",
-      "source_revision": "44e43c7786e379b2b1a7fde4aa0e63be719e583d",
-      "source_dirty": false,
-      "repository": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
-      "documents": [
-        {
-          "source": "crate:miniz_oxide@0.8.9/LICENSE",
-          "sha256": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b"
-        },
-        {
-          "source": "crate:miniz_oxide@0.8.9/LICENSE-APACHE.md",
-          "sha256": "bb28c48e3e078166e91cfc2b6db7ffebb8a0973b9e23b3df060561292d8d69ec"
-        },
-        {
-          "source": "crate:miniz_oxide@0.8.9/LICENSE-MIT.md",
-          "sha256": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d"
-        },
-        {
-          "source": "crate:miniz_oxide@0.8.9/LICENSE-ZLIB.md",
-          "sha256": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39"
-        }
-      ]
-    },
-    {
-      "ecosystem": "cargo",
       "name": "mio",
       "version": "1.1.1",
       "license": "MIT",
@@ -4508,6 +4442,27 @@
       "documents": [
         {
           "source": "crate:nix@0.30.1/LICENSE",
+          "sha256": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
+        }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "nix",
+      "version": "0.31.4",
+      "license": "MIT",
+      "selected": "MIT",
+      "targets": [
+        "aarch64-apple-darwin"
+      ],
+      "source": "https://crates.io/api/v1/crates/nix/0.31.4/download",
+      "crate_sha256": "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7",
+      "source_revision": "e9cde51b62589b375c4db3d2c706d2bcb0147472",
+      "source_dirty": false,
+      "repository": "https://github.com/nix-rust/nix",
+      "documents": [
+        {
+          "source": "crate:nix@0.31.4/LICENSE",
           "sha256": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
         }
       ]
@@ -8122,6 +8077,33 @@
     },
     {
       "ecosystem": "cargo",
+      "name": "typed-path",
+      "version": "0.12.4",
+      "license": "MIT OR Apache-2.0",
+      "selected": "MIT",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "source": "https://crates.io/api/v1/crates/typed-path/0.12.4/download",
+      "crate_sha256": "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c",
+      "source_revision": "2b35969073aba78506455e3add808b1514a0f368",
+      "source_dirty": false,
+      "repository": "https://github.com/chipsenkbeil/typed-path",
+      "documents": [
+        {
+          "source": "crate:typed-path@0.12.4/LICENSE-APACHE",
+          "sha256": "b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e"
+        },
+        {
+          "source": "crate:typed-path@0.12.4/LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
       "name": "typenum",
       "version": "1.19.0",
       "license": "MIT OR Apache-2.0",
@@ -9331,7 +9313,7 @@
     {
       "ecosystem": "cargo",
       "name": "zip",
-      "version": "2.4.2",
+      "version": "9.0.5",
       "license": "MIT",
       "selected": "MIT",
       "targets": [
@@ -9339,15 +9321,38 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/zip/2.4.2/download",
-      "crate_sha256": "fabe6324e908f85a1c52063ce7aa26b68dcb7eb6dbc83a2d148403c9bc3eba50",
-      "source_revision": "2283915c1e03477ce7cf9e6a0cfb92408c6108ec",
+      "source": "https://crates.io/api/v1/crates/zip/9.0.5/download",
+      "crate_sha256": "6e04976da629d3b04204ba8105b396a193af8ad2583b2c79bfb3ab8af580a11e",
+      "source_revision": "0123ed144cfa7d672dae78b79a034d8900f9aaeb",
       "source_dirty": false,
-      "repository": "https://github.com/zip-rs/zip2.git",
+      "repository": "https://github.com/zip-rs/zip2",
       "documents": [
         {
-          "source": "crate:zip@2.4.2/LICENSE",
-          "sha256": "13f16f8435b4242f494f038d761bd99c5af70395aa39274bd287d22c4d35c3b7"
+          "source": "crate:zip@9.0.5/LICENSE",
+          "sha256": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
+        }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "zlib-rs",
+      "version": "0.6.9",
+      "license": "Zlib",
+      "selected": "Zlib",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "source": "https://crates.io/api/v1/crates/zlib-rs/0.6.9/download",
+      "crate_sha256": "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac",
+      "source_revision": "a80e353ad5e4848c0b6208ccb950ca5eb26e632c",
+      "source_dirty": false,
+      "repository": "https://github.com/trifectatechfoundation/zlib-rs",
+      "documents": [
+        {
+          "source": "crate:zlib-rs@0.6.9/LICENSE",
+          "sha256": "ae078f5c300de75464ac3feafe98111bd27ce41d226d95d30adc280479517ac2"
         }
       ]
     },

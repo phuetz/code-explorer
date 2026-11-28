@@ -5,14 +5,6 @@ Cargo: union of normal/build closures for the three release targets, including b
 Mermaid: conservative locked runtime closure, including dependencies possibly eliminated by bundling.
 Playwright npm: restored by the Windows installer; browser binaries and arbitrary DLLs are NOT covered.
 
-cargo: adler2@2.0.1
-Declared: 0BSD OR MIT OR Apache-2.0
-Selected: MIT
-Source: https://crates.io/api/v1/crates/adler2/2.0.1/download
-  TEXT 861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17 — crate:adler2@2.0.1/LICENSE-0BSD
-  TEXT 56a24963c5251611729d1b6cdd6510dd409e7a7a4ddb1955cd319c3a50678b31 — crate:adler2@2.0.1/LICENSE-APACHE
-  TEXT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 — crate:adler2@2.0.1/LICENSE-MIT
-
 cargo: ahash@0.8.12
 Declared: MIT OR Apache-2.0
 Selected: MIT
@@ -209,12 +201,12 @@ Source: https://crates.io/api/v1/crates/cfg-if/1.0.4/download
   TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4 — crate:cfg-if@1.0.4/LICENSE-APACHE
   TEXT 378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397 — crate:cfg-if@1.0.4/LICENSE-MIT
 
-cargo: cfg_aliases@0.2.1
+cargo: cfg_aliases@0.2.2
 Declared: MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/cfg_aliases/0.2.1/download
-  TEXT 31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812 — crate:cfg_aliases@0.2.1/LICENSE
-  TEXT 1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee — crate:cfg_aliases@0.2.1/NOTICES.md
+Source: https://crates.io/api/v1/crates/cfg_aliases/0.2.2/download
+  TEXT 31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812 — crate:cfg_aliases@0.2.2/LICENSE
+  TEXT 1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee — crate:cfg_aliases@0.2.2/NOTICES.md
 
 cargo: chrono@0.4.44
 Declared: MIT OR Apache-2.0
@@ -987,12 +979,12 @@ Source: https://crates.io/api/v1/crates/lazy_static/1.5.0/download
   TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4 — crate:lazy_static@1.5.0/LICENSE-APACHE
   TEXT 0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720 — crate:lazy_static@1.5.0/LICENSE-MIT
 
-cargo: libc@0.2.183
+cargo: libc@0.2.191
 Declared: MIT OR Apache-2.0
 Selected: MIT
-Source: https://crates.io/api/v1/crates/libc/0.2.183/download
-  TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e — crate:libc@0.2.183/LICENSE-APACHE
-  TEXT 123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e — crate:libc@0.2.183/LICENSE-MIT
+Source: https://crates.io/api/v1/crates/libc/0.2.191/download
+  TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e — crate:libc@0.2.191/LICENSE-APACHE
+  TEXT 123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e — crate:libc@0.2.191/LICENSE-MIT
 
 cargo: libsqlite3-sys@0.30.1
 Declared: MIT
@@ -1110,15 +1102,6 @@ Source: https://crates.io/api/v1/crates/minimal-lexical/0.2.1/download
   TEXT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 — crate:minimal-lexical@0.2.1/LICENSE-MIT
   TEXT dbe1fff0fb1314b6af94f161511406275cf01c5a32441fbf24528a57a051d599 — crate:minimal-lexical@0.2.1/LICENSE.md
 
-cargo: miniz_oxide@0.8.9
-Declared: MIT OR Zlib OR Apache-2.0
-Selected: MIT
-Source: https://crates.io/api/v1/crates/miniz_oxide/0.8.9/download
-  TEXT 4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b — crate:miniz_oxide@0.8.9/LICENSE
-  TEXT bb28c48e3e078166e91cfc2b6db7ffebb8a0973b9e23b3df060561292d8d69ec — crate:miniz_oxide@0.8.9/LICENSE-APACHE.md
-  TEXT 799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d — crate:miniz_oxide@0.8.9/LICENSE-MIT.md
-  TEXT 0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39 — crate:miniz_oxide@0.8.9/LICENSE-ZLIB.md
-
 cargo: mio@1.1.1
 Declared: MIT
 Selected: MIT
@@ -1171,6 +1154,12 @@ Declared: MIT
 Selected: MIT
 Source: https://crates.io/api/v1/crates/nix/0.30.1/download
   TEXT 66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70 — crate:nix@0.30.1/LICENSE
+
+cargo: nix@0.31.4
+Declared: MIT
+Selected: MIT
+Source: https://crates.io/api/v1/crates/nix/0.31.4/download
+  TEXT 66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70 — crate:nix@0.31.4/LICENSE
 
 cargo: nom@7.1.3
 Declared: MIT
@@ -2113,6 +2102,13 @@ Selected: MIT
 Source: https://crates.io/api/v1/crates/try-lock/0.2.5/download
   TEXT 8b62775bacdfa5ae8390519b7cdf7ab7d6c53f008981f1b9abd6135ef745b67e — crate:try-lock@0.2.5/LICENSE
 
+cargo: typed-path@0.12.4
+Declared: MIT OR Apache-2.0
+Selected: MIT
+Source: https://crates.io/api/v1/crates/typed-path/0.12.4/download
+  TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e — crate:typed-path@0.12.4/LICENSE-APACHE
+  TEXT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 — crate:typed-path@0.12.4/LICENSE-MIT
+
 cargo: typenum@1.19.0
 Declared: MIT OR Apache-2.0
 Selected: MIT
@@ -2432,11 +2428,17 @@ Selected: Unicode-3.0
 Source: https://crates.io/api/v1/crates/zerovec-derive/0.11.2/download
   TEXT f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2 — crate:zerovec-derive@0.11.2/LICENSE
 
-cargo: zip@2.4.2
+cargo: zip@9.0.5
 Declared: MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/zip/2.4.2/download
-  TEXT 13f16f8435b4242f494f038d761bd99c5af70395aa39274bd287d22c4d35c3b7 — crate:zip@2.4.2/LICENSE
+Source: https://crates.io/api/v1/crates/zip/9.0.5/download
+  TEXT 58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79 — crate:zip@9.0.5/LICENSE
+
+cargo: zlib-rs@0.6.9
+Declared: Zlib
+Selected: Zlib
+Source: https://crates.io/api/v1/crates/zlib-rs/0.6.9/download
+  TEXT ae078f5c300de75464ac3feafe98111bd27ce41d226d95d30adc280479517ac2 — crate:zlib-rs@0.6.9/LICENSE
 
 cargo: zmij@1.0.21
 Declared: MIT
@@ -3730,22 +3732,6 @@ Unless required by applicable law or agreed to in writing, software distributed
 under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
-
-===== TEXT 0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39
-Copyright 2013-2014 RAD Game Tools and Valve Software
-Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-Copyright (c) 2020 Frommi
-Copyright (c) 2017-2024 oyvindln
-
-This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable for any damages arising from the use of this software.
-
-Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it and redistribute it freely, subject to the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not required.
-
-2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
-
-3. This notice may not be removed or altered from any source distribution.
 
 ===== TEXT 0b04ee3ce0021a922f43f37a17fee09a5a1ee6d1f4e149d5bf75b72395a49c72
 MIT License
@@ -10394,32 +10380,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== TEXT 13f16f8435b4242f494f038d761bd99c5af70395aa39274bd287d22c4d35c3b7
-The MIT License (MIT)
-
-Copyright (c) 2014 Mathijs van de Nes
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-Some files in the "tests/data" subdirectory of this repository are under other
-licences; see files named LICENSE.*.txt for details.
-
 ===== TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4
 Apache License
                         Version 2.0, January 2004
@@ -13409,33 +13369,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Copyright (c) 2019 Timon
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-===== TEXT 4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b
-MIT License
-
-Copyright 2013-2014 RAD Game Tools and Valve Software
-Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-Copyright (c) 2017 Frommi
-Copyright (c) 2017-2024 oyvindln
-
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -17557,32 +17490,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== TEXT 799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d
-MIT License
-
-Copyright 2013-2014 RAD Game Tools and Valve Software
-Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-Copyright (c) 2017 Frommi
-Copyright (c) 2017-2024 oyvindln
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
 ===== TEXT 7abd9b6960dcf7d4d0a48606a5b71bfe37d472db68d70637f3a58a56785f1621
 // Copyright 2015-2016 Brian Smith.
 //
@@ -18410,20 +18317,6 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-===== TEXT 861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17
-Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
-
-Permission to use, copy, modify, and/or distribute this software for
-any purpose with or without fee is hereby granted.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
-AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
-OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ===== TEXT 8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2
 Copyright (c) 2014 Chris Wong
@@ -20154,6 +20047,27 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+===== TEXT ae078f5c300de75464ac3feafe98111bd27ce41d226d95d30adc280479517ac2
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
 
 ===== TEXT ae6e99144a735503e5b54b92e09cf8dec2e7f2e25706ec5c98af2f7d2242dc75
 Apache License

@@ -121,7 +121,7 @@ tree-sitter-kotlin-ng = "1.1"
 tree-sitter-swift = "0.6"
 
 # DOCX generation (Open XML via ZIP)
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate"] }
 
 # Local persistence
 rusqlite = { version = "0.32", features = ["bundled"] }

@@ -107,7 +107,9 @@ pub fn run_node_script(
 /// Turn a failed Playwright run into an actionable message.
 pub fn describe_playwright_failure(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains("Cannot find module 'playwright'") {
+    if stderr.contains("Socket path too long") {
+        format!("Le chemin de socket Chromium est trop long. Définissez TMPDIR vers un répertoire plus court, puis réessayez. Erreur originale : {}", stderr.trim())
+    } else if stderr.contains("Cannot find module 'playwright'") {
         format!(
             "Playwright absent. Dans le paquet Windows, exécutez install-export.cmd. Depuis les sources, définissez CODE_EXPLORER_EXPORT_RUNTIME sur le chemin absolu de export-runtime et PLAYWRIGHT_BROWSERS_PATH=<runtime>/browsers, puis exécutez :\n  npm ci --prefix export-runtime\n  npm exec --prefix export-runtime -- playwright install chromium\n\nOriginal error: {}",
             stderr.trim()
@@ -305,6 +307,10 @@ mod tests {
                 stderr: message.as_bytes().to_vec(),
             })
         };
+        let socket = failure("browserType.launch: Socket path too long");
+        assert!(socket.starts_with("Le chemin de socket Chromium est trop long"));
+        assert!(socket.contains("TMPDIR"));
+        assert!(!socket.contains("lancement refusé"));
         assert!(failure("Cannot find module 'playwright'").contains("install-export.cmd"));
         assert!(failure("browserType.launch: Executable doesn't exist").contains("Chromium absent"));
         let denied = failure("browserType.launch: Access denied");

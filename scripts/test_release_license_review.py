@@ -30,7 +30,7 @@ def load(name):
 class LicenseReview(unittest.TestCase):
     def test_checkout_basename_is_not_a_private_marker(self):
         paths = load('release-paths')
-        policy = paths.build_paths(root='/workspace/clone', environ={'HOME': '/home/builder'}, username='builder')
+        policy = paths.build_paths(root='/workspace/clone', environ={'HOME': '/builder-profile'}, username='builder')
         self.assertNotIn('clone', policy['markers'])
         self.assertTrue(any(item['from'] == '/workspace/clone' for item in policy['remaps']))
 

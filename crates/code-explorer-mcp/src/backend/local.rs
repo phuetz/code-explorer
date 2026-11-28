@@ -1384,6 +1384,7 @@ impl LocalBackend {
             all_results.push(json!({
                 "direction": "upstream",
                 "callers": callers,
+                "warning": "Results may be incomplete; 0 is not proof of absence because static analysis can miss relationships.",
             }));
         }
 
@@ -1392,6 +1393,7 @@ impl LocalBackend {
             all_results.push(json!({
                 "direction": "downstream",
                 "callees": callees,
+                "warning": "Results may be incomplete; 0 is not proof of absence because static analysis can miss relationships.",
             }));
         }
 
@@ -2935,7 +2937,10 @@ impl LocalBackend {
         self.check_source_access(&entry.path, file_path)?;
         // Read file content
         let content = Self::read_code_snippet(&repo_path, file_path, start_line, end_line)
-            .ok_or_else(|| McpError::Internal(format!("Cannot read file: {file_path}")))?;
+            .ok_or_else(|| McpError::InvalidArguments {
+                tool: "read_file".into(),
+                reason: "File is unavailable, sensitive, or outside the selected repository; choose a readable path inside it.".into(),
+            })?;
 
         // Load graph for symbol annotations
         let snap_path = code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(
@@ -4934,6 +4939,18 @@ mod tests {
         for tool in ["context", "impact"] {
             let mut args = json!({"repo":"regression", "name":"process_order", "target":"process_order", "direction":"upstream"});
             let plain = backend.call_tool(tool, &args).await.unwrap();
+            if tool == "impact" {
+                assert!(plain["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("0 is not proof of absence"));
+                let empty = backend.call_tool("impact", &json!({"repo":"regression", "target":"leaf", "direction":"downstream", "exclude_tests":true})).await.unwrap();
+                assert_eq!(empty["_meta"]["counts"]["downstream"], 0);
+                assert!(empty["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("0 is not proof of absence"));
+            }
             args["exclude_tests"] = json!(false);
             let explicit = backend.call_tool(tool, &args).await.unwrap();
             assert_eq!(
@@ -5887,6 +5904,29 @@ index 1111111..2222222 100644
                 "{name:?}: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn read_file_outside_repo_gives_actionable_argument_error() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "sample".into(),
+            path: repo.path().to_string_lossy().into(),
+            storage_path: repo.path().join(".codeexplorer").to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let error = backend
+            .tool_read_file(&json!({"repo":"sample", "path":"../outside"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, McpError::InvalidArguments { .. }));
+        assert!(error
+            .to_string()
+            .contains("outside the selected repository"));
+        assert!(!error.hint().starts_with("Retry"));
     }
 
     #[test]

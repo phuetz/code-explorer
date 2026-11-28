@@ -61,6 +61,11 @@ fn launch_impact_names_every_direct_caller_and_explains_directions() {
         output.contains("Upstream (called by / potentially impacted if modified)"),
         "{output}"
     );
+    assert_eq!(
+        output.matches("0 is not proof of absence").count(),
+        1,
+        "{output}"
+    );
     let (downstream, upstream) = output.split_once("Upstream").unwrap();
     assert!(downstream.contains("dependency"), "{output}");
     for name in [

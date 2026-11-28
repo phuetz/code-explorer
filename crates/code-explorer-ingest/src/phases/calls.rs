@@ -847,6 +847,274 @@ fn is_ts_parameter_property(param: &str) -> bool {
 ///
 /// Creates CALLS edges in the graph with confidence based on resolution tier.
 #[allow(clippy::too_many_arguments)]
+// Resolve only an unambiguous simple declared type of a local or field. The
+// containing block must include the call; declarations in sibling scopes do
+// not bind it. Complex types and inherited fields remain unresolved.
+fn java_declared_receiver<'a>(
+    tree: &Tree,
+    source: &'a str,
+    call: &ExtractedCall,
+) -> Option<&'a str> {
+    let bytes = source.as_bytes();
+    let offset = call.start_byte?;
+    let mut invocation = tree
+        .root_node()
+        .descendant_for_byte_range(offset, offset + 1)?;
+    loop {
+        if invocation.kind() == "method_invocation"
+            && invocation.start_byte() == offset
+            && invocation
+                .child_by_field_name("name")?
+                .utf8_text(bytes)
+                .ok()?
+                == call.called_name
+        {
+            break;
+        }
+        invocation = invocation.parent()?;
+    }
+    let object = invocation.child_by_field_name("object")?;
+    if object.kind() != "identifier" {
+        return None;
+    }
+    let receiver = object.utf8_text(bytes).ok()?;
+    let mut method = invocation;
+    while !matches!(
+        method.kind(),
+        "method_declaration" | "constructor_declaration"
+    ) {
+        method = method.parent()?;
+    }
+    let mut local: Option<(usize, Option<&str>)> = None;
+    let mut pending = vec![method];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "lambda_expression"
+            && node.start_byte() <= offset
+            && node.end_byte() >= invocation.end_byte()
+        {
+            if let Some(parameters) = node.child_by_field_name("parameters") {
+                let mut identifiers = vec![parameters];
+                while let Some(param) = identifiers.pop() {
+                    if param.kind() == "identifier" && param.utf8_text(bytes).ok() == Some(receiver)
+                    {
+                        return None;
+                    }
+                    let mut cursor = param.walk();
+                    identifiers.extend(param.named_children(&mut cursor));
+                }
+            }
+        }
+        // Parameters of a nested lambda or method can shadow a field. We do
+        // not infer through those scopes until their binding is modeled.
+        if node.kind() == "formal_parameter"
+            && node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(bytes).ok())
+                == Some(receiver)
+        {
+            let mut ancestor = node.parent();
+            while let Some(parent) = ancestor {
+                if parent == method {
+                    break;
+                }
+                if matches!(
+                    parent.kind(),
+                    "lambda_expression" | "method_declaration" | "constructor_declaration"
+                ) {
+                    return None;
+                }
+                ancestor = parent.parent();
+            }
+        }
+        if node.kind() == "variable_declarator"
+            && node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(bytes).ok())
+                == Some(receiver)
+            && node.start_byte() < offset
+        {
+            if let Some(decl) = node
+                .parent()
+                .filter(|p| p.kind() == "local_variable_declaration")
+            {
+                if let Some(scope) = decl.parent().filter(|p| {
+                    p.kind() == "block"
+                        && p.start_byte() <= offset
+                        && p.end_byte() >= invocation.end_byte()
+                }) {
+                    let _ = scope;
+                    let ty = decl
+                        .child_by_field_name("type")
+                        .filter(|n| n.kind() == "type_identifier")
+                        .and_then(|n| n.utf8_text(bytes).ok());
+                    if local.is_none_or(|(position, _)| position < node.start_byte()) {
+                        local = Some((node.start_byte(), ty));
+                    }
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+    }
+    if let Some((_, ty)) = local {
+        return ty;
+    }
+    let mut class = method;
+    while !matches!(
+        class.kind(),
+        "class_declaration" | "enum_declaration" | "record_declaration"
+    ) {
+        class = class.parent()?;
+    }
+    // A parameter shadows any field even if its type is not understood.
+    if let Some(parameters) = method.child_by_field_name("parameters") {
+        let mut cursor = parameters.walk();
+        for param in parameters.named_children(&mut cursor) {
+            if param
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(bytes).ok())
+                == Some(receiver)
+            {
+                return param
+                    .child_by_field_name("type")
+                    .filter(|n| n.kind() == "type_identifier")
+                    .and_then(|n| n.utf8_text(bytes).ok());
+            }
+        }
+    }
+    let body = class.child_by_field_name("body")?;
+    let mut cursor = body.walk();
+    let mut found = None;
+    for field in body
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "field_declaration")
+    {
+        let mut field_cursor = field.walk();
+        let matches = field.named_children(&mut field_cursor).any(|n| {
+            n.kind() == "variable_declarator"
+                && n.child_by_field_name("name")
+                    .and_then(|v| v.utf8_text(bytes).ok())
+                    == Some(receiver)
+        });
+        if matches {
+            if found.is_some() {
+                return None;
+            }
+            found = field
+                .child_by_field_name("type")
+                .filter(|n| n.kind() == "type_identifier")
+                .and_then(|n| n.utf8_text(bytes).ok());
+        }
+    }
+    found
+}
+
+// Method nodes merge overloads by name. Only link a unique declaration whose
+// syntactic arity fits; inherited overloads are intentionally left unresolved.
+fn java_unambiguous_arity(
+    tree: &Tree,
+    source: &str,
+    ty: &str,
+    call: &ExtractedCall,
+    count: usize,
+) -> bool {
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let classes: Vec<_> = root
+        .named_children(&mut cursor)
+        .filter(|n| {
+            matches!(
+                n.kind(),
+                "class_declaration"
+                    | "interface_declaration"
+                    | "enum_declaration"
+                    | "record_declaration"
+            ) && n
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                == Some(ty)
+        })
+        .collect();
+    let [class] = classes.as_slice() else {
+        return false;
+    };
+    let mut cursor = class.walk();
+    if class.named_children(&mut cursor).any(|n| {
+        matches!(
+            n.kind(),
+            "superclass" | "super_interfaces" | "extends_interfaces"
+        )
+    }) {
+        return false;
+    }
+    let Some(body) = class.child_by_field_name("body") else {
+        return false;
+    };
+    let mut cursor = body.walk();
+    let mut children: Vec<_> = body.named_children(&mut cursor).collect();
+    // Enum methods are wrapped in enum_body_declarations after the constants.
+    let mut methods = Vec::new();
+    while let Some(node) = children.pop() {
+        if node.kind() == "enum_body_declarations" {
+            let mut cursor = node.walk();
+            children.extend(node.named_children(&mut cursor));
+        } else if node.kind() == "method_declaration"
+            && node
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                == Some(call.called_name.as_str())
+        {
+            methods.push(node);
+        }
+    }
+    let [method] = methods.as_slice() else {
+        return false;
+    };
+    let Some(parameters) = method.child_by_field_name("parameters") else {
+        return false;
+    };
+    let mut cursor = parameters.walk();
+    let params: Vec<_> = parameters
+        .named_children(&mut cursor)
+        .filter(|n| matches!(n.kind(), "formal_parameter" | "spread_parameter"))
+        .collect();
+    let varargs = params
+        .last()
+        .is_some_and(|n| n.kind() == "spread_parameter");
+    if varargs {
+        count >= params.len().saturating_sub(1)
+    } else {
+        count == params.len()
+    }
+}
+
+fn java_invocation_arity(tree: &Tree, source: &str, call: &ExtractedCall) -> Option<usize> {
+    let offset = call.start_byte?;
+    let mut node = tree
+        .root_node()
+        .descendant_for_byte_range(offset, offset + 1)?;
+    loop {
+        if node.kind() == "method_invocation"
+            && node.start_byte() == offset
+            && node
+                .child_by_field_name("name")?
+                .utf8_text(source.as_bytes())
+                .ok()?
+                == call.called_name
+        {
+            break;
+        }
+        node = node.parent()?;
+    }
+    let args = node.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let count = args
+        .named_children(&mut cursor)
+        .filter(|n| !matches!(n.kind(), "line_comment" | "block_comment"))
+        .count();
+    Some(count)
+}
+
 pub fn resolve_calls(
     graph: &mut KnowledgeGraph,
     extracted: &ExtractedData,
@@ -881,6 +1149,60 @@ pub fn resolve_calls(
             Some((f.path.as_str(), parser.parse(&f.content, None)?))
         })
         .collect();
+    // Only declarations directly under a compilation unit are visible by
+    // simple name across files. A nested class belongs to its enclosing type.
+    let java_top_types: HashMap<&str, HashSet<String>> = file_entries
+        .iter()
+        .filter_map(|f| {
+            let tree = java_trees.get(f.path.as_str())?;
+            let root = tree.root_node();
+            let mut cursor = root.walk();
+            let types = root
+                .named_children(&mut cursor)
+                .filter(|n| {
+                    matches!(
+                        n.kind(),
+                        "class_declaration"
+                            | "interface_declaration"
+                            | "enum_declaration"
+                            | "record_declaration"
+                    )
+                })
+                .filter_map(|n| n.child_by_field_name("name"))
+                .filter_map(|n| n.utf8_text(f.content.as_bytes()).ok().map(str::to_owned))
+                .collect();
+            Some((f.path.as_str(), types))
+        })
+        .collect();
+
+    let java_value_names: HashMap<&str, HashSet<String>> = file_entries
+        .iter()
+        .filter_map(|f| {
+            let tree = java_trees.get(f.path.as_str())?;
+            let mut names = HashSet::new();
+            let mut pending = vec![tree.root_node()];
+            while let Some(node) = pending.pop() {
+                if matches!(
+                    node.kind(),
+                    "variable_declarator"
+                        | "formal_parameter"
+                        | "spread_parameter"
+                        | "catch_formal_parameter"
+                ) {
+                    if let Some(name) = node
+                        .child_by_field_name("name")
+                        .and_then(|n| n.utf8_text(f.content.as_bytes()).ok())
+                    {
+                        names.insert(name.to_owned());
+                    }
+                }
+                let mut cursor = node.walk();
+                pending.extend(node.named_children(&mut cursor));
+            }
+            Some((f.path.as_str(), names))
+        })
+        .collect();
+
     let java_packages: HashMap<&str, String> = file_entries
         .iter()
         .filter(|f| f.path.ends_with(".java"))
@@ -978,19 +1300,242 @@ pub fn resolve_calls(
         // Resolve a qualified Java class call within its own package only when
         // the class and member identify exactly one indexed definition.
         if call.file_path.ends_with(".java") {
-            let receiver = call.receiver_name.as_deref().or_else(|| {
+            let java_arity = java_trees.get(call.file_path.as_str()).and_then(|tree| {
+                java_invocation_arity(tree, content_by_path[call.file_path.as_str()], call)
+            });
+            // A single explicit static import can identify a free call. Do not
+            // override same-file methods or guess through inherited members.
+            let static_target = (|| {
+                let tree = java_trees.get(call.file_path.as_str())?;
+                let source = content_by_path.get(call.file_path.as_str())?.as_bytes();
                 let offset = call.start_byte?;
-                let mut node = java_trees
-                    .get(call.file_path.as_str())?
+                let mut invocation = tree
                     .root_node()
                     .descendant_for_byte_range(offset, offset + 1)?;
-                while node.kind() != "method_invocation" || node.start_byte() != offset {
+                loop {
+                    if invocation.kind() == "method_invocation"
+                        && invocation.start_byte() == offset
+                        && invocation
+                            .child_by_field_name("name")?
+                            .utf8_text(source)
+                            .ok()?
+                            == call.called_name
+                    {
+                        break;
+                    }
+                    invocation = invocation.parent()?;
+                }
+                if invocation.child_by_field_name("object").is_some() {
+                    return None;
+                }
+                let defs = symbol_table.lookup_global(&call.called_name)?;
+                if defs.iter().any(|def| {
+                    def.file_path == call.file_path && def.symbol_type == NodeLabel::Method
+                }) {
+                    return None;
+                }
+                let mut enclosing = invocation;
+                while !matches!(
+                    enclosing.kind(),
+                    "class_declaration" | "enum_declaration" | "record_declaration"
+                ) {
+                    enclosing = enclosing.parent()?;
+                }
+                if enclosing.child_by_field_name("superclass").is_some()
+                    || enclosing.child_by_field_name("interfaces").is_some()
+                {
+                    return None;
+                }
+                let root = tree.root_node();
+                let mut cursor = root.walk();
+                let imports: Vec<_> = root
+                    .named_children(&mut cursor)
+                    .filter(|node| node.kind() == "import_declaration")
+                    .filter_map(|node| node.utf8_text(source).ok())
+                    .filter_map(|text| {
+                        let mut parts = text.trim_end_matches(';').split_whitespace();
+                        if parts.next()? != "import" || parts.next()? != "static" {
+                            return None;
+                        }
+                        let (owner, method) = parts.next()?.rsplit_once('.')?;
+                        if parts.next().is_some() || method != call.called_name {
+                            return None;
+                        }
+                        owner.rsplit_once('.')
+                    })
+                    .collect();
+                if imports.len() != 1 {
+                    return None;
+                }
+                let (package, class) = imports[0];
+                let matches: Vec<_> = defs
+                    .iter()
+                    .filter(|def| {
+                        def.symbol_type == NodeLabel::Method
+                            && !crosses_into_tests(&call.file_path, &def.file_path)
+                            && java_packages
+                                .get(def.file_path.as_str())
+                                .is_some_and(|p| p == package)
+                            && def
+                                .owner_id
+                                .as_ref()
+                                .and_then(|id| graph.get_node(id))
+                                .is_some_and(|owner| {
+                                    owner.properties.name == class
+                                        && java_top_types
+                                            .get(def.file_path.as_str())
+                                            .is_some_and(|types| types.contains(class))
+                                        && java_arity.is_some_and(|count| {
+                                            java_trees.get(def.file_path.as_str()).is_some_and(
+                                                |tree| {
+                                                    java_unambiguous_arity(
+                                                        tree,
+                                                        content_by_path[def.file_path.as_str()],
+                                                        class,
+                                                        call,
+                                                        count,
+                                                    )
+                                                },
+                                            )
+                                        })
+                                })
+                    })
+                    .collect();
+                if let [target] = matches.as_slice() {
+                    Some(*target)
+                } else {
+                    None
+                }
+            })();
+            if let Some(target) = static_target {
+                let id = format!(
+                    "calls_java_static_import_{}_{}",
+                    call.source_id, target.node_id
+                );
+                if graph.get_relationship(&id).is_none() {
+                    graph.add_relationship(GraphRelationship {
+                        id,
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.85,
+                        reason: format!("java-static-import:{} @ {evidence}", call.called_name),
+                        step: None,
+                    });
+                    edge_count += 1;
+                }
+                continue;
+            }
+            // Resolve simple instance variables and fields by their declared
+            // type, without guessing on complex or externally imported types.
+            let typed_target = (|| {
+                let tree = java_trees.get(call.file_path.as_str())?;
+                let source = content_by_path.get(call.file_path.as_str())?;
+                let ty = java_declared_receiver(tree, source, call)?;
+                let root = tree.root_node();
+                let mut cursor = root.walk();
+                let imported = root
+                    .named_children(&mut cursor)
+                    .filter(|n| n.kind() == "import_declaration")
+                    .filter_map(|n| n.utf8_text(source.as_bytes()).ok())
+                    .any(|s| {
+                        !s.contains("static")
+                            && s.trim_end_matches(';').rsplit('.').next() == Some(ty)
+                    });
+                if imported {
+                    return None;
+                }
+                let package = java_packages.get(call.file_path.as_str())?;
+                let matches: Vec<_> = symbol_table
+                    .lookup_global(&call.called_name)?
+                    .iter()
+                    .filter(|def| {
+                        def.symbol_type == NodeLabel::Method
+                            && !crosses_into_tests(&call.file_path, &def.file_path)
+                            && java_packages.get(def.file_path.as_str()) == Some(package)
+                            && def
+                                .owner_id
+                                .as_ref()
+                                .and_then(|id| graph.get_node(id))
+                                .is_some_and(|owner| {
+                                    owner.properties.name == ty
+                                        && java_top_types
+                                            .get(def.file_path.as_str())
+                                            .is_some_and(|types| types.contains(ty))
+                                        && java_arity.is_some_and(|count| {
+                                            java_trees.get(def.file_path.as_str()).is_some_and(
+                                                |tree| {
+                                                    java_unambiguous_arity(
+                                                        tree,
+                                                        content_by_path[def.file_path.as_str()],
+                                                        ty,
+                                                        call,
+                                                        count,
+                                                    )
+                                                },
+                                            )
+                                        })
+                                })
+                    })
+                    .collect();
+                if let [target] = matches.as_slice() {
+                    Some(*target)
+                } else {
+                    None
+                }
+            })();
+            if let Some(target) = typed_target {
+                let id = format!(
+                    "calls_java_declared_type_{}_{}",
+                    call.source_id, target.node_id
+                );
+                if graph.get_relationship(&id).is_none() {
+                    graph.add_relationship(GraphRelationship {
+                        id,
+                        source_id: call.source_id.clone(),
+                        target_id: target.node_id.clone(),
+                        rel_type: RelationshipType::Calls,
+                        confidence: 0.85,
+                        reason: format!("java-declared-receiver:{} @ {evidence}", call.called_name),
+                        step: None,
+                    });
+                    edge_count += 1;
+                }
+                continue;
+            }
+            let receiver = (|| {
+                let offset = call.start_byte?;
+                let source = content_by_path.get(call.file_path.as_str())?.as_bytes();
+                let tree = java_trees.get(call.file_path.as_str())?;
+                let mut node = tree
+                    .root_node()
+                    .descendant_for_byte_range(offset, offset + 1)?;
+                loop {
+                    if node.kind() == "method_invocation"
+                        && node.start_byte() == offset
+                        && node.child_by_field_name("name")?.utf8_text(source).ok()?
+                            == call.called_name
+                    {
+                        break;
+                    }
                     node = node.parent()?;
                 }
-                node.child_by_field_name("object")?
-                    .utf8_text(content_by_path.get(call.file_path.as_str())?.as_bytes())
-                    .ok()
-            });
+                let object = node.child_by_field_name("object")?;
+                // `Factory.make().use()` has a method invocation receiver, not
+                // the identifier at the beginning of the whole expression.
+                if object.kind() != "identifier" {
+                    return None;
+                }
+                let receiver = object.utf8_text(source).ok()?;
+                // A value declaration anywhere in the unit may shadow this name.
+                if java_value_names
+                    .get(call.file_path.as_str())
+                    .is_some_and(|names| names.contains(receiver))
+                {
+                    return None;
+                }
+                Some(receiver)
+            })();
             if let Some(receiver) = receiver.filter(|name| {
                 // An explicit import can name another class with the same simple
                 // name; leave that case to the existing import resolver.
@@ -1034,11 +1579,25 @@ pub fn resolve_calls(
                                 .owner_id
                                 .as_ref()
                                 .and_then(|id| graph.get_node(id))
-                                .is_some_and(|owner| owner.properties.name == receiver)
-                            && call
-                                .arg_count
-                                .zip(def.parameter_count)
-                                .is_none_or(|(a, b)| a == b)
+                                .is_some_and(|owner| {
+                                    owner.properties.name == receiver
+                                        && java_top_types
+                                            .get(def.file_path.as_str())
+                                            .is_some_and(|types| types.contains(receiver))
+                                        && java_arity.is_some_and(|count| {
+                                            java_trees.get(def.file_path.as_str()).is_some_and(
+                                                |tree| {
+                                                    java_unambiguous_arity(
+                                                        tree,
+                                                        content_by_path[def.file_path.as_str()],
+                                                        receiver,
+                                                        call,
+                                                        count,
+                                                    )
+                                                },
+                                            )
+                                        })
+                                })
                     })
                     .collect();
                 if let [target] = candidates.as_slice() {

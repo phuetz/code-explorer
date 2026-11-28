@@ -233,6 +233,10 @@ fn parse_document_xml_with_images(
                 }
             }
 
+            Ok(Event::GeneralRef(e)) if in_t && in_body => {
+                append_xml_reference(&mut para_text, e.as_ref());
+            }
+
             Ok(Event::CData(e)) => {
                 if in_t && in_body {
                     if let Ok(s) = std::str::from_utf8(e.as_ref()) {
@@ -350,6 +354,9 @@ fn parse_colored_paragraphs_xml(xml: &str) -> Result<Vec<DocxColoredParagraph>> 
                     }
                 }
             }
+            Ok(Event::GeneralRef(e)) if in_t && in_body => {
+                append_xml_reference(&mut run_text, e.as_ref());
+            }
             Ok(Event::CData(e)) => {
                 if in_t && in_body {
                     if let Ok(s) = std::str::from_utf8(e.as_ref()) {
@@ -364,6 +371,17 @@ fn parse_colored_paragraphs_xml(xml: &str) -> Result<Vec<DocxColoredParagraph>> 
 
     flush_colored_paragraph(&mut paragraphs, &mut para_runs);
     Ok(paragraphs)
+}
+
+// GeneralRef is emitted separately from Text; never silently drop it.
+fn append_xml_reference(output: &mut String, name: &[u8]) {
+    if let Ok(name) = std::str::from_utf8(name) {
+        let reference = format!("&{name};");
+        match quick_xml::escape::unescape(&reference) {
+            Ok(value) => output.push_str(&value),
+            Err(_) => output.push_str(&reference),
+        }
+    }
 }
 
 fn flush_colored_paragraph(
@@ -758,6 +776,17 @@ mod tests {
         assert_eq!(paragraphs[1].color.as_ref().unwrap().label, "Bleu");
         assert_eq!(paragraphs[2].color.as_ref().unwrap().label, "Jaune");
         assert!(paragraphs[3].color.is_none());
+    }
+
+    #[test]
+    fn xml_references_survive_in_text_and_colored_paragraphs() {
+        let xml = wrap_body(
+            r#"<w:p><w:r><w:rPr><w:color w:val="00B050"/></w:rPr><w:t>AT&amp;T &lt;x&gt; &quot;y&quot; &apos;z&apos; &#233; &#x2019;</w:t></w:r></w:p>"#,
+        );
+        let expected = "AT&T <x> \"y\" 'z' é ’";
+        assert_eq!(parse_document_xml(&xml).unwrap().trim(), expected);
+        let colored = parse_colored_paragraphs_xml(&xml).unwrap();
+        assert_eq!(colored[0].text, expected);
     }
 
     #[test]

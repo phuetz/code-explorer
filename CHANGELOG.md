@@ -5,7 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.2.3] - 2026-11-28
 
-- Préparation de la publication 0.2.3 et clarification des limites de distribution et de résolution Java.
+### Analyse et fiabilité
+
+- Résolution de certains appels Java de classes du même paquet ; limites de l’analyse statique signalées dans les résultats d’impact CLI et MCP.
+- Extraction DOCX : conservation des entités XML dans le texte et les passages colorés.
+- Diagnostic explicite quand le chemin temporaire empêche Chromium de créer sa socket.
+
+### Distribution et sécurité
+
+- Mise à jour des dépendances de lecture XML et de transport TLS ; inventaire et notices associés actualisés.
+- Version du greffon contrôlée, guide inclus dans les archives et chemins de construction complets vérifiés.
+- Réparation des harnais de sécurité et d’export HTML ; synchronisation des compétences vérifiée en CI.
 
 ## [0.2.2] - 2026-11-16
 
