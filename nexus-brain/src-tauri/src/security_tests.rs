@@ -35,6 +35,7 @@ fn vault_refuses_sensitive_names_and_large_reads() {
     let access = vault.access();
     for name in [".env", ".env.local", "fixture.pem", "fixture.key"] {
         std::fs::write(vault.0.join(name), "SYNTHETIC").unwrap();
+        assert!(resolve_note_path(&vault.0.canonicalize().unwrap(), name).is_err(), "sensitive name must be rejected independently: {name}");
         assert!(
             read_note_inner(&access, &vault.root(), name).is_err(),
             "must refuse {name}"
