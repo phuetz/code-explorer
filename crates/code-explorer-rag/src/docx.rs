@@ -6,8 +6,7 @@
 //! are walked into and each cell is emitted as its own paragraph (a pragmatic
 //! choice — we're feeding a GraphRAG chunker, not a Word viewer).
 //!
-//! The produced markdown is then handed to [`crate::chunker::chunk_markdown`]
-//! so we reuse the existing header-driven splitter.
+//! RAG ingestion preserves the literal text of each Word paragraph.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -116,10 +115,70 @@ fn parse_document_xml_with_images(
     xml: &str,
     images: &HashMap<String, MarkdownImage>,
 ) -> Result<String> {
+    let mut out = String::new();
+    visit_paragraphs(xml, images, |heading, text, images| {
+        if !text.is_empty() {
+            if let Some(level) = heading {
+                for _ in 0..level {
+                    out.push('#');
+                }
+                out.push(' ');
+            }
+            out.push_str(text);
+            out.push_str("\n\n");
+        }
+        for image in images {
+            out.push_str(image);
+            out.push_str("\n\n");
+        }
+    })?;
+    Ok(out)
+}
+
+/// Word paragraphs already carry their heading level. Keep their text literal
+/// when building chunks, including angle brackets and Markdown punctuation.
+pub(crate) fn chunk_docx(path: &Path, source_path: &str) -> Result<Vec<crate::DocChunk>> {
+    let file = File::open(path).with_context(|| format!("open docx: {}", path.display()))?;
+    let mut archive = zip::ZipArchive::new(file).context("invalid DOCX archive")?;
+    let xml = read_document(&mut archive)?;
+    let mut chunks = Vec::new();
+    let mut title = String::from("Document Start");
+    let mut body = String::new();
+    let mut index = 0;
+    let mut seen_heading = false;
+    visit_paragraphs(&xml, &HashMap::new(), |heading, text, _| {
+        if text.is_empty() {
+            return;
+        }
+        if heading.is_some() {
+            if !body.is_empty() {
+                crate::chunker::push_chunks(&mut chunks, &mut index, source_path, &title, &body);
+                body.clear();
+            }
+            title = text.to_owned();
+            seen_heading = true;
+        } else {
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(text);
+        }
+    })?;
+    if !body.is_empty() || seen_heading {
+        crate::chunker::push_chunks(&mut chunks, &mut index, source_path, &title, &body);
+    }
+    Ok(chunks)
+}
+
+fn visit_paragraphs(
+    xml: &str,
+    images: &HashMap<String, MarkdownImage>,
+    mut visit: impl FnMut(Option<u8>, &str, &[String]),
+) -> Result<()> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
 
-    let mut out = String::new();
+    let mut emitted_bytes = 0usize;
     let mut buf: Vec<u8> = Vec::new();
 
     let mut para_text = String::new();
@@ -158,7 +217,7 @@ fn parse_document_xml_with_images(
                             &mut image_count,
                             &mut para_images,
                             &mut pending_image_bytes,
-                            out.len() + para_text.len(),
+                            emitted_bytes + para_text.len(),
                         )?;
                     }
                     _ => {}
@@ -188,7 +247,7 @@ fn parse_document_xml_with_images(
                             &mut image_count,
                             &mut para_images,
                             &mut pending_image_bytes,
-                            out.len() + para_text.len(),
+                            emitted_bytes + para_text.len(),
                         )?;
                     }
                     _ => {}
@@ -202,17 +261,21 @@ fn parse_document_xml_with_images(
                     b"w:t" => in_t = false,
                     b"w:p" if in_body => {
                         anyhow::ensure!(
-                            out.len() + para_text.len() + pending_image_bytes + 10
+                            emitted_bytes + para_text.len() + pending_image_bytes + 10
                                 <= MAX_MARKDOWN_BYTES,
                             "DOCX Markdown exceeds output limit"
                         );
+                        let text = para_text.trim();
+                        visit(heading_level, text, &para_images);
+                        if !text.is_empty() {
+                            let prefix = heading_level.map_or(0, |n| usize::from(n) + 1);
+                            emitted_bytes += prefix + text.len() + 2;
+                        }
+                        emitted_bytes += pending_image_bytes;
                         pending_image_bytes = 0;
-                        flush_paragraph_with_images(
-                            &mut out,
-                            &mut para_text,
-                            &mut heading_level,
-                            &mut para_images,
-                        );
+                        heading_level = None;
+                        para_images.clear();
+                        para_text.clear();
                     }
                     // Also flush on cell boundary so a cell with no </w:p> doesn't leak.
                     // (In well-formed docx every cell has at least one w:p — but be defensive.)
@@ -248,26 +311,20 @@ fn parse_document_xml_with_images(
             Ok(_) => {}
         }
         anyhow::ensure!(
-            out.len() + para_text.len() + pending_image_bytes <= MAX_MARKDOWN_BYTES,
+            emitted_bytes + para_text.len() + pending_image_bytes <= MAX_MARKDOWN_BYTES,
             "DOCX Markdown exceeds output limit"
         );
         buf.clear();
     }
 
     anyhow::ensure!(
-        out.len() + para_text.len() + pending_image_bytes + 10 <= MAX_MARKDOWN_BYTES,
+        emitted_bytes + para_text.len() + pending_image_bytes + 10 <= MAX_MARKDOWN_BYTES,
         "DOCX Markdown exceeds output limit"
     );
     // Final flush in case the document ends without a closing body event
     // (shouldn't happen for valid OOXML, but be defensive).
-    flush_paragraph_with_images(
-        &mut out,
-        &mut para_text,
-        &mut heading_level,
-        &mut para_images,
-    );
-
-    Ok(out)
+    visit(heading_level, para_text.trim(), &para_images);
+    Ok(())
 }
 
 fn parse_colored_paragraphs_xml(xml: &str) -> Result<Vec<DocxColoredParagraph>> {
@@ -509,31 +566,6 @@ fn attr_value(e: &quick_xml::events::BytesStart, name: &[u8]) -> Option<String> 
         }
     }
     None
-}
-
-fn flush_paragraph_with_images(
-    out: &mut String,
-    para_text: &mut String,
-    heading_level: &mut Option<u8>,
-    para_images: &mut Vec<String>,
-) {
-    let trimmed = para_text.trim();
-    if !trimmed.is_empty() {
-        if let Some(level) = *heading_level {
-            for _ in 0..level {
-                out.push('#');
-            }
-            out.push(' ');
-        }
-        out.push_str(trimmed);
-        out.push_str("\n\n");
-    }
-    for image in para_images.drain(..) {
-        out.push_str(&image);
-        out.push_str("\n\n");
-    }
-    para_text.clear();
-    *heading_level = None;
 }
 
 #[derive(Clone, Debug)]

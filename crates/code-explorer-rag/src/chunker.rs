@@ -123,7 +123,7 @@ pub fn chunk_markdown(source_path: &str, content: &str) -> Result<Vec<DocChunk>>
 /// Append one or more chunks to `out`, splitting `body` on paragraph
 /// boundaries when it exceeds [`MAX_CHUNK_BYTES`]. Pieces inherit the same
 /// `title` suffixed with `(part N/M)` when there's more than one.
-fn push_chunks(
+pub(crate) fn push_chunks(
     out: &mut Vec<DocChunk>,
     index: &mut u32,
     source_path: &str,

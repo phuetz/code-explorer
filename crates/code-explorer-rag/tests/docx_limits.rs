@@ -6,7 +6,7 @@ use std::io::Write;
 use zip::write::SimpleFileOptions;
 
 fn fixture(entries: &[(&str, &[u8])]) -> tempfile::NamedTempFile {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = tempfile::Builder::new().suffix(".docx").tempfile().unwrap();
     let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
     for (name, bytes) in entries {
         zip.start_file(
@@ -82,4 +82,20 @@ fn preserves_small_document_and_repeated_image() {
     let md = docx_to_markdown_with_images(file.path()).unwrap();
     assert!(md.contains("Hello"));
     assert_eq!(md.matches("data:image/png;base64,").count(), 2);
+}
+
+#[test]
+fn imported_chunks_preserve_literal_word_text_and_heading() {
+    let xml = br#"<w:document><w:body>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>List&lt;String&gt;</w:t></w:r></w:p>
+<w:p><w:r><w:t>Renseigner &lt;NomDuClient&gt; puis &lt;date&gt;</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>Optional&lt;Invoice&gt;</w:t></w:r></w:p>
+<w:p><w:r><w:t>&lt;config&gt;valeur&lt;/config&gt;</w:t></w:r></w:p>
+<w:p><w:r><w:t>Map&lt;Integer, Order&gt; &amp; **texte** &amp;lt;</w:t></w:r></w:p>
+</w:body></w:document>"#;
+    let file = fixture(&[("word/document.xml", xml)]);
+    let chunks = code_explorer_rag::chunk_document(file.path()).unwrap();
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].title, "List<String>");
+    assert_eq!(chunks[0].content, "Renseigner <NomDuClient> puis <date>\n\nOptional<Invoice>\n\n<config>valeur</config>\n\nMap<Integer, Order> & **texte** &lt;");
 }
