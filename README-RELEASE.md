@@ -1,6 +1,6 @@
 # Code Explorer
 
-Exécutez `code-explorer --help` pour découvrir les commandes. Sur Windows, utilisez `code-explorer.exe --help` ; consultez `README-EXPORT.md` pour les exports.
+Exécutez `code-explorer --help` pour découvrir les commandes. Sous Windows, utilisez `code-explorer.exe --help`.
 
 Le binaire Linux examiné lors de la recette requiert GLIBC 2.39 ou plus. Vérifiez séparément les prérequis du binaire produit par la CI.
 

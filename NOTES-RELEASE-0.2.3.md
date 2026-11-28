@@ -15,4 +15,4 @@ Le workflow prépare des archives Linux x86_64, macOS Apple Silicon et Windows x
 
 ## Limites
 
-Le binaire macOS lié et la recette finale des trois plateformes restent à confirmer avant publication. Le build release Windows réussit localement avec et sans la préparation des dossiers ort-sys : le rouge historique lié aux liens symboliques du runner CI n’a pas été reproduit par ce build local ; la régression est couverte par des tests synthétiques. Mac Intel, Windows ARM64, installateurs et SmartScreen ne sont pas validés par cette reprise. Les candidats au code mort demandent une revue humaine ; voir `docs/AUDIT-REPORT.md` et `docs/windows-export.md`.
+La vérification native des archives Windows et macOS reste à faire pour cette version. Les candidats au code mort demandent une revue humaine. Voir `docs/AUDIT-REPORT.md` et `docs/windows-export.md`.

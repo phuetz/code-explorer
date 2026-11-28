@@ -29,7 +29,7 @@ async function printPDF(htmlPath, pdfPath) {
     throw new Error(
       `${err && err.message ? err.message : err}\n` +
         (/socket path too long/i.test(String(err && err.message ? err.message : err))
-          ? "Chromium socket path is too long. Set TMPDIR to a shorter directory and retry."
+          ? "Le chemin de socket Chromium est trop long. Choisissez un répertoire TMPDIR plus court puis réessayez."
           : "Chromium could not start. Check session permissions and sandbox/security policy with your administrator.")
     );
   });
