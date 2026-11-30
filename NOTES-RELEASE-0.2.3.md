@@ -4,7 +4,8 @@ Cette version élargit l’analyse des dépôts et rend ses limites plus visible
 
 ## Ce qui change
 
-- Résolution Java des appels selon la recherche du compilateur : classe courante, classes englobantes et supertypes indexés, classes du même paquet, imports explicites et statiques, receveurs de type déclaré. Les cas ambigus restent sans arête (liste dans le README) et `impact` indique que des relations peuvent manquer.
+- Résolution Java des appels selon la recherche du compilateur : classe courante, classes englobantes et supertypes indexés, classes du même paquet, imports explicites et statiques, receveurs de type déclaré, règles d’héritage de javac (méthodes privées, statiques d’interface et de visibilité de paquet hors de leur paquet non héritées ; paramètres comparés après effacement, chacun lu dans son fichier). Quand un supertype extérieur au dépôt pourrait porter la méthode ou changer le sens d’un type de paramètre, l’arête est une candidate à 0,5 ; les autres cas ambigus restent sans arête (liste dans le README) et `impact` indique que des relations peuvent manquer.
+- Des appels que la 0.2.2 reliait restent sans arête : sur Spring Petclinic, Gson et Apache Commons Lang 3.14.0, 13, 894 et 298 arêtes de la 0.2.2 qui visaient la méthode appelée selon javac disparaissent, pour 97 → 163, 5 231 → 3 924 et 5 079 → 6 914 arêtes d’appel au total. Aucune arête de la résolution Java ne pointe vers un autre fichier que celui de la méthode appelée selon javac sur ces trois dépôts.
 - Avertissements d’impact affichés dans la CLI et dans les réponses MCP ; diagnostics d’export et outils de vérification corrigés.
 - Dépendances de lecture DOCX et de connexions TLS mises à jour ; notices tierces actualisées.
 - Archives accompagnées d’un guide, contrôle des versions du greffon et chemins de construction mieux vérifiés.
@@ -15,4 +16,4 @@ Le workflow prépare des archives Linux x86_64, macOS Apple Silicon et Windows x
 
 ## Limites
 
-La vérification native des archives Windows et macOS reste à faire pour cette version. Les candidats au code mort demandent une revue humaine. L’indexation d’un dépôt Java demande plus de temps processeur qu’en 0.2.2 (environ 1,5 fois sur Apache Commons Lang 3.14.0, pour une mémoire de pointe en hausse de 4 % avec quatre threads). Voir `docs/AUDIT-REPORT.md` et `docs/windows-export.md`.
+La vérification native des archives Windows et macOS reste à faire pour cette version. Les candidats au code mort demandent une revue humaine. L’indexation d’un dépôt Java demande plus de temps processeur qu’en 0.2.2 (+35 % sur Apache Commons Lang 3.14.0 avec quatre threads, +30 % avec vingt-quatre), pour une mémoire de pointe en hausse de 3 % avec quatre threads et de 13 % avec vingt-quatre. Voir `docs/AUDIT-REPORT.md` et `docs/windows-export.md`.

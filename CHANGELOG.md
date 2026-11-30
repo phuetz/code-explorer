@@ -7,7 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Analyse et fiabilité
 
-- Java : appels non qualifiés résolus selon la recherche du compilateur (classe courante, classes englobantes, supertypes indexés, lambdas et classes anonymes) ; appels sur une classe du même paquet, un import explicite ou statique et un receveur de type déclaré. Arête candidate (confiance 0,5) quand un supertype extérieur au dépôt pourrait porter la méthode ; abstention dans les cas ambigus, listés dans le README. Les résultats d’impact CLI et MCP signalent ces limites.
+- Java : appels non qualifiés résolus selon la recherche du compilateur (classe courante, classes englobantes, supertypes indexés, lambdas et classes anonymes) ; appels sur une classe du même paquet, un import explicite ou statique et un receveur de type déclaré. Règles d’héritage de javac : méthodes privées, statiques d’interface et de visibilité de paquet hors de leur paquet non héritées, un import statique s’appliquant alors ; redéfinition reconnue sur les types de paramètres effacés, lus chacun dans leur fichier. Arête candidate (confiance 0,5) quand un supertype extérieur au dépôt pourrait porter la méthode ou changer le sens d’un type de paramètre ; abstention dans les autres cas ambigus, listés dans le README. Les résultats d’impact CLI et MCP signalent ces limites.
+- Java : des appels que la 0.2.2 reliait restent sans arête (13, 894 et 298 arêtes justes selon javac disparaissent sur Spring Petclinic, Gson et Apache Commons Lang 3.14.0) ; temps processeur d’indexation en hausse de 30 à 35 % sur Commons Lang.
 - Extraction DOCX : conservation des entités XML dans le texte et les passages colorés.
 - Diagnostic explicite quand le chemin temporaire empêche Chromium de créer sa socket.
 
