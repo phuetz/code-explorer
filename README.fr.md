@@ -38,17 +38,17 @@ version :
 | Lien d’import fichier → fichier via un espace de noms PSR-4 | PHP |
 | Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, Swift : l’appel reste résolu |
 
-Pour Java, `impact` suit la recherche de méthode du compilateur dans les cas courants : appel non qualifié vers la classe courante, une classe englobante ou un supertype indexé (lambdas, classes anonymes, records, enums, interfaces et classes imbriquées compris), appel sur une classe du même paquet ou importée explicitement, sur un paramètre, une variable locale ou un champ de type déclaré, import statique explicite. Quand un supertype extérieur au dépôt (JDK, bibliothèque) pourrait aussi porter la méthode, l’arête est conservée comme candidate, à la confiance 0,5.
+Pour Java, `impact` suit la recherche de méthode du compilateur dans les cas courants : appel non qualifié vers la classe courante, une classe englobante ou un supertype indexé (lambdas, classes anonymes, records, enums, interfaces et classes imbriquées compris), appel sur une classe du même paquet ou importée explicitement, sur un paramètre, une variable locale ou un champ de type déclaré (dans les conditions ci-dessous), import statique explicite. Quand un supertype extérieur au dépôt (JDK, bibliothèque) pourrait aussi porter la méthode, l’arête est conservée comme candidate, à la confiance 0,5.
 
 Limites connues pour Java :
 
 - les surcharges d’un même fichier forment un seul nœud : `impact` sur l’une compte les appelants de toutes ; des méthodes homonymes de plusieurs types d’un même fichier partagent aussi ce nœud ;
 - aucune arête n’est créée pour une surcharge répartie entre plusieurs fichiers, un receveur `var`, `new X().m()`, un appel chaîné (`get().m()`), un receveur de type générique, une variable de motif, de `catch` ou de ressource, un paramètre de lambda, un accesseur implicite de record, ni une méthode portant le nom d’une méthode d’`Object` ou d’`Enum` appelée avec des arguments ;
-- un champ typé par une classe du même paquet reste sans arête si le fichier contient un import étoile, ou si la classe qui le déclare implémente un type extérieur au dépôt (par exemple `Runnable`).
+- un appel qualifié (`Classe.m()`, `champ.m()`, `paramètre.m()`) n’a d’arête que dans une classe de premier niveau, éventuellement dans une de ses lambdas, qui n’implémente aucune interface et dont la superclasse éventuelle est une classe du dépôt sans parent ; il reste sans arête dans une classe imbriquée ou anonyme, un enum, un record, une interface, ou dans un fichier qui contient un import étoile.
 
 Un résultat nul ne garantit donc pas l’absence d’appelants.
 
-Sur Linux, l’indexation complète d’Apache Commons Lang 3.14.0, historique Git exclu, a atteint un pic de mémoire résidente de 185 Mio avec quatre threads et de 258 Mio avec vingt-quatre (médianes de cinq indexations). Le temps processeur est de 9,9 s avec quatre threads, contre 6,7 s pour la 0.2.2 qui résolvait moins d’appels Java.
+Sur Linux, l’indexation complète d’Apache Commons Lang 3.14.0, historique Git exclu, a atteint un pic de mémoire résidente de 185 Mio avec quatre threads et de 258 Mio avec vingt-quatre (médianes de cinq indexations). Le temps processeur est de 9,9 s avec quatre threads, contre 6,7 s pour la 0.2.2.
 
 Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binaire produit par la CI doit être vérifié séparément.
 
