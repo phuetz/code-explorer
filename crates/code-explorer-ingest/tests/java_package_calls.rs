@@ -374,3 +374,128 @@ async fn java_shadowing_matches_bytecode_or_abstains() {
         }
     }
 }
+
+async fn total_edges(files: &[(&str, &str)]) -> Vec<(String, f64)> {
+    edges_to(files, "total").await
+}
+
+/// CALLS edges from `shop/App.java` to any method named `name`.
+async fn edges_to(files: &[(&str, &str)], name: &str) -> Vec<(String, f64)> {
+    let tmp = tempfile::tempdir().unwrap();
+    for (path, source) in files {
+        let path = tmp.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let graph = run_pipeline(
+        tmp.path(),
+        None,
+        PipelineOptions {
+            skip_git: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .graph;
+    let mut edges: Vec<_> = graph
+        .iter_relationships()
+        .filter(|r| {
+            r.rel_type == RelationshipType::Calls
+                && r.source_id.contains("shop/App.java:")
+                && r.target_id.ends_with(&format!(":{name}"))
+        })
+        .map(|r| (r.target_id.clone(), r.confidence))
+        .collect();
+    edges.sort_by(|a, b| a.0.cmp(&b.0));
+    edges
+}
+
+/// Calls that 0.2.2 resolved and that the review found lost (P02 to P09,
+/// P16). Expected owners checked with javac --release 21 and javap -c -p.
+/// Each edge is required, at the stated confidence.
+#[tokio::test]
+async fn java_same_class_calls_are_required() {
+    const ORDER: &str =
+        "package shop; public class Order { public int total() { return 1; } public static int sum() { return 1; } }";
+    const OWN: &str = "private int total() { return 1; } ";
+    const OWN1: &str = "private int total(int x) { return x; } ";
+    let class = |head: &str, body: &str| format!("package shop; {head} {{ {body} }}");
+    let app = "public class App";
+    let cases: Vec<(&str, String, &str, f64)> = vec![
+        ("P00 same class", class(app, &format!("{OWN}int run() {{ return total(); }}")), "App", 0.85),
+        ("P01 one parameter", class(app, &format!("{OWN1}int run() {{ return total(2); }}")), "App", 0.85),
+        ("P02 implements Runnable", class("public class App implements Runnable", &format!("{OWN1}public void run() {{ total(2); }}")), "App", 0.85),
+        // Thread is outside the index: an inherited overload stays possible.
+        ("P03 extends Thread", class("public class App extends Thread", &format!("{OWN1}int go() {{ return total(2); }}")), "App", 0.5),
+        ("P04 lambda", class(app, &format!("{OWN}Runnable run() {{ return () -> total(); }}")), "App", 0.85),
+        ("P05 anonymous class", class(app, &format!("{OWN}Runnable run() {{ return new Runnable() {{ public void run() {{ total(); }} }}; }}")), "App", 0.85),
+        ("P06 record", "package shop; public record App(int v) { int total() { return v; } int run() { return total(); } }".into(), "App", 0.85),
+        ("P07 enum", "package shop; public enum App { A; int total() { return 1; } int run() { return total(); } }".into(), "App", 0.85),
+        ("P08 interface default", "package shop; public interface App { default int total() { return 1; } default int run() { return total(); } }".into(), "App", 0.85),
+        ("P09 static nested", class(app, "static class In { int total() { return 1; } int run() { return total(); } }"), "App", 0.85),
+        ("P11 typed field", class(app, "Order item; int run() { return item.total(); }"), "Order", 0.85),
+        ("P15 field in a lambda", class(app, "Order item; java.util.function.IntSupplier run() { return () -> item.total(); }"), "Order", 0.85),
+        ("P16 overload", class(app, &format!("{OWN}private int total(int x) {{ return x; }} int run() {{ return total(); }}")), "App", 0.85),
+    ];
+    for (case, source, owner, confidence) in cases {
+        let edges = total_edges(&[("shop/Order.java", ORDER), ("shop/App.java", &source)]).await;
+        assert_eq!(
+            edges,
+            [(format!("Method:shop/{owner}.java:total"), confidence)],
+            "{case}"
+        );
+    }
+}
+
+/// Scope traps around the restored lookups. Owners checked with
+/// `javac --release 21` and `javap -c -p`: javap prints the qualifying type
+/// (App, App$In, App$1); the expected owner is the class that declares the
+/// method javac found. `None` means Code Explorer must abstain, including two
+/// conservative abstentions where javac does bind (overload across files,
+/// homonyms in one file).
+#[tokio::test]
+async fn java_enclosing_scope_lookups_follow_javac() {
+    const BASE: &str = "package shop; public class Base { public int total() { return 7; } }";
+    const OVER: &str = "package shop; public class Over { public int total(long x) { return 7; } }";
+    type Case<'a> = (&'a str, &'a str, Option<(&'a str, f64)>);
+    let cases: [Case; 8] = [
+        // Inherited from an indexed superclass.
+        ("inherited", "package shop; public class App extends Base { int run() { return total(); } }", Some(("Base", 0.85))),
+        ("super call", "package shop; public class App extends Base { public int total() { return 1; } int run() { return super.total(); } }", Some(("Base", 0.85))),
+        // The inner class inherits total(): javac binds to Base, not App.
+        ("inner class inherits", "package shop; public class App { int total() { return 1; } class In extends Base { int run() { return total(); } } }", Some(("Base", 0.85))),
+        ("anonymous subclass inherits", "package shop; public class App { int total() { return 1; } Object run() { return new Base() { int go() { return total(); } }; } }", Some(("Base", 0.85))),
+        // Thread is outside the index and could declare total(): candidate.
+        ("anonymous external", "package shop; public class App { int total() { return 1; } Thread run() { return new Thread() { public void run() { total(); } }; } }", Some(("App", 0.5))),
+        // toString() of the anonymous class is Object's, not App's.
+
+        // A record component declares an accessor that hides the outer method.
+        ("record accessor", "package shop; public class App { int total() { return 1; } record R(int total) { int run() { return total(); } } }", None),
+        // Same arity, different parameter types in two files: no guess.
+        ("overload across files", "package shop; public class App extends Over { int total(int x) { return x; } int run() { return total(2); } }", None),
+        // Two types of the file declare total(): one graph node for both.
+        ("homonyms in one file", "package shop; public class App { int total() { return 1; } static class In { int total() { return 2; } int run() { return total(); } } }", None),
+    ];
+    for (case, app, expected) in cases {
+        let edges = total_edges(&[
+            ("shop/Base.java", BASE),
+            ("shop/Over.java", OVER),
+            ("shop/App.java", app),
+        ])
+        .await;
+        let expected: Vec<_> = expected
+            .map(|(owner, c)| (format!("Method:shop/{owner}.java:total"), c))
+            .into_iter()
+            .collect();
+        assert_eq!(edges, expected, "{case}");
+    }
+}
+
+/// Inside an anonymous `Object`, `toString()` is the anonymous class's own
+/// member (inherited from Object), not the enclosing App's: no edge to App.
+#[tokio::test]
+async fn java_object_member_in_anonymous_class_is_not_the_outer_method() {
+    const APP: &str = "package shop; public class App { public String toString() { return \"\"; } Object run() { return new Object() { int go() { return toString().length(); } }; } }";
+    assert_eq!(edges_to(&[("shop/App.java", APP)], "toString").await, []);
+}

@@ -1,38 +1,193 @@
-//! Resolve Java method calls only when the syntax identifies a single owner
-//! and a single graph method. Java method IDs are scoped to a file, so even
-//! overloads or methods on other classes in that file can collide.
+//! Resolve Java method calls only when Java's own name lookup leaves a single
+//! graph method. Java method IDs are scoped to a file, so methods of two types
+//! declared in the same file collide: such names are not resolved.
+//!
+//! Two passes, both parallel per file. The first keeps a summary of every type
+//! (members, supertypes, enclosing type) and drops the syntax tree. The second
+//! parses each file again and resolves its calls against these summaries, so
+//! a lookup costs a hash access instead of a walk over the members of a class.
+//!
+//! `Node::parent` walks down from the root on every call (tree-sitter 0.24),
+//! which made deep or wide files quadratic. The second pass visits each file
+//! once with a cursor and keeps the ancestors of the current node instead.
 
 use std::collections::{HashMap, HashSet};
 
 use code_explorer_core::config::languages::SupportedLanguage;
-use code_explorer_core::id::generate_id;
 use code_explorer_core::test_paths::crosses_into_tests;
+use rayon::prelude::*;
 use tree_sitter::{Node, Parser, Tree};
 
 use super::{parsing::ExtractedCall, structure::FileEntry};
 
-struct Unit<'a> {
-    file: &'a FileEntry,
-    tree: Tree,
-    package: String,
-    imports: Vec<(&'a str, bool)>,
-    duplicate_methods: HashSet<&'a str>,
-    local_types: HashSet<&'a str>,
-    // Identifier positions that could bind a value. Unknown roles are kept.
-    possible_bindings: HashMap<&'a str, Vec<usize>>,
-}
-
+#[derive(Clone)]
 pub(super) enum JavaCall {
     Constructor,
     Unresolved,
-    Method(String, &'static str),
+    /// Target method ID, reason and confidence.
+    Method(String, &'static str, f64),
+}
+
+/// Confidence of an edge whose target follows from the Java lookup rules.
+const SURE: f64 = 0.85;
+/// Confidence of an edge whose only doubt is a supertype outside the index:
+/// it could declare a more specific overload, or a member of the same name.
+const CANDIDATE: f64 = 0.5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Class,
+    Enum,
+    Interface,
+    Record,
+    Annotation,
+    /// Anonymous class body, including the body of an enum constant.
+    Anonymous,
+}
+
+struct Sig {
+    params: Vec<String>,
+    varargs: bool,
+    is_static: bool,
+    is_private: bool,
+}
+
+impl Sig {
+    fn fits(&self, arity: usize) -> bool {
+        if self.varargs {
+            arity + 1 >= self.params.len()
+        } else {
+            arity == self.params.len()
+        }
+    }
+}
+
+enum TypeRef {
+    /// Simple or dotted name as written, type arguments removed.
+    Name(String),
+    /// A type of the same file, by key (the body of an enum constant).
+    Local(usize),
+    Unknown,
+}
+
+struct TypeInfo {
+    kind: Kind,
+    outer: Option<usize>,
+    superclass: Option<TypeRef>,
+    interfaces: Vec<TypeRef>,
+    methods: HashMap<String, Vec<Sig>>,
+    /// Record components: each one declares an accessor without a graph node.
+    components: Vec<String>,
+    /// Field name to its simple declared type; `None` when the type is not a
+    /// simple name (array, generic, qualified), which makes the binding unknown.
+    fields: HashMap<String, Option<String>>,
+    nested: HashMap<String, usize>,
+    type_params: Vec<String>,
+}
+
+impl TypeInfo {
+    fn has_bases(&self) -> bool {
+        self.superclass.is_some() || !self.interfaces.is_empty()
+    }
+}
+
+struct FileSummary {
+    package: String,
+    imports: Vec<(String, bool)>,
+    has_error: bool,
+    /// Types keyed by the start byte of their declaration (or anonymous body).
+    types: HashMap<usize, TypeInfo>,
+    top: HashMap<String, usize>,
+    /// Method name to the number of types of this file that declare it.
+    method_owners: HashMap<String, usize>,
+    local_types: HashSet<String>,
 }
 
 #[derive(Default)]
 pub(super) struct JavaIndex<'a> {
-    units: HashMap<&'a str, Unit<'a>>,
+    entries: HashMap<&'a str, &'a FileEntry>,
+    files: HashMap<&'a str, FileSummary>,
     // Multiple source roots can declare the same fully qualified class.
-    top_types: HashMap<(String, &'a str), Option<&'a str>>,
+    top_types: HashMap<(String, String), Option<&'a str>>,
+}
+
+enum Resolved<'s> {
+    Known(&'s str, usize),
+    External(&'static [&'static str]),
+    Unknown,
+}
+
+enum Lookup<'s> {
+    /// The name is not a member of the type, and every supertype is known.
+    NotMember,
+    /// Not declared in the indexed hierarchy, but a supertype is unknown.
+    Doubt,
+    /// A member, but its target is not a single graph method.
+    Abstain,
+    Found {
+        path: &'s str,
+        sure: bool,
+        inherited: bool,
+    },
+}
+
+/// Per-file context of the second pass.
+struct Site<'s> {
+    path: &'s str,
+    source: &'s str,
+    summary: &'s FileSummary,
+    // Identifier positions that could bind a value. Unknown roles are kept.
+    possible_bindings: HashMap<&'s str, Vec<usize>>,
+}
+
+const OBJECT: &[&str] = &[
+    "clone",
+    "equals",
+    "finalize",
+    "getClass",
+    "hashCode",
+    "notify",
+    "notifyAll",
+    "toString",
+    "wait",
+];
+
+const ENUM: &[&str] = &[
+    "compareTo",
+    "describeConstable",
+    "getDeclaringClass",
+    "name",
+    "ordinal",
+    "valueOf",
+    "values",
+];
+
+/// Members of a few JDK supertypes, inherited members included, so that a
+/// class implementing them keeps a sure lookup. Object's are always added.
+fn jdk_members(fqn: &str) -> Option<&'static [&'static str]> {
+    Some(match fqn {
+        "java.lang.Object" | "java.lang.Cloneable" | "java.io.Serializable" => &[],
+        "java.lang.Runnable" => &["run"],
+        "java.lang.AutoCloseable" | "java.io.Closeable" => &["close"],
+        "java.lang.Comparable" => &["compareTo"],
+        "java.lang.Iterable" => &["forEach", "iterator", "spliterator"],
+        "java.util.concurrent.Callable" => &["call"],
+        "java.util.function.Supplier" => &["get"],
+        "java.util.function.BooleanSupplier" => &["getAsBoolean"],
+        "java.util.function.IntSupplier" => &["getAsInt"],
+        "java.util.function.LongSupplier" => &["getAsLong"],
+        "java.util.function.DoubleSupplier" => &["getAsDouble"],
+        "java.util.function.Consumer" | "java.util.function.BiConsumer" => &["accept", "andThen"],
+        "java.util.function.Function" | "java.util.function.UnaryOperator" => {
+            &["andThen", "apply", "compose", "identity"]
+        }
+        "java.util.function.BiFunction" => &["andThen", "apply"],
+        "java.util.function.BinaryOperator" => &["andThen", "apply", "maxBy", "minBy"],
+        "java.util.function.Predicate" | "java.util.function.BiPredicate" => {
+            &["and", "isEqual", "negate", "not", "or", "test"]
+        }
+        _ => return None,
+    })
 }
 
 fn children(node: Node<'_>) -> Vec<Node<'_>> {
@@ -59,431 +214,963 @@ fn is_type(node: Node<'_>) -> bool {
     )
 }
 
-fn has_bases(node: Node<'_>) -> bool {
-    children(node).iter().any(|n| {
-        matches!(
-            n.kind(),
-            "superclass" | "super_interfaces" | "extends_interfaces"
-        )
+/// Key of the type that `node` opens, if it opens one.
+fn type_key(node: Node<'_>, parent: Option<Node<'_>>) -> Option<usize> {
+    if is_type(node)
+        || node.kind() == "class_body"
+            && parent
+                .is_some_and(|p| matches!(p.kind(), "object_creation_expression" | "enum_constant"))
+    {
+        Some(node.start_byte())
+    } else {
+        None
+    }
+}
+
+fn has_modifier(decl: Node<'_>, modifier: &str) -> bool {
+    children(decl)
+        .into_iter()
+        .find(|n| n.kind() == "modifiers")
+        .is_some_and(|m| {
+            let mut cursor = m.walk();
+            let found = m.children(&mut cursor).any(|n| n.kind() == modifier);
+            found
+        })
+}
+
+fn compact(node: Node<'_>, source: &str) -> String {
+    text(node, source)
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+fn type_ref(node: Node<'_>, source: &str) -> TypeRef {
+    match node.kind() {
+        "type_identifier" | "scoped_type_identifier" => TypeRef::Name(compact(node, source)),
+        "generic_type" => children(node)
+            .into_iter()
+            .find(|n| matches!(n.kind(), "type_identifier" | "scoped_type_identifier"))
+            .map_or(TypeRef::Unknown, |n| type_ref(n, source)),
+        _ => TypeRef::Unknown,
+    }
+}
+
+fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
+    let mut params = Vec::new();
+    let mut varargs = false;
+    for p in children(decl.child_by_field_name("parameters")?) {
+        match p.kind() {
+            "formal_parameter" => {
+                let mut ty = compact(p.child_by_field_name("type")?, source);
+                if let Some(dims) = p.child_by_field_name("dimensions") {
+                    ty.push_str(&compact(dims, source));
+                }
+                params.push(ty);
+            }
+            "spread_parameter" => {
+                varargs = true;
+                params.push(
+                    children(p)
+                        .into_iter()
+                        .filter(|n| !matches!(n.kind(), "modifiers" | "variable_declarator"))
+                        .map(|n| compact(n, source))
+                        .collect::<String>()
+                        + "...",
+                );
+            }
+            _ => {}
+        }
+    }
+    Some(Sig {
+        params,
+        varargs,
+        is_static: has_modifier(decl, "static"),
+        is_private: has_modifier(decl, "private"),
     })
+}
+
+fn summarize_type(
+    node: Node<'_>,
+    parent: Option<Node<'_>>,
+    outer: Option<usize>,
+    source: &str,
+) -> Option<TypeInfo> {
+    let (kind, body) = if node.kind() == "class_body" {
+        (Kind::Anonymous, node)
+    } else {
+        let kind = match node.kind() {
+            "class_declaration" => Kind::Class,
+            "enum_declaration" => Kind::Enum,
+            "interface_declaration" => Kind::Interface,
+            "record_declaration" => Kind::Record,
+            _ => Kind::Annotation,
+        };
+        (kind, node.child_by_field_name("body")?)
+    };
+    let mut info = TypeInfo {
+        kind,
+        outer,
+        superclass: None,
+        interfaces: Vec::new(),
+        methods: HashMap::new(),
+        components: Vec::new(),
+        fields: HashMap::new(),
+        nested: HashMap::new(),
+        type_params: Vec::new(),
+    };
+    if kind == Kind::Anonymous {
+        let parent = parent?;
+        info.superclass = Some(if parent.kind() == "enum_constant" {
+            parent
+                .parent()
+                .and_then(|b| b.parent())
+                .filter(|e| e.kind() == "enum_declaration")
+                .map_or(TypeRef::Unknown, |e| TypeRef::Local(e.start_byte()))
+        } else {
+            parent
+                .child_by_field_name("type")
+                .map_or(TypeRef::Unknown, |t| type_ref(t, source))
+        });
+    } else {
+        if let Some(sup) = node.child_by_field_name("superclass") {
+            info.superclass = Some(
+                children(sup)
+                    .into_iter()
+                    .next()
+                    .map_or(TypeRef::Unknown, |t| type_ref(t, source)),
+            );
+        }
+        for list in children(node)
+            .into_iter()
+            .filter(|n| matches!(n.kind(), "super_interfaces" | "extends_interfaces"))
+            .flat_map(children)
+        {
+            info.interfaces
+                .extend(children(list).into_iter().map(|t| type_ref(t, source)));
+        }
+        if let Some(params) = node.child_by_field_name("type_parameters") {
+            info.type_params
+                .extend(children(params).into_iter().filter_map(|p| {
+                    children(p)
+                        .into_iter()
+                        .find(|n| n.kind() == "type_identifier")
+                        .and_then(|n| text(n, source))
+                        .map(str::to_owned)
+                }));
+        }
+        if kind == Kind::Record {
+            if let Some(params) = node.child_by_field_name("parameters") {
+                info.components.extend(
+                    children(params)
+                        .into_iter()
+                        .filter_map(|p| name(p, source).map(str::to_owned)),
+                );
+            }
+        }
+    }
+    let mut members = children(body);
+    while let Some(member) = members.pop() {
+        match member.kind() {
+            "enum_body_declarations" => members.extend(children(member)),
+            "method_declaration" => {
+                if let (Some(id), Some(sig)) = (name(member, source), signature(member, source)) {
+                    info.methods.entry(id.to_owned()).or_default().push(sig);
+                }
+            }
+            "field_declaration" | "constant_declaration" => {
+                let ty = member
+                    .child_by_field_name("type")
+                    .filter(|t| t.kind() == "type_identifier")
+                    .and_then(|t| text(t, source));
+                for var in children(member)
+                    .into_iter()
+                    .filter(|n| n.kind() == "variable_declarator")
+                {
+                    if let Some(id) = name(var, source) {
+                        let simple = ty
+                            .filter(|_| var.child_by_field_name("dimensions").is_none())
+                            .map(str::to_owned);
+                        info.fields.insert(id.to_owned(), simple);
+                    }
+                }
+            }
+            _ if is_type(member) => {
+                if let Some(id) = name(member, source) {
+                    info.nested.insert(id.to_owned(), member.start_byte());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(info)
+}
+
+fn summarize(file: &FileEntry, tree: &Tree) -> FileSummary {
+    let root = tree.root_node();
+    let source = file.content.as_str();
+    let top = children(root);
+    let package = top
+        .iter()
+        .find(|n| n.kind() == "package_declaration")
+        .and_then(|n| {
+            children(*n)
+                .into_iter()
+                .find(|v| matches!(v.kind(), "identifier" | "scoped_identifier"))
+        })
+        .and_then(|n| text(n, source))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            format!(
+                "<unnamed:{}>",
+                file.path.rsplit_once('/').map_or("", |(dir, _)| dir)
+            )
+        });
+    let mut summary = FileSummary {
+        package,
+        imports: Vec::new(),
+        has_error: root.has_error(),
+        types: HashMap::new(),
+        top: HashMap::new(),
+        method_owners: HashMap::new(),
+        local_types: HashSet::new(),
+    };
+    for node in &top {
+        if is_type(*node) {
+            if let Some(ty) = name(*node, source) {
+                summary.top.insert(ty.to_owned(), node.start_byte());
+            }
+        } else if node.kind() == "import_declaration" {
+            let mut cursor = node.walk();
+            let is_static = node.children(&mut cursor).any(|n| n.kind() == "static");
+            let parts = children(*node);
+            if parts.iter().any(|n| n.kind() == "asterisk") {
+                summary.imports.push(("*".to_owned(), is_static));
+            } else if let Some(path) = parts
+                .into_iter()
+                .find(|n| matches!(n.kind(), "identifier" | "scoped_identifier"))
+                .and_then(|n| text(n, source))
+            {
+                let path = if path.chars().any(char::is_whitespace) || path.contains('/') {
+                    "*"
+                } else {
+                    path
+                };
+                summary.imports.push((path.to_owned(), is_static));
+            }
+        }
+    }
+    let mut stack: Vec<(Node<'_>, Node<'_>, Option<usize>)> =
+        top.into_iter().map(|n| (n, root, None)).collect();
+    while let Some((n, parent, outer)) = stack.pop() {
+        let mut inner = outer;
+        if let Some(key) = type_key(n, Some(parent)) {
+            if let Some(info) = summarize_type(n, Some(parent), outer, source) {
+                for id in info.methods.keys() {
+                    *summary.method_owners.entry(id.clone()).or_default() += 1;
+                }
+                summary.types.insert(key, info);
+            }
+            inner = Some(key);
+            // A block-local class is visible only from its declaration.
+            // Refrain from resolving this simple name anywhere in the unit.
+            if is_type(n)
+                && !matches!(
+                    parent.kind(),
+                    "program"
+                        | "class_body"
+                        | "interface_body"
+                        | "enum_body_declarations"
+                        | "annotation_type_body"
+                )
+            {
+                if let Some(id) = name(n, source) {
+                    summary.local_types.insert(id.to_owned());
+                }
+            }
+        }
+        let mut cursor = n.walk();
+        stack.extend(n.named_children(&mut cursor).map(|c| (c, n, inner)));
+    }
+    summary
+}
+
+/// Visit every node in document order with its ancestors, root first.
+fn walk<'t>(tree: &'t Tree, mut visit: impl FnMut(Node<'t>, &[Node<'t>])) {
+    let mut cursor = tree.walk();
+    let mut ancestors = Vec::new();
+    loop {
+        let node = cursor.node();
+        visit(node, &ancestors);
+        if cursor.goto_first_child() {
+            ancestors.push(node);
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+            ancestors.pop();
+        }
+    }
+}
+
+/// Parent of `node` searched from `top` downwards, so the cost is bounded by
+/// the subtree of `top` and not by the whole file as with `Node::parent`.
+fn parent_within<'t>(top: Node<'t>, node: Node<'t>) -> Option<Node<'t>> {
+    let mut current = top;
+    loop {
+        let next = current.child_with_descendant(node)?;
+        if next == node {
+            return Some(current);
+        }
+        current = next;
+    }
+}
+
+fn possible_bindings<'s>(tree: &Tree, source: &'s str) -> HashMap<&'s str, Vec<usize>> {
+    let mut bindings: HashMap<&str, Vec<usize>> = HashMap::new();
+    walk(tree, |n, ancestors| {
+        if n.kind() == "identifier" && !is_value_use(n, ancestors.last().copied()) {
+            if let Some(id) = text(n, source) {
+                bindings.entry(id).or_default().push(n.start_byte());
+            }
+        }
+    });
+    for positions in bindings.values_mut() {
+        positions.sort_unstable();
+    }
+    bindings
+}
+
+fn java_parser() -> Parser {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&crate::grammar::get_language(SupportedLanguage::Java))
+        .expect("Java grammar");
+    parser
 }
 
 impl<'a> JavaIndex<'a> {
     pub(super) fn build(files: &'a [FileEntry]) -> Self {
-        let mut index = Self::default();
-        let mut parser = Parser::new();
-        for file in files.iter().filter(|f| f.path.ends_with(".java")) {
-            if parser.language().is_none() {
+        let summaries: Vec<(&'a FileEntry, FileSummary)> = files
+            .par_iter()
+            .filter(|f| f.path.ends_with(".java"))
+            .map_init(java_parser, |parser, file| {
                 parser
-                    .set_language(&crate::grammar::get_language(SupportedLanguage::Java))
-                    .expect("Java grammar");
+                    .parse(&file.content, None)
+                    .map(|tree| (file, summarize(file, &tree)))
+            })
+            .flatten()
+            .collect();
+        let mut index = Self::default();
+        for (file, summary) in summaries {
+            for ty in summary.top.keys() {
+                index
+                    .top_types
+                    .entry((summary.package.clone(), ty.clone()))
+                    .and_modify(|path| *path = None)
+                    .or_insert(Some(&file.path));
             }
-            let Some(tree) = parser.parse(&file.content, None) else {
-                continue;
-            };
-            let root = tree.root_node();
-            let source = file.content.as_str();
-            let top = children(root);
-            let package = top
-                .iter()
-                .find(|n| n.kind() == "package_declaration")
-                .and_then(|n| {
-                    children(*n)
-                        .into_iter()
-                        .find(|v| matches!(v.kind(), "identifier" | "scoped_identifier"))
-                })
-                .and_then(|n| text(n, source))
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    format!(
-                        "<unnamed:{}>",
-                        file.path.rsplit_once('/').map_or("", |(dir, _)| dir)
-                    )
-                });
-            let mut imports = Vec::new();
-            for node in &top {
-                if is_type(*node) {
-                    if let Some(ty) = name(*node, source) {
-                        index
-                            .top_types
-                            .entry((package.clone(), ty))
-                            .and_modify(|path| *path = None)
-                            .or_insert(Some(&file.path));
-                    }
-                } else if node.kind() == "import_declaration" {
-                    let mut cursor = node.walk();
-                    let is_static = node.children(&mut cursor).any(|n| n.kind() == "static");
-                    let parts = children(*node);
-                    if parts.iter().any(|n| n.kind() == "asterisk") {
-                        imports.push(("*", is_static));
-                    } else if let Some(path) = parts
-                        .into_iter()
-                        .find(|n| matches!(n.kind(), "identifier" | "scoped_identifier"))
-                        .and_then(|n| text(n, source))
-                    {
-                        imports.push((
-                            if path.chars().any(char::is_whitespace) || path.contains('/') {
-                                "*"
-                            } else {
-                                path
-                            },
-                            is_static,
-                        ));
-                    }
-                }
-            }
-            let mut methods = HashSet::new();
-            let mut duplicate_methods = HashSet::new();
-            let mut local_types = HashSet::new();
-            let mut possible_bindings: HashMap<&str, Vec<usize>> = HashMap::new();
-            let mut stack = top;
-            while let Some(n) = stack.pop() {
-                if n.kind() == "identifier" && !is_value_use(n) {
-                    if let Some(id) = text(n, source) {
-                        possible_bindings
-                            .entry(id)
-                            .or_default()
-                            .push(n.start_byte());
-                    }
-                }
-                if let Some(id) = name(n, source) {
-                    if n.kind() == "method_declaration" && !methods.insert(id) {
-                        duplicate_methods.insert(id);
-                    }
-                    // A block-local class is visible only from its declaration.
-                    // Refrain from resolving this simple name anywhere in the unit.
-                    if is_type(n)
-                        && n.parent()
-                            .is_some_and(|p| !matches!(p.kind(), "program" | "class_body"))
-                    {
-                        local_types.insert(id);
-                    }
-                }
-                let mut cursor = n.walk();
-                stack.extend(n.named_children(&mut cursor));
-            }
-            for positions in possible_bindings.values_mut() {
-                positions.sort_unstable();
-            }
-            index.units.insert(
-                &file.path,
-                Unit {
-                    file,
-                    tree,
-                    package,
-                    imports,
-                    duplicate_methods,
-                    local_types,
-                    possible_bindings,
-                },
-            );
+            index.entries.insert(&file.path, file);
+            index.files.insert(&file.path, summary);
         }
         index
     }
 
-    pub(super) fn resolve(&self, call: &ExtractedCall) -> JavaCall {
-        let Some(unit) = self.units.get(call.file_path.as_str()) else {
-            return JavaCall::Unresolved;
-        };
-        let Some(offset) = call.start_byte else {
-            return JavaCall::Unresolved;
-        };
-        let Some(mut node) = unit
-            .tree
-            .root_node()
-            .descendant_for_byte_range(offset, offset + 1)
-        else {
-            return JavaCall::Unresolved;
-        };
-        loop {
-            if node.start_byte() == offset {
-                if node.kind() == "object_creation_expression"
-                    && node
-                        .child_by_field_name("type")
-                        .and_then(|n| text(n, &unit.file.content))
-                        == Some(&call.called_name)
-                {
-                    return JavaCall::Constructor;
-                }
-                if node.kind() == "method_invocation"
-                    && name(node, &unit.file.content) == Some(&call.called_name)
-                {
-                    return self
-                        .method_target(unit, node, &call.called_name)
-                        .map_or(JavaCall::Unresolved, |(target, reason)| {
-                            JavaCall::Method(target, reason)
-                        });
-                }
+    /// Resolve every call; the result is aligned with `calls`.
+    pub(super) fn resolve_all(&self, calls: &[ExtractedCall]) -> Vec<JavaCall> {
+        let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, call) in calls.iter().enumerate() {
+            if self.files.contains_key(call.file_path.as_str()) {
+                by_file.entry(call.file_path.as_str()).or_default().push(i);
             }
-            let Some(parent) = node.parent() else {
-                return JavaCall::Unresolved;
-            };
-            node = parent;
         }
+        let groups: Vec<_> = by_file.into_iter().collect();
+        let resolved: Vec<(usize, JavaCall)> = groups
+            .par_iter()
+            .map_init(java_parser, |parser, (path, indices)| {
+                let (Some(file), Some(summary)) = (self.entries.get(path), self.files.get(path))
+                else {
+                    return Vec::new();
+                };
+                let Some(tree) = parser.parse(&file.content, None) else {
+                    return Vec::new();
+                };
+                let source = file.content.as_str();
+                let site = Site {
+                    path: &file.path,
+                    source,
+                    summary,
+                    possible_bindings: possible_bindings(&tree, source),
+                };
+                // Calls that start at the same byte with the same name are
+                // nested (a chain): like before, the innermost node wins.
+                let mut wanted: HashMap<(usize, &str), Vec<usize>> = HashMap::new();
+                for &i in indices {
+                    if let Some(offset) = calls[i].start_byte {
+                        wanted
+                            .entry((offset, calls[i].called_name.as_str()))
+                            .or_default()
+                            .push(i);
+                    }
+                }
+                let mut found: HashMap<(usize, &str), JavaCall> = HashMap::new();
+                walk(&tree, |node, ancestors| {
+                    let kind = node.kind();
+                    let called = match kind {
+                        "method_invocation" => name(node, source),
+                        "object_creation_expression" => node
+                            .child_by_field_name("type")
+                            .and_then(|n| text(n, source)),
+                        _ => return,
+                    };
+                    let Some(called) = called else {
+                        return;
+                    };
+                    let Some((&key, _)) = wanted.get_key_value(&(node.start_byte(), called)) else {
+                        return;
+                    };
+                    let call = if kind == "object_creation_expression" {
+                        JavaCall::Constructor
+                    } else {
+                        self.method_target(&site, node, ancestors, called).map_or(
+                            JavaCall::Unresolved,
+                            |(path, reason, confidence)| {
+                                JavaCall::Method(
+                                    format!("Method:{path}:{called}"),
+                                    reason,
+                                    confidence,
+                                )
+                            },
+                        )
+                    };
+                    found.insert(key, call);
+                });
+                let mut out = Vec::with_capacity(indices.len());
+                for (key, call) in found {
+                    for &i in &wanted[&key] {
+                        out.push((i, call.clone()));
+                    }
+                }
+                out
+            })
+            .flatten()
+            .collect();
+        let mut out: Vec<JavaCall> = calls.iter().map(|_| JavaCall::Unresolved).collect();
+        for (i, call) in resolved {
+            out[i] = call;
+        }
+        out
     }
 
-    fn method_target(
-        &self,
-        unit: &Unit<'_>,
+    fn method_target<'s>(
+        &'s self,
+        site: &Site<'s>,
         invocation: Node<'_>,
+        ancestors: &[Node<'_>],
         called: &str,
-    ) -> Option<(String, &'static str)> {
-        let source = &unit.file.content;
-        if unit.tree.root_node().has_error() {
-            return None;
-        }
-        let mut method = invocation;
-        while !matches!(
-            method.kind(),
-            "method_declaration" | "constructor_declaration"
-        ) {
-            if matches!(method.kind(), "lambda_expression" | "class_body") {
-                return None;
-            }
-            method = method.parent()?;
-        }
-        let class = method.parent()?.parent()?;
-        if class.kind() != "class_declaration" || class.parent()?.kind() != "program" {
+    ) -> Option<(&'s str, &'static str, f64)> {
+        if site.summary.has_error {
             return None;
         }
         let args = invocation.child_by_field_name("arguments")?;
         let arity = children(args).iter().filter(|n| !n.is_extra()).count();
         let object = invocation.child_by_field_name("object");
-        let (target, owner, static_only, reason) = match object.map(|n| n.kind()) {
-            None if unit.method(class, called).is_none() => {
-                if has_bases(class) {
-                    return None;
+        let (path, reason, sure) = match object.map(|n| n.kind()) {
+            None => self.unqualified(site, ancestors, called, arity)?,
+            Some("this") => {
+                let key = enclosing_type(ancestors)?;
+                match self.lookup(site.path, key, called, arity, false) {
+                    Lookup::Found {
+                        path,
+                        sure,
+                        inherited,
+                    } => (path, reason(false, inherited, sure), sure),
+                    _ => return None,
                 }
-                // Methods inherited from Object take precedence over static imports.
-                if matches!(
-                    called,
-                    "clone"
-                        | "equals"
-                        | "finalize"
-                        | "getClass"
-                        | "hashCode"
-                        | "notify"
-                        | "notifyAll"
-                        | "toString"
-                        | "wait"
-                ) {
-                    return None;
-                }
-                let import = unit.explicit_import(called, true)??;
-                let (pkg, ty) = import.rsplit_once('.')?.0.rsplit_once('.')?;
-                let (target, owner) = self.top_type(pkg, ty)?;
-                (target, owner, true, "java-static-import")
             }
-            None | Some("this") => (unit, class, false, "java-same-class"),
+            Some("super") => {
+                let key = enclosing_type(ancestors)?;
+                let info = site.summary.types.get(&key)?;
+                if !matches!(info.kind, Kind::Class | Kind::Anonymous) {
+                    return None;
+                }
+                let Resolved::Known(p, k) =
+                    self.resolve_type(site.path, info.outer, info.superclass.as_ref()?)
+                else {
+                    return None;
+                };
+                match self.lookup(p, k, called, arity, false) {
+                    Lookup::Found {
+                        path, sure: true, ..
+                    } => (path, "java-super", true),
+                    _ => return None,
+                }
+            }
             Some("identifier" | "field_access") => {
-                let object = object?;
-                let (receiver, binding) = if object.kind() == "field_access" {
-                    if object.child_by_field_name("object")?.kind() != "this" {
-                        return None;
-                    }
-                    let receiver = text(object.child_by_field_name("field")?, source)?;
-                    (
-                        receiver,
-                        Some(simple_type(
-                            field_binding(class, receiver, source)??,
-                            source,
-                        )?),
-                    )
-                } else {
-                    let receiver = text(object, source)?;
-                    (
-                        receiver,
-                        value_binding(unit, method, class, invocation, receiver)?,
-                    )
-                };
-                let (ty, static_only) = (binding.unwrap_or(receiver), binding.is_none());
-                if [method, class]
-                    .iter()
-                    .filter_map(|n| n.child_by_field_name("type_parameters"))
-                    .flat_map(children)
-                    .filter_map(|p| {
-                        children(p)
-                            .into_iter()
-                            .find(|n| n.kind() == "type_identifier")
-                    })
-                    .any(|n| text(n, source) == Some(ty))
-                {
-                    return None;
-                }
-                if has_bases(class) && !self.base_names_are_clear(unit, class, receiver, ty) {
-                    return None;
-                }
-                if unit.local_types.contains(ty) {
-                    return None;
-                }
-                // A static import can also introduce a field or a member type.
-                if unit.explicit_import(ty, true)?.is_some() {
-                    return None;
-                }
-                let members = children(class.child_by_field_name("body")?);
-                let nested = members
-                    .into_iter()
-                    .find(|n| is_type(*n) && name(*n, source) == Some(ty));
-                let (target, owner, reason) = if let Some(n) = nested {
-                    (unit, n, "java-member-type")
-                } else if let Some(import) = unit.explicit_import(ty, false)? {
-                    let (pkg, name) = import.rsplit_once('.')?;
-                    let (target, owner) = self.top_type(pkg, name)?;
-                    (target, owner, "java-explicit-import")
-                } else {
-                    let (target, owner) = self.top_type(&unit.package, ty)?;
-                    (
-                        target,
-                        owner,
-                        if static_only {
-                            "java-same-package"
-                        } else {
-                            "java-declared-receiver"
-                        },
-                    )
-                };
-                (target, owner, static_only, reason)
+                let (path, reason) =
+                    self.receiver_target(site, invocation, ancestors, object?, called, arity)?;
+                (path, reason, true)
             }
             _ => return None,
         };
-        if target.tree.root_node().has_error()
-            || crosses_into_tests(&unit.file.path, &target.file.path)
-            || target.duplicate_methods.contains(called)
+        let target = self.files.get(path)?;
+        if target.has_error
+            || crosses_into_tests(site.path, path)
+            || target.method_owners.get(called).copied().unwrap_or(0) > 1
         {
             return None;
         }
-        let decl = target.method(owner, called)?;
-        if static_only {
-            let modifiers = children(decl)
-                .into_iter()
-                .find(|n| n.kind() == "modifiers")?;
-            let mut cursor = modifiers.walk();
-            if !modifiers
-                .children(&mut cursor)
-                .any(|n| n.kind() == "static")
+        Some((path, reason, if sure { SURE } else { CANDIDATE }))
+    }
+
+    /// JLS 15.12.1: the class to search is the innermost enclosing type of
+    /// which the method is a member. Lambdas do not open a type.
+    fn unqualified<'s>(
+        &'s self,
+        site: &Site<'s>,
+        ancestors: &[Node<'_>],
+        called: &str,
+        arity: usize,
+    ) -> Option<(&'s str, &'static str, bool)> {
+        let mut doubt = false;
+        let mut crossed = false;
+        for (i, &node) in ancestors.iter().enumerate().rev() {
+            let parent = i.checked_sub(1).map(|j| ancestors[j]);
+            let Some(key) = type_key(node, parent) else {
+                continue;
+            };
+            match self.lookup(site.path, key, called, arity, false) {
+                Lookup::NotMember => {}
+                Lookup::Doubt => doubt = true,
+                Lookup::Abstain => return None,
+                Lookup::Found {
+                    path,
+                    sure,
+                    inherited,
+                } => {
+                    let sure = sure && !doubt;
+                    return Some((path, reason(crossed, inherited, sure), sure));
+                }
+            }
+            crossed = true;
+        }
+        // No enclosing type has the method: a single static import may.
+        if doubt {
+            return None;
+        }
+        let import = explicit_import(site.summary, called, true)??;
+        let (pkg, ty) = import.rsplit_once('.')?.0.rsplit_once('.')?;
+        let (p, k) = self.top_type(pkg, ty)?;
+        match self.lookup(p, k, called, arity, true) {
+            Lookup::Found {
+                path, sure: true, ..
+            } => Some((path, "java-static-import", true)),
+            _ => None,
+        }
+    }
+
+    /// A call on a local, a parameter, a field or a type name, in a method of
+    /// a top-level class (lambdas included). Nested types are not followed.
+    fn receiver_target<'s>(
+        &'s self,
+        site: &Site<'s>,
+        invocation: Node<'_>,
+        ancestors: &[Node<'_>],
+        object: Node<'_>,
+        called: &str,
+        arity: usize,
+    ) -> Option<(&'s str, &'static str)> {
+        let source = site.source;
+        let mut method = None;
+        let mut class = None;
+        for (i, &node) in ancestors.iter().enumerate().rev() {
+            if method.is_none()
+                && matches!(
+                    node.kind(),
+                    "method_declaration" | "constructor_declaration"
+                )
             {
-                return None;
+                method = Some(node);
+            }
+            let parent = i.checked_sub(1).map(|j| ancestors[j]);
+            if type_key(node, parent).is_some() {
+                class = Some((node, parent));
+                break;
             }
         }
-        let params: Vec<_> = children(decl.child_by_field_name("parameters")?)
-            .into_iter()
-            .filter(|n| matches!(n.kind(), "formal_parameter" | "spread_parameter"))
-            .collect();
-        // An exact no-argument declaration wins over inherited varargs.
-        // For other arities an inherited overload may be more specific.
-        if !params.is_empty()
-            && (has_bases(owner)
-                || matches!((called, arity), ("equals", 1) | ("wait", 1 | 2))
-                || owner.kind() == "enum_declaration"
-                    && matches!(called, "compareTo" | "valueOf" | "describeConstable"))
+        let (method, (class, class_parent)) = (method?, class?);
+        if class.kind() != "class_declaration" || class_parent?.kind() != "program" {
+            return None;
+        }
+        let info = site.summary.types.get(&class.start_byte())?;
+        let (receiver, binding) = if object.kind() == "field_access" {
+            if object.child_by_field_name("object")?.kind() != "this" {
+                return None;
+            }
+            let receiver = text(object.child_by_field_name("field")?, source)?;
+            (receiver, Some(info.fields.get(receiver)?.as_deref()?))
+        } else {
+            let receiver = text(object, source)?;
+            (
+                receiver,
+                value_binding(site, method, info, invocation, receiver)?,
+            )
+        };
+        let (ty, static_only) = (binding.unwrap_or(receiver), binding.is_none());
+        let method_params = method
+            .child_by_field_name("type_parameters")
+            .map(children)
+            .unwrap_or_default();
+        if info.type_params.iter().any(|p| p == ty)
+            || method_params.into_iter().any(|p| {
+                children(p)
+                    .into_iter()
+                    .find(|n| n.kind() == "type_identifier")
+                    .and_then(|n| text(n, source))
+                    == Some(ty)
+            })
         {
             return None;
         }
-        let fits = if params
-            .last()
-            .is_some_and(|n| n.kind() == "spread_parameter")
-        {
-            arity >= params.len() - 1
+        if info.has_bases() && !self.base_names_are_clear(site, info, receiver, ty) {
+            return None;
+        }
+        if site.summary.local_types.contains(ty) {
+            return None;
+        }
+        // A static import can also introduce a field or a member type.
+        if explicit_import(site.summary, ty, true)?.is_some() {
+            return None;
+        }
+        let (path, owner, reason) = if let Some(&k) = info.nested.get(ty) {
+            (site.path, k, "java-member-type")
+        } else if let Some(import) = explicit_import(site.summary, ty, false)? {
+            let (pkg, name) = import.rsplit_once('.')?;
+            let (p, k) = self.top_type(pkg, name)?;
+            (p, k, "java-explicit-import")
         } else {
-            arity == params.len()
-        };
-        fits.then(|| {
+            let (p, k) = self.top_type(&site.summary.package, ty)?;
             (
-                generate_id("Method", &format!("{}:{called}", target.file.path)),
-                reason,
+                p,
+                k,
+                if static_only {
+                    "java-same-package"
+                } else {
+                    "java-declared-receiver"
+                },
             )
-        })
+        };
+        match self.lookup(path, owner, called, arity, static_only) {
+            Lookup::Found {
+                path, sure: true, ..
+            } => Some((path, reason)),
+            _ => None,
+        }
     }
 
     // Inspect a single indexed superclass. Interfaces, external parents and
     // deeper hierarchies can contribute unknown member types or values.
     fn base_names_are_clear(
         &self,
-        unit: &Unit<'_>,
-        class: Node<'_>,
+        site: &Site<'_>,
+        info: &TypeInfo,
         receiver: &str,
         ty: &str,
     ) -> bool {
         let check = || {
-            if class.child_by_field_name("interfaces").is_some() {
+            if !info.interfaces.is_empty() {
                 return None;
             }
-            let parent = class.child_by_field_name("superclass")?;
-            let simple = text(
-                children(parent)
-                    .into_iter()
-                    .find(|n| n.kind() == "type_identifier")?,
-                &unit.file.content,
-            )?;
-            if unit.explicit_import(simple, true)?.is_some() {
+            let TypeRef::Name(simple) = info.superclass.as_ref()? else {
                 return None;
-            }
-            let (pkg, base) = match unit.explicit_import(simple, false)? {
-                Some(path) => path.rsplit_once('.')?,
-                None => (unit.package.as_str(), simple),
             };
-            let (other, base) = self.top_type(pkg, base)?;
-            if base.kind() != "class_declaration"
-                || has_bases(base)
-                || other.tree.root_node().has_error()
-            {
+            if simple.contains('.') || explicit_import(site.summary, simple, true)?.is_some() {
                 return None;
             }
-            let members = children(base.child_by_field_name("body")?);
-            Some(
-                !members
-                    .iter()
-                    .any(|n| is_type(*n) && name(*n, &other.file.content) == Some(ty))
-                    && field_binding(base, receiver, &other.file.content)?.is_none(),
-            )
+            let (pkg, base) = match explicit_import(site.summary, simple, false)? {
+                Some(path) => path.rsplit_once('.')?,
+                None => (site.summary.package.as_str(), simple.as_str()),
+            };
+            let (p, k) = self.top_type(pkg, base)?;
+            let other = self.files.get(p)?;
+            let base = other.types.get(&k)?;
+            if base.kind != Kind::Class || base.has_bases() || other.has_error {
+                return None;
+            }
+            Some(!base.nested.contains_key(ty) && !base.fields.contains_key(receiver))
         };
         check() == Some(true)
     }
 
-    fn top_type(&self, package: &str, ty: &str) -> Option<(&Unit<'a>, Node<'_>)> {
-        let path = self.top_types.get(&(package.to_owned(), ty))?.as_ref()?;
-        let unit = self.units.get(path)?;
-        let owner = children(unit.tree.root_node())
+    fn top_type(&self, package: &str, ty: &str) -> Option<(&str, usize)> {
+        let path = (*self.top_types.get(&(package.to_owned(), ty.to_owned()))?)?;
+        let key = *self.files.get(path)?.top.get(ty)?;
+        Some((path, key))
+    }
+
+    /// Resolve a supertype name in the scope of the type `scope` of `path`.
+    fn resolve_type<'s>(
+        &'s self,
+        path: &'s str,
+        scope: Option<usize>,
+        r: &TypeRef,
+    ) -> Resolved<'s> {
+        let Some(summary) = self.files.get(path) else {
+            return Resolved::Unknown;
+        };
+        let simple = match r {
+            TypeRef::Unknown => return Resolved::Unknown,
+            TypeRef::Local(key) => return Resolved::Known(path, *key),
+            TypeRef::Name(name) if name.contains('.') => {
+                if let Some(members) = jdk_members(name) {
+                    return Resolved::External(members);
+                }
+                return name
+                    .rsplit_once('.')
+                    .and_then(|(pkg, ty)| self.top_type(pkg, ty))
+                    .map_or(Resolved::Unknown, |(p, k)| Resolved::Known(p, k));
+            }
+            TypeRef::Name(name) => name.as_str(),
+        };
+        // Member types of the enclosing types, inherited ones included.
+        let mut current = scope;
+        while let Some(key) = current {
+            let Some(info) = summary.types.get(&key) else {
+                return Resolved::Unknown;
+            };
+            if info.type_params.iter().any(|p| p == simple) {
+                return Resolved::Unknown;
+            }
+            match self.member_type(path, key, simple, 0) {
+                Some(Some(found)) => return found,
+                Some(None) => {}
+                None => return Resolved::Unknown,
+            }
+            current = info.outer;
+        }
+        if summary.local_types.contains(simple) {
+            return Resolved::Unknown;
+        }
+        if let Some(Some(fqn)) = explicit_import(summary, simple, false) {
+            if let Some(members) = jdk_members(fqn) {
+                return Resolved::External(members);
+            }
+            return fqn
+                .rsplit_once('.')
+                .and_then(|(pkg, ty)| self.top_type(pkg, ty))
+                .map_or(Resolved::Unknown, |(p, k)| Resolved::Known(p, k));
+        }
+        if summary
+            .imports
+            .iter()
+            .any(|(p, s)| *s && (p == "*" || p.rsplit('.').next() == Some(simple)))
+        {
+            return Resolved::Unknown;
+        }
+        if let Some((p, k)) = self.top_type(&summary.package, simple) {
+            return Resolved::Known(p, k);
+        }
+        // An on-demand import cannot shadow java.lang without making the name
+        // ambiguous, which javac rejects.
+        jdk_members(&format!("java.lang.{simple}")).map_or(Resolved::Unknown, Resolved::External)
+    }
+
+    /// `Some(Some(_))`: a member type of that name, `Some(None)`: none in a
+    /// fully known hierarchy, `None`: a supertype outside the index.
+    fn member_type<'s>(
+        &'s self,
+        path: &'s str,
+        key: usize,
+        simple: &str,
+        depth: usize,
+    ) -> Option<Option<Resolved<'s>>> {
+        let info = self.files.get(path)?.types.get(&key)?;
+        if let Some(&k) = info.nested.get(simple) {
+            return Some(Some(Resolved::Known(path, k)));
+        }
+        if depth > 16 {
+            return None;
+        }
+        for sup in info.superclass.iter().chain(&info.interfaces) {
+            match self.resolve_type(path, info.outer, sup) {
+                Resolved::Known(p, k) => {
+                    if let Some(found) = self.member_type(p, k, simple, depth + 1)? {
+                        return Some(Some(found));
+                    }
+                }
+                Resolved::External(_) => {}
+                Resolved::Unknown => return None,
+            }
+        }
+        Some(None)
+    }
+
+    /// Gather the methods named `called` of a type and its supertypes.
+    #[allow(clippy::too_many_arguments)]
+    fn collect<'s>(
+        &'s self,
+        path: &'s str,
+        key: usize,
+        called: &str,
+        depth: usize,
+        out: &mut Vec<(&'s str, usize, &'s Sig)>,
+        external: &mut bool,
+        unknown: &mut bool,
+        seen: &mut HashSet<(&'s str, usize)>,
+    ) {
+        if !seen.insert((path, key)) {
+            return;
+        }
+        let Some(info) = self.files.get(path).and_then(|f| f.types.get(&key)) else {
+            *unknown = true;
+            return;
+        };
+        if depth > 32 {
+            *unknown = true;
+            return;
+        }
+        for sig in info.methods.get(called).into_iter().flatten() {
+            // Private methods are not inherited.
+            if depth == 0 || !sig.is_private {
+                out.push((path, depth, sig));
+            }
+        }
+        if OBJECT.contains(&called)
+            || info.kind == Kind::Enum && ENUM.contains(&called)
+            || info.kind == Kind::Record
+                && !info.methods.contains_key(called)
+                && info.components.iter().any(|c| c == called)
+        {
+            *external = true;
+        }
+        if info.kind == Kind::Annotation {
+            *unknown = true;
+        }
+        for sup in info.superclass.iter().chain(&info.interfaces) {
+            match self.resolve_type(path, info.outer, sup) {
+                Resolved::Known(p, k) => {
+                    self.collect(p, k, called, depth + 1, out, external, unknown, seen)
+                }
+                Resolved::External(members) => *external |= members.contains(&called),
+                Resolved::Unknown => *unknown = true,
+            }
+        }
+    }
+
+    fn lookup<'s>(
+        &'s self,
+        path: &'s str,
+        key: usize,
+        called: &str,
+        arity: usize,
+        static_only: bool,
+    ) -> Lookup<'s> {
+        let (mut members, mut external, mut unknown) = (Vec::new(), false, false);
+        let mut seen = HashSet::new();
+        self.collect(
+            path,
+            key,
+            called,
+            0,
+            &mut members,
+            &mut external,
+            &mut unknown,
+            &mut seen,
+        );
+        if members.is_empty() && !external {
+            return if unknown {
+                Lookup::Doubt
+            } else {
+                Lookup::NotMember
+            };
+        }
+        members.sort_by_key(|m| m.1);
+        // An inherited method with the parameter types of a nearer one is
+        // overridden by it.
+        let mut kept: Vec<(&str, usize, &Sig)> = Vec::new();
+        for m in members {
+            if !kept.iter().any(|k| k.1 < m.1 && k.2.params == m.2.params) {
+                kept.push(m);
+            }
+        }
+        let fitting: Vec<_> = kept
             .into_iter()
-            .find(|n| is_type(*n) && name(*n, &unit.file.content) == Some(ty))?;
-        Some((unit, owner))
+            .filter(|m| m.2.fits(arity) && (!static_only || m.2.is_static))
+            .collect();
+        // An exact no-argument declaration of the type itself overrides any
+        // inherited one and wins over varargs.
+        if arity == 0
+            && fitting
+                .iter()
+                .any(|m| m.1 == 0 && m.2.params.is_empty() && !m.2.varargs)
+        {
+            return Lookup::Found {
+                path,
+                sure: true,
+                inherited: false,
+            };
+        }
+        if external || fitting.is_empty() {
+            return Lookup::Abstain;
+        }
+        let target = fitting[0].0;
+        if fitting.iter().any(|m| m.0 != target) {
+            return Lookup::Abstain;
+        }
+        Lookup::Found {
+            path: target,
+            sure: !unknown,
+            inherited: fitting.iter().all(|m| m.1 > 0),
+        }
     }
 }
 
-impl Unit<'_> {
-    fn method<'t>(&self, class: Node<'t>, called: &str) -> Option<Node<'t>> {
-        let mut members = children(class.child_by_field_name("body")?);
-        while let Some(n) = members.pop() {
-            if n.kind() == "enum_body_declarations" {
-                members.extend(children(n));
-            }
-            if n.kind() == "method_declaration" && name(n, &self.file.content) == Some(called) {
-                return Some(n);
-            }
-        }
-        None
-    }
-
-    // An on-demand import may supply a value or type from outside the index.
-    fn explicit_import(&self, simple: &str, is_static: bool) -> Option<Option<&str>> {
-        let mut found = None;
-        for &(path, stat) in &self.imports {
-            if stat != is_static {
-                continue;
-            }
-            if path == "*" {
-                return None;
-            }
-            if path.rsplit('.').next() == Some(simple) && found.replace(path).is_some() {
-                return None;
-            }
-        }
-        Some(found)
+fn reason(crossed: bool, inherited: bool, sure: bool) -> &'static str {
+    match (crossed, inherited, sure) {
+        (_, true, true) => "java-inherited",
+        (_, true, false) => "java-inherited-candidate",
+        (false, false, true) => "java-same-class",
+        (false, false, false) => "java-same-class-candidate",
+        (true, false, true) => "java-enclosing-class",
+        (true, false, false) => "java-enclosing-class-candidate",
     }
 }
 
-fn is_value_use(node: Node<'_>) -> bool {
-    node.parent().is_some_and(|p| {
+/// The innermost type among `ancestors` (root first); lambdas do not open one.
+fn enclosing_type(ancestors: &[Node<'_>]) -> Option<usize> {
+    ancestors
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, &node)| type_key(node, i.checked_sub(1).map(|j| ancestors[j])))
+}
+
+// An on-demand import may supply a value or type from outside the index.
+fn explicit_import<'s>(
+    summary: &'s FileSummary,
+    simple: &str,
+    is_static: bool,
+) -> Option<Option<&'s str>> {
+    let mut found = None;
+    for (path, stat) in &summary.imports {
+        if *stat != is_static {
+            continue;
+        }
+        if path == "*" {
+            return None;
+        }
+        if path.rsplit('.').next() == Some(simple) && found.replace(path.as_str()).is_some() {
+            return None;
+        }
+    }
+    Some(found)
+}
+
+fn is_value_use(node: Node<'_>, parent: Option<Node<'_>>) -> bool {
+    parent.is_some_and(|p| {
         matches!(
             p.kind(),
             "argument_list" | "return_statement" | "binary_expression" | "assignment_expression"
@@ -495,28 +1182,32 @@ fn is_value_use(node: Node<'_>) -> bool {
 /// Return the type of the nearest supported binding, or Some(None) for a
 /// possible type name. An occurrence of the receiver in any unrecognised
 /// syntactic role makes the binding uncertain, including new pattern forms.
-fn value_binding<'a>(
-    unit: &Unit<'a>,
+fn value_binding<'s>(
+    site: &Site<'s>,
     method: Node<'_>,
-    class: Node<'_>,
+    class: &'s TypeInfo,
     call: Node<'_>,
     receiver: &str,
-) -> Option<Option<&'a str>> {
-    let source = &unit.file.content;
+) -> Option<Option<&'s str>> {
+    let source = site.source;
     let mut best = None;
-    if let Some(positions) = unit.possible_bindings.get(receiver) {
+    if let Some(positions) = site.possible_bindings.get(receiver) {
         let first = positions.partition_point(|p| *p < method.start_byte());
         for &offset in positions[first..]
             .iter()
             .take_while(|p| **p < method.end_byte())
         {
             let n = method.descendant_for_byte_range(offset, offset + receiver.len())?;
-            let p = n.parent()?;
+            let p = parent_within(method, n)?;
             if p.child_by_field_name("name") != Some(n) {
                 return None;
             }
             let decl = match p.kind() {
-                "formal_parameter" if p.parent() == method.child_by_field_name("parameters") => p,
+                "formal_parameter"
+                    if parent_within(method, p) == method.child_by_field_name("parameters") =>
+                {
+                    p
+                }
                 "enhanced_for_statement" => {
                     let body = p.child_by_field_name("body")?;
                     if call.start_byte() < body.start_byte() || call.end_byte() > body.end_byte() {
@@ -525,8 +1216,8 @@ fn value_binding<'a>(
                     p
                 }
                 "variable_declarator" => {
-                    let decl = p.parent()?;
-                    let block = decl.parent()?;
+                    let decl = parent_within(method, p)?;
+                    let block = parent_within(method, decl)?;
                     if decl.kind() != "local_variable_declaration"
                         || !matches!(block.kind(), "block" | "for_statement")
                     {
@@ -550,40 +1241,17 @@ fn value_binding<'a>(
             }
         }
     }
-    let decl = match best {
-        Some((_, local)) => local,
-        None => match field_binding(class, receiver, source)? {
-            Some(field) => field,
-            None => return Some(None),
-        },
-    };
-    Some(Some(simple_type(decl, source)?))
-}
-
-fn field_binding<'t>(class: Node<'t>, receiver: &str, source: &str) -> Option<Option<Node<'t>>> {
-    for field in children(class.child_by_field_name("body")?)
-        .into_iter()
-        .filter(|n| n.kind() == "field_declaration")
-    {
-        for var in children(field)
-            .into_iter()
-            .filter(|n| n.kind() == "variable_declarator")
-        {
-            if name(var, source) == Some(receiver) {
-                if var.child_by_field_name("dimensions").is_some() {
-                    return None;
-                }
-                return Some(Some(field));
+    match best {
+        Some((_, local)) => {
+            let ty = local.child_by_field_name("type")?;
+            if ty.kind() != "type_identifier" {
+                return None;
             }
+            Some(Some(text(ty, source)?))
         }
+        None => match class.fields.get(receiver) {
+            Some(field) => Some(Some(field.as_deref()?)),
+            None => Some(None),
+        },
     }
-    Some(None)
-}
-
-fn simple_type<'a>(decl: Node<'_>, source: &'a str) -> Option<&'a str> {
-    let ty = decl.child_by_field_name("type")?;
-    if ty.kind() != "type_identifier" {
-        return None;
-    }
-    text(ty, source)
 }

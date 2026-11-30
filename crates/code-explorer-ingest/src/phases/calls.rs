@@ -868,7 +868,9 @@ pub fn resolve_calls(
         module_alias_map,
     );
 
-    let java = super::java_calls::JavaIndex::build(file_entries);
+    // Java calls are resolved up front, in parallel per file.
+    let mut java_calls =
+        super::java_calls::JavaIndex::build(file_entries).resolve_all(&extracted.calls);
     let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
     let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
@@ -932,14 +934,14 @@ pub fn resolve_calls(
         with_receiver
     );
 
-    for call in &extracted.calls {
+    for (call_index, call) in extracted.calls.iter().enumerate() {
         ctx.enable_cache(&call.file_path);
         let evidence = call_site_evidence(call, &content_by_path, &mut line_offsets, graph);
 
         if call.file_path.ends_with(".java") {
             use super::java_calls::JavaCall;
-            match java.resolve(call) {
-                JavaCall::Method(id, reason) => {
+            match std::mem::replace(&mut java_calls[call_index], JavaCall::Unresolved) {
+                JavaCall::Method(id, reason, confidence) => {
                     let edge_id = format!("calls_{}_{}", call.source_id, id);
                     if graph.get_node(&id).is_some() && graph.get_relationship(&edge_id).is_none() {
                         graph.add_relationship(GraphRelationship {
@@ -947,7 +949,7 @@ pub fn resolve_calls(
                             source_id: call.source_id.clone(),
                             target_id: id,
                             rel_type: RelationshipType::Calls,
-                            confidence: 0.85,
+                            confidence,
                             reason: format!("{reason}:{} @ {evidence}", call.called_name),
                             step: None,
                         });
