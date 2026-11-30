@@ -1766,8 +1766,13 @@ mod tests {
                 execute(&parse(query).unwrap(), &graph, &indexes, &fts).map_err(|e| e.to_string());
             let _ = tx.send(result);
         });
-        rx.recv_timeout(std::time::Duration::from_secs(1))
-            .expect("variable-length query exceeded one second")
+        // Le budget de 100 000 expansions rend le résultat déterministe : sans
+        // arrêt sur LIMIT ni budget, le parcours d'un graphe complet à 7 nœuds
+        // sur 16 sauts ne finit pas. Le délai ne sert qu'à détecter ce blocage ;
+        // une seconde ne suffisait pas à une compilation debug sur un poste
+        // chargé (1,09 s observé le 30 novembre 2026).
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("variable-length query exceeded thirty seconds")
     }
 
     #[test]
