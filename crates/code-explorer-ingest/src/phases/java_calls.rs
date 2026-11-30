@@ -12,6 +12,8 @@
 //! once with a cursor and keeps the ancestors of the current node instead.
 
 use std::collections::{HashMap, HashSet};
+use std::ptr;
+use std::rc::Rc;
 
 use code_explorer_core::config::languages::SupportedLanguage;
 use code_explorer_core::test_paths::crosses_into_tests;
@@ -54,6 +56,8 @@ struct Sig {
     /// Declared in a class without `public`, `protected` or `private`: only
     /// subclasses of the same package inherit it (JLS 8.4.8).
     package_access: bool,
+    /// An `abstract` class method or an interface method without a body.
+    is_abstract: bool,
     /// Type parameters of the method, each with its first bound as written.
     type_vars: Vec<(String, Option<String>)>,
 }
@@ -91,6 +95,11 @@ struct TypeInfo {
     type_params: Vec<String>,
     /// First bound of each bounded type parameter, as written.
     type_bounds: HashMap<String, String>,
+    /// A `private` member type: subclasses do not inherit it (JLS 8.5).
+    is_private: bool,
+    /// A member type of a class without `public`, `protected` or `private`:
+    /// only subclasses of the same package inherit it (JLS 8.5).
+    package_access: bool,
 }
 
 impl TypeInfo {
@@ -301,6 +310,8 @@ fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
         package_access: !is_private
             && !has_modifier(decl, "public")
             && !has_modifier(decl, "protected"),
+        // Interface methods: `summarize_type` sets it from the body.
+        is_abstract: has_modifier(decl, "abstract"),
         type_vars: type_vars(decl, source),
     })
 }
@@ -357,7 +368,19 @@ fn summarize_type(
         nested: HashMap::new(),
         type_params: Vec::new(),
         type_bounds: HashMap::new(),
+        is_private: false,
+        package_access: false,
     };
+    if kind != Kind::Anonymous {
+        // Member types of interfaces are implicitly public (JLS 9.5).
+        let in_interface =
+            parent.is_some_and(|p| matches!(p.kind(), "interface_body" | "annotation_type_body"));
+        info.is_private = has_modifier(node, "private");
+        info.package_access = !in_interface
+            && !info.is_private
+            && !has_modifier(node, "public")
+            && !has_modifier(node, "protected");
+    }
     if kind == Kind::Anonymous {
         let parent = parent?;
         info.superclass = Some(if parent.kind() == "enum_constant" {
@@ -413,6 +436,8 @@ fn summarize_type(
                 {
                     if matches!(kind, Kind::Interface | Kind::Annotation) {
                         sig.package_access = false;
+                        // Default, static and private interface methods have a body.
+                        sig.is_abstract = member.child_by_field_name("body").is_none();
                     }
                     info.methods.entry(id.to_owned()).or_default().push(sig);
                 }
@@ -1017,7 +1042,11 @@ impl<'a> JavaIndex<'a> {
     }
 
     /// `Some(Some(_))`: a member type of that name, `Some(None)`: none in a
-    /// fully known hierarchy, `None`: a supertype outside the index.
+    /// fully known hierarchy, `None`: a supertype outside the index. A type
+    /// inherits the member types of its supertypes except the private ones
+    /// and, outside their package, the package-access ones (JLS 8.5). The
+    /// member type of a supertype that is not inherited still hides the
+    /// deeper ones of that supertype, so the search moves to the next one.
     fn member_type<'s>(
         &'s self,
         path: &'s str,
@@ -1025,7 +1054,8 @@ impl<'a> JavaIndex<'a> {
         simple: &str,
         depth: usize,
     ) -> Option<Option<Resolved<'s>>> {
-        let info = self.files.get(path)?.types.get(&key)?;
+        let file = self.files.get(path)?;
+        let info = file.types.get(&key)?;
         if let Some(&k) = info.nested.get(simple) {
             return Some(Some(Resolved::Known(path, k)));
         }
@@ -1035,9 +1065,18 @@ impl<'a> JavaIndex<'a> {
         for sup in info.superclass.iter().chain(&info.interfaces) {
             match self.resolve_type(path, info.outer, sup) {
                 Resolved::Known(p, k) => {
-                    if let Some(found) = self.member_type(p, k, simple, depth + 1)? {
-                        return Some(Some(found));
+                    let Some(found) = self.member_type(p, k, simple, depth + 1)? else {
+                        continue;
+                    };
+                    let Resolved::Known(fp, fk) = found else {
+                        return None;
+                    };
+                    let owner = self.files.get(fp)?;
+                    let member = owner.types.get(&fk)?;
+                    if member.is_private || member.package_access && owner.package != file.package {
+                        continue;
                     }
+                    return Some(Some(found));
                 }
                 Resolved::External(_) => {}
                 Resolved::Unknown => return None,
@@ -1046,73 +1085,161 @@ impl<'a> JavaIndex<'a> {
         Some(None)
     }
 
-    /// Gather the methods named `called` that are members of a type: its own
-    /// and those it inherits (JLS 8.4.8). `chain` is the package shared by
-    /// every type from the searched one down to this one, if there is one.
-    #[allow(clippy::too_many_arguments)]
-    fn collect<'s>(
+    /// The methods named `called` that are members of type `key` of `path`:
+    /// those it declares, then those it inherits from each direct supertype
+    /// (JLS 8.4.8, 9.4.1), computed type by type so that every hiding rule
+    /// applies where javac applies it. Not inherited: private methods, static
+    /// interface methods, package-access methods of another package, methods
+    /// with the erased parameter types of a declared one, abstract or default
+    /// methods with those of a concrete one inherited from the superclass
+    /// ("the class wins"), and methods overridden in a subtype of their
+    /// declaring type that is also a supertype. In code that compiles, two
+    /// methods with the same erasure are override-equivalent (JLS 8.4.8.3).
+    fn members<'s>(
         &'s self,
         path: &'s str,
         key: usize,
-        called: &str,
+        search: &mut Search<'s, '_>,
         depth: usize,
-        chain: Option<&'s str>,
-        out: &mut Vec<Member<'s>>,
-        external: &mut bool,
-        unknown: &mut bool,
-        seen: &mut HashSet<(&'s str, usize)>,
-    ) {
-        if !seen.insert((path, key)) {
-            return;
+    ) -> Rc<Members<'s>> {
+        let unknown = || {
+            Rc::new(Members {
+                unknown: true,
+                ..Members::default()
+            })
+        };
+        match search.memo.get(&(path, key)) {
+            Some(Some(done)) => return Rc::clone(done),
+            // A cycle: the code does not compile.
+            Some(None) => return unknown(),
+            None => {}
         }
         let Some((file, info)) = self
             .files
             .get(path)
             .and_then(|f| Some((f, f.types.get(&key)?)))
         else {
-            *unknown = true;
-            return;
+            return unknown();
         };
         if depth > 32 {
-            *unknown = true;
-            return;
+            return unknown();
         }
-        let chain = chain.filter(|p| *p == file.package);
-        for sig in info.methods.get(called).into_iter().flatten() {
-            // Not inherited: private methods, static interface methods, and
-            // package-access methods once the chain has left their package.
-            let interface_static = info.kind == Kind::Interface && sig.is_static;
-            let left_package = sig.package_access && chain.is_none();
-            let inherited = !sig.is_private && !interface_static && !left_package;
-            if depth == 0 || inherited {
-                out.push(Member {
-                    path,
-                    key,
-                    depth,
-                    sig,
-                });
-            }
-        }
+        search.memo.insert((path, key), None);
+        let called = search.called;
+        let mut out = Members::default();
+        let in_interface = info.kind == Kind::Interface;
+        let declared: Vec<Member<'s>> = info
+            .methods
+            .get(called)
+            .into_iter()
+            .flatten()
+            .map(|sig| Member {
+                path,
+                key,
+                depth: 0,
+                in_interface,
+                sig,
+            })
+            .collect();
         if OBJECT.contains(&called)
             || info.kind == Kind::Enum && ENUM.contains(&called)
             || info.kind == Kind::Record
                 && !info.methods.contains_key(called)
                 && info.components.iter().any(|c| c == called)
         {
-            *external = true;
+            out.external = true;
         }
         if info.kind == Kind::Annotation {
-            *unknown = true;
+            out.unknown = true;
         }
+        let mut candidates: Vec<Member<'s>> = Vec::new();
         for sup in info.superclass.iter().chain(&info.interfaces) {
             match self.resolve_type(path, info.outer, sup) {
                 Resolved::Known(p, k) => {
-                    self.collect(p, k, called, depth + 1, chain, out, external, unknown, seen)
+                    let found = self.members(p, k, search, depth + 1);
+                    out.external |= found.external;
+                    out.unknown |= found.unknown;
+                    for m in &found.list {
+                        let Some(declaring) = self.files.get(m.path) else {
+                            out.unknown = true;
+                            continue;
+                        };
+                        let other_package =
+                            m.sig.package_access && declaring.package != file.package;
+                        if m.sig.is_private || m.in_interface && m.sig.is_static || other_package {
+                            continue;
+                        }
+                        candidates.push(Member {
+                            depth: m.depth + 1,
+                            ..*m
+                        });
+                    }
                 }
-                Resolved::External(members) => *external |= members.contains(&called),
-                Resolved::Unknown => *unknown = true,
+                Resolved::External(names) => out.external |= names.contains(&called),
+                Resolved::Unknown => out.unknown = true,
             }
         }
+        // The same declaration reached through two supertypes is one member.
+        candidates.sort_by_key(|m| m.depth);
+        let mut unique: Vec<Member<'s>> = Vec::with_capacity(candidates.len());
+        for m in candidates {
+            if !unique.iter().any(|u| ptr::eq(u.sig, m.sig)) {
+                unique.push(m);
+            }
+        }
+        let fits = |sig: &Sig| sig.fits(search.arity) && (!search.static_only || sig.is_static);
+        let mut kept = Vec::with_capacity(unique.len());
+        for m in &unique {
+            let hidden = declared
+                .iter()
+                .find_map(|d| self.same_params(d, m))
+                .or_else(|| {
+                    unique
+                        .iter()
+                        .filter(|o| !ptr::eq(o.sig, m.sig))
+                        .filter(|o| {
+                            let class_wins =
+                                m.in_interface && !o.in_interface && !o.sig.is_abstract;
+                            class_wins || self.is_subtype((o.path, o.key), (m.path, m.key))
+                        })
+                        .find_map(|o| self.same_params(o, m))
+                });
+            match hidden {
+                None => kept.push(*m),
+                // An external supertype could declare a member type with one
+                // of these names: the override, hence the target, is a doubt.
+                Some(doubt) => out.unknown |= doubt && fits(m.sig),
+            }
+        }
+        out.list = declared;
+        out.list.extend(kept);
+        let out = Rc::new(out);
+        search.memo.insert((path, key), Some(Rc::clone(&out)));
+        out
+    }
+
+    /// Whether type `sub` is `sup` or extends or implements it, through types
+    /// of the index only: `false` when the path leaves the index.
+    fn is_subtype(&self, sub: (&str, usize), sup: (&str, usize)) -> bool {
+        let mut stack = vec![(sub, 0usize)];
+        let mut seen = HashSet::new();
+        while let Some(((path, key), depth)) = stack.pop() {
+            if (path, key) == sup {
+                return true;
+            }
+            if depth > 32 || !seen.insert((path, key)) {
+                continue;
+            }
+            let Some(info) = self.files.get(path).and_then(|f| f.types.get(&key)) else {
+                continue;
+            };
+            for s in info.superclass.iter().chain(&info.interfaces) {
+                if let Resolved::Known(p, k) = self.resolve_type(path, info.outer, s) {
+                    stack.push(((p, k), depth + 1));
+                }
+            }
+        }
+        false
     }
 
     fn lookup<'s>(
@@ -1123,51 +1250,24 @@ impl<'a> JavaIndex<'a> {
         arity: usize,
         static_only: bool,
     ) -> Lookup<'s> {
-        let (mut members, mut external, mut unknown) = (Vec::new(), false, false);
-        let mut seen = HashSet::new();
-        let package = self.files.get(path).map(|f| f.package.as_str());
-        self.collect(
-            path,
-            key,
+        let mut search = Search {
             called,
-            0,
-            package,
-            &mut members,
-            &mut external,
-            &mut unknown,
-            &mut seen,
-        );
-        if members.is_empty() && !external {
+            arity,
+            static_only,
+            memo: HashMap::new(),
+        };
+        let members = self.members(path, key, &mut search, 0);
+        let (external, unknown) = (members.external, members.unknown);
+        if members.list.is_empty() && !external {
             return if unknown {
                 Lookup::Doubt
             } else {
                 Lookup::NotMember
             };
         }
-        members.sort_by_key(|m| m.depth);
-        // An inherited method with the erased parameter types of a nearer one
-        // is overridden or hidden by it: in code that compiles, two members
-        // with the same erasure are override-equivalent (JLS 8.4.8.3). Types
-        // are compared by what each declaring file binds the name to: `Arg`
-        // can be `p.Arg` in one file and `q.Arg` in the other, and then both
-        // methods stay members (overloads).
-        let mut kept: Vec<Member<'s>> = Vec::new();
-        for m in members {
-            let hidden = kept
-                .iter()
-                .filter(|k| k.depth < m.depth)
-                .find_map(|k| self.same_params(k, &m));
-            match hidden {
-                None => kept.push(m),
-                // An external supertype could declare a member type with one
-                // of these names: the override, hence the target, is a doubt.
-                Some(doubt) => {
-                    unknown |= doubt && m.sig.fits(arity) && (!static_only || m.sig.is_static)
-                }
-            }
-        }
-        let fitting: Vec<_> = kept
-            .into_iter()
+        let fitting: Vec<&Member<'s>> = members
+            .list
+            .iter()
             .filter(|m| m.sig.fits(arity) && (!static_only || m.sig.is_static))
             .collect();
         // An exact no-argument declaration of the type itself overrides any
@@ -1355,12 +1455,35 @@ impl<'a> JavaIndex<'a> {
     }
 }
 
-/// A method found by `collect`, with the type that declares it.
+/// A method member of a type, with the type that declares it.
+#[derive(Clone, Copy)]
 struct Member<'s> {
     path: &'s str,
     key: usize,
+    /// Supertype steps from the type whose member it is to the declaring one.
     depth: usize,
+    /// Declared in an interface.
+    in_interface: bool,
     sig: &'s Sig,
+}
+
+/// The methods of one name that are members of a type.
+#[derive(Default)]
+struct Members<'s> {
+    list: Vec<Member<'s>>,
+    /// A supertype outside the index declares a method of that name.
+    external: bool,
+    /// A supertype, or a hiding, that the index cannot tell.
+    unknown: bool,
+}
+
+/// State of one `lookup`: the members of each type it visits, computed once.
+struct Search<'s, 'c> {
+    called: &'c str,
+    arity: usize,
+    static_only: bool,
+    /// `None` while the members of the type are being computed.
+    memo: HashMap<(&'s str, usize), Option<Rc<Members<'s>>>>,
 }
 
 enum TypeIdentity {

@@ -585,3 +585,110 @@ async fn java_object_member_in_anonymous_class_is_not_the_outer_method() {
     const APP: &str = "package shop; public class App { public String toString() { return \"\"; } Object run() { return new Object() { int go() { return toString().length(); } }; } }";
     assert_eq!(edges_to(&[("shop/App.java", APP)], "toString").await, []);
 }
+
+/// Method members computed type by type (JLS 8.4.8): a concrete method
+/// inherited from the superclass wins over a default method, an abstract one
+/// does not, and a method overridden in a subinterface is not inherited. A
+/// subclass does not inherit a private member type, nor a package-access one
+/// of another package (JLS 8.5); member types of interfaces are public.
+/// Sources replayed with javac --release 21 by the QA script
+/// `oracle_membres.py`: run value and javap -c -p of `App.run`. H1 and H6 are
+/// the two wrong 0.85 edges of the review; H12 is the documented abstention
+/// on a class type argument (`Base<String>`), which is not substituted.
+#[tokio::test]
+async fn java_class_methods_and_member_types_follow_javac() {
+    type Case<'a> = (
+        &'a str,
+        Vec<(&'a str, &'a str)>,
+        &'a str,
+        Option<(&'a str, f64)>,
+    );
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        // java prints 11.
+        ("H1 a class method beats a default method", vec![
+            ("shop/Grand.java", "package shop; public class Grand { public int cost() { return 11; } }"),
+            ("shop/Base.java", "package shop; public class Base extends Grand {}"),
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
+            ("shop/App.java", "package shop; public class App extends Base implements Discount { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/Grand.java", 0.85))),
+        // java prints 11.
+        ("H2 class wins inside the superclass", vec![
+            ("shop/Grand.java", "package shop; public class Grand { public int cost() { return 11; } }"),
+            ("shop/Base.java", "package shop; public class Base extends Grand implements Discount {}"),
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
+            ("shop/App.java", "package shop; public class App extends Base { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/Grand.java", 0.85))),
+        // java prints 33.
+        ("H3 an abstract class method does not win", vec![
+            ("shop/Base.java", "package shop; public abstract class Base { public abstract int cost(); }"),
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
+            ("shop/App.java", "package shop; public abstract class App extends Base implements Discount { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App() { public int cost() { return 33; } }.run()); } }"),
+        ], "cost", None),
+        // java prints 22.
+        ("H4 a sub-interface default overrides", vec![
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 11; } }"),
+            ("shop/Sale.java", "package shop; public interface Sale extends Discount { default int cost() { return 22; } }"),
+            ("shop/App.java", "package shop; public class App implements Discount, Sale { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/Sale.java", 0.85))),
+        // java prints 22.
+        ("H5 one default reached twice", vec![
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
+            ("shop/Sale.java", "package shop; public interface Sale extends Discount {}"),
+            ("shop/App.java", "package shop; public class App implements Sale, Discount { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/Discount.java", 0.85))),
+        // java prints 31.
+        ("H6 private member type of the superclass", vec![
+            ("p/Arg.java", "package p; public class Arg {}"),
+            ("a/Parent.java", "package a; public class Parent { private static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
+            ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "total", None),
+        // java prints 31.
+        ("H7 private member type as a bound", vec![
+            ("p/Arg.java", "package p; public class Arg {}"),
+            ("a/Parent.java", "package a; public class Parent { private static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected <T extends Arg> int total(T value) { return 31; } }"),
+            ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "total", None),
+        // java prints 31.
+        ("H8 package-access member type of another package", vec![
+            ("p/Arg.java", "package p; public class Arg {}"),
+            ("a/Parent.java", "package a; public class Parent { static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
+            ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "total", None),
+        // java prints 42.
+        ("H9 package-access member type of the same package", vec![
+            ("p/Arg.java", "package p; public class Arg {}"),
+            ("shop/Parent.java", "package shop; public class Parent { static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
+            ("shop/App.java", "package shop; import p.Arg; public class App extends Parent { protected int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "total", Some(("shop/App.java", 0.85))),
+        // java prints 42.
+        ("H10 protected member type is inherited", vec![
+            ("p/Arg.java", "package p; public class Arg {}"),
+            ("a/Parent.java", "package a; public class Parent { protected static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
+            ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { protected int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "total", Some(("shop/App.java", 0.85))),
+        // java prints 42.
+        ("H11 member type of an interface is public", vec![
+            ("p/Arg.java", "package p; public class Arg {}"),
+            ("a/Priced.java", "package a; public interface Priced { class Arg extends p.Arg {} default Arg make() { return new Arg(); } default int total(Arg value) { return 31; } }"),
+            ("shop/App.java", "package shop; import a.Priced; import p.Arg; public class App implements Priced { public int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "total", Some(("shop/App.java", 0.85))),
+        // java prints 52.
+        ("H12 class type argument not substituted (documented limit)", vec![
+            ("shop/Base.java", "package shop; public class Base<T> { protected int total(T value) { return 51; } }"),
+            ("shop/App.java", "package shop; public class App extends Base<String> { @Override protected int total(String value) { return 52; } int run() { return total(\"article\"); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "total", None),
+    ];
+    let mut wrong = Vec::new();
+    for (case, files, name, expected) in cases {
+        let edges = edges_to(&files, name).await;
+        let expected: Vec<_> = expected
+            .map(|(path, c)| (format!("Method:{path}:{name}"), c))
+            .into_iter()
+            .collect();
+        if edges != expected {
+            wrong.push(format!("{case}: got {edges:?}, expected {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
