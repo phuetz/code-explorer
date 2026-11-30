@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Analyse et fiabilité
 
-- Résolution de certains appels Java de classes du même paquet ; limites de l’analyse statique signalées dans les résultats d’impact CLI et MCP.
+- Java : appels non qualifiés résolus selon la recherche du compilateur (classe courante, classes englobantes, supertypes indexés, lambdas et classes anonymes) ; appels sur une classe du même paquet, un import explicite ou statique et un receveur de type déclaré. Arête candidate (confiance 0,5) quand un supertype extérieur au dépôt pourrait porter la méthode ; abstention dans les cas ambigus, listés dans le README. Les résultats d’impact CLI et MCP signalent ces limites.
 - Extraction DOCX : conservation des entités XML dans le texte et les passages colorés.
 - Diagnostic explicite quand le chemin temporaire empêche Chromium de créer sa socket.
 
