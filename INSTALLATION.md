@@ -65,7 +65,11 @@ verrouillée dans `ORT_CACHE_DIR` avant de lancer cette recette sans réseau (vo
 [la recette Windows hors ligne](scripts/test-windows-export.py)).
 `CARGO_NET_OFFLINE=true` bloque aussi le téléchargement par `ort-sys`, mais
 court-circuite son cache automatique et peut provoquer une erreur d'édition de
-liens. Ne pas remplacer un exécutable utilisé par un serveur.
+liens (symbole `OrtGetApiBase` introuvable). Dans ce cas, pointer `ORT_LIB_PATH`
+vers le dossier de la distribution déjà en cache, celui qui contient
+`libonnxruntime.a` : `<cache>/dfbin/<cible>/<empreinte>`, où `<cache>` vaut
+`ORT_CACHE_DIR` ou, par défaut sous Linux, `~/.cache/ort.pyke.io`.
+Ne pas remplacer un exécutable utilisé par un serveur.
 
 Pour une installation locale sans élévation après compilation (avec la cible
 Cargo par défaut), depuis la racine du dépôt :
