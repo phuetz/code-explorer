@@ -1,6 +1,6 @@
 # Code Explorer
 
-Version 0.2.3 · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
+Version 0.2.3 · [English](README.en.md) · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
 
 Code Explorer construit une carte locale d’un dépôt : fichiers, symboles, imports,
 appels et héritage. Sa CLI et son serveur MCP permettent de chercher une définition,
@@ -38,12 +38,13 @@ version :
 | Lien d’import fichier → fichier via un espace de noms PSR-4 | PHP |
 | Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, Swift : l’appel reste résolu |
 
-Pour Java, `impact` suit la recherche de méthode du compilateur dans les cas courants : appel non qualifié vers la classe courante, une classe englobante ou un supertype indexé (lambdas, classes anonymes, records, enums, interfaces et classes imbriquées compris), appel sur une classe du même paquet ou importée explicitement, sur un paramètre, une variable locale ou un champ de type déclaré (dans les conditions ci-dessous), import statique explicite. Comme pour le compilateur, une méthode privée, une méthode statique d’interface ou une méthode de visibilité de paquet vue depuis un autre paquet n’est pas héritée : un import statique de même nom s’applique alors. Une méthode redéfinit ou masque celle d’un supertype quand leurs types de paramètres, effacés et lus chacun dans son propre fichier, sont les mêmes ; deux types `Arg` de paquets différents restent deux surcharges. L’arête est conservée comme candidate, à la confiance 0,5, quand un supertype extérieur au dépôt (JDK, bibliothèque) pourrait aussi porter la méthode ou donner un autre sens à un type de paramètre ; les autres arêtes Java sont à 0,85.
+Pour Java, `impact` suit la recherche de méthode du compilateur dans les cas courants : appel non qualifié vers la classe courante, une classe englobante ou un supertype indexé (lambdas, classes anonymes, records, enums, interfaces et classes imbriquées compris), appel sur une classe du même paquet ou importée explicitement, sur un paramètre, une variable locale ou un champ de type déclaré (dans les conditions ci-dessous), import statique explicite. Comme pour le compilateur, une méthode privée, une méthode statique d’interface ou une méthode de visibilité de paquet vue depuis un autre paquet n’est pas héritée : un import statique de même nom s’applique alors. Une méthode redéfinit ou masque celle d’un supertype quand leurs types de paramètres, effacés et lus chacun dans son propre fichier, sont les mêmes ; deux types `Arg` de paquets différents restent deux surcharges. Une méthode concrète héritée de la superclasse masque une méthode `default` d’interface de même signature ; si cette méthode de la superclasse est abstraite, les deux restent possibles et l’appel reste sans arête. Un type membre privé d’un supertype, ou de visibilité de paquet vu depuis un autre paquet, n’est pas hérité non plus : dans la sous-classe, le même nom désigne le type importé ou celui du paquet. L’arête est conservée comme candidate, à la confiance 0,5, quand un supertype extérieur au dépôt (JDK, bibliothèque) pourrait aussi porter la méthode ou donner un autre sens à un type de paramètre ; les autres arêtes Java sont à 0,85.
 
 Limites connues pour Java :
 
 - les surcharges d’un même fichier forment un seul nœud : `impact` sur l’une compte les appelants de toutes ; des méthodes homonymes de plusieurs types d’un même fichier partagent aussi ce nœud ;
 - aucune arête n’est créée quand la classe et un de ses supertypes déclarent chacun une méthode de ce nom qui accepte le même nombre d’arguments sans la redéfinir (surcharge répartie entre plusieurs fichiers) ;
+- la redéfinition d’une méthode d’une superclasse générique après substitution de son argument de type n’est pas reconnue : avec `class App extends Base<String>`, `total(String)` redéfinit `total(T)` pour javac, mais Code Explorer y voit deux surcharges et l’appel `total("article")` reste sans arête ;
 - aucune arête n’est créée pour un receveur `var`, `new X().m()`, un appel chaîné (`get().m()`), un receveur de type générique, une variable de motif, de `catch` ou de ressource, un paramètre de lambda, un accesseur implicite de record, ni une méthode portant le nom d’une méthode d’`Object` ou d’`Enum` appelée avec des arguments ;
 - un appel qualifié (`Classe.m()`, `champ.m()`, `paramètre.m()`) n’a d’arête que dans une classe de premier niveau, éventuellement dans une de ses lambdas, qui n’implémente aucune interface et dont la superclasse éventuelle est une classe du dépôt sans parent ; il reste sans arête dans une classe imbriquée ou anonyme, un enum, un record, une interface, ou dans un fichier qui contient un import étoile.
 
@@ -51,7 +52,7 @@ Un résultat nul ne garantit donc pas l’absence d’appelants.
 
 Par rapport à la 0.2.2, la résolution Java est plus stricte et des appels que la 0.2.2 reliait restent sans arête. Sur trois dépôts mesurés le 30 novembre 2026, le nombre d’arêtes d’appel passe de 97 à 163 (Spring Petclinic), de 5 231 à 3 924 (Gson) et de 5 079 à 6 914 (Apache Commons Lang 3.14.0) ; parmi les arêtes de la 0.2.2 qui disparaissent, 13, 894 et 298 visaient la méthode que javac appelle réellement. Sur ces trois dépôts, aucune arête de la résolution Java ne pointe vers un autre fichier que celui de la méthode appelée selon javac.
 
-Sur Linux, l’indexation complète d’Apache Commons Lang 3.14.0, historique Git exclu, atteint un pic de mémoire résidente de 186 Mio avec quatre threads et de 258 Mio avec vingt-quatre (médianes de cinq indexations, contre 181 et 229 Mio pour la 0.2.2). Le temps processeur est de 6,5 s avec quatre threads, contre 4,8 s pour la 0.2.2 (+35 %). Ces durées viennent d’un poste partagé à 24 cœurs ; seuls les rapports entre versions, mesurés en alternance, sont comparables.
+Sur Linux, l’indexation complète d’Apache Commons Lang 3.14.0, historique Git exclu, atteint un pic de mémoire résidente de 187 Mio avec quatre threads et de 258 Mio avec vingt-quatre (médianes de cinq indexations alternées, contre 181 et 229 Mio pour la 0.2.2). Le temps processeur augmente de 35 % avec quatre threads et de 42 % avec vingt-quatre. Ces mesures viennent d’un poste partagé à 24 cœurs, chargé pendant la série ; seuls les rapports entre versions, mesurés en alternance, sont comparables, et ils varient d’une série à l’autre.
 
 Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binaire produit par la CI doit être vérifié séparément.
 
@@ -162,6 +163,8 @@ Voir [le guide d’intégration](docs/agent-install.md).
 
 ## Ce que l’on peut vérifier
 
+Pour les tests Rust depuis des sources neuves, voir [Tester le projet](docs/testing.md).
+
 - Définitions et relations : `query`, `context`, `impact`, `cypher`.
 - Santé de l’index : `status` et `doctor . --json`.
 - Historique Git : `hotspots`, `coupling`, `ownership`, avec un vrai dépôt Git.
@@ -210,6 +213,11 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
 
 ## Limites connues
 
+- Pour les commentaires indexés, commencer la requête par un marqueur majuscule :
+  `code-explorer query "TODO FIXME authentification"`. Les marqueurs sont combinés
+  par OU ; les autres mots filtrent le texte ou le chemin. `--limit`, `--page` et
+  `--file-type` s’appliquent. Les commentaires ordinaires sans TODO/FIXME/HACK/XXX
+  ne constituent pas un index plein texte ; relancer `analyze` après modification.
 - Les fonctions lexicales sont locales ; `ask`, l’enrichissement et le reranking
   peuvent transmettre des données au fournisseur configuré. Ils sont facultatifs.
 - L’impact est celui des relations indexées. L’expansion des propriétaires est
