@@ -496,7 +496,8 @@ async fn java_enclosing_scope_lookups_follow_javac() {
 /// name to, a package-access method is not inherited outside its package, a
 /// static interface method is never inherited; a static import then applies.
 /// Owners checked with javac --release 21, the run value and javap -c -p
-/// (R1–R3: the three wrong 0.85 edges of the review; C1–C4: controls).
+/// (R1–R3: the three wrong 0.85 edges of the review; C1–C6: controls, C5–C6
+/// comparing erasures; D1: a doubt left by a supertype outside the index).
 #[tokio::test]
 async fn java_members_follow_inheritance_rules_of_javac() {
     const P_ARG: (&str, &str) = ("p/Arg.java", "package p; public class Arg {}");
@@ -544,6 +545,23 @@ async fn java_members_follow_inheritance_rules_of_javac() {
             ("a/HasStatic.java", "package a; public interface HasStatic { static int other() { return 13; } }".to_owned()),
             ("shop/App.java", app("import a.HasStatic; import static util.Helpers.other;", "implements HasStatic", "int run() { return other(); }"))],
             "other", Some(("util/Helpers.java", 0.85))),
+        // javac calls App.of(Object) (21): the method's own L, erased to
+        // Object, hides the class's L (the Triple.of pattern); App hides Base.
+        ("C5 generic static methods hide by erasure", vec![
+            ("shop/Base.java", "package shop; public class Base<L> { static <L> int of(L x) { return 11; } }".to_owned()),
+            ("shop/App.java", "package shop; public class App<L> extends Base<L> { static <L> int of(L x) { return 21; } int run() { return of(\"x\"); } }".to_owned())],
+            "of", Some(("shop/App.java", 0.85))),
+        // javac calls put(Number) on App (21): both type variables erase to Number.
+        ("C6 bounded class type variables override", vec![
+            ("shop/Base.java", "package shop; public class Base<T extends Number> { protected int put(T x) { return 11; } }".to_owned()),
+            ("shop/App.java", "package shop; public class App<U extends Number> extends Base<U> { protected int put(U x) { return 21; } int run() { return put(null); } }".to_owned())],
+            "put", Some(("shop/App.java", 0.85))),
+        // javac calls App.total (21); Exception, outside the index, could
+        // declare a member type String: a candidate, not a sure edge.
+        ("D1 supertype outside the index", vec![
+            ("shop/Base.java", "package shop; public class Base extends Exception { protected int total(String s) { return 11; } }".to_owned()),
+            ("shop/App.java", app("", "extends Base", "protected int total(String s) { return 21; } int run() { return total(\"x\"); }"))],
+            "total", Some(("shop/App.java", 0.5))),
     ];
     let mut wrong = Vec::new();
     for (case, files, name, expected) in cases {

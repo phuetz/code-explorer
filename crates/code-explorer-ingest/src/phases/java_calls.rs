@@ -54,6 +54,8 @@ struct Sig {
     /// Declared in a class without `public`, `protected` or `private`: only
     /// subclasses of the same package inherit it (JLS 8.4.8).
     package_access: bool,
+    /// Type parameters of the method, each with its first bound as written.
+    type_vars: Vec<(String, Option<String>)>,
 }
 
 impl Sig {
@@ -87,6 +89,8 @@ struct TypeInfo {
     fields: HashMap<String, Option<String>>,
     nested: HashMap<String, usize>,
     type_params: Vec<String>,
+    /// First bound of each bounded type parameter, as written.
+    type_bounds: HashMap<String, String>,
 }
 
 impl TypeInfo {
@@ -297,7 +301,31 @@ fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
         package_access: !is_private
             && !has_modifier(decl, "public")
             && !has_modifier(decl, "protected"),
+        type_vars: type_vars(decl, source),
     })
+}
+
+/// Type parameters of a declaration, each with its first bound as written.
+fn type_vars(decl: Node<'_>, source: &str) -> Vec<(String, Option<String>)> {
+    let Some(list) = decl.child_by_field_name("type_parameters") else {
+        return Vec::new();
+    };
+    children(list)
+        .into_iter()
+        .filter_map(|p| {
+            let parts = children(p);
+            let name = parts
+                .iter()
+                .find(|n| n.kind() == "type_identifier")
+                .and_then(|n| text(*n, source))?;
+            let bound = parts
+                .iter()
+                .find(|n| n.kind() == "type_bound")
+                .and_then(|b| children(*b).into_iter().next())
+                .map(|t| compact(t, source));
+            Some((name.to_owned(), bound))
+        })
+        .collect()
 }
 
 fn summarize_type(
@@ -328,6 +356,7 @@ fn summarize_type(
         fields: HashMap::new(),
         nested: HashMap::new(),
         type_params: Vec::new(),
+        type_bounds: HashMap::new(),
     };
     if kind == Kind::Anonymous {
         let parent = parent?;
@@ -359,15 +388,11 @@ fn summarize_type(
             info.interfaces
                 .extend(children(list).into_iter().map(|t| type_ref(t, source)));
         }
-        if let Some(params) = node.child_by_field_name("type_parameters") {
-            info.type_params
-                .extend(children(params).into_iter().filter_map(|p| {
-                    children(p)
-                        .into_iter()
-                        .find(|n| n.kind() == "type_identifier")
-                        .and_then(|n| text(n, source))
-                        .map(str::to_owned)
-                }));
+        for (name, bound) in type_vars(node, source) {
+            if let Some(bound) = bound {
+                info.type_bounds.insert(name.clone(), bound);
+            }
+            info.type_params.push(name);
         }
         if kind == Kind::Record {
             if let Some(params) = node.child_by_field_name("parameters") {
@@ -1120,17 +1145,25 @@ impl<'a> JavaIndex<'a> {
             };
         }
         members.sort_by_key(|m| m.depth);
-        // An inherited method with the parameter types of a nearer one is
-        // overridden by it. Types are compared by what each declaring file
-        // binds the name to: `Arg` can be `p.Arg` in one file, `q.Arg` in the
-        // other, and then both methods stay members (overloads).
+        // An inherited method with the erased parameter types of a nearer one
+        // is overridden or hidden by it: in code that compiles, two members
+        // with the same erasure are override-equivalent (JLS 8.4.8.3). Types
+        // are compared by what each declaring file binds the name to: `Arg`
+        // can be `p.Arg` in one file and `q.Arg` in the other, and then both
+        // methods stay members (overloads).
         let mut kept: Vec<Member<'s>> = Vec::new();
         for m in members {
-            if !kept
+            let hidden = kept
                 .iter()
-                .any(|k| k.depth < m.depth && self.same_params(k, &m))
-            {
-                kept.push(m);
+                .filter(|k| k.depth < m.depth)
+                .find_map(|k| self.same_params(k, &m));
+            match hidden {
+                None => kept.push(m),
+                // An external supertype could declare a member type with one
+                // of these names: the override, hence the target, is a doubt.
+                Some(doubt) => {
+                    unknown |= doubt && m.sig.fits(arity) && (!static_only || m.sig.is_static)
+                }
             }
         }
         let fitting: Vec<_> = kept
@@ -1164,29 +1197,46 @@ impl<'a> JavaIndex<'a> {
         }
     }
 
-    /// Same parameter types, each one resolved in its own declaring type.
-    fn same_params(&self, a: &Member<'_>, b: &Member<'_>) -> bool {
-        a.sig.varargs == b.sig.varargs
-            && a.sig.params.len() == b.sig.params.len()
-            && a.sig.params.iter().zip(&b.sig.params).all(|(x, y)| {
-                let (x, y) = (
-                    self.param_identity(a.path, a.key, x),
-                    self.param_identity(b.path, b.key, y),
-                );
-                x.is_some() && x == y
-            })
+    /// `Some(doubt)` when both methods have the same erased parameter types,
+    /// each resolved in its own declaring type; `doubt` when that rests on
+    /// supertypes outside the index declaring no member type of these names.
+    fn same_params(&self, a: &Member<'_>, b: &Member<'_>) -> Option<bool> {
+        if a.sig.varargs != b.sig.varargs || a.sig.params.len() != b.sig.params.len() {
+            return None;
+        }
+        let mut doubt = false;
+        for (x, y) in a.sig.params.iter().zip(&b.sig.params) {
+            let x = self.param_identity(a.path, a.key, &a.sig.type_vars, x, 0, &mut doubt)?;
+            let y = self.param_identity(b.path, b.key, &b.sig.type_vars, y, 0, &mut doubt)?;
+            if x != y {
+                return None;
+            }
+        }
+        Some(doubt)
     }
 
-    /// Erased identity of a parameter type written in type `key` of `path`,
-    /// or `None` when the index cannot tell what the name designates.
-    fn param_identity(&self, path: &str, key: usize, written: &str) -> Option<String> {
+    /// Identity of the erasure of a parameter type written in type `key` of
+    /// `path` (`vars`: type parameters of the method), or `None` when the
+    /// index cannot tell what the name designates.
+    fn param_identity(
+        &self,
+        path: &str,
+        key: usize,
+        vars: &[(String, Option<String>)],
+        written: &str,
+        depth: usize,
+        doubt: &mut bool,
+    ) -> Option<String> {
+        if depth > 8 {
+            return None;
+        }
         let mut erased = String::with_capacity(written.len());
-        let mut depth = 0usize;
+        let mut nesting = 0usize;
         for c in written.chars() {
             match c {
-                '<' => depth += 1,
-                '>' => depth = depth.saturating_sub(1),
-                _ if depth == 0 => erased.push(c),
+                '<' => nesting += 1,
+                '>' => nesting = nesting.saturating_sub(1),
+                _ if nesting == 0 => erased.push(c),
                 _ => {}
             }
         }
@@ -1195,41 +1245,57 @@ impl<'a> JavaIndex<'a> {
         if PRIMITIVES.contains(&base) {
             return Some(erased);
         }
+        // A type variable erases to its first bound, Object without one.
+        if let Some((_, bound)) = vars.iter().find(|(v, _)| v == base) {
+            let id = match bound {
+                Some(b) => self.param_identity(path, key, vars, b, depth + 1, doubt)?,
+                None => "fqn:java.lang.Object".to_owned(),
+            };
+            return Some(id + suffix);
+        }
         let (head, rest) = base.split_once('.').unwrap_or((base, ""));
         let rest = if rest.is_empty() {
             String::new()
         } else {
             format!(".{rest}")
         };
-        match self.type_identity(path, key, head) {
+        let summary = self.files.get(path)?;
+        let on_demand = summary.imports.iter().any(|(p, _)| p == "*");
+        match self.type_identity(path, key, head, depth, doubt) {
             TypeIdentity::Known(id) => Some(format!("{id}{rest}{suffix}")),
             TypeIdentity::Unknown => None,
-            // A dotted name whose head is not a type is a package prefix.
-            TypeIdentity::NotFound if !rest.is_empty() => Some(
+            // An on-demand import may supply the head (`Map` of `Map.Entry`).
+            TypeIdentity::NotFound if on_demand && !JAVA_LANG.contains(&head) => None,
+            TypeIdentity::NotFound if rest.is_empty() => {
+                Some(if JAVA_LANG.contains(&head) {
+                    format!("fqn:java.lang.{head}{suffix}")
+                } else {
+                    // java.lang or a type of the package outside the index.
+                    format!("lone:{}:{head}{suffix}", summary.package)
+                })
+            }
+            // A dotted name whose head is not a type starts with a package.
+            TypeIdentity::NotFound => Some(
                 base.rsplit_once('.')
                     .and_then(|(pkg, ty)| self.top_type(pkg, ty))
                     .map_or_else(|| format!("fqn:{base}"), |(p, k)| format!("type:{p}#{k}"))
                     + suffix,
             ),
-            TypeIdentity::NotFound => {
-                let summary = self.files.get(path)?;
-                if JAVA_LANG.contains(&head) {
-                    Some(format!("fqn:java.lang.{head}{suffix}"))
-                } else if summary.imports.iter().any(|(p, s)| !*s && p == "*") {
-                    // An on-demand import, whose package is not kept.
-                    None
-                } else {
-                    // java.lang or a type of the package outside the index.
-                    Some(format!("lone:{}:{head}{suffix}", summary.package))
-                }
-            }
         }
     }
 
     /// What a simple type name designates in type `key` of `path`, following
-    /// the scope order of JLS 6.4.1: member and type variables, single-type
-    /// imports, the package, then on-demand imports.
-    fn type_identity(&self, path: &str, key: usize, simple: &str) -> TypeIdentity {
+    /// the scope order of JLS 6.4.1: type variables and member types of the
+    /// enclosing types, single imports, the package; `NotFound` leaves
+    /// java.lang and the on-demand imports.
+    fn type_identity(
+        &self,
+        path: &str,
+        key: usize,
+        simple: &str,
+        depth: usize,
+        doubt: &mut bool,
+    ) -> TypeIdentity {
         let Some(summary) = self.files.get(path) else {
             return TypeIdentity::Unknown;
         };
@@ -1239,13 +1305,20 @@ impl<'a> JavaIndex<'a> {
                 return TypeIdentity::Unknown;
             };
             if info.type_params.iter().any(|p| p == simple) {
-                return TypeIdentity::Unknown;
+                return match info.type_bounds.get(simple) {
+                    None => TypeIdentity::Known("fqn:java.lang.Object".to_owned()),
+                    Some(bound) => self
+                        .param_identity(path, k, &[], bound, depth + 1, doubt)
+                        .map_or(TypeIdentity::Unknown, TypeIdentity::Known),
+                };
             }
             match self.member_type(path, k, simple, 0) {
                 Some(Some(Resolved::Known(p, k))) => {
                     return TypeIdentity::Known(format!("type:{p}#{k}"))
                 }
-                Some(Some(_)) | None => return TypeIdentity::Unknown,
+                Some(Some(_)) => return TypeIdentity::Unknown,
+                // A supertype outside the index: assume no member type there.
+                None => *doubt = true,
                 Some(None) => {}
             }
             current = info.outer;
@@ -1254,7 +1327,7 @@ impl<'a> JavaIndex<'a> {
             || summary
                 .imports
                 .iter()
-                .any(|(p, s)| *s && (p == "*" || p.rsplit('.').next() == Some(simple)))
+                .any(|(p, s)| *s && p != "*" && p.rsplit('.').next() == Some(simple))
         {
             return TypeIdentity::Unknown;
         }
