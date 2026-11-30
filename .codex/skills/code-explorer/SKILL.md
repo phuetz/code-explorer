@@ -114,7 +114,7 @@ code-explorer shell                           # REPL with tab completion
 ```bash
 code-explorer mcp                                  # Seven essential tools (stdio)
 # list_repos, query, context, impact, cypher (including paths), search_code, read_file
-code-explorer mcp --all-tools                      # Full 27-tool analysis catalog
+code-explorer mcp --all-tools                      # Full 28-tool analysis catalog
 code-explorer mcp --sfd-tools                      # Add three SFD authoring tools
 code-explorer mcp-install --scope project          # MCP config + CLAUDE.md / AGENTS.md guidance
 ```
