@@ -12,7 +12,6 @@
 //! once with a cursor and keeps the ancestors of the current node instead.
 
 use std::collections::{HashMap, HashSet};
-use std::ptr;
 use std::rc::Rc;
 
 use code_explorer_core::config::languages::SupportedLanguage;
@@ -1181,29 +1180,65 @@ impl<'a> JavaIndex<'a> {
         }
         // The same declaration reached through two supertypes is one member.
         candidates.sort_by_key(|m| m.depth);
-        let mut unique: Vec<Member<'s>> = Vec::with_capacity(candidates.len());
-        for m in candidates {
-            if !unique.iter().any(|u| ptr::eq(u.sig, m.sig)) {
-                unique.push(m);
+        let mut seen: HashSet<*const Sig> = HashSet::with_capacity(candidates.len());
+        let unique: Vec<Member<'s>> = candidates
+            .into_iter()
+            .filter(|m| seen.insert(m.sig))
+            .collect();
+        // Only methods with the same number of parameters can have the same
+        // erasure: the others are never compared, nor erased.
+        let mut arities: HashMap<usize, usize> = HashMap::new();
+        for m in declared.iter().chain(&unique) {
+            *arities.entry(m.sig.params.len()).or_default() += 1;
+        }
+        let shared = |m: &Member<'_>| arities.get(&m.sig.params.len()).is_some_and(|&n| n > 1);
+        // Methods grouped by erasure: comparing two methods is a hash lookup,
+        // not a walk over every overload of the name. Each group keeps the
+        // order of `declared` and `unique`, so the first match is the one
+        // that a pairwise walk would find.
+        let mut declared_by_erasure: HashMap<Rc<[String]>, bool> = HashMap::new();
+        for d in &declared {
+            if shared(d) {
+                if let Some((ids, doubt)) = self.erasure(d, search) {
+                    declared_by_erasure.entry(ids).or_insert(doubt);
+                }
             }
+        }
+        let mut erasures = Vec::with_capacity(unique.len());
+        let mut inherited_by_erasure: HashMap<Rc<[String]>, Vec<(usize, bool)>> = HashMap::new();
+        for (i, m) in unique.iter().enumerate() {
+            let erasure = if shared(m) {
+                self.erasure(m, search)
+            } else {
+                None
+            };
+            if let Some((ids, doubt)) = &erasure {
+                inherited_by_erasure
+                    .entry(Rc::clone(ids))
+                    .or_default()
+                    .push((i, *doubt));
+            }
+            erasures.push(erasure);
         }
         let fits = |sig: &Sig| sig.fits(search.arity) && (!search.static_only || sig.is_static);
         let mut kept = Vec::with_capacity(unique.len());
-        for m in &unique {
-            let hidden = declared
-                .iter()
-                .find_map(|d| self.same_params(d, m))
-                .or_else(|| {
-                    unique
+        for (i, (m, erasure)) in unique.iter().zip(&erasures).enumerate() {
+            // `Some(doubt)`: hidden by a method with the same erasure.
+            let hidden = erasure.as_ref().and_then(|(ids, doubt)| {
+                let by_declared = declared_by_erasure.get(ids).map(|d| *d || *doubt);
+                by_declared.or_else(|| {
+                    inherited_by_erasure[ids]
                         .iter()
-                        .filter(|o| !ptr::eq(o.sig, m.sig))
-                        .filter(|o| {
+                        .filter(|&&(j, _)| j != i)
+                        .find(|&&(j, _)| {
+                            let o = &unique[j];
                             let class_wins =
                                 m.in_interface && !o.in_interface && !o.sig.is_abstract;
                             class_wins || self.is_subtype((o.path, o.key), (m.path, m.key))
                         })
-                        .find_map(|o| self.same_params(o, m))
-                });
+                        .map(|&(_, o_doubt)| o_doubt || *doubt)
+                })
+            });
             match hidden {
                 None => kept.push(*m),
                 // An external supertype could declare a member type with one
@@ -1255,6 +1290,7 @@ impl<'a> JavaIndex<'a> {
             arity,
             static_only,
             memo: HashMap::new(),
+            erasures: HashMap::new(),
         };
         let members = self.members(path, key, &mut search, 0);
         let (external, unknown) = (members.external, members.unknown);
@@ -1297,27 +1333,33 @@ impl<'a> JavaIndex<'a> {
         }
     }
 
-    /// `Some(doubt)` when both methods have the same erased parameter types,
-    /// each resolved in its own declaring type; `doubt` when that rests on
-    /// supertypes outside the index declaring no member type of these names.
-    fn same_params(&self, a: &Member<'_>, b: &Member<'_>) -> Option<bool> {
-        if a.sig.varargs != b.sig.varargs || a.sig.params.len() != b.sig.params.len() {
-            return None;
+    /// The erased parameter types of a method, each resolved in its declaring
+    /// type, with `doubt` when that rests on supertypes outside the index
+    /// declaring no member type of these names; `None` when the index cannot
+    /// tell one of them. Two methods have the same erased parameter types when
+    /// both are `Some` and the lists are equal (JLS 8.4.2). Computed once per
+    /// declaration and lookup: it does not depend on the type that inherits.
+    fn erasure(&self, m: &Member<'_>, search: &mut Search<'_, '_>) -> Erasure {
+        let id: *const Sig = m.sig;
+        if let Some(done) = search.erasures.get(&id) {
+            return done.clone();
         }
         let mut doubt = false;
-        for (x, y) in a.sig.params.iter().zip(&b.sig.params) {
-            let x = self.param_identity(a.path, a.key, &a.sig.type_vars, x, 0, &mut doubt)?;
-            let y = self.param_identity(b.path, b.key, &b.sig.type_vars, y, 0, &mut doubt)?;
-            if x != y {
-                return None;
-            }
-        }
-        Some(doubt)
+        let ids: Option<Rc<[String]>> = m
+            .sig
+            .params
+            .iter()
+            .map(|p| self.param_identity(m.path, m.key, &m.sig.type_vars, p, 0, &mut doubt))
+            .collect();
+        let out = ids.map(|ids| (ids, doubt));
+        search.erasures.insert(id, out.clone());
+        out
     }
 
     /// Identity of the erasure of a parameter type written in type `key` of
     /// `path` (`vars`: type parameters of the method), or `None` when the
-    /// index cannot tell what the name designates.
+    /// index cannot tell what the name designates. A variable arity parameter
+    /// `T...` has the type `T[]` (JLS 8.4.1): both forms give one identity.
     fn param_identity(
         &self,
         path: &str,
@@ -1339,6 +1381,9 @@ impl<'a> JavaIndex<'a> {
                 _ if nesting == 0 => erased.push(c),
                 _ => {}
             }
+        }
+        if let Some(element) = erased.strip_suffix("...") {
+            erased = format!("{element}[]");
         }
         let base_len = erased.trim_end_matches(['[', ']', '.']).len();
         let (base, suffix) = erased.split_at(base_len);
@@ -1484,7 +1529,12 @@ struct Search<'s, 'c> {
     static_only: bool,
     /// `None` while the members of the type are being computed.
     memo: HashMap<(&'s str, usize), Option<Rc<Members<'s>>>>,
+    /// Erasure of each method declaration met, by address.
+    erasures: HashMap<*const Sig, Erasure>,
 }
+
+/// Erased parameter types of a method and their doubt (see `erasure`).
+type Erasure = Option<(Rc<[String]>, bool)>;
 
 enum TypeIdentity {
     Known(String),

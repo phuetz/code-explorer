@@ -595,6 +595,9 @@ async fn java_object_member_in_anonymous_class_is_not_the_outer_method() {
 /// `oracle_membres.py`: run value and javap -c -p of `App.run`. H1 and H6 are
 /// the two wrong 0.85 edges of the review; H12 is the documented abstention
 /// on a class type argument (`Base<String>`), which is not substituted.
+/// H13 to H16: a `T...` parameter has the type `T[]` (JLS 8.4.1), so it has
+/// the same signature as a `T[]` parameter (JLS 8.4.2); javac warns but
+/// overrides. H17 is the control: `int...` and `long[]` stay two overloads.
 #[tokio::test]
 async fn java_class_methods_and_member_types_follow_javac() {
     type Case<'a> = (
@@ -678,6 +681,34 @@ async fn java_class_methods_and_member_types_follow_javac() {
             ("shop/Base.java", "package shop; public class Base<T> { protected int total(T value) { return 51; } }"),
             ("shop/App.java", "package shop; public class App extends Base<String> { @Override protected int total(String value) { return 52; } int run() { return total(\"article\"); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
         ], "total", None),
+        // java prints 11.
+        ("H13 class varargs beats an array default", vec![
+            ("shop/Grand.java", "package shop; public class Grand { public int cost(int... parts) { return 11; } }"),
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost(int[] parts) { return 22; } }"),
+            ("shop/App.java", "package shop; public class App extends Grand implements Discount { int run() { return cost(new int[] { 1, 2 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/Grand.java", 0.85))),
+        // java prints 11.
+        ("H14 class array beats a varargs default", vec![
+            ("shop/Grand.java", "package shop; public class Grand { public int cost(int[] parts) { return 11; } }"),
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost(int... parts) { return 22; } }"),
+            ("shop/App.java", "package shop; public class App extends Grand implements Discount { int run() { return cost(new int[] { 1, 2 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/Grand.java", 0.85))),
+        // java prints 42.
+        ("H15 declared array overrides inherited varargs", vec![
+            ("shop/Base.java", "package shop; public class Base { public int cost(int... parts) { return 31; } }"),
+            ("shop/App.java", "package shop; public class App extends Base { @Override public int cost(int[] parts) { return 42; } int run() { return cost(new int[] { 1 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/App.java", 0.85))),
+        // java prints 42.
+        ("H16 declared Object[] overrides generic varargs", vec![
+            ("shop/Base.java", "package shop; public class Base { public <T> int cost(T... parts) { return 31; } }"),
+            ("shop/App.java", "package shop; public class App extends Base { @Override public int cost(Object[] parts) { return 42; } int run() { return cost(new Object[] { 1 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", Some(("shop/App.java", 0.85))),
+        // java prints 11.
+        ("H17 int varargs and long array stay two overloads", vec![
+            ("shop/Grand.java", "package shop; public class Grand { public int cost(int... parts) { return 11; } }"),
+            ("shop/Discount.java", "package shop; public interface Discount { default int cost(long[] parts) { return 22; } }"),
+            ("shop/App.java", "package shop; public class App extends Grand implements Discount { int run() { return cost(new int[] { 1 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
+        ], "cost", None),
     ];
     let mut wrong = Vec::new();
     for (case, files, name, expected) in cases {
