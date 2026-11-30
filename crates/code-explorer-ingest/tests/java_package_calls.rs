@@ -492,6 +492,74 @@ async fn java_enclosing_scope_lookups_follow_javac() {
     }
 }
 
+/// Members follow JLS 8.4.8: a parameter type is what its own file binds the
+/// name to, a package-access method is not inherited outside its package, a
+/// static interface method is never inherited; a static import then applies.
+/// Owners checked with javac --release 21, the run value and javap -c -p
+/// (R1–R3: the three wrong 0.85 edges of the review; C1–C4: controls).
+#[tokio::test]
+async fn java_members_follow_inheritance_rules_of_javac() {
+    const P_ARG: (&str, &str) = ("p/Arg.java", "package p; public class Arg {}");
+    const Q_ARG: (&str, &str) = ("q/Arg.java", "package q; public class Arg {}");
+    const HELPERS: (&str, &str) = ("util/Helpers.java", "package util; public class Helpers { public static int count() { return 22; } public static int other() { return 23; } }");
+    const BASE_P: (&str, &str) = ("a/Base.java", "package a; import p.Arg; public class Base { protected int total(Arg value) { return 11; } }");
+    let app = |imports: &str, head: &str, body: &str| {
+        format!("package shop; {imports} public class App {head} {{ {body} }}")
+    };
+    type Case<'a> = (
+        &'a str,
+        Vec<(&'a str, String)>,
+        &'a str,
+        Option<(&'a str, f64)>,
+    );
+    let own = |(p, s): (&'static str, &'static str)| (p, s.to_owned());
+    let cases: Vec<Case> = vec![
+        // javac calls Base.total(p.Arg) (11). App.total(q.Arg) is another
+        // overload of the same arity: no guess.
+        ("R1 homonymous parameter types", vec![own(P_ARG), own(Q_ARG), own(BASE_P),
+            ("shop/App.java", app("import a.Base; import q.Arg;", "extends Base", "int total(Arg value) { return 21; } int run() { return total(new p.Arg()); }"))],
+            "total", None),
+        ("C1 same imported type overrides", vec![own(P_ARG), own(Q_ARG), own(BASE_P),
+            ("shop/App.java", app("import a.Base; import p.Arg;", "extends Base", "protected int total(Arg value) { return 21; } int run() { return total(new p.Arg()); }"))],
+            "total", Some(("shop/App.java", 0.85))),
+        ("C2 qualified and imported names are one type", vec![own(P_ARG), own(Q_ARG),
+            ("a/Base.java", "package a; public class Base { protected int total(p.Arg value) { return 11; } }".to_owned()),
+            ("shop/App.java", app("import a.Base; import p.Arg;", "extends Base", "protected int total(Arg value) { return 21; } int run() { return total(new p.Arg()); }"))],
+            "total", Some(("shop/App.java", 0.85))),
+        // javac calls util.Helpers.count() (22): Base.count() is not a member.
+        ("R2 package access from another package", vec![own(HELPERS),
+            ("a/Base.java", "package a; public class Base { static int count() { return 12; } }".to_owned()),
+            ("shop/App.java", app("import a.Base; import static util.Helpers.count;", "extends Base", "int run() { return count(); }"))],
+            "count", Some(("util/Helpers.java", 0.85))),
+        ("C3 package access in the same package", vec![own(HELPERS),
+            ("shop/Base.java", "package shop; public class Base { static int count() { return 12; } }".to_owned()),
+            ("shop/App.java", app("import static util.Helpers.count;", "extends Base", "int run() { return count(); }"))],
+            "count", Some(("shop/Base.java", 0.85))),
+        ("C4 protected from another package", vec![own(HELPERS),
+            ("a/Base.java", "package a; public class Base { protected static int count() { return 12; } }".to_owned()),
+            ("shop/App.java", app("import a.Base; import static util.Helpers.count;", "extends Base", "int run() { return count(); }"))],
+            "count", Some(("a/Base.java", 0.85))),
+        // javac calls util.Helpers.other() (23): HasStatic.other() is not inherited.
+        ("R3 static interface method", vec![own(HELPERS),
+            ("a/HasStatic.java", "package a; public interface HasStatic { static int other() { return 13; } }".to_owned()),
+            ("shop/App.java", app("import a.HasStatic; import static util.Helpers.other;", "implements HasStatic", "int run() { return other(); }"))],
+            "other", Some(("util/Helpers.java", 0.85))),
+    ];
+    let mut wrong = Vec::new();
+    for (case, files, name, expected) in cases {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (*p, s.as_str())).collect();
+        let edges = edges_to(&files, name).await;
+        let expected: Vec<_> = expected
+            .map(|(path, c)| (format!("Method:{path}:{name}"), c))
+            .into_iter()
+            .collect();
+        if edges != expected {
+            wrong.push(format!("{case}: got {edges:?}, expected {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Inside an anonymous `Object`, `toString()` is the anonymous class's own
 /// member (inherited from Object), not the enclosing App's: no edge to App.
 #[tokio::test]

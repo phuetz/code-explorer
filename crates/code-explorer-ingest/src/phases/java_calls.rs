@@ -46,10 +46,14 @@ enum Kind {
 }
 
 struct Sig {
+    /// Parameter types as written, without whitespace.
     params: Vec<String>,
     varargs: bool,
     is_static: bool,
     is_private: bool,
+    /// Declared in a class without `public`, `protected` or `private`: only
+    /// subclasses of the same package inherit it (JLS 8.4.8).
+    package_access: bool,
 }
 
 impl Sig {
@@ -283,11 +287,16 @@ fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
             _ => {}
         }
     }
+    let is_private = has_modifier(decl, "private");
     Some(Sig {
         params,
         varargs,
         is_static: has_modifier(decl, "static"),
-        is_private: has_modifier(decl, "private"),
+        is_private,
+        // Interface members are public; `summarize_type` clears the flag.
+        package_access: !is_private
+            && !has_modifier(decl, "public")
+            && !has_modifier(decl, "protected"),
     })
 }
 
@@ -375,7 +384,11 @@ fn summarize_type(
         match member.kind() {
             "enum_body_declarations" => members.extend(children(member)),
             "method_declaration" => {
-                if let (Some(id), Some(sig)) = (name(member, source), signature(member, source)) {
+                if let (Some(id), Some(mut sig)) = (name(member, source), signature(member, source))
+                {
+                    if matches!(kind, Kind::Interface | Kind::Annotation) {
+                        sig.package_access = false;
+                    }
                     info.methods.entry(id.to_owned()).or_default().push(sig);
                 }
             }
@@ -1008,7 +1021,9 @@ impl<'a> JavaIndex<'a> {
         Some(None)
     }
 
-    /// Gather the methods named `called` of a type and its supertypes.
+    /// Gather the methods named `called` that are members of a type: its own
+    /// and those it inherits (JLS 8.4.8). `chain` is the package shared by
+    /// every type from the searched one down to this one, if there is one.
     #[allow(clippy::too_many_arguments)]
     fn collect<'s>(
         &'s self,
@@ -1016,7 +1031,8 @@ impl<'a> JavaIndex<'a> {
         key: usize,
         called: &str,
         depth: usize,
-        out: &mut Vec<(&'s str, usize, &'s Sig)>,
+        chain: Option<&'s str>,
+        out: &mut Vec<Member<'s>>,
         external: &mut bool,
         unknown: &mut bool,
         seen: &mut HashSet<(&'s str, usize)>,
@@ -1024,7 +1040,11 @@ impl<'a> JavaIndex<'a> {
         if !seen.insert((path, key)) {
             return;
         }
-        let Some(info) = self.files.get(path).and_then(|f| f.types.get(&key)) else {
+        let Some((file, info)) = self
+            .files
+            .get(path)
+            .and_then(|f| Some((f, f.types.get(&key)?)))
+        else {
             *unknown = true;
             return;
         };
@@ -1032,10 +1052,20 @@ impl<'a> JavaIndex<'a> {
             *unknown = true;
             return;
         }
+        let chain = chain.filter(|p| *p == file.package);
         for sig in info.methods.get(called).into_iter().flatten() {
-            // Private methods are not inherited.
-            if depth == 0 || !sig.is_private {
-                out.push((path, depth, sig));
+            // Not inherited: private methods, static interface methods, and
+            // package-access methods once the chain has left their package.
+            let interface_static = info.kind == Kind::Interface && sig.is_static;
+            let left_package = sig.package_access && chain.is_none();
+            let inherited = !sig.is_private && !interface_static && !left_package;
+            if depth == 0 || inherited {
+                out.push(Member {
+                    path,
+                    key,
+                    depth,
+                    sig,
+                });
             }
         }
         if OBJECT.contains(&called)
@@ -1052,7 +1082,7 @@ impl<'a> JavaIndex<'a> {
         for sup in info.superclass.iter().chain(&info.interfaces) {
             match self.resolve_type(path, info.outer, sup) {
                 Resolved::Known(p, k) => {
-                    self.collect(p, k, called, depth + 1, out, external, unknown, seen)
+                    self.collect(p, k, called, depth + 1, chain, out, external, unknown, seen)
                 }
                 Resolved::External(members) => *external |= members.contains(&called),
                 Resolved::Unknown => *unknown = true,
@@ -1070,11 +1100,13 @@ impl<'a> JavaIndex<'a> {
     ) -> Lookup<'s> {
         let (mut members, mut external, mut unknown) = (Vec::new(), false, false);
         let mut seen = HashSet::new();
+        let package = self.files.get(path).map(|f| f.package.as_str());
         self.collect(
             path,
             key,
             called,
             0,
+            package,
             &mut members,
             &mut external,
             &mut unknown,
@@ -1087,25 +1119,30 @@ impl<'a> JavaIndex<'a> {
                 Lookup::NotMember
             };
         }
-        members.sort_by_key(|m| m.1);
+        members.sort_by_key(|m| m.depth);
         // An inherited method with the parameter types of a nearer one is
-        // overridden by it.
-        let mut kept: Vec<(&str, usize, &Sig)> = Vec::new();
+        // overridden by it. Types are compared by what each declaring file
+        // binds the name to: `Arg` can be `p.Arg` in one file, `q.Arg` in the
+        // other, and then both methods stay members (overloads).
+        let mut kept: Vec<Member<'s>> = Vec::new();
         for m in members {
-            if !kept.iter().any(|k| k.1 < m.1 && k.2.params == m.2.params) {
+            if !kept
+                .iter()
+                .any(|k| k.depth < m.depth && self.same_params(k, &m))
+            {
                 kept.push(m);
             }
         }
         let fitting: Vec<_> = kept
             .into_iter()
-            .filter(|m| m.2.fits(arity) && (!static_only || m.2.is_static))
+            .filter(|m| m.sig.fits(arity) && (!static_only || m.sig.is_static))
             .collect();
         // An exact no-argument declaration of the type itself overrides any
         // inherited one and wins over varargs.
         if arity == 0
             && fitting
                 .iter()
-                .any(|m| m.1 == 0 && m.2.params.is_empty() && !m.2.varargs)
+                .any(|m| m.depth == 0 && m.sig.params.is_empty() && !m.sig.varargs)
         {
             return Lookup::Found {
                 path,
@@ -1116,17 +1153,188 @@ impl<'a> JavaIndex<'a> {
         if external || fitting.is_empty() {
             return Lookup::Abstain;
         }
-        let target = fitting[0].0;
-        if fitting.iter().any(|m| m.0 != target) {
+        let target = fitting[0].path;
+        if fitting.iter().any(|m| m.path != target) {
             return Lookup::Abstain;
         }
         Lookup::Found {
             path: target,
             sure: !unknown,
-            inherited: fitting.iter().all(|m| m.1 > 0),
+            inherited: fitting.iter().all(|m| m.depth > 0),
+        }
+    }
+
+    /// Same parameter types, each one resolved in its own declaring type.
+    fn same_params(&self, a: &Member<'_>, b: &Member<'_>) -> bool {
+        a.sig.varargs == b.sig.varargs
+            && a.sig.params.len() == b.sig.params.len()
+            && a.sig.params.iter().zip(&b.sig.params).all(|(x, y)| {
+                let (x, y) = (
+                    self.param_identity(a.path, a.key, x),
+                    self.param_identity(b.path, b.key, y),
+                );
+                x.is_some() && x == y
+            })
+    }
+
+    /// Erased identity of a parameter type written in type `key` of `path`,
+    /// or `None` when the index cannot tell what the name designates.
+    fn param_identity(&self, path: &str, key: usize, written: &str) -> Option<String> {
+        let mut erased = String::with_capacity(written.len());
+        let mut depth = 0usize;
+        for c in written.chars() {
+            match c {
+                '<' => depth += 1,
+                '>' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => erased.push(c),
+                _ => {}
+            }
+        }
+        let base_len = erased.trim_end_matches(['[', ']', '.']).len();
+        let (base, suffix) = erased.split_at(base_len);
+        if PRIMITIVES.contains(&base) {
+            return Some(erased);
+        }
+        let (head, rest) = base.split_once('.').unwrap_or((base, ""));
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(".{rest}")
+        };
+        match self.type_identity(path, key, head) {
+            TypeIdentity::Known(id) => Some(format!("{id}{rest}{suffix}")),
+            TypeIdentity::Unknown => None,
+            // A dotted name whose head is not a type is a package prefix.
+            TypeIdentity::NotFound if !rest.is_empty() => Some(
+                base.rsplit_once('.')
+                    .and_then(|(pkg, ty)| self.top_type(pkg, ty))
+                    .map_or_else(|| format!("fqn:{base}"), |(p, k)| format!("type:{p}#{k}"))
+                    + suffix,
+            ),
+            TypeIdentity::NotFound => {
+                let summary = self.files.get(path)?;
+                if JAVA_LANG.contains(&head) {
+                    Some(format!("fqn:java.lang.{head}{suffix}"))
+                } else if summary.imports.iter().any(|(p, s)| !*s && p == "*") {
+                    // An on-demand import, whose package is not kept.
+                    None
+                } else {
+                    // java.lang or a type of the package outside the index.
+                    Some(format!("lone:{}:{head}{suffix}", summary.package))
+                }
+            }
+        }
+    }
+
+    /// What a simple type name designates in type `key` of `path`, following
+    /// the scope order of JLS 6.4.1: member and type variables, single-type
+    /// imports, the package, then on-demand imports.
+    fn type_identity(&self, path: &str, key: usize, simple: &str) -> TypeIdentity {
+        let Some(summary) = self.files.get(path) else {
+            return TypeIdentity::Unknown;
+        };
+        let mut current = Some(key);
+        while let Some(k) = current {
+            let Some(info) = summary.types.get(&k) else {
+                return TypeIdentity::Unknown;
+            };
+            if info.type_params.iter().any(|p| p == simple) {
+                return TypeIdentity::Unknown;
+            }
+            match self.member_type(path, k, simple, 0) {
+                Some(Some(Resolved::Known(p, k))) => {
+                    return TypeIdentity::Known(format!("type:{p}#{k}"))
+                }
+                Some(Some(_)) | None => return TypeIdentity::Unknown,
+                Some(None) => {}
+            }
+            current = info.outer;
+        }
+        if summary.local_types.contains(simple)
+            || summary
+                .imports
+                .iter()
+                .any(|(p, s)| *s && (p == "*" || p.rsplit('.').next() == Some(simple)))
+        {
+            return TypeIdentity::Unknown;
+        }
+        let single: Vec<&str> = summary
+            .imports
+            .iter()
+            .filter(|(p, s)| !*s && p != "*" && p.rsplit('.').next() == Some(simple))
+            .map(|(p, _)| p.as_str())
+            .collect();
+        match single.as_slice() {
+            [fqn] => {
+                return TypeIdentity::Known(
+                    fqn.rsplit_once('.')
+                        .and_then(|(pkg, ty)| self.top_type(pkg, ty))
+                        .map_or_else(|| format!("fqn:{fqn}"), |(p, k)| format!("type:{p}#{k}")),
+                )
+            }
+            [] => {}
+            _ => return TypeIdentity::Unknown,
+        }
+        match self.top_type(&summary.package, simple) {
+            Some((p, k)) => TypeIdentity::Known(format!("type:{p}#{k}")),
+            None => TypeIdentity::NotFound,
         }
     }
 }
+
+/// A method found by `collect`, with the type that declares it.
+struct Member<'s> {
+    path: &'s str,
+    key: usize,
+    depth: usize,
+    sig: &'s Sig,
+}
+
+enum TypeIdentity {
+    Known(String),
+    /// Not a type of the index in scope: java.lang, on-demand import, or a
+    /// package prefix.
+    NotFound,
+    /// A type variable, a local type, or a scope the index does not know.
+    Unknown,
+}
+
+const PRIMITIVES: &[&str] = &[
+    "boolean", "byte", "char", "short", "int", "long", "float", "double",
+];
+
+/// Frequent java.lang parameter types. An on-demand import cannot shadow them
+/// without making the name ambiguous, which javac rejects.
+const JAVA_LANG: &[&str] = &[
+    "Object",
+    "String",
+    "CharSequence",
+    "StringBuilder",
+    "StringBuffer",
+    "Boolean",
+    "Byte",
+    "Character",
+    "Short",
+    "Integer",
+    "Long",
+    "Float",
+    "Double",
+    "Number",
+    "Void",
+    "Class",
+    "Enum",
+    "Iterable",
+    "Comparable",
+    "Runnable",
+    "AutoCloseable",
+    "Appendable",
+    "Thread",
+    "ClassLoader",
+    "Throwable",
+    "Exception",
+    "RuntimeException",
+    "Error",
+];
 
 fn reason(crossed: bool, inherited: bool, sure: bool) -> &'static str {
     match (crossed, inherited, sure) {
