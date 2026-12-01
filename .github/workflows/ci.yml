@@ -22,6 +22,7 @@ jobs:
 
       - name: Publication privacy guard
         run: |
+          bash scripts/test-install-grok-skill.sh
           bash scripts/check-skills-sync.sh
           python3 scripts/check-versions.py
           python3 scripts/check-publication.py --self-test --network-only
