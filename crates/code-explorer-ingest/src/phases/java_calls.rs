@@ -83,7 +83,8 @@ struct TypeInfo {
     outer: Option<usize>,
     superclass: Option<TypeRef>,
     interfaces: Vec<TypeRef>,
-    methods: HashMap<String, Vec<Sig>>,
+    /// None when a declaration of this name has unreadable parameters.
+    methods: HashMap<String, Option<Vec<Sig>>>,
     /// Record components: each one declares an accessor without a graph node.
     components: Vec<String>,
     /// Field name to its simple declared type; `None` when the type is not a
@@ -337,9 +338,13 @@ fn type_ref(node: Node<'_>, source: &str) -> TypeRef {
 }
 
 fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
+    let parameters = decl.child_by_field_name("parameters")?;
+    if parameters.has_error() {
+        return None;
+    }
     let mut params = Vec::new();
     let mut varargs = false;
-    for p in children(decl.child_by_field_name("parameters")?) {
+    for p in children(parameters) {
         match p.kind() {
             "formal_parameter" => {
                 let mut ty = String::new();
@@ -360,7 +365,9 @@ fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
                 ty.push_str("[]");
                 params.push(ty);
             }
-            _ => {}
+            "receiver_parameter" => {}
+            _ if p.is_extra() => {}
+            _ => return None,
         }
     }
     let flags = modifiers(decl);
@@ -496,14 +503,24 @@ fn summarize_type(
         match member.kind() {
             "enum_body_declarations" => members.extend(children(member)),
             "method_declaration" => {
-                if let (Some(id), Some(mut sig)) = (name(member, source), signature(member, source))
-                {
-                    if matches!(kind, Kind::Interface | Kind::Annotation) {
-                        sig.package_access = false;
-                        // Default, static and private interface methods have a body.
-                        sig.is_abstract = member.child_by_field_name("body").is_none();
-                    }
-                    info.methods.entry(id.to_owned()).or_default().push(sig);
+                let Some(id) = name(member, source) else {
+                    continue;
+                };
+                let signatures = info
+                    .methods
+                    .entry(id.to_owned())
+                    .or_insert_with(|| Some(Vec::new()));
+                let Some(mut sig) = signature(member, source) else {
+                    *signatures = None;
+                    continue;
+                };
+                if matches!(kind, Kind::Interface | Kind::Annotation) {
+                    sig.package_access = false;
+                    // Default, static and private interface methods have a body.
+                    sig.is_abstract = member.child_by_field_name("body").is_none();
+                }
+                if let Some(known) = signatures {
+                    known.push(sig);
                 }
             }
             "field_declaration" | "constant_declaration" => {
@@ -794,6 +811,64 @@ fn java_parser() -> Parser {
     parser
 }
 
+/// tree-sitter-java 0.23.5 cannot parse type-use annotations immediately
+/// before a varargs ellipsis. Use its array grammar to locate precisely those
+/// annotations, then parse the original varargs with their byte spans blanked.
+pub(super) fn parse(parser: &mut Parser, source: &str) -> Option<Tree> {
+    let tree = parser.parse(source, None)?;
+    if !tree.root_node().has_error() || !source.contains("...") {
+        return Some(tree);
+    }
+    let array_spelling = source.replace("...", "[] ");
+    let Some(arrays) = parser.parse(&array_spelling, None) else {
+        return Some(tree);
+    };
+    let mut repaired = None;
+    for (offset, _) in source.match_indices("...") {
+        let Some(bracket) = arrays
+            .root_node()
+            .descendant_for_byte_range(offset, offset + 1)
+        else {
+            continue;
+        };
+        // Ellipses in strings, comments and annotation arguments do not
+        // become brackets of a formal parameter's array type.
+        if bracket.kind() != "["
+            || !bracket.parent().is_some_and(|dims| {
+                dims.kind() == "dimensions"
+                    && dims.parent().is_some_and(|ty| {
+                        ty.kind() == "array_type"
+                            && ty.parent().is_some_and(|p| p.kind() == "formal_parameter")
+                    })
+            })
+        {
+            continue;
+        }
+        let mut previous = bracket.prev_sibling();
+        while let Some(node) = previous {
+            match node.kind() {
+                "annotation" | "marker_annotation" => {
+                    let bytes = repaired.get_or_insert_with(|| source.as_bytes().to_vec());
+                    for byte in &mut bytes[node.byte_range()] {
+                        if !matches!(*byte, b'\r' | b'\n') {
+                            *byte = b' ';
+                        }
+                    }
+                }
+                "block_comment" | "line_comment" => {}
+                _ => break,
+            }
+            previous = node.prev_sibling();
+        }
+    }
+    Some(
+        repaired
+            .and_then(|bytes| parser.parse(bytes, None))
+            .filter(|fixed| !fixed.root_node().has_error())
+            .unwrap_or(tree),
+    )
+}
+
 impl<'a> JavaIndex<'a> {
     pub(super) fn build(
         files: &'a [FileEntry],
@@ -805,7 +880,7 @@ impl<'a> JavaIndex<'a> {
             .par_iter()
             .filter(|f| f.path.ends_with(".java") && !prepared.contains_key(&f.path))
             .map_init(java_parser, |parser, file| {
-                parser.parse(&file.content, None).map(|tree| {
+                parse(parser, &file.content).map(|tree| {
                     (
                         file.path.clone(),
                         summarize(file, &tree, &[], &mut Vec::new()),
@@ -1210,11 +1285,18 @@ impl<'a> JavaIndex<'a> {
         let called = search.called;
         let mut out = Members::default();
         let in_interface = info.kind == Kind::Interface;
-        let declared: Vec<Member<'s>> = info
-            .methods
-            .get(called)
-            .into_iter()
-            .flatten()
+        let signatures = match info.methods.get(called) {
+            Some(None) => {
+                return Rc::new(Members {
+                    unreadable: true,
+                    ..Members::default()
+                })
+            }
+            Some(Some(sigs)) => sigs.as_slice(),
+            None => &[],
+        };
+        let declared: Vec<Member<'s>> = signatures
+            .iter()
             .map(|sig| Member {
                 path,
                 key,
@@ -1239,6 +1321,9 @@ impl<'a> JavaIndex<'a> {
             match self.resolve_type(path, info.outer, sup) {
                 Resolved::Known(p, k) => {
                     let found = self.members(p, k, search, depth + 1);
+                    if found.unreadable {
+                        return found;
+                    }
                     out.external |= found.external;
                     out.unknown |= found.unknown;
                     for m in &found.list {
@@ -1374,7 +1459,7 @@ impl<'a> JavaIndex<'a> {
             if info.kind == Kind::Class && !info.has_bases() && !OBJECT.contains(&called) {
                 return match info.methods.get(called) {
                     None => Lookup::NotMember,
-                    Some(methods)
+                    Some(Some(methods))
                         if methods
                             .iter()
                             .any(|sig| sig.fits(arity) && (!static_only || sig.is_static)) =>
@@ -1397,6 +1482,9 @@ impl<'a> JavaIndex<'a> {
             erasures: HashMap::new(),
         };
         let members = self.members(path, key, &mut search, 0);
+        if members.unreadable {
+            return Lookup::Abstain;
+        }
         let (external, unknown) = (members.external, members.unknown);
         if members.list.is_empty() && !external {
             return if unknown {
@@ -1607,6 +1695,8 @@ struct Member<'s> {
 #[derive(Default)]
 struct Members<'s> {
     list: Vec<Member<'s>>,
+    /// A declaration of this name has a damaged signature anywhere in the hierarchy.
+    unreadable: bool,
     /// A supertype outside the index declares a method of that name.
     external: bool,
     /// A supertype, or a hiding, that the index cannot tell.

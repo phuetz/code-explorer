@@ -704,7 +704,52 @@ fn member_cases() -> Vec<MemberCase> {
     ] {
         cases.push((label, 11, vec![mark, grand, ("shop/Discount.java", discount), app], "cost", owner, Some(("([I)I", descriptor))));
     }
+    let annotated_grand = ("shop/Grand.java", "package shop; public class Grand { public int cost(int @Mark ... parts) { return 11; } public int plain() { return 5; } }");
+    let array_default = (
+        "shop/Discount.java",
+        "package shop; public interface Discount { default int cost(int[] parts) { return 22; } }",
+    );
+    let annotated_app = ("shop/App.java", "package shop; public class App extends Grand implements Discount { int checkout() { return cost(new int[]{3}); } int other() { return plain(); } public static void main(String[] args) { App a = new App(); if (a.other() != 5) throw new AssertionError(); System.out.println(a.checkout()); } }");
+    let files = vec![mark, annotated_grand, array_default, annotated_app];
+    let expected = Some(("shop/Grand.java", 0.85));
+    cases.push((
+        "H22 annotation before ellipsis",
+        11,
+        files.clone(),
+        "cost",
+        expected,
+        Some(("([I)I", "([I)I")),
+    ));
+    cases.push((
+        "H23 other member beside annotated varargs",
+        11,
+        files,
+        "plain",
+        expected,
+        None,
+    ));
+    cases.push(("H24 qualified annotations, comments and generic varargs", 31, vec![
+        mark,
+        ("shop/Grand.java", r#"package shop; public class Grand { public <T> int cost(int a, T @shop.Mark("...") [] @Mark("[]") /*...*/ ... parts) { return 31; } }"#),
+        ("shop/Discount.java", "package shop; public interface Discount { default <T> int cost(int a, T[][] parts) { return 22; } }"),
+        ("shop/App.java", "package shop; public class App extends Grand implements Discount { int checkout() { return cost(3); } public static void main(String[] args) { System.out.println(new App().checkout()); } }"),
+    ], "cost", expected, Some(("(I[[Ljava/lang/Object;)I", "(I[[Ljava/lang/Object;)I"))));
+    cases.push(("H25 different rank with annotated ellipsis", 11, vec![
+        mark, annotated_grand,
+        ("shop/Discount.java", "package shop; public interface Discount { default int cost(int[][] parts) { return 22; } }"),
+        app,
+    ], "cost", None, Some(("([I)I", "([[I)I"))));
     cases
+}
+
+#[tokio::test]
+async fn damaged_parameter_list_never_selects_a_competing_declaration() {
+    let files = [
+        ("shop/Grand.java", "package shop; public class Grand { public int cost(int @@@ parts) { return 11; } }"),
+        ("shop/Discount.java", "package shop; public interface Discount { default int cost(int[] parts) { return 22; } }"),
+        ("shop/App.java", "package shop; public class App extends Grand implements Discount { int checkout() { return cost(new int[]{3}); } }"),
+    ];
+    assert!(edges_to(&files, "cost").await.is_empty());
 }
 
 #[tokio::test]

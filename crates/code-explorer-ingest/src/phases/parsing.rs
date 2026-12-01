@@ -337,7 +337,12 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         return FileParsed::default();
     }
 
-    let tree = match parser.parse(&file.content, None) {
+    let parsed = if lang == SupportedLanguage::Java {
+        super::java_calls::parse(&mut parser, &file.content)
+    } else {
+        parser.parse(&file.content, None)
+    };
+    let tree = match parsed {
         Some(t) => t,
         None => {
             warn!("Failed to parse {}", file.path);
