@@ -371,3 +371,63 @@ class Other:
         );
     }
 }
+/// Recognize a module-level typing guard backed by an earlier standard import.
+/// A separate binding or a possible reassignment leaves the import executable.
+pub(super) fn under_type_checking(mut node: tree_sitter::Node, source: &[u8]) -> bool {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "if_statement"
+            && parent.child_by_field_name("consequence") == Some(node)
+            && parent
+                .parent()
+                .is_some_and(|scope| scope.kind() == "module")
+        {
+            let condition = parent
+                .child_by_field_name("condition")
+                .and_then(|condition| condition.utf8_text(source).ok());
+            let name = match condition {
+                Some("TYPE_CHECKING") => "TYPE_CHECKING",
+                Some("typing.TYPE_CHECKING") => "typing",
+                _ => return false,
+            };
+            let scope = parent.parent().expect("module scope checked above");
+            let mut cursor = scope.walk();
+            let mut bound = false;
+            for statement in scope
+                .named_children(&mut cursor)
+                .take_while(|stmt| *stmt != parent)
+            {
+                if statement.kind() == "comment" {
+                    continue;
+                }
+                let Ok(text) = statement.utf8_text(source) else {
+                    return false;
+                };
+                let imports_typing = if name == "typing" {
+                    statement.kind() == "import_statement"
+                } else {
+                    statement.kind() == "import_from_statement"
+                        && statement
+                            .child_by_field_name("module_name")
+                            .and_then(|module| module.utf8_text(source).ok())
+                            == Some("typing")
+                };
+                let mut imports = statement.walk();
+                if imports_typing
+                    && statement
+                        .children_by_field_name("name", &mut imports)
+                        .any(|import| import.utf8_text(source).ok() == Some(name))
+                {
+                    bound = true;
+                } else if text
+                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                    .any(|word| word == name)
+                {
+                    bound = false;
+                }
+            }
+            return bound;
+        }
+        node = parent;
+    }
+    false
+}

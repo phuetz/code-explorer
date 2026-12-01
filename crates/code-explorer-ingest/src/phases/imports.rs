@@ -19,6 +19,8 @@ use crate::phases::parsing::ExtractedData;
 use crate::phases::structure::FileEntry;
 use crate::IngestError;
 
+pub(crate) const TYPING_ONLY_IMPORT: &str = "type_only";
+
 /// Resolve all imports and build dependency maps.
 pub fn resolve_imports(
     graph: &mut KnowledgeGraph,
@@ -103,13 +105,25 @@ pub fn resolve_imports(
                     let source_id = generate_id("File", &imp.file_path);
                     let target_id = generate_id("File", resolved);
                     let edge_id = format!("imports_{}_{}", source_id, target_id);
+                    if imp.type_only
+                        && graph
+                            .get_relationship(&edge_id)
+                            .is_some_and(|existing| existing.reason != TYPING_ONLY_IMPORT)
+                    {
+                        continue;
+                    }
                     graph.add_relationship(GraphRelationship {
                         id: edge_id,
                         source_id,
                         target_id,
                         rel_type: RelationshipType::Imports,
                         confidence: 0.9,
-                        reason: "resolved".to_string(),
+                        reason: if imp.type_only {
+                            TYPING_ONLY_IMPORT
+                        } else {
+                            "resolved"
+                        }
+                        .into(),
                         step: None,
                     });
                 }
@@ -1668,6 +1682,7 @@ mod tests {
                     raw_import_path: "@w/lib".to_string(),
                     binding_text: Some("import { value } from \"@w/lib\";".to_string()),
                     language: "typescript".to_string(),
+                    type_only: false,
                 }],
                 ..Default::default()
             };

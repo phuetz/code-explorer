@@ -59,6 +59,8 @@ pub struct ExtractedImport {
     pub raw_import_path: String,
     pub binding_text: Option<String>,
     pub language: String,
+    #[serde(default)]
+    pub type_only: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2003,6 +2005,10 @@ fn extract_import(
             raw_import_path: cleaned.to_string(),
             binding_text,
             language: lang.as_str().to_string(),
+            type_only: lang == SupportedLanguage::Python
+                && captures.get("import").is_some_and(|(_, node)| {
+                    python::under_type_checking(*node, file.content.as_bytes())
+                }),
         });
     }
 }
@@ -2077,6 +2083,7 @@ fn extract_call(
                     raw_import_path: normalized,
                     binding_text: None,
                     language: lang.as_str().to_string(),
+                    type_only: false,
                 });
                 return;
             }

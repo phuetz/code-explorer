@@ -35,6 +35,83 @@ async fn python_members_require_receiver_evidence() {
     assert!(!calls(&g, "Jar.update", "Jar.update"));
 }
 #[tokio::test]
+async fn python_typing_guards_preserve_dependencies_and_runtime_cycles() {
+    use code_explorer_ingest::phases::architecture::detect_circular_dependencies;
+    use std::fs;
+
+    let guard =
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .adapters import Adapter\n";
+    let cases = [
+        ("standard import", guard.to_owned(), false),
+        (
+            "qualified guard",
+            "import typing\nif typing.TYPE_CHECKING:\n    from .adapters import Adapter\n"
+                .to_owned(),
+            false,
+        ),
+        (
+            "runtime import as well",
+            format!("from .adapters import Adapter\n{guard}"),
+            true,
+        ),
+        (
+            "reassigned flag",
+            guard.replace(
+                "if TYPE_CHECKING:",
+                "TYPE_CHECKING = True\nif TYPE_CHECKING:",
+            ),
+            true,
+        ),
+        (
+            "else branch",
+            guard.replace("if TYPE_CHECKING:", "if TYPE_CHECKING:\n    pass\nelse:"),
+            true,
+        ),
+    ];
+    for (name, model, cycle) in cases {
+        let repo = tempfile::tempdir().unwrap();
+        let pkg = repo.path().join("pkg");
+        fs::create_dir(&pkg).unwrap();
+        fs::write(pkg.join("__init__.py"), "").unwrap();
+        fs::write(
+            pkg.join("models.py"),
+            format!("{model}\nclass Model:\n    pass\n"),
+        )
+        .unwrap();
+        fs::write(
+            pkg.join("adapters.py"),
+            "from .models import Model\nclass Adapter:\n    pass\n",
+        )
+        .unwrap();
+        let result = run_pipeline(
+            repo.path(),
+            None,
+            PipelineOptions {
+                skip_git: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = result.graph;
+        let edge = graph
+            .iter_relationships()
+            .find(|edge| {
+                edge.rel_type == RelationshipType::Imports
+                    && edge.source_id == "File:pkg/models.py"
+                    && edge.target_id == "File:pkg/adapters.py"
+            })
+            .unwrap_or_else(|| panic!(" missing import edge for {name}"));
+        assert_eq!(edge.reason == "type_only", !cycle, "{name}");
+        assert_eq!(
+            !detect_circular_dependencies(&graph).is_empty(),
+            cycle,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn inherited_calls_use_file_namespace_and_generic_return_types() {
     let g = fixture().await;
     assert!(calls(&g, "Endpoint.Handle", "Message.CorrelationId"));

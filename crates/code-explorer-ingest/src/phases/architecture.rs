@@ -41,6 +41,11 @@ pub fn detect_circular_dependencies(graph: &KnowledgeGraph) -> Vec<CircularDepen
     let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for rel in graph.iter_relationships() {
+        if rel.rel_type == RelationshipType::Imports
+            && rel.reason == super::imports::TYPING_ONLY_IMPORT
+        {
+            continue;
+        }
         if matches!(
             rel.rel_type,
             RelationshipType::Imports | RelationshipType::DependsOn

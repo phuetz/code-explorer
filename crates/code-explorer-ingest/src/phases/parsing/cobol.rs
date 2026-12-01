@@ -357,6 +357,7 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
                             raw_import_path: target,
                             binding_text: None,
                             language: "cobol".into(),
+                            type_only: false,
                         });
                     }
                 }
