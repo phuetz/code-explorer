@@ -8,7 +8,7 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "ce6666dcc72c86226496b3e139fc8ee226d5c55e99f66b7ee4fee3967940b575",
+    "Cargo.lock": "cfcbb35001062eca825077420ce32c9bf55355e695d7913c10ca59780f659e28",
     "Cargo.toml": "b77360df3a088cae118b4962beb6a610a0423e29f5fbfd9d7a3ec670ed9bfcf4",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
@@ -19,7 +19,7 @@
     "crates/code-explorer-desktop/ui/package-lock.json": "de352de55e6be3a688e0a0375316acfd2056f6046d13e470596d510aed21b946",
     "crates/code-explorer-git/Cargo.toml": "86bfd9a6a06e524a29d6b7fa5452429b3bb793519d1ea72316e8e154f917e9f8",
     "crates/code-explorer-ingest/Cargo.toml": "ad5f95d62a64f4894cb9b94fb0f562b244204a219623751fe1007ef75e8195aa",
-    "crates/code-explorer-lang/Cargo.toml": "cc28ed0b4c829591e490f53212d7275270c8f24dd48535b2eb344e441f7daa90",
+    "crates/code-explorer-lang/Cargo.toml": "b464507bf9665910eafcec5bb2229a311b4f5d78c546429585318efdd6848dfe",
     "crates/code-explorer-mcp/Cargo.toml": "e2f22b45f0a20c6028e50586d9c4d670d6ec6ad8af5cd8f43adedf05adbd6e9e",
     "crates/code-explorer-output/Cargo.toml": "c67645aac17971c23c98b4ebd1c19ee310ebe6b8721c27cb5029f844eb4f03d2",
     "crates/code-explorer-output/assets/mermaid/LICENSE": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",

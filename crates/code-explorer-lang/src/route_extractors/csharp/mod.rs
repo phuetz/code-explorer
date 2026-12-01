@@ -2,7 +2,8 @@
 //!
 //! Extracts routing attributes, HTTP method decorators, data annotations,
 //! controller/action detection, DbContext/Entity patterns, and Area associations
-//! from C# source text using regex-based parsing (no tree-sitter dependency).
+//! from C# source using Tree-sitter for declarations and platform registrations,
+//! alongside text extractors for legacy conventions.
 //!
 //! This module provides the semantic layer needed to promote generic `Class`/`Method`
 //! graph nodes into richer ASP.NET-specific types (`Controller`, `ControllerAction`,
@@ -35,3 +36,11 @@ pub use services::{extract_constructor_dependencies, extract_services_and_reposi
 pub use telerik::extract_telerik_components;
 pub use tracing::extract_tracing_info;
 pub use views::extract_view_info;
+
+fn parse_csharp(source: &str) -> Option<tree_sitter::Tree> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+        .expect("compatible C# grammar");
+    parser.parse(source, None)
+}

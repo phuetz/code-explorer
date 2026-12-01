@@ -360,8 +360,16 @@ pub fn enrich_aspnet_mvc(
             }
         }
 
-        // Create action nodes
+        // Keep the first action's ID for view and route references that only know its name.
+        let mut occurrences = HashMap::new();
         for action in &ctrl.actions {
+            let occurrence = occurrences.entry(action.name.as_str()).or_insert(0);
+            *occurrence += 1;
+            let action_key = if *occurrence == 1 {
+                action.name.clone()
+            } else {
+                format!("{}#{occurrence}", action.name)
+            };
             let label = if ctrl.is_api_controller {
                 NodeLabel::ApiEndpoint
             } else {
@@ -377,7 +385,7 @@ pub fn enrich_aspnet_mvc(
                 },
                 file_path,
                 ctrl.class_name,
-                action.name
+                action_key
             );
 
             // Build route template by combining controller prefix + action route
@@ -408,7 +416,7 @@ pub fn enrich_aspnet_mvc(
             // controllers with the same class name in different files don't
             // silently clobber each other.
             graph.add_relationship(GraphRelationship {
-                id: format!("action:{}:{}:{}", file_path, ctrl.class_name, action.name),
+                id: format!("action:{}:{}:{}", file_path, ctrl.class_name, action_key),
                 source_id: ctrl_id.clone(),
                 target_id: action_id.clone(),
                 rel_type: RelationshipType::HasAction,
@@ -427,7 +435,7 @@ pub fn enrich_aspnet_mvc(
                 graph.add_relationship(GraphRelationship {
                     id: format!(
                         "binds:{}:{}:{}:{}",
-                        file_path, ctrl.class_name, action.name, model_type
+                        file_path, ctrl.class_name, action_key, model_type
                     ),
                     source_id: action_id.clone(),
                     target_id,
@@ -1085,7 +1093,7 @@ pub fn enrich_aspnet_mvc(
     run_pass_11_tracing(graph, &mut stats, &cs_files);
 
     // ──────────────────────────────────────────────────────────────────────
-    // Pass 12: External service calls (WebAPI + WCF)
+    // Pass 12: External service calls and platform registrations
     // ──────────────────────────────────────────────────────────────────────
 
     let mut service_nodes: HashMap<String, String> = HashMap::new(); // client_class → node ID
@@ -1103,7 +1111,8 @@ pub fn enrich_aspnet_mvc(
                     label: NodeLabel::ExternalService,
                     properties: NodeProperties {
                         name: call.client_class.clone(),
-                        file_path: String::new(),
+                        file_path: entry.path.clone(),
+                        start_line: Some(call.line_number),
                         service_type: Some(call.service_type.clone()),
                         ..Default::default()
                     },
@@ -1723,6 +1732,84 @@ mod tests {
             size: content.len(),
             language: Some(code_explorer_core::config::languages::SupportedLanguage::CSharp),
         }
+    }
+
+    #[test]
+    fn action_overloads_are_distinct_nodes() {
+        let files = [cs_entry(
+            "Controllers/ManageController.cs",
+            r#"
+public class ManageController : Controller
+{
+    [HttpGet]
+    public IActionResult Account(AccountModel model) { return View(model); }
+    [HttpPost]
+    public IActionResult Account(AccountModel model, bool update) { return View(model); }
+    [HttpPut]
+    public IActionResult Account(AccountModel model, int version) { return View(model); }
+}
+"#,
+        )];
+        let mut graph = KnowledgeGraph::new();
+        enrich_aspnet_mvc(&mut graph, &files).unwrap();
+
+        let mut methods: Vec<_> = graph
+            .iter_nodes()
+            .filter(|node| node.label == NodeLabel::ControllerAction)
+            .map(|node| node.properties.http_method.as_deref().unwrap())
+            .collect();
+        methods.sort_unstable();
+        assert_eq!(methods, ["GET", "POST", "PUT"]);
+        let first = graph
+            .get_node("ControllerAction:Controllers/ManageController.cs:ManageController:Account")
+            .unwrap();
+        assert_eq!(first.properties.http_method.as_deref(), Some("GET"));
+
+        for kind in [RelationshipType::HasAction, RelationshipType::BindsModel] {
+            assert_eq!(
+                graph
+                    .iter_relationships()
+                    .filter(|edge| edge.rel_type == kind)
+                    .count(),
+                3,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn platform_services_keep_their_first_declaration() {
+        let files = [
+            cs_entry(
+                "Program.cs",
+                "var builder = WebApplication.CreateBuilder(args);\n\
+                 builder.Configuration.AddAzureKeyVault(vault, credential);\n\
+                 builder.Services.AddDbContext<CatalogContext>(c => c.UseNpgsql(connection));\n\
+                 options.UseNpgsql(otherConnection);\n",
+            ),
+            cs_entry("Worker.cs", "options.UseNpgsql(workerConnection);\n"),
+        ];
+        let mut graph = KnowledgeGraph::new();
+        let stats = enrich_aspnet_mvc(&mut graph, &files).unwrap();
+        assert_eq!(stats.external_services, 2);
+        for (name, kind, line) in [
+            ("Azure Key Vault", "Azure", 2),
+            ("PostgreSQL", "Database", 3),
+        ] {
+            let id = format!("ExternalService:{name}");
+            let service = &graph.get_node(&id).unwrap().properties;
+            assert_eq!(service.file_path, "Program.cs");
+            assert_eq!(service.start_line, Some(line));
+            assert_eq!(service.service_type.as_deref(), Some(kind));
+        }
+        assert_eq!(
+            graph
+                .iter_relationships()
+                .filter(|edge| edge.rel_type == RelationshipType::CallsService
+                    && edge.target_id == "ExternalService:PostgreSQL")
+                .count(),
+            3
+        );
     }
 
     /// PdfCommander's docs listed `AnnotationFileServiceTests` among the

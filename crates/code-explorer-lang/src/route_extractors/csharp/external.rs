@@ -1,7 +1,9 @@
-//! External service call detection (WebAPI clients, WCF service references).
+//! External service call detection (platform registrations, WebAPI clients and WCF).
 
 use once_cell::sync::Lazy;
 use regex::Regex;
+use streaming_iterator::StreamingIterator;
+use tree_sitter::{Query, QueryCursor};
 
 use super::types::ExternalServiceCall;
 
@@ -23,6 +25,27 @@ static RE_CLIENT_METHOD_GETAWAITER: Lazy<Regex> =
 static RE_WCF_CALL: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"new\s+(\w+(?:Svc|WS))\s*\("#).expect("regex"));
 
+const PLATFORM_REGISTRATIONS: &[(&str, &str, &str)] = &[
+    ("AddAzureKeyVault", "Azure Key Vault", "Azure"),
+    ("UseSqlServer", "SQL Server", "Database"),
+    ("UseSqlite", "SQLite", "Database"),
+    ("UseNpgsql", "PostgreSQL", "Database"),
+    ("UseMySql", "MySQL", "Database"),
+    ("UseMySQL", "MySQL", "Database"),
+    ("UseOracle", "Oracle", "Database"),
+    ("UseCosmos", "Azure Cosmos DB", "Database"),
+    ("UseInMemoryDatabase", "EF Core InMemory", "Database"),
+];
+
+static PLATFORM_CALLS: Lazy<Query> = Lazy::new(|| {
+    Query::new(
+        &tree_sitter_c_sharp::LANGUAGE.into(),
+        "(invocation_expression function: (member_access_expression
+            name: [(identifier) @method (generic_name (identifier) @method)]))",
+    )
+    .expect("C# platform invocation query")
+});
+
 /// Protocol of the well-known .NET transport clients that `new XxxClient(`
 /// also matches. They talk to a server, but not over a web API, and calling
 /// them "WebAPI" misdescribes the integration.
@@ -36,8 +59,7 @@ fn transport_client_type(client_class: &str) -> Option<&'static str> {
     }
 }
 
-/// Detect external service calls (WebAPI auto-generated clients, WCF service references)
-/// from C# source code.
+/// Detect platform registrations and external service calls from C# source code.
 pub fn extract_external_service_calls(source: &str) -> Vec<ExternalServiceCall> {
     let mut results = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -148,12 +170,78 @@ pub fn extract_external_service_calls(source: &str) -> Vec<ExternalServiceCall> 
         }
     }
 
+    if PLATFORM_REGISTRATIONS
+        .iter()
+        .any(|(method, _, _)| source.contains(method))
+    {
+        extract_platform_registrations(source, &mut results);
+    }
     results
+}
+
+fn extract_platform_registrations(source: &str, calls: &mut Vec<ExternalServiceCall>) {
+    let Some(tree) = super::parse_csharp(source) else {
+        return;
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.captures(&PLATFORM_CALLS, tree.root_node(), source.as_bytes());
+    while let Some((matched, capture)) = matches.next() {
+        let method = matched.captures[*capture].node;
+        let name = &source[method.byte_range()];
+        let Some((_, service, kind)) = PLATFORM_REGISTRATIONS
+            .iter()
+            .find(|(method, _, _)| *method == name)
+        else {
+            continue;
+        };
+        let line_number = method.start_position().row as u32 + 1;
+        if seen.insert((*service, line_number)) {
+            calls.push(ExternalServiceCall {
+                service_type: kind.to_string(),
+                client_class: service.to_string(),
+                method_name: Some(name.to_string()),
+                line_number,
+            });
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_registrations_name_the_service_they_use() {
+        let source = r#"builder.Configuration.AddAzureKeyVault(vault, credential);
+services.AddDbContext<CatalogContext>(c => c.UseNpgsql(connection));
+options.UseSqlite
+    ("Data Source=catalog.db");
+options.UseInMemoryDatabase("Catalog");
+// options.UseOracle(neverCalled);
+var documentation = "options.UseMySql(connection)";
+"#;
+        let calls = extract_external_service_calls(source);
+        let services: Vec<_> = calls
+            .iter()
+            .map(|call| {
+                (
+                    call.client_class.as_str(),
+                    call.service_type.as_str(),
+                    call.line_number,
+                )
+            })
+            .collect();
+        assert_eq!(
+            services,
+            [
+                ("Azure Key Vault", "Azure", 1),
+                ("PostgreSQL", "Database", 2),
+                ("SQLite", "Database", 3),
+                ("EF Core InMemory", "Database", 5),
+            ]
+        );
+    }
 
     #[test]
     fn test_extract_external_service_calls() {

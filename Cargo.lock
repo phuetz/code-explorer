@@ -744,9 +744,11 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "streaming-iterator",
  "thiserror 2.0.18",
  "toml 0.8.2",
  "tree-sitter",
+ "tree-sitter-c-sharp",
 ]
 
 [[package]]
