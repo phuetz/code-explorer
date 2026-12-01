@@ -40,7 +40,7 @@ version :
 
 Pour Java, `impact` peut relier un appel à la classe courante, à une classe englobante ou à un supertype indexé, y compris dans une lambda, une classe anonyme, un record ou un enum. Il reconnaît aussi les appels sur une classe du même paquet ou importée explicitement, sur un paramètre, une variable locale ou un champ de type déclaré, ainsi que les imports statiques explicites. Une méthode privée, une méthode statique d’interface ou une méthode de visibilité de paquet vue depuis un autre paquet ne se transmet pas à la sous-classe. Un import statique explicite de même nom peut alors s’appliquer.
 
-Le résolveur compare les types de paramètres après effacement dans le contexte de chaque déclaration. Pour les tableaux, il lit le type d’élément et le nombre de dimensions dans l’arbre syntaxique. `int... parts`, `int @Mark [] parts`, `int /* commentaire */ [] parts` et `int parts[]` désignent tous un paramètre `int[]`. Lorsque la classe de `checkout` hérite de la méthode concrète `Grand.cost` et d’une méthode par défaut `Discount.cost` de même signature, son appel non qualifié `cost(new int[]{3})` relie `checkout` à `Grand.cost`. Un rang de tableau différent ou deux types `Arg` de paquets différents donnent des surcharges distinctes. Face à une méthode de superclasse abstraite et à une méthode par défaut de même signature, le résolveur s’abstient. Il tient aussi compte de la visibilité des types membres hérités pour identifier les paramètres.
+Le résolveur compare les types de paramètres après effacement dans le contexte de chaque déclaration. Pour les tableaux, il lit le type d’élément et le nombre de dimensions dans l’arbre syntaxique. `int... parts`, `int @Mark ... parts`, `int @Mark [] parts`, `int /* commentaire */ [] parts` et `int parts[]` désignent tous un paramètre `int[]`. Une annotation avant les points de suspension conserve l’arité variable. Lorsque la classe de `checkout` hérite de la méthode concrète `Grand.cost` et d’une méthode par défaut `Discount.cost` de même signature, son appel non qualifié `cost(new int[]{3})` relie `checkout` à `Grand.cost`. Un rang de tableau différent ou deux types `Arg` de paquets différents donnent des surcharges distinctes. Face à une méthode de superclasse abstraite et à une méthode par défaut de même signature, le résolveur s’abstient. Il tient aussi compte de la visibilité des types membres hérités pour identifier les paramètres. Si la liste de paramètres d’une méthode reste illisible, le résolveur s’abstient de choisir une déclaration concurrente de ce nom.
 
 Pour un appel non qualifié ou sur `this`, une cible peut rester candidate à la confiance 0,5 quand un supertype extérieur au dépôt pourrait déclarer une autre méthode ou changer le sens d’un type de paramètre. Les cibles de méthode établies par ce résolveur portent la confiance 0,85.
 
@@ -60,9 +60,9 @@ Le banc Linux du 1er décembre 2026 compare cinq indexations complètes par vers
 
 | Charge | Threads | CPU utilisateur 0.2.2 → 0.2.3 | Pic de mémoire résidente 0.2.2 → 0.2.3 |
 |---|---:|---:|---:|
-| Classe de 4 000 méthodes | 4 | 0,22 → 0,24 s (+9,1 %) | 69,8 → 77,1 Mio |
-| Apache Commons Lang 3.14.0 | 4 | 3,54 → 1,57 s (−55,6 %) | 182,4 → 182,0 Mio |
-| Apache Commons Lang 3.14.0 | 24 | 7,20 → 3,01 s (−58,2 %) | 226,2 → 223,9 Mio |
+| Classe de 4 000 méthodes | 4 | 0,23 → 0,25 s (+8,7 %) | 69,7 → 77,0 Mio |
+| Apache Commons Lang 3.14.0 | 4 | 3,19 → 1,38 s (−56,7 %) | 182,6 → 179,7 Mio |
+| Apache Commons Lang 3.14.0 | 24 | 7,51 → 2,87 s (−61,8 %) | 229,6 → 218,9 Mio |
 
 Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binaire produit par la CI doit être vérifié séparément.
 

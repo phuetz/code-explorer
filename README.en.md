@@ -40,7 +40,7 @@ binary of this version:
 
 For Java, `impact` can link a call to the current class, an enclosing class or an indexed supertype, including calls inside lambdas, anonymous classes, records and enums. It also recognises calls on a same-package or explicitly imported class, on a parameter, local variable or field with a declared type, and through an explicit static import. A subclass does not inherit private methods, static interface methods or package-access methods from another package. An explicit static import of the same name can then apply.
 
-The resolver compares erased parameter types in the scope of each declaration. For arrays it reads the element type and number of dimensions from the syntax tree. `int... parts`, `int @Mark [] parts`, `int /* comment */ [] parts` and `int parts[]` all declare an `int[]` parameter. When the class declaring `checkout` inherits both the concrete `Grand.cost` and the interface default `Discount.cost` with that signature, its unqualified call `cost(new int[]{3})` links `checkout` to `Grand.cost`. Different array ranks or two types named `Arg` from different packages describe distinct overloads. The resolver abstains when an abstract superclass method and an interface default have the same signature. It also accounts for the visibility of inherited member types when identifying parameter types.
+The resolver compares erased parameter types in the scope of each declaration. For arrays it reads the element type and number of dimensions from the syntax tree. `int... parts`, `int @Mark ... parts`, `int @Mark [] parts`, `int /* comment */ [] parts` and `int parts[]` all declare an `int[]` parameter. An annotation before the ellipsis preserves variable arity. When the class declaring `checkout` inherits both the concrete `Grand.cost` and the interface default `Discount.cost` with that signature, its unqualified call `cost(new int[]{3})` links `checkout` to `Grand.cost`. Different array ranks or two types named `Arg` from different packages describe distinct overloads. The resolver abstains when an abstract superclass method and an interface default have the same signature. It also accounts for the visibility of inherited member types when identifying parameter types. If a method’s parameter list still cannot be read, the resolver abstains from selecting a competing declaration of that name.
 
 For an unqualified call or a call on `this`, a target can remain a candidate with confidence 0.5 when a supertype outside the repository could declare another method or change the meaning of a parameter type. Method targets established by this resolver have confidence 0.85.
 
@@ -60,9 +60,9 @@ The Linux benchmark on 1 December 2026 ran five full indexes per version, altern
 
 | Workload | Threads | User CPU time 0.2.2 → 0.2.3 | Peak resident memory 0.2.2 → 0.2.3 |
 |---|---:|---:|---:|
-| Class with 4,000 methods | 4 | 0.22 → 0.24 s (+9.1%) | 69.8 → 77.1 MiB |
-| Apache Commons Lang 3.14.0 | 4 | 3.54 → 1.57 s (−55.6%) | 182.4 → 182.0 MiB |
-| Apache Commons Lang 3.14.0 | 24 | 7.20 → 3.01 s (−58.2%) | 226.2 → 223.9 MiB |
+| Class with 4,000 methods | 4 | 0.23 → 0.25 s (+8.7%) | 69.7 → 77.0 MiB |
+| Apache Commons Lang 3.14.0 | 4 | 3.19 → 1.38 s (−56.7%) | 182.6 → 179.7 MiB |
+| Apache Commons Lang 3.14.0 | 24 | 7.51 → 2.87 s (−61.8%) | 229.6 → 218.9 MiB |
 
 The Linux binary examined during acceptance testing requires GLIBC 2.39 or later; the binary produced by CI must be checked separately.
 
