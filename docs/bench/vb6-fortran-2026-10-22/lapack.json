@@ -1,0 +1,27 @@
+{
+  "repository": "Reference-LAPACK/lapack",
+  "commit": "6ec7f2bc4ecf4c4a93496aa2fa519575bc0e39ca",
+  "license": "BSD-3-Clause",
+  "files": [
+    {
+      "file": "LICENSE",
+      "sha256": "978539245c405775bf347b1256c36df4daf8b69a64b099e94b1d53742201621e"
+    },
+    {
+      "file": "BLAS/SRC/dgemm.f",
+      "sha256": "aa22f67c2c3ef9b0b0cf42fcd6c4080076948d5f4b8b4d982a78eb6e33f9e191"
+    },
+    {
+      "file": "BLAS/SRC/dgemv.f",
+      "sha256": "2320b9024e296f2a78882dd84c1b96be0af985dc177f2f373cb122f86f5d925d"
+    },
+    {
+      "file": "BLAS/SRC/lsame.f",
+      "sha256": "c876ce7fb72a52c3875fb5de55348140bfc8ce5bb42c86a95d36f66d36ae2ed7"
+    },
+    {
+      "file": "BLAS/SRC/xerbla.f",
+      "sha256": "490e726431bc3f7bf4465bd36a30e2ad7e9a3f6dba7ca0e43b2a63171487bd80"
+    }
+  ]
+}

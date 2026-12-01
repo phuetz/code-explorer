@@ -64,16 +64,14 @@ const MAIN: &str = "       identification division.\n       program-id. MAIN.\n 
 const HELPER: &str = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELPER.\n       PROCEDURE DIVISION.\n           GOBACK.\n       FINISH-WORK.\n           EXIT.\n";
 
 #[test]
-fn legacy_extension_detection() {
+fn cobol_extension_detection() {
     for name in ["A.CBL", "a.cob", "a.cobol", "a.CPY"] {
         assert_eq!(
             SupportedLanguage::from_filename(name),
             Some(SupportedLanguage::Cobol)
         );
     }
-    for name in ["a.vb", "a.bas", "a.cls", "a.frm", "a.f", "a.f90", "a.F90"] {
-        assert_eq!(SupportedLanguage::from_filename(name), None);
-    }
+    assert_eq!(SupportedLanguage::from_filename("a.cbl.md"), None);
 }
 
 #[tokio::test]

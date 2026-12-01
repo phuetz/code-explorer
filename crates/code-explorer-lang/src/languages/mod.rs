@@ -30,3 +30,5 @@ pub use typescript::TypeScriptProvider;
 
 pub mod cobol;
 pub use cobol::CobolProvider;
+
+pub mod legacy;

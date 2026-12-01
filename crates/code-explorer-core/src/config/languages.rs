@@ -23,6 +23,8 @@ pub enum SupportedLanguage {
     Swift,
     Razor,
     Cobol,
+    Vb6,
+    Fortran,
 }
 
 impl SupportedLanguage {
@@ -43,6 +45,8 @@ impl SupportedLanguage {
             Self::Kotlin => &[".kt", ".kts"],
             Self::Swift => &[".swift"],
             Self::Razor => &[".cshtml", ".razor"],
+            Self::Vb6 => &[".bas", ".cls", ".frm", ".ctl"],
+            Self::Fortran => &[".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08"],
             Self::Cobol => &[".cbl", ".cob", ".cobol", ".cpy"],
         }
     }
@@ -67,6 +71,8 @@ impl SupportedLanguage {
             ".swift" => Some(Self::Swift),
             ".cshtml" | ".razor" => Some(Self::Razor),
             ".cbl" | ".cob" | ".cobol" | ".cpy" => Some(Self::Cobol),
+            ".bas" | ".cls" | ".frm" | ".ctl" => Some(Self::Vb6),
+            ".f" | ".for" | ".f77" | ".f90" | ".f95" | ".f03" | ".f08" => Some(Self::Fortran),
             // Non-code files needed for ASP.NET MVC analysis (EDMX, config)
             ".edmx" | ".config" => Some(Self::CSharp),
             _ => None,
@@ -99,6 +105,8 @@ impl SupportedLanguage {
             Self::Swift => "swift",
             Self::Razor => "razor",
             Self::Cobol => "cobol",
+            Self::Vb6 => "vb6",
+            Self::Fortran => "fortran",
         }
     }
 
@@ -120,6 +128,8 @@ impl SupportedLanguage {
             Self::Swift,
             Self::Razor,
             Self::Cobol,
+            Self::Vb6,
+            Self::Fortran,
         ]
     }
 }
@@ -175,6 +185,6 @@ mod tests {
 
     #[test]
     fn test_all_languages_count() {
-        assert_eq!(SupportedLanguage::all().len(), 15);
+        assert_eq!(SupportedLanguage::all().len(), 17);
     }
 }

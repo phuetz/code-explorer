@@ -931,6 +931,11 @@ pub(crate) fn resolve_calls_prepared(
     let mut receiver_resolved = 0u32;
 
     let mut edge_count = 0;
+    if !extracted.legacy.is_empty() {
+        let before = graph.relationship_count();
+        super::parsing::legacy::resolve_calls(graph, &extracted.legacy, repo_path);
+        edge_count += graph.relationship_count() - before;
+    }
     let file_set: HashSet<String> = file_entries.iter().map(|f| f.path.clone()).collect();
     let rust_ws = crate::phases::rust_qualified::RustWorkspace::load(repo_path, &file_set);
     let content_by_path: HashMap<&str, &str> = file_entries

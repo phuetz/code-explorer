@@ -18,12 +18,15 @@ use crate::pipeline::ProgressSender;
 pub(crate) mod cobol;
 mod cpp;
 mod csharp;
+mod fortran;
 mod go;
 mod kotlin;
+pub(crate) mod legacy;
 mod python;
 mod ruby;
 mod rust;
 mod typescript;
+mod vb6;
 
 pub(crate) use cpp::reconcile_out_of_class_methods;
 pub use csharp::detect_csproj_components;
@@ -32,6 +35,8 @@ pub(crate) use go::reconcile_cross_file_methods;
 /// Data extracted from parsing phase (before resolution).
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExtractedData {
+    #[serde(default, skip_serializing_if = "legacy::LegacyData::is_empty")]
+    pub legacy: legacy::LegacyData,
     pub imports: Vec<ExtractedImport>,
     pub calls: Vec<ExtractedCall>,
     pub assignments: Vec<ExtractedAssignment>,
@@ -40,6 +45,7 @@ pub struct ExtractedData {
 
 impl ExtractedData {
     fn merge(&mut self, other: ExtractedData) {
+        self.legacy.merge(other.legacy);
         self.imports.extend(other.imports);
         self.calls.extend(other.calls);
         self.assignments.extend(other.assignments);
@@ -327,8 +333,11 @@ pub(crate) fn parse_files_cached(
 
 /// Parse a single file with tree-sitter and extract all symbols.
 fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
-    if lang == SupportedLanguage::Cobol {
-        return cobol::parse(file);
+    match lang {
+        SupportedLanguage::Cobol => return cobol::parse(file),
+        SupportedLanguage::Fortran => return fortran::parse(file),
+        SupportedLanguage::Vb6 => return vb6::parse(file),
+        _ => {}
     }
     let ts_language = grammar::get_language_for_file(lang, &file.path);
     let provider = code_explorer_lang::registry::get_provider(lang);

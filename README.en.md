@@ -72,6 +72,8 @@ routes, `Web.config` and EDMX models.
 
 [Experimental fixed-format COBOL support](docs/COBOL_PROTOTYPE.md) indexes
 programs, their paragraphs, supported calls and links to copybooks.
+[Experimental VB6, VBA and Fortran support](docs/VB6_FORTRAN.md) indexes
+declarations and resolves links within known scopes.
 
 ## Install the CLI
 

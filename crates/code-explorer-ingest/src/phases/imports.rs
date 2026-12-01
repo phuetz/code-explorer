@@ -65,6 +65,20 @@ pub fn resolve_imports(
 
     add_local_export_aliases(files, &mut re_export_map);
 
+    if !extracted.legacy.is_empty() {
+        for (source, target) in
+            super::parsing::legacy::resolve_imports(&extracted.legacy, files, repo_path)
+        {
+            graph.add_relationship(super::parsing::legacy::edge(
+                &generate_id("File", &source),
+                &generate_id("File", &target),
+                RelationshipType::Imports,
+                "legacy scoped dependency".into(),
+            ));
+            import_map.entry(source).or_default().insert(target);
+        }
+    }
+
     // Process each extracted import
     for imp in &extracted.imports {
         let lang = SupportedLanguage::from_filename(&imp.file_path);
