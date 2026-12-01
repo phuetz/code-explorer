@@ -165,6 +165,7 @@ fn declaration_at<'tree>(
     row: usize,
     text: &[u8],
 ) -> Option<(Option<Node<'tree>>, Node<'tree>)> {
+    let props = &symbol.properties;
     let (name, callable) = match node.kind() {
         "function_item"
         | "function_signature_item"
@@ -176,27 +177,34 @@ fn declaration_at<'tree>(
         | "abstract_method_signature" => (node.child_by_field_name("name"), node),
         "variable_declarator" | "public_field_definition" | "pair" => {
             let value = node.child_by_field_name("value")?;
-            if !matches!(value.kind(), "arrow_function" | "function_expression") {
-                return None;
-            }
+            let callable = match value.kind() {
+                "arrow_function" | "function_expression" => value,
+                "call_expression" if node.kind() == "variable_declarator" => {
+                    wrapped_callable(value, text)?
+                }
+                _ => return None,
+            };
             let name = match node.kind() {
                 "pair" => {
                     let key = node.child_by_field_name("key")?;
                     Some(if key.kind() == "string" {
-                        key.named_child(0)?
+                        let mut cursor = key.walk();
+                        let mut fragments = key.named_children(&mut cursor);
+                        fragments.find(|fragment| {
+                            fragment.utf8_text(text).ok() == Some(props.name.as_str())
+                        })?
                     } else {
                         key
                     })
                 }
                 _ => node.child_by_field_name("name"),
             };
-            (name, value)
+            (name, callable)
         }
-        "function_expression" if symbol.properties.name == "default" => (None, node),
+        "function_expression" if props.name == "default" => (None, node),
         _ => return None,
     };
 
-    let props = &symbol.properties;
     if let Some(name) = name {
         if name.start_position().row != row || name.utf8_text(text).ok()? != props.name {
             return None;
@@ -218,6 +226,52 @@ fn declaration_at<'tree>(
         return None;
     }
     Some((name, callable))
+}
+
+// Match the callable bindings indexed by the TypeScript queries, including an
+// inline callback inside one nested wrapper and memo/forwardRef by reference.
+fn wrapped_callable<'tree>(call: Node<'tree>, text: &[u8]) -> Option<Node<'tree>> {
+    let arguments = call.child_by_field_name("arguments")?;
+    if let Some(inline) = inline_argument(arguments, true) {
+        return Some(inline);
+    }
+    let mut cursor = arguments.walk();
+    let mut args = arguments
+        .named_children(&mut cursor)
+        .filter(|arg| !arg.is_extra());
+    if args.next()?.kind() != "identifier" || args.next().is_some() {
+        return None;
+    }
+    let wrapper = call.child_by_field_name("function")?;
+    let name = match wrapper.kind() {
+        "identifier" => wrapper.utf8_text(text).ok()?,
+        "member_expression"
+            if wrapper
+                .child_by_field_name("object")?
+                .utf8_text(text)
+                .ok()?
+                == "React" =>
+        {
+            wrapper
+                .child_by_field_name("property")?
+                .utf8_text(text)
+                .ok()?
+        }
+        _ => return None,
+    };
+    matches!(name, "memo" | "forwardRef").then_some(call)
+}
+
+fn inline_argument(arguments: Node<'_>, nested: bool) -> Option<Node<'_>> {
+    let mut cursor = arguments.walk();
+    let mut args = arguments.named_children(&mut cursor);
+    args.find_map(|arg| match arg.kind() {
+        "arrow_function" | "function_expression" => Some(arg),
+        "call_expression" if nested => {
+            inline_argument(arg.child_by_field_name("arguments")?, false)
+        }
+        _ => None,
+    })
 }
 
 fn declaration_start(mut node: Node<'_>) -> usize {

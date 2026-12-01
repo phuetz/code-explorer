@@ -2769,7 +2769,6 @@ fn query_pasted_exact_name_precedes_project_partials() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn context_shows_signatures_and_optional_bounded_source() {
     let repo = TestRepo::new("context-source");
@@ -2786,6 +2785,12 @@ fn context_shows_signatures_and_optional_bounded_source() {
             "export const total_ts = (value: number): number =>",
             "export const total_ts = (value: number): number => value + 1; const other = 2;\n"
                 .to_owned(),
+        ),
+        (
+            "src/component.tsx",
+            "total_component_ts",
+            "export const total_component_ts = memo(forwardRef((value: number): number =>",
+            "export const total_component_ts = memo(forwardRef((value: number): number => value + 1));\n".to_owned(),
         ),
         (
             "src/app.py",
@@ -2834,6 +2839,7 @@ fn context_shows_signatures_and_optional_bounded_source() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn context_with_closed_stdout_exits_silently() {
     use std::os::fd::OwnedFd;
