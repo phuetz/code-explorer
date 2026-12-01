@@ -27,3 +27,6 @@ pub use ruby::RubyProvider;
 pub use rust_lang::RustProvider;
 pub use swift::SwiftProvider;
 pub use typescript::TypeScriptProvider;
+
+pub mod cobol;
+pub use cobol::CobolProvider;

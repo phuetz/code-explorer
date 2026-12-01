@@ -2452,6 +2452,13 @@ Selected: Apache-2.0
 Source: https://crates.io/api/v1/crates/zopfli/0.8.3/download
   TEXT 48974c2c308f9902b519404b24c35df4f0cfc4370945a854aaa058d3beafc2b4 — crate:zopfli@0.8.3/COPYING
 
+vendored: tree-sitter-cobol@0.1.0
+Declared: MIT
+Selected: MIT
+Source: vendor/tree-sitter-cobol/PROVENANCE.md
+  TEXT 8f641ddf5c16091ade0d717e1726cc63263116a8da72bbdba4fbf13d15ddc169 — vendor/tree-sitter-cobol/LICENSE
+  TEXT 5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147 — vendor/tree-sitter-cobol/LICENSE.tree-sitter
+
 native: onnxruntime-prebuilt@1.24.2
 Declared: MIT
 Selected: MIT
@@ -18728,6 +18735,57 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+===== TEXT 8f641ddf5c16091ade0d717e1726cc63263116a8da72bbdba4fbf13d15ddc169
+MIT License
+
+Copyright (c) 2026 Spantree Technology Group, LLC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Portions of this software are derived from tree-sitter-cobol
+(https://github.com/yutaro-sakamoto/tree-sitter-cobol)
+by Yutaro Sakamoto, used under the MIT License:
+
+MIT License
+
+Copyright (c) 2023 Yutaro Sakamoto
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ===== TEXT 90eb64f0279b0d9432accfa6023ff803bc4965212383697eee27a0f426d5f8d5
 Copyrights in the Rand project are retained by their contributors. No

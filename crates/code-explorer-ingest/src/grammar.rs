@@ -4,6 +4,7 @@ use tree_sitter::Language;
 /// Get the tree-sitter Language for a supported language.
 pub fn get_language(lang: SupportedLanguage) -> Language {
     match lang {
+        SupportedLanguage::Cobol => tree_sitter_cobol::LANGUAGE.into(),
         SupportedLanguage::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         SupportedLanguage::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         SupportedLanguage::Python => tree_sitter_python::LANGUAGE.into(),

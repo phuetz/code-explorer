@@ -41,6 +41,11 @@ def digest(path):
     return hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
 
 
+def license_text(content):
+    decoded = content.decode('utf-8-sig').replace('\r\n', '\n')
+    return '\n'.join(line.rstrip() for line in decoded.split('\n')).strip() + '\n'
+
+
 def cargo_legal_files(base, license_file=None):
     """Conserver les sous-notices sans les confondre avec la licence du paquet."""
     paths = {path for path in base.rglob('*') if path.is_file() and LICENSE_NAME.match(path.name)}
@@ -53,6 +58,34 @@ def cargo_legal_files(base, license_file=None):
         paths.add(explicit)
         primary = True
     return sorted(paths), primary
+
+
+def vendored_grammars():
+    grammars = {}
+    for manifest in sorted((ROOT / 'vendor').glob('tree-sitter-*/Cargo.toml')):
+        documents, primary = cargo_legal_files(manifest.parent)
+        if not primary:
+            raise ValueError(f'Licence primaire absente : {manifest.relative_to(ROOT)}')
+        grammars[manifest] = documents
+    return grammars
+
+
+def vendored_components(document):
+    import tomllib
+
+    components = []
+    for manifest, documents in vendored_grammars().items():
+        package = tomllib.loads(manifest.read_text(encoding='utf-8'))['package']
+        expression = package['license']
+        components.append({'ecosystem': 'vendored', 'name': package['name'],
+                           'version': package['version'], 'license': expression,
+                           'selected': choose(expression), 'targets': TARGETS,
+                           'manifest': manifest.relative_to(ROOT).as_posix(),
+                           'source': manifest.with_name('PROVENANCE.md').relative_to(ROOT).as_posix(),
+                           'repository': package['repository'],
+                           'documents': [document(path.read_bytes(), path.relative_to(ROOT).as_posix())
+                                         for path in documents]})
+    return components
 
 
 def upstream_license_urls(repository, vcs):
@@ -142,6 +175,9 @@ def choose(expression):
 
 
 def input_paths():
+    vendor_inputs = [path.relative_to(ROOT).as_posix()
+                     for manifest, documents in vendored_grammars().items()
+                     for path in [manifest, manifest.with_name('PROVENANCE.md'), *documents]]
     return sorted(set(['Cargo.toml', 'Cargo.lock', 'LICENSE', 'chat-ui/LICENSE',
                        '.github/workflows/release.yml', 'scripts/release-licenses.py',
                        'scripts/package-release.py', 'scripts/package-windows-export.py',
@@ -155,7 +191,8 @@ def input_paths():
                        'crates/code-explorer-output/assets/mermaid/dist/mermaid.min.js',
                        'crates/code-explorer-desktop/ui/package-lock.json',
                        'export-runtime/package-lock.json'] +
-                      [path.relative_to(ROOT).as_posix() for path in (ROOT / 'crates').glob('*/Cargo.toml')]))
+                      [path.relative_to(ROOT).as_posix() for path in (ROOT / 'crates').glob('*/Cargo.toml')] +
+                      vendor_inputs))
 
 
 def cargo_lock_packages():
@@ -211,6 +248,7 @@ def check_components(components):
     cargo = {}
     npm = {}
     native = []
+    vendor = {}
     for component in components:
         ecosystem = component['ecosystem']
         if ecosystem == 'cargo':
@@ -225,8 +263,24 @@ def check_components(components):
             npm[key] = component
         elif ecosystem == 'native':
             native.append(component)
+        elif ecosystem == 'vendored':
+            manifest = component['manifest']
+            if manifest in vendor:
+                raise ValueError(f'Composant local dupliqué : {manifest}')
+            vendor[manifest] = component['documents']
         else:
             raise ValueError(f'Écosystème inconnu : {ecosystem}')
+
+    expected_vendor = {
+        manifest.relative_to(ROOT).as_posix(): [
+            {'source': path.relative_to(ROOT).as_posix(),
+             'sha256': hashlib.sha256(license_text(path.read_bytes()).encode()).hexdigest()}
+            for path in paths
+        ]
+        for manifest, paths in vendored_grammars().items()
+    }
+    if vendor != expected_vendor:
+        raise ValueError('Licences des grammaires locales incomplètes ou différentes des sources')
 
     exclusions = json.loads((ROOT / CARGO_EXCLUDED).read_text(encoding='utf-8'))
     if exclusions['schema'] != 1:
@@ -396,8 +450,7 @@ def generate(cache):
     components, texts = [], {}
 
     def document(content, source):
-        decoded = content.decode('utf-8-sig').replace('\r\n', '\n')
-        text = '\n'.join(line.rstrip() for line in decoded.split('\n')).strip() + '\n'
+        text = license_text(content)
         key = hashlib.sha256(text.encode()).hexdigest()
         texts[key] = text
         return {'source': source, 'sha256': key}
@@ -454,6 +507,8 @@ def generate(cache):
                            'repository': package['repository'], 'documents': documents})
         if recovered_license and vcs.get('git', {}).get('dirty'):
             components[-1]['review_required'] = 'Le paquet amont indique une source Git dirty ; vérifier la correspondance du texte de licence récupéré à sa révision déclarée.'
+
+    components.extend(vendored_components(document))
 
     # ort-sys télécharge une archive native distincte du paquet Cargo.
     # Les trois archives CPU sont identifiées et vérifiées sans les exécuter.
@@ -535,6 +590,10 @@ def generate(cache):
         if component['ecosystem'] == 'npm' and component['name'] == 'mermaid':
             component['documents'].append(extra)
 
+    write_inventory(components, texts)
+
+
+def write_inventory(components, texts):
     parts = ['THIRD-PARTY-NOTICES — Code Explorer CLI\n',
              'Generated by scripts/release-licenses.py; see licenses/inventory.json and docs/RELEASE-LICENSES.md.\n',
              'These third-party components retain their own licenses; the root BUSL-1.1 does not replace them.\n',

@@ -50,6 +50,10 @@ internes de Playwright/playwright-core et de tinyexec. Pour npm, une notice
 de sous-composant ne dispense pas d'une licence propre à la racine du paquet ;
 si celle-ci manque, la génération s'arrête pour examen.
 
+Les grammaires locales sous `vendor/tree-sitter-*` sont inventoriées avec
+leurs notices, y compris les attributions des en-têtes Tree-sitter. `--check`
+vérifie les manifestes, les fiches de provenance et les textes conservés.
+
 ONNX Runtime est un second niveau de dépendance : `ort-sys 2.0.0-rc.12`
 télécharge par défaut les archives CPU **1.24.2** depuis sa table `dist.txt`.
 Les trois téléchargements sont vérifiés par le SHA-256 de cette table ;

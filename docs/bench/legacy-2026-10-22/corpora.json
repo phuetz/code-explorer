@@ -1,0 +1,44 @@
+[
+  {
+    "name": "carddemo",
+    "repository": "aws-samples/aws-mainframe-modernization-carddemo",
+    "url": "https://github.com/aws-samples/aws-mainframe-modernization-carddemo",
+    "commit": "59cc6c2fd7ebd7ef7925cad552a01a4b8b6e4d5e",
+    "commit_date": "2025-10-16T19:14:30Z",
+    "archive_sha256": "a22c114ba79df73f86578495fbceb4062ae53e0cb335f5d2950598caf011684f",
+    "licenses": [
+      "LICENSE"
+    ],
+    "license": "Apache-2.0",
+    "files": 329,
+    "tree_sha256": "d775e37073d511e08219f4900a52cb7881d1e7c1c0c6afc6764c0e88fcf7ae85"
+  },
+  {
+    "name": "vb6",
+    "repository": "tannerhelland/PhotoDemon",
+    "url": "https://github.com/tannerhelland/PhotoDemon",
+    "commit": "8357ce499191bf12b84091b936aa9424ac35022f",
+    "commit_date": "2026-08-18T17:17:49Z",
+    "archive_sha256": "d808805e2c0262cde1df5987b34acd0173b70f998b810d34c093dfb5c65dea9b",
+    "licenses": [
+      "LICENSE.md"
+    ],
+    "license": "BSD-2-Clause (code propre ; exceptions tierces dans LICENSE.md et en-têtes)",
+    "files": 800,
+    "tree_sha256": "1cdf6d34e013cbfceba5f4645512ccfc61863a989a81e0a8a2144ed44316d7d5"
+  },
+  {
+    "name": "quadpack",
+    "repository": "jacobwilliams/quadpack",
+    "url": "https://github.com/jacobwilliams/quadpack",
+    "commit": "ab42d50794280a8e7996f2ee4cda1f8753dfde5b",
+    "commit_date": "2026-09-06T19:16:21Z",
+    "archive_sha256": "973158fce8508717b04496a0546c3ad1c7a2408ac1d7d5822b0331e116fab7f0",
+    "licenses": [
+      "LICENSE"
+    ],
+    "license": "BSD-3-Clause + notice QUADPACK historique",
+    "files": 24,
+    "tree_sha256": "8e3dacfddd464edfdba3f868b1378a011dad43471dd2c6c9d1bf1387a1c513f7"
+  }
+]

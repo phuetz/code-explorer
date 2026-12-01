@@ -22,6 +22,7 @@ pub enum SupportedLanguage {
     Kotlin,
     Swift,
     Razor,
+    Cobol,
 }
 
 impl SupportedLanguage {
@@ -42,6 +43,7 @@ impl SupportedLanguage {
             Self::Kotlin => &[".kt", ".kts"],
             Self::Swift => &[".swift"],
             Self::Razor => &[".cshtml", ".razor"],
+            Self::Cobol => &[".cbl", ".cob", ".cobol", ".cpy"],
         }
     }
 
@@ -64,6 +66,7 @@ impl SupportedLanguage {
             ".kt" | ".kts" => Some(Self::Kotlin),
             ".swift" => Some(Self::Swift),
             ".cshtml" | ".razor" => Some(Self::Razor),
+            ".cbl" | ".cob" | ".cobol" | ".cpy" => Some(Self::Cobol),
             // Non-code files needed for ASP.NET MVC analysis (EDMX, config)
             ".edmx" | ".config" => Some(Self::CSharp),
             _ => None,
@@ -95,6 +98,7 @@ impl SupportedLanguage {
             Self::Kotlin => "kotlin",
             Self::Swift => "swift",
             Self::Razor => "razor",
+            Self::Cobol => "cobol",
         }
     }
 
@@ -115,6 +119,7 @@ impl SupportedLanguage {
             Self::Kotlin,
             Self::Swift,
             Self::Razor,
+            Self::Cobol,
         ]
     }
 }
@@ -170,6 +175,6 @@ mod tests {
 
     #[test]
     fn test_all_languages_count() {
-        assert_eq!(SupportedLanguage::all().len(), 14);
+        assert_eq!(SupportedLanguage::all().len(), 15);
     }
 }

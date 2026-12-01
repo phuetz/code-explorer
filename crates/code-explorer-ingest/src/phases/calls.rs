@@ -900,6 +900,13 @@ pub(crate) fn resolve_calls_prepared(
     // Resolve individual Java calls against the repository-wide type index.
     let mut java_calls =
         super::java_calls::JavaIndex::build(file_entries, java_files).resolve_all(&extracted.calls);
+    let cobol_files: HashSet<&str> = file_entries
+        .iter()
+        .filter(|file| file.language == Some(SupportedLanguage::Cobol))
+        .map(|file| file.path.as_str())
+        .collect();
+    let cobol_index =
+        (!cobol_files.is_empty()).then(|| super::parsing::cobol::ProgramIndex::build(graph));
     let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
     let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
@@ -964,6 +971,14 @@ pub(crate) fn resolve_calls_prepared(
     );
 
     for (call_index, call) in extracted.calls.iter().enumerate() {
+        if let Some(index) = &cobol_index {
+            if cobol_files.contains(call.file_path.as_str()) {
+                edge_count += usize::from(super::parsing::cobol::resolve_static_call(
+                    graph, call, index,
+                ));
+                continue;
+            }
+        }
         ctx.enable_cache(&call.file_path);
         let evidence = call_site_evidence(call, &content_by_path, &mut line_offsets, graph);
 

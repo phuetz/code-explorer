@@ -15,6 +15,7 @@ use crate::grammar;
 use crate::phases::structure::FileEntry;
 use crate::pipeline::ProgressSender;
 
+pub(crate) mod cobol;
 mod cpp;
 mod csharp;
 mod go;
@@ -326,6 +327,9 @@ pub(crate) fn parse_files_cached(
 
 /// Parse a single file with tree-sitter and extract all symbols.
 fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
+    if lang == SupportedLanguage::Cobol {
+        return cobol::parse(file);
+    }
     let ts_language = grammar::get_language_for_file(lang, &file.path);
     let provider = code_explorer_lang::registry::get_provider(lang);
     let query_str = provider.tree_sitter_queries();

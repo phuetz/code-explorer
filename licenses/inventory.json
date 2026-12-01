@@ -8,7 +8,7 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "3a97c1e2f84df85efc648d636c43a7b753aa8b7db713e24d5936870dd7e58b27",
+    "Cargo.lock": "edeba0e34062fb086f664785ee877894c7de03f78ac57ba2ce374eb347d6278b",
     "Cargo.toml": "b77360df3a088cae118b4962beb6a610a0423e29f5fbfd9d7a3ec670ed9bfcf4",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
@@ -18,7 +18,7 @@
     "crates/code-explorer-desktop/Cargo.toml": "ed68ed80b8f4aa83ee65b912a5937c1044f6f11818e00c48e6e2c53c5495ffda",
     "crates/code-explorer-desktop/ui/package-lock.json": "de352de55e6be3a688e0a0375316acfd2056f6046d13e470596d510aed21b946",
     "crates/code-explorer-git/Cargo.toml": "86bfd9a6a06e524a29d6b7fa5452429b3bb793519d1ea72316e8e154f917e9f8",
-    "crates/code-explorer-ingest/Cargo.toml": "38f0875d80d87fd152d837fdc2272a7e1f8b0d4fe7193ef9eb1c7f21dff1d1a7",
+    "crates/code-explorer-ingest/Cargo.toml": "6279e33b03cbf77760f13a68afcfd7ae0ed1a9ca62ff9be55e349882a9d90355",
     "crates/code-explorer-lang/Cargo.toml": "cc28ed0b4c829591e490f53212d7275270c8f24dd48535b2eb344e441f7daa90",
     "crates/code-explorer-mcp/Cargo.toml": "e2f22b45f0a20c6028e50586d9c4d670d6ec6ad8af5cd8f43adedf05adbd6e9e",
     "crates/code-explorer-output/Cargo.toml": "c67645aac17971c23c98b4ebd1c19ee310ebe6b8721c27cb5029f844eb4f03d2",
@@ -29,7 +29,7 @@
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "3a29242e14efb2a0d22144990aa47273e196ff7fcdd231a3077ccdfd5b151852",
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
-    "docs/RELEASE-LICENSES.md": "cfd2ddd28b73aa838fcb7b1e3cd88bc4691c2a099618e4fd69772d4748275737",
+    "docs/RELEASE-LICENSES.md": "db271730f61b9ebc2f4de2cb3eae5087c417b4d486a6e947209a6ae114153919",
     "export-runtime/package-lock.json": "04cb40d645d7514d2aa28fa9181570d7af4cee9bc1a00aff77a06aec215b07d2",
     "licenses/cargo-excluded.json": "14dc785b2e8075790343359c39579ab7c0488fb75c1382fe3e379311ca9677dd",
     "scripts/build-release-cli.py": "e68b666b3153d81dcee09dede65efb268a3bd04275a8125cd5d813828b1a01cb",
@@ -38,10 +38,14 @@
     "scripts/package-windows-export.py": "c3c994dd6943887065794569e411e6d4388ea2eb0d99971f7ea1a1c6669a975f",
     "scripts/prepare-onnx-release.py": "e1d176136a40e5da1d43b4085d66048987be708e7c7fd5b394708de93f4c8c7c",
     "scripts/prepare-release-binary.py": "85eeda02d6c1d534ce353d1f0d3baec3a49af1210783e2017f1ad508486c035c",
-    "scripts/release-licenses.py": "300ff5bd007bd9edbba9142856b060b6dd8e5d8960843d91dbf0806b67ce0d79",
-    "scripts/release-paths.py": "58d48e9738aee9096a5fa9850ba8ce6a2cdb1c41eddc6f852d6400e5f7e31ecb"
+    "scripts/release-licenses.py": "cc2b4c9d9e7033881cd632d8aec7f5e1f29f4af6d6d0fb396ff0980db157c6ed",
+    "scripts/release-paths.py": "58d48e9738aee9096a5fa9850ba8ce6a2cdb1c41eddc6f852d6400e5f7e31ecb",
+    "vendor/tree-sitter-cobol/Cargo.toml": "54f85d790a73a023d54528b51a434e13d4963f6fda698932d76e2dc847bf5d69",
+    "vendor/tree-sitter-cobol/LICENSE": "8f641ddf5c16091ade0d717e1726cc63263116a8da72bbdba4fbf13d15ddc169",
+    "vendor/tree-sitter-cobol/LICENSE.tree-sitter": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
+    "vendor/tree-sitter-cobol/PROVENANCE.md": "68bbe2f7c3dc61b727181be26cf74a9a1799e605db3bf10ec92baaa939daf418"
   },
-  "notices_sha256": "9ed79b087b02052afcb53a0a069591df7182208b506fe5fb6a5553d3a0c304cf",
+  "notices_sha256": "a13dda04ef3d297b76c8fcecc7e2c1fdd1615f4b849d0d1aeb8f5d2e32133baa",
   "components": [
     {
       "ecosystem": "cargo",
@@ -9399,6 +9403,31 @@
         {
           "source": "crate:zopfli@0.8.3/COPYING",
           "sha256": "48974c2c308f9902b519404b24c35df4f0cfc4370945a854aaa058d3beafc2b4"
+        }
+      ]
+    },
+    {
+      "ecosystem": "vendored",
+      "name": "tree-sitter-cobol",
+      "version": "0.1.0",
+      "license": "MIT",
+      "selected": "MIT",
+      "targets": [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin"
+      ],
+      "manifest": "vendor/tree-sitter-cobol/Cargo.toml",
+      "source": "vendor/tree-sitter-cobol/PROVENANCE.md",
+      "repository": "https://github.com/Spantree/tree-sitter-cobol-enterprise",
+      "documents": [
+        {
+          "source": "vendor/tree-sitter-cobol/LICENSE",
+          "sha256": "8f641ddf5c16091ade0d717e1726cc63263116a8da72bbdba4fbf13d15ddc169"
+        },
+        {
+          "source": "vendor/tree-sitter-cobol/LICENSE.tree-sitter",
+          "sha256": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147"
         }
       ]
     },

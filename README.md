@@ -68,8 +68,10 @@ Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binai
 
 Razor : la page est indexée, mais un appel d’une vue `.cshtml` vers une méthode
 C# n’est pas encore relié. Pour ASP.NET, Code Explorer relève aussi contrôleurs,
-vues, routes, `Web.config` et modèles EDMX. VB6, Fortran et COBOL ne font pas
-partie de cette version.
+vues, routes, `Web.config` et modèles EDMX.
+
+Le [support expérimental du COBOL en format fixe](docs/COBOL_PROTOTYPE.md)
+indexe les programmes, leurs paragraphes, des appels et les liens vers les copybooks.
 
 ## Installer la CLI
 

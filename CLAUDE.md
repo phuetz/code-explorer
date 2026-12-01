@@ -104,7 +104,7 @@ chat-ui/ (standalone web chat — Vite 8 + React 19 + Tailwind v4)
 
 **Core** (`code-explorer-core`): In-memory knowledge graph with HashMap-based O(1) node/relationship lookup. Defines `NodeLabel` (52 variants), `RelationshipType` (27 variants including `Calls`, `HasMethod`, `HasProperty`, `HasAction`), `SymbolDefinition`, and pipeline types. Node properties include `is_traced`, `is_dead_candidate`, `trace_call_count`. Not thread-safe on its own; wrapped in `Arc<RwLock<>>` when shared.
 
-**Lang** (`code-explorer-lang`): `LanguageProvider` trait with 14 implementations (JS, TS, Python, Java, C, C++, C#, Go, Rust, PHP, Ruby, Kotlin, Swift, Razor). Each provider supplies tree-sitter query strings (`queries/`), import resolvers (`import_resolvers/`), named binding extractors (`named_bindings/`), type extractors, export detection, and call routing. Static dispatch via `registry.rs` (match on language variant, zero-cost).
+**Lang** (`code-explorer-lang`): `LanguageProvider` trait for JS, TS, Python, Java, C, C++, C#, Go, Rust, PHP, Ruby, Kotlin, Swift, Razor and experimental fixed-format COBOL. Providers supply tree-sitter queries (`queries/`), import resolvers (`import_resolvers/`), named binding extractors (`named_bindings/`), type extractors, export detection, and call routing. Static dispatch via `registry.rs` (match on language variant, zero-cost).
 
 **Ingest** (`code-explorer-ingest`): Pipeline orchestrator in `pipeline.rs` runs 7 static phases (some with sub-phases) sequentially, followed by optional enrichment as phase 8:
 1. **Structure** — filesystem walk, File/Folder nodes
