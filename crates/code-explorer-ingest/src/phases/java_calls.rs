@@ -47,7 +47,7 @@ enum Kind {
 }
 
 struct Sig {
-    /// Parameter types as written, without whitespace.
+    /// Unqualified or dotted type names as written, with their array rank.
     params: Vec<String>,
     varargs: bool,
     is_static: bool,
@@ -262,6 +262,29 @@ fn compact(node: Node<'_>, source: &str) -> String {
         .collect()
 }
 
+/// Keep the tokens of the erased type. A bracket in an annotation argument
+/// or a comment never contributes a dimension.
+fn append_type(node: Node<'_>, source: &str, ty: &mut String) {
+    if node.is_extra()
+        || matches!(
+            node.kind(),
+            "annotation" | "marker_annotation" | "type_arguments"
+        )
+    {
+        return;
+    }
+    if node.child_count() == 0 {
+        if let Some(token) = text(node, source) {
+            ty.push_str(token);
+        }
+    } else {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            append_type(child, source, ty);
+        }
+    }
+}
+
 fn type_ref(node: Node<'_>, source: &str) -> TypeRef {
     match node.kind() {
         "type_identifier" | "scoped_type_identifier" => TypeRef::Name(compact(node, source)),
@@ -279,22 +302,23 @@ fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
     for p in children(decl.child_by_field_name("parameters")?) {
         match p.kind() {
             "formal_parameter" => {
-                let mut ty = compact(p.child_by_field_name("type")?, source);
+                let mut ty = String::new();
+                append_type(p.child_by_field_name("type")?, source, &mut ty);
                 if let Some(dims) = p.child_by_field_name("dimensions") {
-                    ty.push_str(&compact(dims, source));
+                    append_type(dims, source, &mut ty);
                 }
                 params.push(ty);
             }
             "spread_parameter" => {
                 varargs = true;
-                params.push(
-                    children(p)
-                        .into_iter()
-                        .filter(|n| !matches!(n.kind(), "modifiers" | "variable_declarator"))
-                        .map(|n| compact(n, source))
-                        .collect::<String>()
-                        + "...",
-                );
+                let mut ty = String::new();
+                for child in children(p) {
+                    if !matches!(child.kind(), "modifiers" | "variable_declarator") {
+                        append_type(child, source, &mut ty);
+                    }
+                }
+                ty.push_str("[]");
+                params.push(ty);
             }
             _ => {}
         }
@@ -331,8 +355,12 @@ fn type_vars(decl: Node<'_>, source: &str) -> Vec<(String, Option<String>)> {
             let bound = parts
                 .iter()
                 .find(|n| n.kind() == "type_bound")
-                .and_then(|b| children(*b).into_iter().next())
-                .map(|t| compact(t, source));
+                .and_then(|b| children(*b).into_iter().find(|t| !t.is_extra()))
+                .map(|t| {
+                    let mut ty = String::new();
+                    append_type(t, source, &mut ty);
+                    ty
+                });
             Some((name.to_owned(), bound))
         })
         .collect()
@@ -1372,23 +1400,10 @@ impl<'a> JavaIndex<'a> {
         if depth > 8 {
             return None;
         }
-        let mut erased = String::with_capacity(written.len());
-        let mut nesting = 0usize;
-        for c in written.chars() {
-            match c {
-                '<' => nesting += 1,
-                '>' => nesting = nesting.saturating_sub(1),
-                _ if nesting == 0 => erased.push(c),
-                _ => {}
-            }
-        }
-        if let Some(element) = erased.strip_suffix("...") {
-            erased = format!("{element}[]");
-        }
-        let base_len = erased.trim_end_matches(['[', ']', '.']).len();
-        let (base, suffix) = erased.split_at(base_len);
+        let base_len = written.trim_end_matches("[]").len();
+        let (base, suffix) = written.split_at(base_len);
         if PRIMITIVES.contains(&base) {
-            return Some(erased);
+            return Some(written.to_owned());
         }
         // A type variable erases to its first bound, Object without one.
         if let Some((_, bound)) = vars.iter().find(|(v, _)| v == base) {

@@ -591,127 +591,126 @@ async fn java_object_member_in_anonymous_class_is_not_the_outer_method() {
 /// does not, and a method overridden in a subinterface is not inherited. A
 /// subclass does not inherit a private member type, nor a package-access one
 /// of another package (JLS 8.5); member types of interfaces are public.
-/// Sources replayed with javac --release 21 by the QA script
-/// `oracle_membres.py`: run value and javap -c -p of `App.run`. H1 and H6 are
-/// the two wrong 0.85 edges of the review; H12 is the documented abstention
-/// on a class type argument (`Base<String>`), which is not substituted.
-/// H13 to H16: a `T...` parameter has the type `T[]` (JLS 8.4.1), so it has
-/// the same signature as a `T[]` parameter (JLS 8.4.2); javac warns but
-/// overrides. H17 is the control: `int...` and `long[]` stay two overloads.
-#[tokio::test]
-async fn java_class_methods_and_member_types_follow_javac() {
-    type Case<'a> = (
-        &'a str,
-        Vec<(&'a str, &'a str)>,
-        &'a str,
-        Option<(&'a str, f64)>,
-    );
+/// Fixtures shared by the graph test and the JDK oracle below. The result
+/// printed by App identifies the implementation selected at run time.
+type MemberCase = (
+    &'static str,
+    i32,
+    Vec<(&'static str, &'static str)>,
+    &'static str,
+    Option<(&'static str, f64)>,
+    Option<(&'static str, &'static str)>, // Grand.cost and Discount.cost descriptors
+);
+
+fn member_cases() -> Vec<MemberCase> {
     #[rustfmt::skip]
-    let cases: Vec<Case> = vec![
-        // java prints 11.
-        ("H1 a class method beats a default method", vec![
+    let mut cases = vec![
+        ("H1 a class method beats a default method", 11, vec![
             ("shop/Grand.java", "package shop; public class Grand { public int cost() { return 11; } }"),
             ("shop/Base.java", "package shop; public class Base extends Grand {}"),
             ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
             ("shop/App.java", "package shop; public class App extends Base implements Discount { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/Grand.java", 0.85))),
-        // java prints 11.
-        ("H2 class wins inside the superclass", vec![
+        ], "cost", Some(("shop/Grand.java", 0.85)), None),
+        ("H2 class wins inside the superclass", 11, vec![
             ("shop/Grand.java", "package shop; public class Grand { public int cost() { return 11; } }"),
             ("shop/Base.java", "package shop; public class Base extends Grand implements Discount {}"),
             ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
             ("shop/App.java", "package shop; public class App extends Base { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/Grand.java", 0.85))),
-        // java prints 33.
-        ("H3 an abstract class method does not win", vec![
+        ], "cost", Some(("shop/Grand.java", 0.85)), None),
+        ("H3 an abstract class method does not win", 33, vec![
             ("shop/Base.java", "package shop; public abstract class Base { public abstract int cost(); }"),
             ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
             ("shop/App.java", "package shop; public abstract class App extends Base implements Discount { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App() { public int cost() { return 33; } }.run()); } }"),
-        ], "cost", None),
-        // java prints 22.
-        ("H4 a sub-interface default overrides", vec![
+        ], "cost", None, None),
+        ("H4 a sub-interface default overrides", 22, vec![
             ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 11; } }"),
             ("shop/Sale.java", "package shop; public interface Sale extends Discount { default int cost() { return 22; } }"),
             ("shop/App.java", "package shop; public class App implements Discount, Sale { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/Sale.java", 0.85))),
-        // java prints 22.
-        ("H5 one default reached twice", vec![
+        ], "cost", Some(("shop/Sale.java", 0.85)), None),
+        ("H5 one default reached twice", 22, vec![
             ("shop/Discount.java", "package shop; public interface Discount { default int cost() { return 22; } }"),
             ("shop/Sale.java", "package shop; public interface Sale extends Discount {}"),
             ("shop/App.java", "package shop; public class App implements Sale, Discount { int run() { return cost(); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/Discount.java", 0.85))),
-        // java prints 31.
-        ("H6 private member type of the superclass", vec![
+        ], "cost", Some(("shop/Discount.java", 0.85)), None),
+        ("H6 private member type of the superclass", 31, vec![
             ("p/Arg.java", "package p; public class Arg {}"),
             ("a/Parent.java", "package a; public class Parent { private static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
             ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "total", None),
-        // java prints 31.
-        ("H7 private member type as a bound", vec![
+        ], "total", None, None),
+        ("H7 private member type as a bound", 31, vec![
             ("p/Arg.java", "package p; public class Arg {}"),
             ("a/Parent.java", "package a; public class Parent { private static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected <T extends Arg> int total(T value) { return 31; } }"),
             ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "total", None),
-        // java prints 31.
-        ("H8 package-access member type of another package", vec![
+        ], "total", None, None),
+        ("H8 package-access member type of another package", 31, vec![
             ("p/Arg.java", "package p; public class Arg {}"),
             ("a/Parent.java", "package a; public class Parent { static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
             ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "total", None),
-        // java prints 42.
-        ("H9 package-access member type of the same package", vec![
+        ], "total", None, None),
+        ("H9 package-access member type of the same package", 42, vec![
             ("p/Arg.java", "package p; public class Arg {}"),
             ("shop/Parent.java", "package shop; public class Parent { static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
             ("shop/App.java", "package shop; import p.Arg; public class App extends Parent { protected int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "total", Some(("shop/App.java", 0.85))),
-        // java prints 42.
-        ("H10 protected member type is inherited", vec![
+        ], "total", Some(("shop/App.java", 0.85)), None),
+        ("H10 protected member type is inherited", 42, vec![
             ("p/Arg.java", "package p; public class Arg {}"),
             ("a/Parent.java", "package a; public class Parent { protected static class Arg extends p.Arg {} protected Arg make() { return new Arg(); } protected int total(Arg value) { return 31; } }"),
             ("shop/App.java", "package shop; import a.Parent; import p.Arg; public class App extends Parent { protected int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "total", Some(("shop/App.java", 0.85))),
-        // java prints 42.
-        ("H11 member type of an interface is public", vec![
+        ], "total", Some(("shop/App.java", 0.85)), None),
+        ("H11 member type of an interface is public", 42, vec![
             ("p/Arg.java", "package p; public class Arg {}"),
             ("a/Priced.java", "package a; public interface Priced { class Arg extends p.Arg {} default Arg make() { return new Arg(); } default int total(Arg value) { return 31; } }"),
             ("shop/App.java", "package shop; import a.Priced; import p.Arg; public class App implements Priced { public int total(Arg value) { return 42; } int run() { return total(make()); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "total", Some(("shop/App.java", 0.85))),
-        // java prints 52.
-        ("H12 class type argument not substituted (documented limit)", vec![
+        ], "total", Some(("shop/App.java", 0.85)), None),
+        ("H12 class type argument not substituted (documented limit)", 52, vec![
             ("shop/Base.java", "package shop; public class Base<T> { protected int total(T value) { return 51; } }"),
             ("shop/App.java", "package shop; public class App extends Base<String> { @Override protected int total(String value) { return 52; } int run() { return total(\"article\"); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "total", None),
-        // java prints 11.
-        ("H13 class varargs beats an array default", vec![
+        ], "total", None, None),
+        ("H13 class varargs beats an array default", 11, vec![
             ("shop/Grand.java", "package shop; public class Grand { public int cost(int... parts) { return 11; } }"),
             ("shop/Discount.java", "package shop; public interface Discount { default int cost(int[] parts) { return 22; } }"),
             ("shop/App.java", "package shop; public class App extends Grand implements Discount { int run() { return cost(new int[] { 1, 2 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/Grand.java", 0.85))),
-        // java prints 11.
-        ("H14 class array beats a varargs default", vec![
+        ], "cost", Some(("shop/Grand.java", 0.85)), Some(("([I)I", "([I)I"))),
+        ("H14 class array beats a varargs default", 11, vec![
             ("shop/Grand.java", "package shop; public class Grand { public int cost(int[] parts) { return 11; } }"),
             ("shop/Discount.java", "package shop; public interface Discount { default int cost(int... parts) { return 22; } }"),
             ("shop/App.java", "package shop; public class App extends Grand implements Discount { int run() { return cost(new int[] { 1, 2 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/Grand.java", 0.85))),
-        // java prints 42.
-        ("H15 declared array overrides inherited varargs", vec![
+        ], "cost", Some(("shop/Grand.java", 0.85)), Some(("([I)I", "([I)I"))),
+        ("H15 declared array overrides inherited varargs", 42, vec![
             ("shop/Base.java", "package shop; public class Base { public int cost(int... parts) { return 31; } }"),
             ("shop/App.java", "package shop; public class App extends Base { @Override public int cost(int[] parts) { return 42; } int run() { return cost(new int[] { 1 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/App.java", 0.85))),
-        // java prints 42.
-        ("H16 declared Object[] overrides generic varargs", vec![
+        ], "cost", Some(("shop/App.java", 0.85)), None),
+        ("H16 declared Object[] overrides generic varargs", 42, vec![
             ("shop/Base.java", "package shop; public class Base { public <T> int cost(T... parts) { return 31; } }"),
             ("shop/App.java", "package shop; public class App extends Base { @Override public int cost(Object[] parts) { return 42; } int run() { return cost(new Object[] { 1 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", Some(("shop/App.java", 0.85))),
-        // java prints 11.
-        ("H17 int varargs and long array stay two overloads", vec![
+        ], "cost", Some(("shop/App.java", 0.85)), None),
+        ("H17 int varargs and long array stay two overloads", 11, vec![
             ("shop/Grand.java", "package shop; public class Grand { public int cost(int... parts) { return 11; } }"),
             ("shop/Discount.java", "package shop; public interface Discount { default int cost(long[] parts) { return 22; } }"),
             ("shop/App.java", "package shop; public class App extends Grand implements Discount { int run() { return cost(new int[] { 1 }); } public static void main(String[] a) { System.out.println(new App().run()); } }"),
-        ], "cost", None),
+        ], "cost", None, Some(("([I)I", "([J)I"))),
     ];
+    let mark = ("shop/Mark.java", "package shop; import java.lang.annotation.*; @Target(ElementType.TYPE_USE) public @interface Mark { String value() default \"\"; }");
+    let grand = (
+        "shop/Grand.java",
+        "package shop; public class Grand { public int cost(int... parts) { return 11; } }",
+    );
+    let app = ("shop/App.java", "package shop; public class App extends Grand implements Discount { int checkout() { return cost(new int[]{3}); } public static void main(String[] args) { System.out.println(new App().checkout()); } }");
+    for (label, discount, owner, descriptor) in [
+        ("H18 annotated array", "package shop; public interface Discount { default int cost(int @Mark [] parts) { return 22; } }", Some(("shop/Grand.java", 0.85)), "([I)I"),
+        ("H19 comment before brackets", "package shop; public interface Discount { default int cost(int /* total */ [] parts) { return 22; } }", Some(("shop/Grand.java", 0.85)), "([I)I"),
+        ("H20 annotated brackets after the name", r#"package shop; public interface Discount { default int cost(int parts @Mark("[]") [/*[]*/]) { return 22; } }"#, Some(("shop/Grand.java", 0.85)), "([I)I"),
+        ("H21 different array rank", "package shop; public interface Discount { default int cost(int @Mark [] parts @Mark []) { return 22; } }", None, "([[I)I"),
+    ] {
+        cases.push((label, 11, vec![mark, grand, ("shop/Discount.java", discount), app], "cost", owner, Some(("([I)I", descriptor))));
+    }
+    cases
+}
+
+#[tokio::test]
+async fn java_class_methods_and_member_types_follow_javac() {
     let mut wrong = Vec::new();
-    for (case, files, name, expected) in cases {
+    for (case, _, files, name, expected, _) in member_cases() {
         let edges = edges_to(&files, name).await;
         let expected: Vec<_> = expected
             .map(|(path, c)| (format!("Method:{path}:{name}"), c))
@@ -722,4 +721,68 @@ async fn java_class_methods_and_member_types_follow_javac() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Run explicitly with `cargo test -p code-explorer-ingest --test java_package_calls
+/// javac_member_oracle -- --ignored --nocapture` on a machine with JDK 21+.
+#[test]
+#[ignore = "requires javac, java and javap supporting --release 21"]
+fn javac_member_oracle() {
+    use std::process::Command;
+
+    fn output(command: &mut Command, case: &str) -> String {
+        let result = command.output().expect("JDK command");
+        assert!(
+            result.status.success(),
+            "{case}: {command:?}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    }
+
+    for (case, expected, files, _, _, descriptors) in member_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut javac = Command::new("javac");
+        javac
+            .current_dir(dir.path())
+            .args(["--release", "21", "-d", "."]);
+        for (path, source) in files {
+            let file = dir.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, source).unwrap();
+            javac.arg(path);
+        }
+        output(&mut javac, case);
+        let value = output(
+            Command::new("java")
+                .current_dir(dir.path())
+                .args(["-cp", ".", "shop.App"]),
+            case,
+        );
+        assert_eq!(value.trim(), expected.to_string(), "{case}");
+        if let Some((grand, discount)) = descriptors {
+            for (class, expected) in [("shop.Grand", grand), ("shop.Discount", discount)] {
+                let listing = output(
+                    Command::new("javap").current_dir(dir.path()).args([
+                        "-classpath",
+                        ".",
+                        "-s",
+                        class,
+                    ]),
+                    case,
+                );
+                let mut lines = listing.lines().skip_while(|line| !line.contains(" cost("));
+                lines.next().expect("cost declaration");
+                let descriptor = lines
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .strip_prefix("descriptor: ")
+                    .unwrap();
+                assert_eq!(descriptor, expected, "{case} {class}");
+                println!("{case} {class}.cost {descriptor}");
+            }
+        }
+        println!("{case} java={expected}");
+    }
 }
