@@ -83,10 +83,13 @@ pub(super) fn post_parse(
 ) {
     let content = file.content.as_bytes();
 
-    // name -> owning type node id, for Struct/Interface nodes defined in this file.
+    // Name -> owning type node id for types defined in this file.
     let mut type_ids: HashMap<&str, &str> = HashMap::new();
     for n in nodes {
-        if matches!(n.label, NodeLabel::Struct | NodeLabel::Interface) {
+        if matches!(
+            n.label,
+            NodeLabel::Struct | NodeLabel::Interface | NodeLabel::TypeAlias
+        ) {
             type_ids
                 .entry(n.properties.name.as_str())
                 .or_insert(n.id.as_str());
@@ -260,7 +263,7 @@ pub(crate) fn reconcile_cross_file_methods(
         let mut method_ids: HashSet<&str> = HashSet::new();
         for n in graph.iter_nodes() {
             match n.label {
-                NodeLabel::Struct | NodeLabel::Interface => {
+                NodeLabel::Struct | NodeLabel::Interface | NodeLabel::TypeAlias => {
                     type_ids
                         .entry((dir_of(&n.properties.file_path), n.properties.name.as_str()))
                         .or_insert(n.id.as_str());

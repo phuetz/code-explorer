@@ -6,6 +6,12 @@ pub const QUERIES: &str = r#"
 ; Types
 (type_declaration (type_spec name: (type_identifier) @name type: (struct_type))) @definition.struct
 (type_declaration (type_spec name: (type_identifier) @name type: (interface_type))) @definition.interface
+; Defined types with other underlying types can own methods as well.
+(type_declaration
+  (type_spec
+    name: (type_identifier) @name
+    type: [(slice_type) (array_type) (map_type) (pointer_type) (channel_type)
+           (qualified_type) (type_identifier) (generic_type) (function_type)])) @definition.type
 
 ; Imports
 (import_declaration (import_spec path: (interpreted_string_literal) @import.source)) @import
