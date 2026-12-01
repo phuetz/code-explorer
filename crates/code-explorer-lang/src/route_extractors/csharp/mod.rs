@@ -28,7 +28,7 @@ pub use types::*;
 pub use ajax::extract_ajax_calls;
 pub use controllers::extract_controllers;
 pub use database::{extract_db_contexts, extract_entities};
-pub use di::extract_di_registrations;
+pub use di::{extract_di_registrations, extract_microsoft_di_registrations};
 pub use external::extract_external_service_calls;
 pub use forms::{extract_form_actions, extract_partial_references};
 pub use services::{extract_constructor_dependencies, extract_services_and_repositories};

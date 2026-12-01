@@ -8,6 +8,7 @@ use code_explorer_core::graph::types::{
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
 use code_explorer_core::test_paths::crosses_into_tests;
+use code_explorer_lang::route_extractors::csharp::extract_microsoft_di_registrations;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -28,10 +29,6 @@ static AXUM_ROUTE: Lazy<Regex> = Lazy::new(|| {
     )
     .unwrap()
 });
-static DI: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(
-    r"\b(AddScoped|AddSingleton|AddTransient)\s*<\s*([A-Za-z_]\w*)(?:\s*,\s*([A-Za-z_]\w*))?\s*>\s*\(").unwrap()
-});
 static CLAP_ARM: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\bCommands::([A-Za-z_]\w*)\s*(?:\{|\()?").unwrap());
 static COMMANDER: Lazy<Regex> =
@@ -49,6 +46,7 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
             NodeLabel::Function
                 | NodeLabel::Method
                 | NodeLabel::Class
+                | NodeLabel::Interface
                 | NodeLabel::Service
                 | NodeLabel::Struct
         ) {
@@ -64,9 +62,9 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
         let lines: Vec<&str> = file.content.lines().collect();
         if path.ends_with(".cs") {
             for (index, line) in lines.iter().enumerate() {
-                for cap in DI.captures_iter(line) {
-                    let service = cap.get(2).unwrap().as_str();
-                    let name = format!("{}<{}>", &cap[1], service);
+                for registration in extract_microsoft_di_registrations(line) {
+                    let lifetime = registration.lifetime.as_deref().unwrap_or_default();
+                    let name = format!("Add{lifetime}<{}>", registration.service_type);
                     let id = add_node(
                         graph,
                         NodeLabel::CodeElement,
@@ -76,10 +74,9 @@ pub fn extract_entry_points(graph: &mut KnowledgeGraph, files: &[FileEntry]) -> 
                         None,
                         "aspnet-di",
                     );
-                    for type_name in [Some(service), cap.get(3).map(|m| m.as_str())]
-                        .into_iter()
-                        .flatten()
-                    {
+                    let service = registration.service_type.trim_end_matches("<>");
+                    let implementation = registration.implementation_type.trim_end_matches("<>");
+                    for type_name in [service, implementation] {
                         link_named(
                             graph,
                             &id,
@@ -395,6 +392,48 @@ mod tests {
                 ..Default::default()
             },
         });
+    }
+
+    #[test]
+    fn open_generic_registration_links_service_and_implementation() {
+        let mut graph = KnowledgeGraph::new();
+        symbol(
+            &mut graph,
+            "contract",
+            NodeLabel::Interface,
+            "IStore",
+            "IStore.cs",
+        );
+        symbol(
+            &mut graph,
+            "implementation",
+            NodeLabel::Class,
+            "Store",
+            "Store.cs",
+        );
+        let stats = extract_entry_points(
+            &mut graph,
+            &[file(
+                "Program.cs",
+                "services.AddScoped(typeof(Api.IStore<>), typeof(Data.Store<>));",
+                SupportedLanguage::CSharp,
+            )],
+        );
+        assert_eq!(stats.registrations, 1);
+        let registration = graph
+            .iter_nodes()
+            .find(|node| node.label == NodeLabel::CodeElement)
+            .expect("registration node");
+        for target in ["contract", "implementation"] {
+            assert!(
+                graph.iter_relationships().any(|edge| {
+                    edge.source_id == registration.id
+                        && edge.target_id == target
+                        && edge.rel_type == RelationshipType::DependsOn
+                }),
+                "missing DI dependency to {target}"
+            );
+        }
     }
 
     #[test]
