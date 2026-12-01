@@ -100,11 +100,6 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
         Vec::new()
     };
 
-    if bm25.is_empty() && live_matches.is_empty() && !hybrid_mode {
-        println!("No results for '{query}'.");
-        return Ok(());
-    }
-
     // Hybrid: fuse BM25 with semantic via RRF BEFORE any LLM rerank.
     let fused: Vec<FtsResult> = if hybrid_mode {
         match run_hybrid(query, &bm25, &graph, Path::new(&storage.storage_path), pool) {
@@ -118,12 +113,8 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
         bm25.clone()
     };
 
-    if fused.is_empty() && live_matches.is_empty() {
-        println!("No results for '{query}'.");
-        return Ok(());
-    }
-
-    let mut candidates = if rerank {
+    let rerank_candidates = rerank && !fused.is_empty();
+    let mut candidates = if rerank_candidates {
         match run_reranker(query, &fused).await {
             Ok(r) => r,
             Err(e) => {
@@ -134,7 +125,11 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
     } else {
         fts_to_candidates(&fused)
     };
-    if !rerank && !hybrid_mode {
+    // A source line supplements the graph when it lacks an exact symbol match.
+    let has_exact_symbol = candidates
+        .iter()
+        .any(|candidate| candidate.label != "File" && is_exact_name(&candidate.name, query));
+    if !has_exact_symbol && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
         let source_matches = source_code_hits(&graph, &repo_path, query, file_type);
         if !source_matches.is_empty() {
             let source_paths: HashSet<&str> = source_matches
@@ -158,6 +153,10 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
     }
     if asks_for_files(query) {
         distinct_files(&mut candidates);
+    }
+    if candidates.is_empty() {
+        println!("No results for '{query}'.");
+        return Ok(());
     }
 
     let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
@@ -199,7 +198,7 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
     if hybrid_mode {
         mods.push("hybrid BM25+semantic RRF");
     }
-    if rerank {
+    if rerank_candidates {
         mods.push("LLM rerank");
     }
     if !mods.is_empty() {
@@ -552,8 +551,9 @@ fn source_code_hits(
     query: &str,
     file_type: Option<&str>,
 ) -> Vec<Candidate> {
+    let marker_boundary = |ch: char| !ch.is_ascii_alphanumeric() && ch != '_';
     let markers: Vec<String> = query
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(marker_boundary)
         .filter(|word| {
             word.len() >= 3
                 && (word.contains('_') || word.chars().all(|ch| ch.is_ascii_uppercase()))
@@ -561,9 +561,17 @@ fn source_code_hits(
         .take(4)
         .map(|word| word.to_ascii_lowercase())
         .collect();
-    if markers.len() < 2 {
+    let single_marker = markers.len() == 1 && markers[0].len() >= 8 && markers[0].contains('_');
+    if markers.len() < 2 && !single_marker {
         return Vec::new();
     }
+    let contains_marker = |text: &str, marker: &str| {
+        if single_marker {
+            text.split(marker_boundary).any(|word| word == marker)
+        } else {
+            text.contains(marker)
+        }
+    };
     let mut paths = HashSet::new();
     let mut bytes_read = 0u64;
     let mut hits = Vec::new();
@@ -583,19 +591,20 @@ fn source_code_hits(
         {
             continue;
         }
-        let path_on_disk = repo.join(relative);
-        let Ok(metadata) = std::fs::metadata(&path_on_disk) else {
-            continue;
-        };
-        if metadata.len() > 1_000_000 || bytes_read + metadata.len() > 64_000_000 {
-            continue;
+        let remaining = 64_000_000u64 - bytes_read;
+        if remaining == 0 {
+            break;
         }
-        bytes_read += metadata.len();
-        let Ok(content) = std::fs::read_to_string(path_on_disk) else {
+        let Ok((_, content)) = code_explorer_core::source_read::read_source(
+            repo,
+            path,
+            Some(remaining.min(1_000_000)),
+        ) else {
             continue;
         };
+        bytes_read += content.len() as u64;
         let lower = content.to_ascii_lowercase();
-        if !markers.iter().all(|marker| lower.contains(marker)) {
+        if !markers.iter().all(|marker| contains_marker(&lower, marker)) {
             continue;
         }
         let line = content
@@ -603,12 +612,12 @@ fn source_code_hits(
             .enumerate()
             .find(|(_, text)| {
                 let text = text.to_ascii_lowercase();
-                markers.iter().all(|marker| text.contains(marker))
+                markers.iter().all(|marker| contains_marker(&text, marker))
             })
             .or_else(|| {
                 content.lines().enumerate().find(|(_, text)| {
                     let text = text.to_ascii_lowercase();
-                    markers.iter().any(|marker| text.contains(marker))
+                    markers.iter().any(|marker| contains_marker(&text, marker))
                 })
             })
             .map(|(index, _)| (index + 1) as u32);
@@ -915,6 +924,30 @@ mod pagination_tests {
         assert!(asks_for_files("Quels fichiers relient les modules ?"));
         assert!(asks_for_files("Which files configure the database?"));
         assert!(!asks_for_files("Où est définie cette méthode ?"));
+    }
+
+    #[test]
+    fn single_source_marker_matches_a_complete_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.rs"),
+            "read(CACHE_POLICY_DEFAULT);\nread(CACHE_POLICY);\n// WAL\n",
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "file-config".into(),
+            label: NodeLabel::File,
+            properties: NodeProperties {
+                name: "config.rs".into(),
+                file_path: "config.rs".into(),
+                ..Default::default()
+            },
+        });
+        let hits = source_code_hits(&graph, dir.path(), "Où CACHE_POLICY est-il lu ?", None);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start_line, Some(2));
+        assert!(source_code_hits(&graph, dir.path(), "WAL", None).is_empty());
     }
 
     #[test]
