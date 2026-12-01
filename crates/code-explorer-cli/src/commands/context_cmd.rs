@@ -157,9 +157,11 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
                 let (confidence, reason) =
                     callee_evidence.get(callee_id).copied().unwrap_or((0.0, ""));
                 println!(
-                    "  -> {} {} [confidence {:.2}; {}]",
+                    "  -> {} {} ({}:{}) [confidence {:.2}; {}]",
                     c.label.as_str(),
                     c.properties.name,
+                    c.properties.file_path,
+                    c.properties.start_line.unwrap_or(0),
                     confidence,
                     reason
                 );

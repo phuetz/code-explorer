@@ -35,6 +35,31 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
             }
         }
     }
+    // .cls is shared with Apex and LaTeX. Require evidence of a VB export,
+    // including minimal VBA exports that only carry Attribute VB_Name.
+    if file.path.to_ascii_lowercase().ends_with(".cls") {
+        let header = file
+            .content
+            .lines()
+            .take(4)
+            .any(|line| line.trim().eq_ignore_ascii_case("VERSION 1.0 CLASS"));
+        let named_export = children(tree.root_node()).into_iter().any(|n| {
+            n.kind() == "attribute_statement"
+                && !n.has_error()
+                && n.child_by_field_name("name")
+                    .is_some_and(|name| text(name, &file.content).eq_ignore_ascii_case("VB_Name"))
+                && n.child_by_field_name("value")
+                    .is_some_and(|v| v.kind() == "string_literal")
+        });
+        if !header && !named_export {
+            out.extracted.legacy.diagnostics.push((
+                file.path.clone(),
+                "VB6 .cls ignored: missing VERSION 1.0 CLASS or Attribute VB_Name export header"
+                    .into(),
+            ));
+            return out;
+        }
+    }
     if tree.root_node().has_error() {
         warn!(
             "VB6 partial syntax tree: {}; error subtrees skipped",
@@ -181,7 +206,7 @@ fn visit(n: tree_sitter::Node, file: &FileEntry, mut scope: usize, out: &mut Fil
                     .child_by_field_name("type")
                     .and_then(|t| t.child_by_field_name("type"))
                     .map(|t| text(t, &file.content).to_string())
-                    .filter(|t| t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+                    .filter(|t| t.chars().all(|c| c.is_alphanumeric() || c == '_'));
                 let ty = if n.child_by_field_name("bounds").is_some() {
                     None
                 } else {

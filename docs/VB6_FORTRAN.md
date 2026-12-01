@@ -9,11 +9,16 @@ version du binaire ; les résultats de parsing sérialisés conservent désormai
 
 - VB : modules nommés par `Attribute VB_Name` (sinon nom du fichier), classes,
   formulaires, Sub, Function, Property Get/Let/Set. Les `.ctl` exigent un en-tête
-  VERSION 5.00 pour ne pas confondre les fichiers de contrôle DB2/IDCAMS. Les contrôles du designer ne
+  VERSION 5.00 pour ne pas confondre les fichiers de contrôle DB2/IDCAMS. Les `.cls`
+  exigent `VERSION 1.0 CLASS` ou un attribut syntaxique `VB_Name` à valeur chaîne :
+  les classes Apex et LaTeX ne deviennent pas des classes VB6. Un `.cls` copié
+  depuis l'éditeur VBA sans cet en-tête est aussi ignoré, avec un diagnostic
+  persistant dans le résumé et `analyze.json`. Ajouter l'en-tête d'export permet
+  de l'indexer. Les contrôles du designer ne
   sont pas des appels. Deux grammaires amont, VB6 et VBA, partagent le contrat AST ;
   en cas d'erreur VB6, VBA est essayé et retenu s'il contient moins d'erreurs.
 - VB : appels avec/sans `Call`, fonctions sans parenthèses, noms qualifiés par
-  module, receveur dont le type est déclaré (`As`), masquage par paramètres et
+  module, receveur dont le type est déclaré (`As`, noms accentués compris), masquage par paramètres et
   variables, visibilité Private, casse ignorée. Les Declare externes masquent les
   homonymes locaux. Les Property sont des symboles ; leurs lectures nues peuvent
   viser le getter, mais l'affectation à une propriété n'est pas résolue en setter.
@@ -26,13 +31,23 @@ version du binaire ; les résultats de parsing sérialisés conservent désormai
   expressions de fonctions, USE, ONLY, renommages, PRIVATE/PUBLIC et inclusions
   littérales Fortran/CPP vers les sources connues. Les unités externes partagent
   l'espace global : le même fichier ne gagne pas arbitrairement sur un homonyme.
+  Les tableaux, scalaires, paramètres et noms de types dérivés du module importé
+  masquent les fonctions globales homonymes. ONLY, alias et visibilité sont pris
+  en compte ; une collision entre une donnée et une routine importées reste sans lien.
+  Les noms d'interfaces génériques et de variables COMMON bloquent également les
+  homonymes globaux, sans résolution du dispatch ni du stockage partagé.
+  Les noms réexportés transitivement par USE sont propagés comme bloqueurs :
+  aucune cible appelable n'est inventée pour ces noms. ONLY, renommages et
+  visibilité sont conservés. Un module absent dont les exports sont inconnus
+  entraîne une abstention conservatrice, éventuellement plus large que nécessaire.
 - Les tableaux, arguments procédures, pointeurs de procédures et variables
   opaques empêchent les liens hasardeux. Une liste explicite d'intrinsèques
   numériques/tableaux/chaînes empêche les collisions communes avec des routines
   externes ; EXTERNAL permet de désigner une routine externe homonyme.
 - Fortran fixe : labels colonnes 1–5, continuation colonne 6, source 7–72,
   identification après 72 ignorée, commentaires C/c/*/!, lignes physiques
-  conservées dans le graphe. La normalisation précède le parsing libre.
+  conservées dans le graphe. Les colonnes sont comptées en caractères après décodage,
+  et non en octets UTF-8. La normalisation précède le parsing libre.
 - Les arêtes `DEFINES` suivent la structure ; les `CALLS` suivent le propriétaire
   lexical. Les ambiguïtés restent des diagnostics, jamais un choix du premier nom.
 
@@ -42,6 +57,9 @@ Les index de modules/projets, noms globaux et membres de portée sont construits
 une fois par phase. Chaque clé conserve au plus deux candidats : cela suffit à
 prouver l'ambiguïté sans parcourir des milliers d'homonymes à chaque appel.
 Les associations USE sont matérialisées une fois, y compris ONLY et renommages.
+Les noms réexportés sont propagés par une file de travail ; chaque couple
+module/nom est traité une fois, ce qui termine aussi sur un cycle d'importation.
+Le coût dépend des noms exportés et des associations parcourues, pas des appels.
 La résolution consulte les tables et remonte les portées lexicales ; elle ne
 balaye pas tous les symboles du graphe pour chaque appel. La construction suit
 les déclarations et les associations importées ; les fichiers partagés entre
@@ -53,6 +71,12 @@ reconstruisent chacun leur index, pour rester cohérents en incrémental.
 Prototype de graphe statique, pas compilateur ni émulation du runtime. Les arbres
 partiels sont signalés et leurs sous-arbres ERROR ignorés ; un timeout est signalé.
 Le délai est de deux secondes par grammaire et fichier (VB peut en essayer deux).
+Les refus de format, timeouts et arbres partiels Fortran, ainsi que les `.cls`
+sans preuve d'en-tête VB, figurent aussi dans le
+résumé `analyze` (dix détails maximum) et dans `.codeexplorer/analyze.json`, champ
+`parse_diagnostics` (liste complète de couples fichier/raison). Ils sont conservés
+par le cache incrémental. `Parsed` compte les tentatives de parsing, pas uniquement
+les fichiers entièrement reconnus.
 
 VB : pas de liaison COM/runtime, réflexion, With implicite, appels sur objet
 retourné, graphe d'événements, instances par défaut de classes, variables objet
@@ -62,14 +86,19 @@ Le corpus public mesuré est VB6 ; VBA7 est couvert par tests synthétiques, pas
 un second patrimoine VBA réel. L'encodage dépend du lecteur existant ; aucune
 promesse nouvelle de prise en charge de toutes les pages de codes historiques.
 
-Fortran : pas d'expansion CPP/INCLUDE, résolution générique d'interface, réexport
-transitif USE, liaison de sous-modules, dispatch de types dérivés, pointeurs ou
-callbacks, COMMON/EQUIVALENCE ni analyse des données. Les fichiers inclus doivent
+Fortran : pas d'expansion CPP/INCLUDE, résolution générique d'interface, liaison
+des cibles de réexports transitifs USE, liaison de sous-modules, dispatch de types
+dérivés, pointeurs ou callbacks, analyse du stockage COMMON/EQUIVALENCE ni analyse
+des données. Les noms reconnus de ces interfaces, réexports et variables COMMON
+empêchent néanmoins les faux appels vers leurs homonymes globaux. Les fichiers inclus doivent
 être déjà connus du pipeline : `.inc` n'est pas attribué arbitrairement à Fortran.
 La liste d'intrinsèques est conservatrice et non exhaustive. Les routines externes
 sans déclaration EXTERNAL et déclarées comme scalaires peuvent rester sans lien.
 Les tabulations dans les six premières colonnes, labels fixes invalides et
 continuations de littéraux caractères sont refusés avec un diagnostic de ligne.
+Cela comprend les directives CPP en format fixe (`.F`) et les sources libres
+portant une extension fixe (`.f`) : le format n'est pas deviné. Ces refus sont
+visibles dans le bilan ; ils ne font pas disparaître silencieusement le fichier.
 Pas de conversion EBCDIC ni de dialectes propriétaires ; pas de format fixe à 132
 colonnes. Une absence de lien ne prouve pas qu'une routine est morte.
 
@@ -90,3 +119,10 @@ le chantier précédent. Aucune grammaire GPL n'a été ajoutée.
 Banc : [vérité terrain](bench/vb6-fortran-2026-10-22/VERITE_TERRAIN.md),
 [résultats](bench/vb6-fortran-2026-10-22/RESULTATS.md),
 [audits et charge](bench/vb6-fortran-2026-10-22/verify.py).
+
+## Réserves de la relecture du 22 octobre 2026
+
+Les régressions R1 à R4 sont couvertes par `crates/code-explorer-ingest/tests/vb_fortran.rs`.
+La commande CLI `context` affiche désormais le fichier et la ligne de définition
+pour chaque appelé, en plus de la provenance de l'appel (R5).
+Voir [les mesures après correction](bench/vb6-fortran-2026-10-22/RESERVES.md).

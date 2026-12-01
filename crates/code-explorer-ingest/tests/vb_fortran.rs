@@ -346,3 +346,390 @@ async fn ctl_requires_vb_control_header_not_db2_control_text() {
             NodeLabel::Module | NodeLabel::Function | NodeLabel::Class
         )));
 }
+
+#[tokio::test]
+async fn fortran_use_data_shadows_globals_and_conflicting_imports() {
+    for declaration in [
+        "real :: arr(10)",
+        "real :: arr",
+        "integer, parameter :: arr = 1",
+        "type :: arr\nreal x\nend type",
+    ] {
+        for import in [
+            "use m",
+            "use m, only: arr",
+            "use m, local => arr",
+            "use m, only: local => arr",
+        ] {
+            let name = if import.contains("local") {
+                "local"
+            } else {
+                "arr"
+            };
+            let module = format!("module m\n{declaration}\ncontains\nsubroutine bump()\nend subroutine\nend module\n");
+            let main = format!("program main\n{import}\nreal :: x\nx = {name}(1)\nend program\n");
+            let globals = format!("real function {name}(i)\ninteger i\n{name} = i\nend function\n");
+            let f = Fixture::new(&[
+                ("m.f90", &module),
+                ("main.f90", &main),
+                ("global.f90", &globals),
+            ]);
+            let g = f.graph(false).await;
+            assert!(g.iter_nodes().any(|n| n.properties.name == "main"));
+            assert!(
+                edges(&g, RelationshipType::Calls).is_empty(),
+                "{declaration}; {import}: {:?}",
+                edges(&g, RelationshipType::Calls)
+            );
+        }
+    }
+    // A non-callable import also makes a competing callable import ambiguous.
+    for import in [
+        "use m\nuse n",
+        "use n\nuse m",
+        "use m, only: arr, bump\nuse n",
+    ] {
+        let main =
+            format!("program main\n{import}\nreal x\nx = arr(1)\ncall bump()\nend program\n");
+        let f = Fixture::new(&[
+            ("m.f90", "module m\nreal :: arr(10)\ncontains\nsubroutine bump()\nend subroutine\nend module\n"),
+            ("n.f90", "module n\ncontains\nreal function arr(i)\ninteger i\narr = i\nend function\nend module\n"),
+            ("main.f90", &main),
+        ]);
+        assert_eq!(
+            edges(&f.graph(false).await, RelationshipType::Calls),
+            vec![(
+                "main".into(),
+                "main.f90".into(),
+                "bump".into(),
+                "m.f90".into()
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn fortran_use_private_and_renamed_data_do_not_hide_unimported_names() {
+    for (declaration, import) in [
+        ("private\nreal :: arr(10)", "use m"),
+        ("real, private :: arr(10)", "use m"),
+        ("type, private :: arr\nreal x\nend type", "use m"),
+        ("real :: arr(10)\nprivate :: arr", "use m"),
+        ("real :: arr(10)", "use m, local => arr"),
+        ("real :: arr(10)", "use m, only: bump"),
+    ] {
+        let module = format!(
+            "module m\n{declaration}\ncontains\nsubroutine bump()\nend subroutine\nend module\n"
+        );
+        let main = format!("program main\n{import}\nreal x\nx = arr(1)\nend program\n");
+        let f = Fixture::new(&[
+            ("m.f90", &module),
+            ("main.f90", &main),
+            (
+                "global.f90",
+                "real function arr(i)\ninteger i\narr = i\nend function\n",
+            ),
+        ]);
+        assert_eq!(
+            edges(&f.graph(false).await, RelationshipType::Calls),
+            vec![(
+                "main".into(),
+                "main.f90".into(),
+                "arr".into(),
+                "global.f90".into()
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn vb_cls_requires_export_evidence_and_preserves_accented_types() {
+    let f = Fixture::new(&[
+        ("Account.cls", "public class Account { public void save() {} }"),
+        ("article.cls", "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesClass{article}\n"),
+        ("accent.cls", "Attribute VB_Name = \"Français\"\r\nPublic Sub Saisie()\r\nEnd Sub\r\n"),
+        ("main.bas", "Attribute VB_Name = \"MainModule\"\r\nSub Main()\r\nDim a As Français\r\na.Saisie\r\nEnd Sub\r\n"),
+        ("header.cls", "VERSION 1.0 CLASS\nBEGIN\nEND\nPublic Sub Work()\nEnd Sub\n"),
+    ]);
+    // Reproduce the review's Windows-1252 input, not only an already UTF-8 AST.
+    for name in ["accent.cls", "main.bas"] {
+        let text = fs::read_to_string(f.0.join(name)).unwrap();
+        fs::write(
+            f.0.join(name),
+            text.chars().map(|c| c as u8).collect::<Vec<_>>(),
+        )
+        .unwrap();
+    }
+    let g = f.graph(false).await;
+    assert!(!g.iter_nodes().any(|n| n.label == NodeLabel::Class
+        && matches!(n.properties.name.as_str(), "Account" | "article")));
+    assert!(g
+        .iter_nodes()
+        .any(|n| n.label == NodeLabel::Class && n.properties.name == "header"));
+    assert_eq!(
+        edges(&g, RelationshipType::Calls),
+        vec![(
+            "Main".into(),
+            "main.bas".into(),
+            "Saisie".into(),
+            "accent.cls".into()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn fortran_fixed_unicode_columns_and_cached_rejection_diagnostics() {
+    // The second é crosses byte offset 72; the closing quote is in column 72.
+    let line = format!("      PRINT *, '{}éé'", "a".repeat(53));
+    assert_eq!(line.chars().count(), 72);
+    let source = format!("      SUBROUTINE DRIVER\n{line}ignored sequence\n      CALL WORK\n      END\n      SUBROUTINE WORK\n      END\n");
+    let f = Fixture::new(&[
+        ("latin.f", &source),
+        (
+            "cpp.F",
+            "      SUBROUTINE PP\n#ifdef FOO\n      CALL WORK\n#endif\n      END\n",
+        ),
+        ("free.f", "subroutine freef\nend subroutine\n"),
+        ("tabbed.f", "      SUBROUTINE TABBED\n\tREAL X\n      END\n"),
+    ]);
+    let mut previous = Vec::new();
+    for incremental in [false, true] {
+        let result = run_pipeline(
+            &f.0,
+            None,
+            PipelineOptions {
+                skip_git: true,
+                incremental,
+                include_docs: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            edges(&result.graph, RelationshipType::Calls),
+            vec![(
+                "DRIVER".into(),
+                "latin.f".into(),
+                "WORK".into(),
+                "latin.f".into()
+            )]
+        );
+        assert_eq!(result.parse_diagnostics.len(), 3);
+        assert!(result.parse_diagnostics.iter().any(|(f, r)| f == "cpp.F"
+            && r.contains("line 2: CPP directive in fixed form is unsupported")));
+        if incremental {
+            assert_eq!(result.parsed_files, 0);
+            assert_eq!(result.parse_diagnostics, previous);
+        }
+        previous = result.parse_diagnostics;
+    }
+}
+
+#[tokio::test]
+async fn vb_headerless_cls_reports_rejection_until_corrected_or_deleted() {
+    let f = Fixture::new(&[
+        ("foo.cls", "Public Sub Work()\nEnd Sub\n"),
+        ("main.bas", "Attribute VB_Name = \"M\"\nSub Main()\nDim f As foo\nSet f = New foo\nf.Work\nEnd Sub\n"),
+    ]);
+    for incremental in [false, true] {
+        let result = run_pipeline(
+            &f.0,
+            None,
+            PipelineOptions {
+                skip_git: true,
+                incremental,
+                include_docs: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.parse_diagnostics.len(),
+            1,
+            "headerless VBA must not disappear silently"
+        );
+        assert_eq!(result.parse_diagnostics[0].0, "foo.cls");
+        assert!(result.parse_diagnostics[0].1.contains("VB_Name"));
+        assert!(!result
+            .graph
+            .iter_nodes()
+            .any(|n| n.label == NodeLabel::Class));
+        assert!(edges(&result.graph, RelationshipType::Calls).is_empty());
+        if incremental {
+            assert_eq!(result.parsed_files, 0);
+        }
+    }
+    fs::write(
+        f.0.join("foo.cls"),
+        "Attribute VB_Name = \"foo\"\nPublic Sub Work()\nEnd Sub\n",
+    )
+    .unwrap();
+    let corrected = run_pipeline(
+        &f.0,
+        None,
+        PipelineOptions {
+            skip_git: true,
+            incremental: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(corrected.parse_diagnostics.is_empty());
+    assert_eq!(
+        edges(&corrected.graph, RelationshipType::Calls),
+        vec![(
+            "Main".into(),
+            "main.bas".into(),
+            "Work".into(),
+            "foo.cls".into()
+        )]
+    );
+    fs::write(f.0.join("foo.cls"), "Public Sub Work()\nEnd Sub\n").unwrap();
+    let rejected = run_pipeline(
+        &f.0,
+        None,
+        PipelineOptions {
+            skip_git: true,
+            incremental: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rejected.parse_diagnostics.len(), 1);
+    fs::remove_file(f.0.join("foo.cls")).unwrap();
+    let deleted = run_pipeline(
+        &f.0,
+        None,
+        PipelineOptions {
+            skip_git: true,
+            incremental: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(deleted.parse_diagnostics.is_empty());
+}
+
+#[tokio::test]
+async fn fortran_reexported_names_never_fall_back_to_globals() {
+    for imports in ["use bridge", "use bridge, only: local => renamed"] {
+        let name = if imports.contains("local") {
+            "local"
+        } else {
+            "renamed"
+        };
+        let main = format!(
+            "program main\n{imports}\nreal x\nx = {name}(1)\ncall unrelated()\nend program\n"
+        );
+        let globals = format!("real function {name}(i)\ninteger i\n{name} = i\nend function\nsubroutine unrelated()\nend subroutine\n");
+        let f = Fixture::new(&[
+            ("m.f90", "module m\nreal :: arr(10)\nend module\n"),
+            ("bridge.f90", "module bridge\nuse middle, only: renamed => arr\nend module\nmodule middle\nuse m\nend module\n"),
+            ("main.f90", &main), ("global.f90", &globals),
+        ]);
+        assert_eq!(
+            edges(&f.graph(false).await, RelationshipType::Calls),
+            vec![(
+                "main".into(),
+                "main.f90".into(),
+                "unrelated".into(),
+                "global.f90".into()
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn fortran_generic_and_common_names_block_global_homonyms() {
+    for declaration in [
+        "interface arr\nmodule procedure impl\nend interface",
+        "common /blk/ arr(10)",
+        "common arr(10)",
+        "common /blk/ scalar, arr(10), tail",
+    ] {
+        let module = format!("module m\n{declaration}\ncontains\nreal function impl(i)\nreal i\nimpl=i\nend function\nend module\n");
+        let f = Fixture::new(&[
+            ("m.f90", &module),
+            (
+                "main.f90",
+                "program main\nuse m\nreal x\nx=arr(1)\nend program\n",
+            ),
+            (
+                "global.f90",
+                "real function arr(i)\ninteger i\narr=i\nend function\n",
+            ),
+        ]);
+        assert!(
+            edges(&f.graph(false).await, RelationshipType::Calls).is_empty(),
+            "{declaration}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fortran_opaque_reexports_respect_visibility_renaming_and_direct_calls() {
+    for (middle, imports) in [
+        ("use m\nprivate", "use bridge"),
+        ("use m, only: renamed => arr", "use bridge"),
+        ("use m", "use bridge, only: direct"),
+        (
+            "use missing, only: secret\nprivate\npublic :: secret",
+            "use bridge, only: direct",
+        ),
+    ] {
+        let bridge = format!("module bridge\n{middle}\npublic :: direct\ncontains\nsubroutine direct()\nend subroutine\nend module\n");
+        let main =
+            format!("program main\n{imports}\nreal x\nx=arr(1)\ncall direct()\nend program\n");
+        let f = Fixture::new(&[
+            ("m.f90", "module m\nreal :: arr(10)\nend module\n"),
+            ("bridge.f90", &bridge),
+            ("main.f90", &main),
+            (
+                "global.f90",
+                "real function arr(i)\ninteger i\narr=i\nend function\n",
+            ),
+        ]);
+        assert_eq!(
+            edges(&f.graph(false).await, RelationshipType::Calls),
+            vec![
+                (
+                    "main".into(),
+                    "main.f90".into(),
+                    "arr".into(),
+                    "global.f90".into()
+                ),
+                (
+                    "main".into(),
+                    "main.f90".into(),
+                    "direct".into(),
+                    "bridge.f90".into()
+                ),
+            ],
+            "{middle}; {imports}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fortran_opaque_reexports_handle_cycles_missing_modules_and_callable_collisions() {
+    for bridge in [
+        "module bridge\nuse loopback\nend module\nmodule loopback\nuse bridge\nreal :: arr(10)\nend module\n",
+        "module bridge\nuse missing\nend module\n",
+        "module bridge\nuse missing, only: arr\nend module\n",
+        "module bridge\nuse inner\nend module\nmodule inner\ncontains\nreal function arr(i)\ninteger i\narr=i\nend function\nend module\n",
+    ] {
+        for imports in ["use bridge", "use bridge, only: arr"] {
+            let main = format!("program main\n{imports}\nuse callable\nreal x\nx=arr(1)\nend program\n");
+            let f = Fixture::new(&[
+                ("bridge.f90", bridge), ("main.f90", &main),
+                ("callable.f90", "module callable\ncontains\nreal function arr(i)\ninteger i\narr=i\nend function\nend module\n"),
+            ]);
+            assert!(edges(&f.graph(false).await, RelationshipType::Calls).is_empty(), "{bridge}; {imports}");
+        }
+    }
+}

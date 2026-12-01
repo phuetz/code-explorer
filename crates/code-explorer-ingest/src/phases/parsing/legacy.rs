@@ -4,16 +4,22 @@ use super::*;
 
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LegacyData {
+    #[serde(default)]
+    pub diagnostics: Vec<(String, String)>,
     pub scopes: Vec<Scope>,
     pub calls: Vec<LegacyCall>,
     pub includes: Vec<(String, String)>,
 }
 impl LegacyData {
     pub(crate) fn is_empty(&self) -> bool {
-        self.scopes.is_empty() && self.calls.is_empty() && self.includes.is_empty()
+        self.diagnostics.is_empty()
+            && self.scopes.is_empty()
+            && self.calls.is_empty()
+            && self.includes.is_empty()
     }
 
     pub(super) fn merge(&mut self, other: Self) {
+        self.diagnostics.extend(other.diagnostics);
         self.scopes.extend(other.scopes);
         self.calls.extend(other.calls);
         self.includes.extend(other.includes);
@@ -139,6 +145,12 @@ pub(super) fn symbol(
     out.extracted.legacy.scopes.len() - 1
 }
 
+#[derive(Default)]
+struct OpaqueExports<'a> {
+    names: HashMap<&'a str, HashSet<String>>,
+    wildcard: HashSet<&'a str>,
+}
+
 struct Index<'a> {
     scopes: HashMap<&'a str, &'a Scope>,
     projects: HashMap<String, Vec<String>>,
@@ -222,6 +234,7 @@ impl<'a> Index<'a> {
                 exports.entry(parent).or_default().extend(members);
             }
         }
+        let opaque = index.opaque_exports(data, &exports);
         for scope in &data.scopes {
             for u in &scope.uses {
                 let module = if u.intrinsic {
@@ -239,7 +252,15 @@ impl<'a> Index<'a> {
                             }
                         }
                     }
-                    if module.is_none() && !u.intrinsic {
+                    if module.is_some_and(|m| {
+                        m.variables.contains_key(original)
+                            || opaque.wildcard.contains(m.id.as_str())
+                            || opaque
+                                .names
+                                .get(m.id.as_str())
+                                .is_some_and(|names| names.contains(original))
+                    }) || (module.is_none() && !u.intrinsic)
+                    {
                         index
                             .unknown_names
                             .insert((scope.id.as_str(), local.clone()));
@@ -253,6 +274,19 @@ impl<'a> Index<'a> {
                             .filter(|(a, b)| a != b)
                             .map(|(_, b)| b.as_str())
                             .collect();
+                        // Imported data occupies the same namespace as procedures.
+                        // Keep blockers separate from candidates: a callable from another
+                        // USE must not win over an array/scalar with the same local name.
+                        if opaque.wildcard.contains(module.id.as_str()) {
+                            index.unknown_uses.insert(scope.id.as_str());
+                        }
+                        for name in opaque.names.get(module.id.as_str()).into_iter().flatten() {
+                            if !hidden.contains(name.as_str()) {
+                                index
+                                    .unknown_names
+                                    .insert((scope.id.as_str(), name.clone()));
+                            }
+                        }
                         for target in exports.get(module.id.as_str()).into_iter().flatten() {
                             let name = target.name.to_ascii_lowercase();
                             if hidden.contains(name.as_str()) {
@@ -278,6 +312,97 @@ impl<'a> Index<'a> {
             }
         }
         index
+    }
+    // Track exported names, not transitive call targets. Every reexport remains
+    // opaque, so it can never turn into a global homonym. A worklist visits each
+    // (module, name) once; cycles terminate and calls do not traverse USE chains.
+    fn opaque_exports(
+        &self,
+        data: &'a LegacyData,
+        exports: &HashMap<&str, Vec<&Scope>>,
+    ) -> OpaqueExports<'a> {
+        let mut result = OpaqueExports::default();
+        let mut dependents: HashMap<&str, Vec<(&Scope, &Use)>> = HashMap::new();
+        let mut pending = std::collections::VecDeque::new();
+        for scope in data
+            .scopes
+            .iter()
+            .filter(|s| s.language == SupportedLanguage::Fortran && s.kind == "module")
+        {
+            for name in scope.variables.keys() {
+                pending.push_back((scope, Some(name.clone()), true));
+            }
+            for target in exports.get(scope.id.as_str()).into_iter().flatten() {
+                pending.push_back((scope, Some(target.name.to_ascii_lowercase()), false));
+            }
+            for u in &scope.uses {
+                if let Some(module) = (!u.intrinsic)
+                    .then(|| self.module(scope, &u.module))
+                    .flatten()
+                {
+                    dependents
+                        .entry(module.id.as_str())
+                        .or_default()
+                        .push((scope, u));
+                } else if u.only {
+                    for name in u.names.keys() {
+                        pending.push_back((scope, Some(name.clone()), true));
+                    }
+                } else {
+                    pending.push_back((scope, None, true));
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        while let Some((module, name, opaque)) = pending.pop_front() {
+            if let Some(name) = &name {
+                if !*module
+                    .visibility
+                    .get(name)
+                    .unwrap_or(&!module.private_default)
+                {
+                    continue;
+                }
+                if opaque {
+                    result
+                        .names
+                        .entry(module.id.as_str())
+                        .or_default()
+                        .insert(name.clone());
+                }
+            } else if module.private_default {
+                // An unknown import cannot escape a PRIVATE module except under
+                // an explicitly PUBLIC name. Preserve that restriction downstream.
+                for (name, public) in &module.visibility {
+                    if *public {
+                        pending.push_back((module, Some(name.clone()), true));
+                    }
+                }
+                continue;
+            } else {
+                result.wildcard.insert(module.id.as_str());
+            }
+            if !seen.insert((module.id.as_str(), name.clone())) {
+                continue;
+            }
+            for (importer, u) in dependents.get(module.id.as_str()).into_iter().flatten() {
+                for (local, original) in &u.names {
+                    if name.as_ref().map_or(true, |name| name == original) {
+                        pending.push_back((*importer, Some(local.clone()), true));
+                    }
+                }
+                if !u.only
+                    && !name.as_ref().is_some_and(|name| {
+                        u.names
+                            .iter()
+                            .any(|(local, original)| local != original && original == name)
+                    })
+                {
+                    pending.push_back((*importer, name.clone(), true));
+                }
+            }
+        }
+        result
     }
     fn projects_for(&self, source: &Scope) -> Vec<String> {
         self.projects

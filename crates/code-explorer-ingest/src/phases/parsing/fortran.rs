@@ -14,6 +14,12 @@ fn free_form(source: &str) -> Result<String, String> {
             lines.push(String::new());
             continue;
         }
+        if line.trim_start().starts_with('#') {
+            return Err(format!(
+                "line {}: CPP directive in fixed form is unsupported",
+                row + 1
+            ));
+        }
         if b.iter().take(6).any(|b| !b.is_ascii() || *b == b'\t') {
             return Err(format!(
                 "line {}: non-ASCII/tab in fixed columns 1-6",
@@ -26,8 +32,10 @@ fn free_form(source: &str) -> Result<String, String> {
         let body = if line.len() <= 6 {
             ""
         } else {
-            line.get(6..line.len().min(72))
-                .ok_or_else(|| format!("line {}: non-ASCII across fixed column 72", row + 1))?
+            // The reader has decoded legacy encodings to UTF-8. Physical
+            // columns count characters, not the bytes of the decoded string.
+            let end = line.char_indices().nth(72).map_or(line.len(), |(i, _)| i);
+            &line[6..end]
         };
         let continuation = b.get(5).is_some_and(|b| !matches!(b, b' ' | b'0'));
         if continuation {
@@ -86,6 +94,10 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
             Ok(s) => s,
             Err(reason) => {
                 warn!("Fortran unsupported layout {}: {reason}", file.path);
+                out.extracted.legacy.diagnostics.push((
+                    file.path.clone(),
+                    format!("Fortran unsupported layout: {reason}"),
+                ));
                 return out;
             }
         }
@@ -99,9 +111,17 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
     parser.set_timeout_micros(2_000_000);
     let Some(tree) = parser.parse(&source, None) else {
         warn!("Fortran parse timed out: {}", file.path);
+        out.extracted
+            .legacy
+            .diagnostics
+            .push((file.path.clone(), "Fortran parse timed out".into()));
         return out;
     };
     if tree.root_node().has_error() {
+        out.extracted.legacy.diagnostics.push((
+            file.path.clone(),
+            "Fortran partial syntax tree; error subtrees skipped".into(),
+        ));
         warn!(
             "Fortran partial syntax tree: {}; error subtrees skipped",
             file.path
@@ -172,12 +192,56 @@ fn visit(
         return;
     }
     match n.kind() {
-        "comment"
-        | "string_literal"
-        | "interface"
-        | "derived_type_definition"
-        | "preproc_def"
-        | "preproc_function_def" => return,
+        "comment" | "string_literal" | "preproc_def" | "preproc_function_def" => return,
+        "interface" => {
+            // Generic dispatch is unsupported, but its name still hides globals.
+            if let Some(name) = child(n, "interface_statement")
+                .filter(|header| !header.has_error())
+                .and_then(|header| child(header, "name"))
+            {
+                out.extracted.legacy.scopes[scope]
+                    .variables
+                    .insert(text(name, source).to_ascii_lowercase(), None);
+            }
+            return;
+        }
+        "common_statement" => {
+            for part in children(n) {
+                let declarations = if part.kind() == "variable_group" {
+                    children(part)
+                } else {
+                    vec![part]
+                };
+                for declaration in declarations {
+                    // The COMMON block's own name is a `name`, not a variable.
+                    if matches!(
+                        declaration.kind(),
+                        "identifier" | "sized_declarator" | "coarray_declarator"
+                    ) {
+                        if let Some(name) = first_name(declaration) {
+                            out.extracted.legacy.scopes[scope]
+                                .variables
+                                .insert(text(name, source).to_ascii_lowercase(), None);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        "derived_type_definition" => {
+            if let Some(header) = child(n, "derived_type_statement").filter(|h| !h.has_error()) {
+                if let Some(name) = child(header, "type_name") {
+                    let name = text(name, source).to_ascii_lowercase();
+                    let s = &mut out.extracted.legacy.scopes[scope];
+                    s.variables.insert(name.clone(), None);
+                    if let Some(access) = header.child_by_field_name("access") {
+                        s.visibility
+                            .insert(name, text(access, source).eq_ignore_ascii_case("public"));
+                    }
+                }
+            }
+            return;
+        }
         "module" | "program" | "subroutine" | "function" => {
             let header_kind = format!("{}_statement", n.kind());
             let Some(header) = child(n, &header_kind).filter(|h| !h.has_error()) else {
@@ -270,6 +334,17 @@ fn visit(
             let external = raw
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .any(|s| s == "external");
+            let access = children(n).into_iter().find_map(|a| {
+                let value = text(a, source);
+                if a.kind() == "type_qualifier"
+                    && (value.eq_ignore_ascii_case("private")
+                        || value.eq_ignore_ascii_case("public"))
+                {
+                    Some(value.eq_ignore_ascii_case("public"))
+                } else {
+                    None
+                }
+            });
             let mut cursor = n.walk();
             let decls: Vec<_> = n
                 .children_by_field_name("declarator", &mut cursor)
@@ -278,6 +353,9 @@ fn visit(
                 if let Some(id) = first_name(decl) {
                     let name = text(id, source).to_ascii_lowercase();
                     let s = &mut out.extracted.legacy.scopes[scope];
+                    if let Some(public) = access {
+                        s.visibility.insert(name.clone(), public);
+                    }
                     if external && !s.dummy.contains(&name) {
                         s.variables.remove(&name);
                         s.externals.insert(name);

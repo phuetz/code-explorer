@@ -338,6 +338,7 @@ pub async fn run(
                 storage_paths.storage_path.join("analyze.json"),
                 serde_json::to_vec_pretty(&serde_json::json!({
                     "parsed_files": result.parsed_files,
+                    "parse_diagnostics": result.parse_diagnostics,
                     "total_files": result.total_file_count,
                     "duration_ms": result.total_duration_ms,
                     "fallback_reason": result.incremental_fallback,
@@ -354,6 +355,15 @@ pub async fn run(
             println!("\nIndexing complete!");
             println!("  Files:       {}", result.total_file_count);
             println!("  Parsed:      {}", result.parsed_files);
+            if !result.parse_diagnostics.is_empty() {
+                println!(
+                    "  Parse diagnostics: {} (details in .codeexplorer/analyze.json)",
+                    result.parse_diagnostics.len()
+                );
+                for (file, reason) in result.parse_diagnostics.iter().take(10) {
+                    println!("    {file}: {reason}");
+                }
+            }
             println!("  Nodes:       {}", result.graph.node_count());
             super::utils::warn_if_no_symbols(&result.graph);
             println!("  Edges:       {}", result.graph.relationship_count());

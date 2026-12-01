@@ -22,6 +22,8 @@ pub struct PipelineResult {
     pub graph: KnowledgeGraph,
     /// Files actually passed to tree-sitter in this run.
     pub parsed_files: usize,
+    /// VB6, VBA and Fortran parser diagnostics, including cached diagnostics.
+    pub parse_diagnostics: Vec<(String, String)>,
     pub incremental_fallback: Option<String>,
     pub local_enrichments:
         std::collections::BTreeMap<String, phases::local_enrichment::LocalPhaseStats>,
@@ -631,6 +633,7 @@ pub(crate) fn run_local_pipeline(
     Ok(PipelineResult {
         graph,
         parsed_files,
+        parse_diagnostics: extracted.legacy.diagnostics,
         incremental_fallback,
         local_enrichments: local_enrichment.counts,
         repo_path: repo_path_str,
