@@ -204,7 +204,7 @@ The knowledge graph contains 50+ node types:
 ## Tips
 
 - The `.codeexplorer/` directory in the repo root holds the serialized graph (`graph.bin`), `meta.json`, and `metrics.json` (index timing/throughput).
-- Supports 14 languages: JS, TS, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Razor.
+- Supports 17 languages: JS, TS, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, and Razor, plus experimental fixed-format COBOL, VB6/VBA, and Fortran.
 - Skips `obj/` and `bin/` by default, and `packages/` in NuGet checkouts. Use `.gitignore` or `--exclude node_modules` to omit `node_modules/`.
 - Use `--skip-git` for non-git folders; `hotspots`/`coupling`/`ownership` return empty there (expected).
 - All `--json` flags output machine-readable JSON.
