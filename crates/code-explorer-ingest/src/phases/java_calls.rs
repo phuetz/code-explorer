@@ -554,8 +554,7 @@ fn summarize_type(
 pub(super) fn summarize(
     file: &FileEntry,
     tree: &Tree,
-    matched_calls: &[(Node<'_>, &str)],
-    extracted: &mut Vec<ExtractedCall>,
+    extracted: Option<&mut Vec<ExtractedCall>>,
 ) -> FileSummary {
     let root = tree.root_node();
     let source = file.content.as_str();
@@ -617,8 +616,8 @@ pub(super) fn summarize(
         possible_bindings: HashMap::new(),
     };
     let mut invocations = Vec::new();
-    let mut callers = HashMap::new();
-    let mut caller_ids = HashMap::new();
+    let mut caller_ids = vec![generate_id("File", &file.path)];
+    let mut call_sites = Vec::new();
     walk(tree, |n, parent, scope| match n.kind() {
         "method_declaration" | "constructor_declaration" | "lambda_expression" => {
             let label = match n.kind() {
@@ -629,30 +628,34 @@ pub(super) fn summarize(
             if n.kind() != "lambda_expression" {
                 scope.method = Some(n);
             }
-            if !matched_calls.is_empty() {
+            if extracted.is_some() {
                 if let Some(id) =
                     super::parsing::find_function_like_name_node(&n).and_then(|id| text(id, source))
                 {
-                    scope.caller = Some(n.start_byte());
-                    caller_ids.insert(
-                        n.start_byte(),
-                        generate_id(label, &format!("{}:{id}", file.path)),
-                    );
+                    scope.caller = Some(caller_ids.len());
+                    caller_ids.push(generate_id(label, &format!("{}:{id}", file.path)));
                 }
             }
         }
         "method_invocation" | "object_creation_expression" => {
-            let called = if n.kind() == "method_invocation" {
-                name(n, source)
+            let method = n.kind() == "method_invocation";
+            let called = if method {
+                n.child_by_field_name("name")
             } else {
-                n.child_by_field_name("type").and_then(|t| text(t, source))
+                n.child_by_field_name("type")
             };
-            if let Some(called) = called {
+            if let Some((id, called)) = called.and_then(|id| Some((id, text(id, source)?))) {
                 invocations.push((n, called, scope.owner, scope.method));
-                if let Some(caller) = scope.caller {
-                    if !matched_calls.is_empty() {
-                        callers.insert(n.id(), caller);
-                    }
+                if extracted.is_some()
+                    && (method && id.kind() == "identifier"
+                        || !method && id.kind() == "type_identifier")
+                {
+                    call_sites.push((
+                        id.start_byte(),
+                        n.start_byte(),
+                        called,
+                        scope.caller.unwrap_or(0),
+                    ));
                 }
             }
         }
@@ -695,22 +698,24 @@ pub(super) fn summarize(
         }
         _ => {}
     });
-    let file_id = generate_id("File", &file.path);
-    for &(node, called) in matched_calls {
-        let source_id = callers
-            .get(&node.id())
-            .and_then(|caller| caller_ids.get(caller))
-            .unwrap_or(&file_id);
-        extracted.push(ExtractedCall {
-            file_path: file.path.clone(),
-            called_name: called.to_owned(),
-            source_id: source_id.clone(),
-            arg_count: None,
-            call_form: CallForm::Free,
-            receiver_name: None,
-            receiver_type_name: None,
-            start_byte: Some(node.start_byte()),
-        });
+    if let Some(extracted) = extracted {
+        // The query emits each match when it reaches the name. An outer
+        // invocation can start before the name of its chained receiver.
+        call_sites.sort_unstable_by_key(|site| site.0);
+        extracted.extend(
+            call_sites
+                .into_iter()
+                .map(|(_, start, called, caller)| ExtractedCall {
+                    file_path: file.path.clone(),
+                    called_name: called.to_owned(),
+                    source_id: caller_ids[caller].clone(),
+                    arg_count: None,
+                    call_form: CallForm::Free,
+                    receiver_name: None,
+                    receiver_type_name: None,
+                    start_byte: Some(start),
+                }),
+        );
     }
     // Bindings in unsupported syntactic roles anywhere in the method can
     // shadow a receiver, including after the call. Classify after the walk.
@@ -880,12 +885,8 @@ impl<'a> JavaIndex<'a> {
             .par_iter()
             .filter(|f| f.path.ends_with(".java") && !prepared.contains_key(&f.path))
             .map_init(java_parser, |parser, file| {
-                parse(parser, &file.content).map(|tree| {
-                    (
-                        file.path.clone(),
-                        summarize(file, &tree, &[], &mut Vec::new()),
-                    )
-                })
+                parse(parser, &file.content)
+                    .map(|tree| (file.path.clone(), summarize(file, &tree, None)))
             })
             .flatten()
             .collect();

@@ -355,7 +355,20 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         std::sync::OnceLock::new();
     let local_query;
     let compiled = if lang == SupportedLanguage::Java {
-        JAVA_QUERY.get_or_init(|| Query::new(&ts_language, query_str))
+        JAVA_QUERY.get_or_init(|| {
+            let mut query = Query::new(&ts_language, query_str)?;
+            // The Java scope walk extracts calls and their lexical callers together.
+            if let Some(call) = query.capture_index_for_name("call") {
+                for pattern in 0..query.pattern_count() {
+                    if query.capture_quantifiers(pattern)[call as usize]
+                        != tree_sitter::CaptureQuantifier::Zero
+                    {
+                        query.disable_pattern(pattern);
+                    }
+                }
+            }
+            Ok(query)
+        })
     } else {
         local_query = Query::new(&ts_language, query_str);
         &local_query
@@ -381,43 +394,20 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     let mut relationships: Vec<GraphRelationship> = Vec::new();
     let mut extracted = ExtractedData::default();
 
-    // Build a capture index for fast lookup: capture_name -> index
-    // Execute query
-    let java_capture = if lang == SupportedLanguage::Java {
-        query
-            .capture_index_for_name("call")
-            .zip(query.capture_index_for_name("call.name"))
-    } else {
-        None
-    };
-    let mut java_calls = Vec::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(query, tree.root_node(), content_bytes);
+    let mut captures: HashMap<&str, (&str, tree_sitter::Node)> = HashMap::new();
+    let mut multi_captures: HashMap<&str, Vec<&str>> = HashMap::new();
 
     while let Some(m) = matches.next() {
-        // Keep query order; Java assigns callers from lexical scope while
-        // the same tree is still live.
-        if let Some((site, name)) = java_capture {
-            if let Some(call) = m.captures.iter().find(|c| c.index == site) {
-                if let Some(called) = m
-                    .captures
-                    .iter()
-                    .find(|c| c.index == name)
-                    .and_then(|c| file.content.get(c.node.byte_range()))
-                {
-                    java_calls.push((call.node, called));
-                }
-                continue;
-            }
-        }
         // Collect captures for this match into a map: capture_name -> text.
         // We also collect multi-value captures separately for capture names
         // where one match legitimately produces several captures (e.g.
         // `class Foo implements IBar, IBaz` emits multiple
         // `@heritage.implements` captures in a single match — `HashMap::insert`
         // would silently keep only the last one).
-        let mut captures: HashMap<&str, (&str, tree_sitter::Node)> = HashMap::new();
-        let mut multi_captures: HashMap<&str, Vec<&str>> = HashMap::new();
+        captures.clear();
+        multi_captures.clear();
         for capture in m.captures {
             let Some(name) = capture_names.get(capture.index as usize) else {
                 continue;
@@ -514,7 +504,7 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         java: (lang == SupportedLanguage::Java).then(|| {
             Box::new((
                 file.path.clone(),
-                super::java_calls::summarize(file, &tree, &java_calls, &mut extracted.calls),
+                super::java_calls::summarize(file, &tree, Some(&mut extracted.calls)),
             ))
         }),
         nodes,
@@ -1439,10 +1429,11 @@ fn find_enclosing_class_id(
         // are shared across C#, Java, TS/JS, Kotlin, PHP, Swift — no duplicates needed
     ];
 
+    let is_script = is_script_path(file_path);
     let mut cursor = node.parent();
     while let Some(ancestor) = cursor {
         let kind = ancestor.kind();
-        if is_script_path(file_path) {
+        if is_script {
             if kind == "object" {
                 return None;
             }
@@ -2440,6 +2431,46 @@ pub fn build_symbol_table(graph: &KnowledgeGraph, table: &mut SymbolTable) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_scope_walk_keeps_the_call_query_order_and_offsets() {
+        let language = SupportedLanguage::Java;
+        let source = "class App { void run() { first().outer(inner().next(), new Box(arg())); new Box<String>(); new a.Box(); new Box() { void nested() { nestedCall(); } }.end(); } }";
+        let file = FileEntry {
+            path: "App.java".into(),
+            content: source.into(),
+            size: source.len(),
+            language: Some(language),
+        };
+        let grammar = grammar::get_language(language);
+        let mut parser = Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let query = Query::new(
+            &grammar,
+            code_explorer_lang::registry::get_provider(language).tree_sitter_queries(),
+        )
+        .unwrap();
+        let site = query.capture_index_for_name("call").unwrap();
+        let name = query.capture_index_for_name("call.name").unwrap();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
+        let mut expected = Vec::new();
+        while let Some(m) = matches.next() {
+            if let Some(call) = m.captures.iter().find(|c| c.index == site) {
+                let id = m.captures.iter().find(|c| c.index == name).unwrap().node;
+                expected.push((call.node.start_byte(), &source[id.byte_range()]));
+            }
+        }
+        let parsed = parse_single_file(&file, language);
+        let actual: Vec<_> = parsed
+            .extracted
+            .calls
+            .iter()
+            .map(|c| (c.start_byte.unwrap(), c.called_name.as_str()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn test_count_parameters_empty() {
