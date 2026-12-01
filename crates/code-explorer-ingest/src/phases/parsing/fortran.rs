@@ -14,7 +14,8 @@ fn free_form(source: &str) -> Result<String, String> {
             lines.push(String::new());
             continue;
         }
-        if line.trim_start().starts_with('#') {
+        // Only column 6 denotes continuation. Indented CPP is unsupported too.
+        if line.trim_start().starts_with('#') && b.get(5) != Some(&b'#') {
             return Err(format!(
                 "line {}: CPP directive in fixed form is unsupported",
                 row + 1

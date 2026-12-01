@@ -733,3 +733,399 @@ async fn fortran_opaque_reexports_handle_cycles_missing_modules_and_callable_col
         }
     }
 }
+
+fn bump_helper() -> Vec<(String, String, String, String)> {
+    vec![
+        (
+            "main".into(),
+            "main.f90".into(),
+            "bump".into(),
+            "m.f90".into(),
+        ),
+        (
+            "main".into(),
+            "main.f90".into(),
+            "helper".into(),
+            "helper.f90".into(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn fortran_standard_and_unknown_reexports_keep_unambiguous_calls() {
+    // em4/em5/em/em2: a project module that uses a standard or missing module
+    // must not erase its own procedure nor a unique external.
+    for uses in [
+        "use iso_fortran_env",
+        "use iso_c_binding",
+        "use ieee_arithmetic",
+        "use ieee_exceptions",
+        "use ieee_features",
+        "use omp_lib",
+        "use mpi",
+        "use iso_c_binding\n  use omp_lib",
+        "use, intrinsic :: iso_fortran_env",
+    ] {
+        let module = format!(
+            "module m\n  {uses}\ncontains\n  subroutine bump()\n  end subroutine\nend module\n"
+        );
+        let f = Fixture::new(&[
+            ("m.f90", &module),
+            (
+                "main.f90",
+                "subroutine main()\n  use m\n  call bump()\n  call helper()\nend subroutine\n",
+            ),
+            ("helper.f90", "subroutine helper()\nend subroutine\n"),
+        ]);
+        assert_eq!(
+            edges(&f.graph(false).await, RelationshipType::Calls),
+            bump_helper(),
+            "{uses}"
+        );
+    }
+
+    // Direct use of a standard module no longer abstains the whole scope.
+    // A known export still must not fall back to a global homonym.
+    let f = Fixture::new(&[
+        (
+            "main.f90",
+            "subroutine main()\n  use iso_fortran_env\n  real x\n  x = compiler_version()\n  call helper()\nend subroutine\n",
+        ),
+        ("helper.f90", "subroutine helper()\nend subroutine\n"),
+        (
+            "global.f90",
+            "real function compiler_version()\n  compiler_version = 1.0\nend function\n",
+        ),
+    ]);
+    assert_eq!(
+        edges(&f.graph(false).await, RelationshipType::Calls),
+        vec![(
+            "main".into(),
+            "main.f90".into(),
+            "helper".into(),
+            "helper.f90".into()
+        )]
+    );
+
+    // Direct use of a module that is really absent still abstains.
+    let f = Fixture::new(&[
+        (
+            "main.f90",
+            "subroutine main()\n  use mpi\n  call helper()\nend subroutine\n",
+        ),
+        ("helper.f90", "subroutine helper()\nend subroutine\n"),
+    ]);
+    assert!(edges(&f.graph(false).await, RelationshipType::Calls).is_empty());
+
+    // A project module wins over the intrinsic of the same name.
+    let f = Fixture::new(&[
+        (
+            "iso_fortran_env.f90",
+            "module iso_fortran_env\ncontains\n  subroutine bump()\n  end subroutine\nend module\n",
+        ),
+        (
+            "main.f90",
+            "subroutine main()\n  use iso_fortran_env\n  call bump()\n  call helper()\nend subroutine\n",
+        ),
+        ("helper.f90", "subroutine helper()\nend subroutine\n"),
+    ]);
+    assert_eq!(
+        edges(&f.graph(false).await, RelationshipType::Calls),
+        vec![
+            (
+                "main".into(),
+                "main.f90".into(),
+                "bump".into(),
+                "iso_fortran_env.f90".into()
+            ),
+            (
+                "main".into(),
+                "main.f90".into(),
+                "helper".into(),
+                "helper.f90".into()
+            ),
+        ]
+    );
+
+    // Propagated standard names block only themselves.
+    let f = Fixture::new(&[
+        (
+            "m.f90",
+            "module m\n  use iso_fortran_env\ncontains\n  subroutine bump()\n    real x\n    x = compiler_version()\n  end subroutine\nend module\n",
+        ),
+        (
+            "main.f90",
+            "subroutine main()\n  use m\n  real x\n  x = compiler_version()\n  call bump()\n  call helper()\nend subroutine\n",
+        ),
+        ("helper.f90", "subroutine helper()\nend subroutine\n"),
+        (
+            "global.f90",
+            "real function compiler_version()\n  compiler_version = 1.0\nend function\n",
+        ),
+    ]);
+    assert_eq!(
+        edges(&f.graph(false).await, RelationshipType::Calls),
+        bump_helper()
+    );
+
+    let f = Fixture::new(&[
+        (
+            "m.f90",
+            "module m\n  use omp_lib\n  use iso_c_binding\ncontains\n  subroutine bump()\n  end subroutine\nend module\n",
+        ),
+        (
+            "main.f90",
+            "subroutine main()\n  use m\n  real x\n  x = omp_get_wtime()\n  x = c_loc(x)\n  x = c_custom(x)\n  call bump()\n  call helper()\nend subroutine\n",
+        ),
+        ("helper.f90", "subroutine helper()\nend subroutine\n"),
+        (
+            "global.f90",
+            "real function omp_get_wtime()\n  omp_get_wtime = 1.0\nend function\nreal function c_loc(x)\n  real x\n  c_loc = x\nend function\nreal function c_custom(x)\n  real x\n  c_custom = x\nend function\n",
+        ),
+    ]);
+    assert_eq!(
+        edges(&f.graph(false).await, RelationshipType::Calls),
+        vec![
+            bump_helper()[0].clone(),
+            (
+                "main".into(),
+                "main.f90".into(),
+                "c_custom".into(),
+                "global.f90".into()
+            ),
+            bump_helper()[1].clone(),
+        ]
+    );
+
+    // PRIVATE does not reexport the standard names, and does not publish bump
+    // unless it is explicitly public. The external homonym stays available.
+    let f = Fixture::new(&[
+        (
+            "m.f90",
+            "module m\n  use iso_fortran_env\n  private\ncontains\n  subroutine bump()\n  end subroutine\nend module\n",
+        ),
+        (
+            "main.f90",
+            "subroutine main()\n  use m\n  real x\n  x = compiler_version()\n  call helper()\nend subroutine\n",
+        ),
+        ("helper.f90", "subroutine helper()\nend subroutine\n"),
+        (
+            "global.f90",
+            "real function compiler_version()\n  compiler_version = 1.0\nend function\n",
+        ),
+    ]);
+    assert_eq!(
+        edges(&f.graph(false).await, RelationshipType::Calls),
+        vec![
+            (
+                "main".into(),
+                "main.f90".into(),
+                "compiler_version".into(),
+                "global.f90".into()
+            ),
+            (
+                "main".into(),
+                "main.f90".into(),
+                "helper".into(),
+                "helper.f90".into()
+            ),
+        ]
+    );
+
+    // ONLY of a procedure contained in a wildcard module still resolves.
+    let f = Fixture::new(&[
+        (
+            "m.f90",
+            "module m\n  use mpi\ncontains\n  subroutine direct()\n  end subroutine\nend module\n",
+        ),
+        (
+            "main.f90",
+            "subroutine main()\n  use m, only: direct\n  call direct()\n  call helper()\nend subroutine\n",
+        ),
+        ("helper.f90", "subroutine helper()\nend subroutine\n"),
+    ]);
+    assert_eq!(
+        edges(&f.graph(false).await, RelationshipType::Calls),
+        vec![
+            (
+                "main".into(),
+                "main.f90".into(),
+                "direct".into(),
+                "m.f90".into()
+            ),
+            (
+                "main".into(),
+                "main.f90".into(),
+                "helper".into(),
+                "helper.f90".into()
+            ),
+        ]
+    );
+
+    // Homonym: an opaque wildcard and another imported procedure. No link.
+    let f = Fixture::new(&[
+        ("bridge.f90", "module bridge\n  use missing\nend module\n"),
+        (
+            "callable.f90",
+            "module callable\ncontains\n  real function arr(i)\n    integer i\n    arr = i\n  end function\nend module\n",
+        ),
+        (
+            "main.f90",
+            "subroutine main()\n  use bridge\n  use callable\n  real x\n  x = arr(1)\nend subroutine\n",
+        ),
+    ]);
+    assert!(edges(&f.graph(false).await, RelationshipType::Calls).is_empty());
+}
+
+#[tokio::test]
+async fn fortran_fixed_hash_in_column_6_is_a_continuation() {
+    let f = Fixture::new(&[(
+        "a.f",
+        "      subroutine drv()\n      call work(1,\n     #  2)\n      end\n      subroutine work(a, b)\n      end\n",
+    )]);
+    let result = run_pipeline(
+        &f.0,
+        None,
+        PipelineOptions {
+            skip_git: true,
+            include_docs: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        result.parse_diagnostics.is_empty(),
+        "{:?}",
+        result.parse_diagnostics
+    );
+    assert_eq!(
+        edges(&result.graph, RelationshipType::Calls),
+        vec![("drv".into(), "a.f".into(), "work".into(), "a.f".into())]
+    );
+}
+
+#[tokio::test]
+async fn fortran_fixed_indented_cpp_is_rejected_with_persistent_diagnostics() {
+    // Column 6 is covered by the positive continuation test above. Every other
+    // leading position must reject CPP, including directives in the code area.
+    for indent in [6, 7, 12, 0, 1, 2, 3, 4] {
+        let padding = " ".repeat(indent);
+        let source = format!(
+            "      subroutine drv()\n      call work()\n{padding}#ifdef FOO\n      call other()\n{padding}#endif\n      end\n      subroutine work()\n      end\n      subroutine other()\n      end\n"
+        );
+        let f = Fixture::new(&[("a.F", &source)]);
+        for incremental in [false, true] {
+            let result = run_pipeline(
+                &f.0,
+                None,
+                PipelineOptions {
+                    skip_git: true,
+                    include_docs: Some(false),
+                    incremental,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                result.parse_diagnostics,
+                vec![(
+                    "a.F".into(),
+                    "Fortran unsupported layout: line 3: CPP directive in fixed form is unsupported"
+                        .into()
+                )],
+                "# in column {}, incremental={incremental}",
+                indent + 1
+            );
+            assert!(edges(&result.graph, RelationshipType::Calls).is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn fortran_standard_prefix_reexports_respect_transitive_visibility() {
+    for (name, bridge, importer, blocked) in [
+        ("public chain", "use a", "c", true),
+        ("ONLY barrier", "use a, only: anchor", "c", false),
+        ("PRIVATE barrier", "use a\n  private", "c", false),
+        ("direct PRIVATE import", "use a\n  private", "b", false),
+        (
+            "explicit PUBLIC through PRIVATE",
+            "use a\n  private\n  public :: omp_get_wtime",
+            "c",
+            true,
+        ),
+        (
+            "direct explicit PUBLIC through PRIVATE",
+            "use a\n  private\n  public :: omp_get_wtime",
+            "b",
+            true,
+        ),
+    ] {
+        let module_b = format!("module b\n  {bridge}\nend module\n");
+        let main = format!(
+            "subroutine main()\n  use {importer}\n  real x\n  x = omp_get_wtime()\n  call helper()\nend subroutine\n"
+        );
+        let f = Fixture::new(&[
+            (
+                "a.f90",
+                "module a\n  use omp_lib\ncontains\n  subroutine anchor()\n  end subroutine\nend module\n",
+            ),
+            ("b.f90", &module_b),
+            ("c.f90", "module c\n  use b\nend module\n"),
+            ("main.f90", &main),
+            (
+                "global.f90",
+                "real function omp_get_wtime()\n  omp_get_wtime = 1.0\nend function\nsubroutine helper()\nend subroutine\n",
+            ),
+        ]);
+        let mut expected = vec![(
+            "main".into(),
+            "main.f90".into(),
+            "helper".into(),
+            "global.f90".into(),
+        )];
+        if !blocked {
+            expected.push((
+                "main".into(),
+                "main.f90".into(),
+                "omp_get_wtime".into(),
+                "global.f90".into(),
+            ));
+        }
+        for incremental in [false, true] {
+            assert_eq!(
+                edges(&f.graph(incremental).await, RelationshipType::Calls),
+                expected,
+                "{name}, incremental={incremental}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn fortran_standard_renames_release_only_the_original_name() {
+    for (module, original) in [
+        ("omp_lib", "omp_get_wtime"),
+        ("iso_fortran_env", "compiler_version"),
+    ] {
+        let source = format!(
+            "subroutine main()\n  use {module}, local => {original}\n  real x\n  x = {original}()\n  x = local()\nend subroutine\n"
+        );
+        let globals = format!(
+            "real function {original}()\n  {original} = 1.0\nend function\nreal function local()\n  local = 1.0\nend function\n"
+        );
+        let f = Fixture::new(&[("main.f90", &source), ("global.f90", &globals)]);
+        assert_eq!(
+            edges(&f.graph(false).await, RelationshipType::Calls),
+            vec![(
+                "main".into(),
+                "main.f90".into(),
+                original.into(),
+                "global.f90".into()
+            )],
+            "{module}"
+        );
+    }
+}

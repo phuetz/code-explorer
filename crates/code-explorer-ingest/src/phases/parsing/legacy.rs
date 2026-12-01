@@ -149,6 +149,9 @@ pub(super) fn symbol(
 struct OpaqueExports<'a> {
     names: HashMap<&'a str, HashSet<String>>,
     wildcard: HashSet<&'a str>,
+    // Prefixes reexported by a public module (`omp_`, `ieee_`). Not expanded:
+    // the importer blocks any matching name that is not a known procedure.
+    prefixes: HashMap<&'a str, Vec<&'static str>>,
 }
 
 struct Index<'a> {
@@ -157,6 +160,12 @@ struct Index<'a> {
     use_members: HashMap<(&'a str, String, bool), Vec<&'a Scope>>,
     unknown_uses: HashSet<&'a str>,
     unknown_names: HashSet<(&'a str, String)>,
+    // Importer scope → known modules whose reexported names are not all known.
+    wildcard_from: HashMap<&'a str, HashSet<&'a str>>,
+    // Importer scope → prefixes occupied by a standard module used without ONLY.
+    standard_prefixes: HashMap<&'a str, Vec<&'static str>>,
+    // Original name removed by a rename (`local => original`). It is not in scope.
+    renamed_away: HashSet<(&'a str, String)>,
     children: HashMap<(&'a str, String, bool, bool), Vec<&'a Scope>>,
     modules: HashMap<(SupportedLanguage, String, String), Vec<&'a Scope>>,
     globals: HashMap<(SupportedLanguage, String, String, bool), Vec<&'a Scope>>,
@@ -168,6 +177,9 @@ impl<'a> Index<'a> {
             use_members: HashMap::new(),
             unknown_uses: HashSet::new(),
             unknown_names: HashSet::new(),
+            wildcard_from: HashMap::new(),
+            standard_prefixes: HashMap::new(),
+            renamed_away: HashSet::new(),
             scopes: data.scopes.iter().map(|s| (s.id.as_str(), s)).collect(),
             children: HashMap::new(),
             modules: HashMap::new(),
@@ -242,7 +254,18 @@ impl<'a> Index<'a> {
                 } else {
                     index.module(scope, &u.module)
                 };
+                // A project module of the same name wins. `intrinsic` forces the
+                // standard module when we know that module.
+                let standard = module
+                    .is_none()
+                    .then(|| standard_module(&u.module))
+                    .flatten();
                 for (local, original) in &u.names {
+                    if local != original {
+                        index
+                            .renamed_away
+                            .insert((scope.id.as_str(), original.clone()));
+                    }
                     for bare in [false, true] {
                         let key = (scope.id.as_str(), local.clone(), bare);
                         index.use_members.entry(key.clone()).or_default();
@@ -252,62 +275,82 @@ impl<'a> Index<'a> {
                             }
                         }
                     }
+                    // A wildcard module may still contain this procedure. That
+                    // procedure hides the unknown reexport; do not block it.
                     if module.is_some_and(|m| {
                         m.variables.contains_key(original)
-                            || opaque.wildcard.contains(m.id.as_str())
                             || opaque
                                 .names
                                 .get(m.id.as_str())
                                 .is_some_and(|names| names.contains(original))
-                    }) || (module.is_none() && !u.intrinsic)
+                            || (opaque.wildcard.contains(m.id.as_str())
+                                && index.members(m, original, true, false).is_empty()
+                                && index.members(m, original, true, true).is_empty())
+                    }) || (module.is_none() && (!u.intrinsic || standard.is_some()))
                     {
                         index
                             .unknown_names
                             .insert((scope.id.as_str(), local.clone()));
                     }
                 }
-                if !u.only && !u.intrinsic {
-                    if let Some(module) = module {
-                        let hidden: HashSet<_> = u
-                            .names
-                            .iter()
-                            .filter(|(a, b)| a != b)
-                            .map(|(_, b)| b.as_str())
-                            .collect();
-                        // Imported data occupies the same namespace as procedures.
-                        // Keep blockers separate from candidates: a callable from another
-                        // USE must not win over an array/scalar with the same local name.
-                        if opaque.wildcard.contains(module.id.as_str()) {
-                            index.unknown_uses.insert(scope.id.as_str());
+                if u.only {
+                    continue;
+                }
+                let hidden: HashSet<_> = u
+                    .names
+                    .iter()
+                    .filter(|(a, b)| a != b)
+                    .map(|(_, b)| b.as_str())
+                    .collect();
+                if let Some(module) = module {
+                    // Imported data occupies the same namespace as procedures.
+                    // Keep blockers separate from candidates: a callable from another
+                    // USE must not win over an array/scalar with the same local name.
+                    // A wildcard does not blank the importer: its own procedures and
+                    // a unique external stay resolvable. See wildcard_conflicts.
+                    if opaque.wildcard.contains(module.id.as_str()) {
+                        index
+                            .wildcard_from
+                            .entry(scope.id.as_str())
+                            .or_default()
+                            .insert(module.id.as_str());
+                    }
+                    for name in opaque.names.get(module.id.as_str()).into_iter().flatten() {
+                        if !hidden.contains(name.as_str()) {
+                            index
+                                .unknown_names
+                                .insert((scope.id.as_str(), name.clone()));
                         }
-                        for name in opaque.names.get(module.id.as_str()).into_iter().flatten() {
-                            if !hidden.contains(name.as_str()) {
-                                index
-                                    .unknown_names
-                                    .insert((scope.id.as_str(), name.clone()));
+                    }
+                    if !module.private_default {
+                        if let Some(prefixes) = opaque.prefixes.get(module.id.as_str()) {
+                            for prefix in prefixes {
+                                index.add_prefix(scope.id.as_str(), prefix);
                             }
                         }
-                        for target in exports.get(module.id.as_str()).into_iter().flatten() {
-                            let name = target.name.to_ascii_lowercase();
-                            if hidden.contains(name.as_str()) {
-                                continue;
-                            }
+                    }
+                    for target in exports.get(module.id.as_str()).into_iter().flatten() {
+                        let name = target.name.to_ascii_lowercase();
+                        if hidden.contains(name.as_str()) {
+                            continue;
+                        }
+                        insert_unique(
+                            &mut index.use_members,
+                            (scope.id.as_str(), name.clone(), false),
+                            target,
+                        );
+                        if matches!(target.kind.as_str(), "function" | "property_get") {
                             insert_unique(
                                 &mut index.use_members,
-                                (scope.id.as_str(), name.clone(), false),
+                                (scope.id.as_str(), name, true),
                                 target,
                             );
-                            if matches!(target.kind.as_str(), "function" | "property_get") {
-                                insert_unique(
-                                    &mut index.use_members,
-                                    (scope.id.as_str(), name, true),
-                                    target,
-                                );
-                            }
                         }
-                    } else {
-                        index.unknown_uses.insert(scope.id.as_str());
                     }
+                } else if let Some(std) = standard {
+                    index.block_standard(scope.id.as_str(), std, &hidden);
+                } else if !u.intrinsic {
+                    index.unknown_uses.insert(scope.id.as_str());
                 }
             }
         }
@@ -336,20 +379,64 @@ impl<'a> Index<'a> {
                 pending.push_back((scope, Some(target.name.to_ascii_lowercase()), false));
             }
             for u in &scope.uses {
-                if let Some(module) = (!u.intrinsic)
+                let found = (!u.intrinsic)
                     .then(|| self.module(scope, &u.module))
-                    .flatten()
-                {
+                    .flatten();
+                if let Some(module) = found {
                     dependents
                         .entry(module.id.as_str())
                         .or_default()
                         .push((scope, u));
-                } else if u.only {
+                    continue;
+                }
+                let Some(std) = standard_module(&u.module) else {
+                    if u.only {
+                        for name in u.names.keys() {
+                            pending.push_back((scope, Some(name.clone()), true));
+                        }
+                    } else {
+                        pending.push_back((scope, None, true));
+                    }
+                    continue;
+                };
+                // Known standard module, absent from the tree: block its names,
+                // do not mark the whole module as an opaque wildcard.
+                if u.only {
                     for name in u.names.keys() {
                         pending.push_back((scope, Some(name.clone()), true));
                     }
-                } else {
-                    pending.push_back((scope, None, true));
+                    continue;
+                }
+                if let Some(prefix) = std.prefix {
+                    if scope.private_default {
+                        for (name, public) in &scope.visibility {
+                            if *public && name.starts_with(prefix) {
+                                pending.push_back((scope, Some(name.clone()), true));
+                            }
+                        }
+                    } else {
+                        let slot = result.prefixes.entry(scope.id.as_str()).or_default();
+                        if !slot.contains(&prefix) {
+                            slot.push(prefix);
+                        }
+                    }
+                }
+                for name in std.names {
+                    pending.push_back((scope, Some((*name).to_string()), true));
+                }
+            }
+        }
+        propagate_prefixes(&self.scopes, &dependents, &mut result.prefixes);
+        // A PRIVATE bridge can explicitly reexport individual imported names.
+        // Turn incoming prefixes into named blockers for these PUBLIC exports;
+        // the worklist below then propagates them with ordinary visibility.
+        for (id, prefixes) in &result.prefixes {
+            let module = self.scopes[id];
+            if module.private_default {
+                for (name, public) in &module.visibility {
+                    if *public && prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+                        pending.push_back((module, Some(name.clone()), true));
+                    }
                 }
             }
         }
@@ -493,7 +580,15 @@ impl<'a> Index<'a> {
                 .use_members
                 .get(&(scope.id.as_str(), name.clone(), call.bare))
             {
+                // Another wildcard import may export the same name. The
+                // wildcard module's own procedure is not that collision.
+                if self.wildcard_conflicts(scope.id.as_str(), used) {
+                    return vec![];
+                }
                 return used.clone();
+            }
+            if self.blocked_by_standard(scope.id.as_str(), &name) {
+                return vec![];
             }
             let Some(parent) = scope.parent.as_deref().and_then(|p| self.scopes.get(p)) else {
                 break;
@@ -528,6 +623,49 @@ impl<'a> Index<'a> {
         candidates.sort_by_key(|s| &s.id);
         candidates.dedup_by_key(|s| &s.id);
         candidates
+    }
+
+    fn add_prefix(&mut self, scope: &'a str, prefix: &'static str) {
+        let slot = self.standard_prefixes.entry(scope).or_default();
+        if !slot.contains(&prefix) {
+            slot.push(prefix);
+        }
+    }
+
+    fn block_standard(&mut self, scope: &'a str, std: StandardModule, hidden: &HashSet<&str>) {
+        if let Some(prefix) = std.prefix {
+            self.add_prefix(scope, prefix);
+        }
+        for name in std.names {
+            if !hidden.contains(name) {
+                self.unknown_names.insert((scope, (*name).to_string()));
+            }
+        }
+    }
+
+    fn blocked_by_standard(&self, scope: &str, name: &str) -> bool {
+        if self.renamed_away.contains(&(scope, name.to_string())) {
+            return false;
+        }
+        self.standard_prefixes
+            .get(scope)
+            .is_some_and(|prefixes| prefixes.iter().any(|prefix| name.starts_with(prefix)))
+    }
+
+    // True when an imported wildcard module does not itself contain every
+    // candidate. That module may still reexport the name, so the candidate
+    // from another USE is not unique. Empty candidate lists stay empty.
+    fn wildcard_conflicts(&self, scope: &str, used: &[&'a Scope]) -> bool {
+        if used.is_empty() {
+            return false;
+        }
+        let Some(wild) = self.wildcard_from.get(scope) else {
+            return false;
+        };
+        wild.iter().any(|module_id| {
+            used.iter()
+                .all(|target| target.parent.as_deref() != Some(*module_id))
+        })
     }
 }
 // Two candidates are enough to prove ambiguity. Lookup cost never grows with
@@ -741,6 +879,171 @@ fn vb_projects(repo: &std::path::Path, data: &LegacyData) -> HashMap<String, Vec
         projects.dedup();
     }
     result
+}
+
+struct StandardModule {
+    prefix: Option<&'static str>,
+    names: &'static [&'static str],
+}
+
+// Public names of intrinsic modules that are not in the indexed tree.
+// `omp_` and `ieee_` cover every public name of those modules. `c_` is too
+// wide for iso_c_binding, so that module lists its names. A project module
+// of the same name stays preferred unless the USE says `intrinsic`.
+fn standard_module(name: &str) -> Option<StandardModule> {
+    let lower = name.to_ascii_lowercase();
+    if lower == "iso_fortran_env" {
+        return Some(StandardModule {
+            prefix: None,
+            names: ISO_FORTRAN_ENV,
+        });
+    }
+    if lower == "iso_c_binding" {
+        return Some(StandardModule {
+            prefix: None,
+            names: ISO_C_BINDING,
+        });
+    }
+    if matches!(
+        lower.as_str(),
+        "ieee_arithmetic" | "ieee_exceptions" | "ieee_features"
+    ) {
+        return Some(StandardModule {
+            prefix: Some("ieee_"),
+            names: &[],
+        });
+    }
+    if lower == "omp_lib" {
+        return Some(StandardModule {
+            prefix: Some("omp_"),
+            names: &[],
+        });
+    }
+    None
+}
+
+const ISO_FORTRAN_ENV: &[&str] = &[
+    "atomic_int_kind",
+    "atomic_logical_kind",
+    "character_kinds",
+    "character_storage_size",
+    "compiler_options",
+    "compiler_version",
+    "error_unit",
+    "file_storage_size",
+    "input_unit",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "integer_kinds",
+    "iostat_end",
+    "iostat_eor",
+    "iostat_inquire_internal_unit",
+    "logical_kinds",
+    "numeric_storage_size",
+    "output_unit",
+    "real16",
+    "real32",
+    "real64",
+    "real128",
+    "real_kinds",
+    "stat_failed_image",
+    "stat_locked",
+    "stat_locked_other_image",
+    "stat_stopped_image",
+    "stat_unlocked",
+    "stat_unlocked_failed_image",
+];
+
+const ISO_C_BINDING: &[&str] = &[
+    "c_alert",
+    "c_associated",
+    "c_backspace",
+    "c_bool",
+    "c_carriage_return",
+    "c_char",
+    "c_double",
+    "c_double_complex",
+    "c_f_pointer",
+    "c_f_procpointer",
+    "c_float",
+    "c_float_complex",
+    "c_form_feed",
+    "c_funloc",
+    "c_funptr",
+    "c_horizontal_tab",
+    "c_int",
+    "c_int16_t",
+    "c_int32_t",
+    "c_int64_t",
+    "c_int8_t",
+    "c_int_fast16_t",
+    "c_int_fast32_t",
+    "c_int_fast64_t",
+    "c_int_fast8_t",
+    "c_int_least16_t",
+    "c_int_least32_t",
+    "c_int_least64_t",
+    "c_int_least8_t",
+    "c_intmax_t",
+    "c_intptr_t",
+    "c_loc",
+    "c_long",
+    "c_long_double",
+    "c_long_double_complex",
+    "c_long_long",
+    "c_new_line",
+    "c_null_char",
+    "c_null_funptr",
+    "c_null_ptr",
+    "c_ptr",
+    "c_ptrdiff_t",
+    "c_short",
+    "c_signed_char",
+    "c_size_t",
+    "c_sizeof",
+    "c_vertical_tab",
+];
+
+fn propagate_prefixes<'a>(
+    scopes: &HashMap<&'a str, &'a Scope>,
+    dependents: &HashMap<&str, Vec<(&'a Scope, &Use)>>,
+    prefixes: &mut HashMap<&'a str, Vec<&'static str>>,
+) {
+    loop {
+        let mut extra: Vec<(&'a str, &'static str)> = Vec::new();
+        for (source, prefs) in prefixes.iter() {
+            if scopes
+                .get(source)
+                .is_some_and(|module| module.private_default)
+            {
+                continue;
+            }
+            for (importer, u) in dependents.get(source).into_iter().flatten() {
+                if u.only {
+                    continue;
+                }
+                for prefix in prefs {
+                    let already = prefixes
+                        .get(importer.id.as_str())
+                        .is_some_and(|have| have.contains(prefix));
+                    if !already {
+                        extra.push((importer.id.as_str(), *prefix));
+                    }
+                }
+            }
+        }
+        if extra.is_empty() {
+            break;
+        }
+        for (id, prefix) in extra {
+            let slot = prefixes.entry(id).or_default();
+            if !slot.contains(&prefix) {
+                slot.push(prefix);
+            }
+        }
+    }
 }
 
 fn intrinsic(name: &str) -> bool {

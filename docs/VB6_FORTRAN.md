@@ -13,8 +13,10 @@ version du binaire ; les résultats de parsing sérialisés conservent désormai
   exigent `VERSION 1.0 CLASS` ou un attribut syntaxique `VB_Name` à valeur chaîne :
   les classes Apex et LaTeX ne deviennent pas des classes VB6. Un `.cls` copié
   depuis l'éditeur VBA sans cet en-tête est aussi ignoré, avec un diagnostic
-  persistant dans le résumé et `analyze.json`. Ajouter l'en-tête d'export permet
-  de l'indexer. Les contrôles du designer ne
+  persistant dans le résumé et `analyze.json`. Le même diagnostic, dont le
+  libellé dit « VB6 », est émis pour un `.cls` Apex ou LaTeX : le résumé les
+  compte, et `analyze.json` en garde une entrée chacun. Ajouter l'en-tête
+  d'export permet d'indexer un vrai fichier VB. Les contrôles du designer ne
   sont pas des appels. Deux grammaires amont, VB6 et VBA, partagent le contrat AST ;
   en cas d'erreur VB6, VBA est essayé et retenu s'il contient moins d'erreurs.
 - VB : appels avec/sans `Call`, fonctions sans parenthèses, noms qualifiés par
@@ -38,8 +40,23 @@ version du binaire ; les résultats de parsing sérialisés conservent désormai
   homonymes globaux, sans résolution du dispatch ni du stockage partagé.
   Les noms réexportés transitivement par USE sont propagés comme bloqueurs :
   aucune cible appelable n'est inventée pour ces noms. ONLY, renommages et
-  visibilité sont conservés. Un module absent dont les exports sont inconnus
-  entraîne une abstention conservatrice, éventuellement plus large que nécessaire.
+  visibilité sont conservés. Un module standard absent du dépôt
+  (`iso_fortran_env`, `iso_c_binding`, `ieee_arithmetic`, `ieee_exceptions`,
+  `ieee_features`, `omp_lib`) n'est pas un module inconnu, même sans le mot-clé
+  `intrinsic` : ses noms publics connus occupent la portée et ne l'effacent pas.
+  Un module du projet qui porte le même nom reste prioritaire, sauf
+  `use, intrinsic ::`. `omp_lib_kinds` n'est pas dans cette liste. Un module
+  vraiment absent (`mpi`, autre) réexporté sans ONLY ne bascule plus toute la
+  portée importatrice : les procédures de ce module connu, et une routine
+  externe sans autre candidat, restent liées. Un homonyme aussi fourni par un
+  autre module importé reste sans lien. L'usage direct, sans ONLY, d'un module
+  vraiment absent abstient encore toute la portée. `ieee_` et `omp_` bloquent
+  tout nom de cette forme, un peu au-delà des exports réels de chaque module.
+  Une chaîne de réexports conserve les bloqueurs `ieee_` et `omp_` ; ONLY ou
+  PRIVATE empêche leur propagation globale. Un nom explicitement PUBLIC reste
+  néanmoins bloqué à travers un module intermédiaire PRIVATE.
+  `iso_fortran_env` et `iso_c_binding` ont une liste fixe : un nom absent de
+  cette liste peut encore être lié à un homonyme externe unique.
 - Les tableaux, arguments procédures, pointeurs de procédures et variables
   opaques empêchent les liens hasardeux. Une liste explicite d'intrinsèques
   numériques/tableaux/chaînes empêche les collisions communes avec des routines
@@ -96,9 +113,12 @@ La liste d'intrinsèques est conservatrice et non exhaustive. Les routines exter
 sans déclaration EXTERNAL et déclarées comme scalaires peuvent rester sans lien.
 Les tabulations dans les six premières colonnes, labels fixes invalides et
 continuations de littéraux caractères sont refusés avec un diagnostic de ligne.
-Cela comprend les directives CPP en format fixe (`.F`) et les sources libres
-portant une extension fixe (`.f`) : le format n'est pas deviné. Ces refus sont
-visibles dans le bilan ; ils ne font pas disparaître silencieusement le fichier.
+Cela comprend les directives CPP dont le premier caractère non blanc est `#`,
+y compris les directives indentées en colonne 7 ou au-delà (souvent un `.F`),
+et les sources libres portant une extension fixe (`.f`) : le format n'est pas
+deviné. Seul un `#` en colonne 6 reste une continuation du format fixe, pas une
+directive. Ces refus sont visibles dans le bilan ; ils ne font pas disparaître
+silencieusement le fichier.
 Pas de conversion EBCDIC ni de dialectes propriétaires ; pas de format fixe à 132
 colonnes. Une absence de lien ne prouve pas qu'une routine est morte.
 
