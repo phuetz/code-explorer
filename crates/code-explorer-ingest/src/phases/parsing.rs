@@ -94,8 +94,10 @@ pub struct ExtractedHeritage {
 }
 
 /// Result of parsing a single file (graph nodes + extracted data).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct FileParsed {
+    #[serde(skip)]
+    java: Option<Box<(String, super::java_calls::FileSummary)>>,
     nodes: Vec<GraphNode>,
     relationships: Vec<GraphRelationship>,
     extracted: ExtractedData,
@@ -147,6 +149,7 @@ pub(crate) fn parse_files_cached(
     files: &[FileEntry],
     storage: &std::path::Path,
     incremental: bool,
+    java_files: &mut HashMap<String, super::java_calls::FileSummary>,
 ) -> Result<(ExtractedData, usize, Option<String>), crate::IngestError> {
     // Keeping a second copy of every parsed node/call for incremental runs
     // dominates memory on large repositories. Bound the source represented by
@@ -198,6 +201,7 @@ pub(crate) fn parse_files_cached(
                 .collect();
             parsed_files += batch.len();
             for result in batch {
+                java_files.extend(result.java.map(|file| *file));
                 for node in result.nodes {
                     graph.add_node(node);
                 }
@@ -307,6 +311,7 @@ pub(crate) fn parse_files_cached(
     // Keep exactly the same merge order as full parsing, including collisions.
     for file in files {
         if let Some((_, result)) = results.remove(&file.path) {
+            java_files.extend(result.java.map(|file| *file));
             for node in result.nodes {
                 graph.add_node(node);
             }
@@ -329,27 +334,28 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     let mut parser = Parser::new();
     if parser.set_language(&ts_language).is_err() {
         warn!("Failed to set language for {}", file.path);
-        return FileParsed {
-            nodes: Vec::new(),
-            relationships: Vec::new(),
-            extracted: ExtractedData::default(),
-        };
+        return FileParsed::default();
     }
 
     let tree = match parser.parse(&file.content, None) {
         Some(t) => t,
         None => {
             warn!("Failed to parse {}", file.path);
-            return FileParsed {
-                nodes: Vec::new(),
-                relationships: Vec::new(),
-                extracted: ExtractedData::default(),
-            };
+            return FileParsed::default();
         }
     };
 
     // Compile query
-    let query = match Query::new(&ts_language, query_str) {
+    static JAVA_QUERY: std::sync::OnceLock<Result<Query, tree_sitter::QueryError>> =
+        std::sync::OnceLock::new();
+    let local_query;
+    let compiled = if lang == SupportedLanguage::Java {
+        JAVA_QUERY.get_or_init(|| Query::new(&ts_language, query_str))
+    } else {
+        local_query = Query::new(&ts_language, query_str);
+        &local_query
+    };
+    let query = match compiled {
         Ok(q) => q,
         Err(e) => {
             warn!(
@@ -358,11 +364,7 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
                 lang.as_str(),
                 e
             );
-            return FileParsed {
-                nodes: Vec::new(),
-                relationships: Vec::new(),
-                extracted: ExtractedData::default(),
-            };
+            return FileParsed::default();
         }
     };
 
@@ -376,10 +378,33 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
 
     // Build a capture index for fast lookup: capture_name -> index
     // Execute query
+    let java_capture = if lang == SupportedLanguage::Java {
+        query
+            .capture_index_for_name("call")
+            .zip(query.capture_index_for_name("call.name"))
+    } else {
+        None
+    };
+    let mut java_calls = Vec::new();
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, tree.root_node(), content_bytes);
+    let mut matches = cursor.matches(query, tree.root_node(), content_bytes);
 
     while let Some(m) = matches.next() {
+        // Keep query order; Java assigns callers from lexical scope while
+        // the same tree is still live.
+        if let Some((site, name)) = java_capture {
+            if let Some(call) = m.captures.iter().find(|c| c.index == site) {
+                if let Some(called) = m
+                    .captures
+                    .iter()
+                    .find(|c| c.index == name)
+                    .and_then(|c| file.content.get(c.node.byte_range()))
+                {
+                    java_calls.push((call.node, called));
+                }
+                continue;
+            }
+        }
         // Collect captures for this match into a map: capture_name -> text.
         // We also collect multi-value captures separately for capture names
         // where one match legitimately produces several captures (e.g.
@@ -394,7 +419,9 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
             };
             if let Ok(text) = capture.node.utf8_text(content_bytes) {
                 captures.insert(name, (text, capture.node));
-                multi_captures.entry(name).or_default().push(text);
+                if name.starts_with("heritage.") {
+                    multi_captures.entry(name).or_default().push(text);
+                }
             }
         }
 
@@ -479,6 +506,12 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     }
 
     FileParsed {
+        java: (lang == SupportedLanguage::Java).then(|| {
+            Box::new((
+                file.path.clone(),
+                super::java_calls::summarize(file, &tree, &java_calls, &mut extracted.calls),
+            ))
+        }),
         nodes,
         relationships,
         extracted,
@@ -985,6 +1018,9 @@ fn definition_is_test(
     content: &[u8],
     lang: SupportedLanguage,
 ) -> bool {
+    if !matches!(lang, SupportedLanguage::Rust | SupportedLanguage::CSharp) {
+        return false;
+    }
     loop {
         if lang == SupportedLanguage::Rust {
             if node.kind() == "mod_item"
@@ -1139,22 +1175,15 @@ fn create_definition_node(
     // Check export status using the language provider
     let provider = code_explorer_lang::registry::get_provider(lang);
     // Approximate ancestors check: look at the node's parent chain
-    let parent_type = node
-        .parent()
-        .map(|p| p.kind().to_string())
-        .unwrap_or_default();
-    let grandparent_type = node
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|gp| gp.kind().to_string())
-        .unwrap_or_default();
-
-    let ancestors = [parent_type.as_str(), grandparent_type.as_str()];
+    let parent = node.parent();
+    let ancestors = [
+        parent.map_or("", |n| n.kind()),
+        parent.and_then(|n| n.parent()).map_or("", |n| n.kind()),
+    ];
     let is_exported = !expression && provider.check_export(name, node.kind(), &ancestors);
 
     let start_line = node.start_position().row as u32 + 1;
-    let end_line = node
-        .parent()
+    let end_line = parent
         .map(|p| p.end_position().row as u32 + 1)
         .unwrap_or(start_line);
 
@@ -1164,7 +1193,7 @@ fn create_definition_node(
         NodeLabel::Method | NodeLabel::Function | NodeLabel::Constructor
     ) {
         // Walk up to the definition node (parent of the name node) to get the full body
-        let def_node = node.parent().unwrap_or(*node);
+        let def_node = parent.unwrap_or(*node);
         Some(compute_complexity(def_node, file.content.as_bytes()))
     } else {
         None
@@ -1720,7 +1749,7 @@ fn function_like_has_class_field_parent(node: &tree_sitter::Node) -> bool {
     false
 }
 
-fn find_function_like_name_node<'tree>(
+pub(super) fn find_function_like_name_node<'tree>(
     node: &tree_sitter::Node<'tree>,
 ) -> Option<tree_sitter::Node<'tree>> {
     if let Some(name) = node.child_by_field_name("name") {

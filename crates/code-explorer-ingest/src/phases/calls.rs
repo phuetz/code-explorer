@@ -859,6 +859,35 @@ pub fn resolve_calls(
     file_entries: &[crate::phases::structure::FileEntry],
     repo_path: &std::path::Path,
 ) -> Result<(), IngestError> {
+    resolve_calls_prepared(
+        graph,
+        extracted,
+        symbol_table,
+        import_map,
+        named_import_map,
+        re_export_map,
+        package_map,
+        module_alias_map,
+        file_entries,
+        repo_path,
+        HashMap::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_calls_prepared(
+    graph: &mut KnowledgeGraph,
+    extracted: &ExtractedData,
+    symbol_table: &SymbolTable,
+    import_map: &ImportMap,
+    named_import_map: &NamedImportMap,
+    re_export_map: &ReExportMap,
+    package_map: &PackageMap,
+    module_alias_map: &ModuleAliasMap,
+    file_entries: &[crate::phases::structure::FileEntry],
+    repo_path: &std::path::Path,
+    java_files: HashMap<String, super::java_calls::FileSummary>,
+) -> Result<(), IngestError> {
     let mut ctx = ResolutionContext::new(
         symbol_table,
         import_map,
@@ -868,9 +897,9 @@ pub fn resolve_calls(
         module_alias_map,
     );
 
-    // Java calls are resolved up front, in parallel per file.
+    // Resolve individual Java calls against the repository-wide type index.
     let mut java_calls =
-        super::java_calls::JavaIndex::build(file_entries).resolve_all(&extracted.calls);
+        super::java_calls::JavaIndex::build(file_entries, java_files).resolve_all(&extracted.calls);
     let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
     let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);

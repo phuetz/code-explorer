@@ -2,24 +2,22 @@
 //! graph method. Java method IDs are scoped to a file, so methods of two types
 //! declared in the same file collide: such names are not resolved.
 //!
-//! Two passes, both parallel per file. The first keeps a summary of every type
-//! (members, supertypes, enclosing type) and drops the syntax tree. The second
-//! parses each file again and resolves its calls against these summaries, so
-//! a lookup costs a hash access instead of a walk over the members of a class.
-//!
-//! `Node::parent` walks down from the root on every call (tree-sitter 0.24),
-//! which made deep or wide files quadratic. The second pass visits each file
-//! once with a cursor and keeps the ancestors of the current node instead.
+//! Each live parse tree yields a file-local summary of declarations, scopes
+//! and call sites. Cross-file lookup uses those summaries after parsing.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use code_explorer_core::config::languages::SupportedLanguage;
-use code_explorer_core::test_paths::crosses_into_tests;
+use code_explorer_core::id::generate_id;
+use code_explorer_core::test_paths::is_test_path;
 use rayon::prelude::*;
 use tree_sitter::{Node, Parser, Tree};
 
-use super::{parsing::ExtractedCall, structure::FileEntry};
+use super::{
+    parsing::{CallForm, ExtractedCall},
+    structure::FileEntry,
+};
 
 #[derive(Clone)]
 pub(super) enum JavaCall {
@@ -81,6 +79,7 @@ enum TypeRef {
 
 struct TypeInfo {
     kind: Kind,
+    top_level: bool,
     outer: Option<usize>,
     superclass: Option<TypeRef>,
     interfaces: Vec<TypeRef>,
@@ -107,10 +106,12 @@ impl TypeInfo {
     }
 }
 
-struct FileSummary {
+pub(crate) struct FileSummary {
+    calls: HashMap<String, HashMap<usize, Invocation>>,
     package: String,
     imports: Vec<(String, bool)>,
     has_error: bool,
+    is_test: bool,
     /// Types keyed by the start byte of their declaration (or anonymous body).
     types: HashMap<usize, TypeInfo>,
     top: HashMap<String, usize>,
@@ -121,7 +122,6 @@ struct FileSummary {
 
 #[derive(Default)]
 pub(super) struct JavaIndex<'a> {
-    entries: HashMap<&'a str, &'a FileEntry>,
     files: HashMap<&'a str, FileSummary>,
     // Multiple source roots can declare the same fully qualified class.
     top_types: HashMap<(String, String), Option<&'a str>>,
@@ -147,11 +147,26 @@ enum Lookup<'s> {
     },
 }
 
-/// Per-file context of the second pass.
+enum Invocation {
+    Constructor,
+    Method {
+        owner: usize,
+        arity: usize,
+        receiver: Receiver,
+    },
+}
+enum Receiver {
+    Unqualified,
+    This,
+    Super,
+    Named {
+        name: String,
+        binding: Option<String>,
+    },
+}
+
 struct Site<'s> {
-    path: &'s str,
     source: &'s str,
-    summary: &'s FileSummary,
     // Identifier positions that could bind a value. Unknown roles are kept.
     possible_bindings: HashMap<&'s str, Vec<usize>>,
 }
@@ -243,15 +258,40 @@ fn type_key(node: Node<'_>, parent: Option<Node<'_>>) -> Option<usize> {
     }
 }
 
-fn has_modifier(decl: Node<'_>, modifier: &str) -> bool {
-    children(decl)
-        .into_iter()
-        .find(|n| n.kind() == "modifiers")
-        .is_some_and(|m| {
-            let mut cursor = m.walk();
-            let found = m.children(&mut cursor).any(|n| n.kind() == modifier);
-            found
-        })
+#[derive(Default)]
+struct Modifiers {
+    private: bool,
+    package_access: bool,
+    is_static: bool,
+    is_abstract: bool,
+}
+
+fn modifiers(decl: Node<'_>) -> Modifiers {
+    let mut flags = Modifiers {
+        package_access: true,
+        ..Default::default()
+    };
+    let mut cursor = decl.walk();
+    let Some(list) = decl
+        .named_children(&mut cursor)
+        .find(|n| !n.is_extra())
+        .filter(|n| n.kind() == "modifiers")
+    else {
+        return flags;
+    };
+    for token in list.children(&mut cursor) {
+        match token.kind() {
+            "private" => {
+                flags.private = true;
+                flags.package_access = false;
+            }
+            "public" | "protected" => flags.package_access = false,
+            "static" => flags.is_static = true,
+            "abstract" => flags.is_abstract = true,
+            _ => {}
+        }
+    }
+    flags
 }
 
 fn compact(node: Node<'_>, source: &str) -> String {
@@ -323,18 +363,16 @@ fn signature(decl: Node<'_>, source: &str) -> Option<Sig> {
             _ => {}
         }
     }
-    let is_private = has_modifier(decl, "private");
+    let flags = modifiers(decl);
     Some(Sig {
         params,
         varargs,
-        is_static: has_modifier(decl, "static"),
-        is_private,
+        is_static: flags.is_static,
+        is_private: flags.private,
         // Interface members are public; `summarize_type` clears the flag.
-        package_access: !is_private
-            && !has_modifier(decl, "public")
-            && !has_modifier(decl, "protected"),
+        package_access: flags.package_access,
         // Interface methods: `summarize_type` sets it from the body.
-        is_abstract: has_modifier(decl, "abstract"),
+        is_abstract: flags.is_abstract,
         type_vars: type_vars(decl, source),
     })
 }
@@ -386,6 +424,7 @@ fn summarize_type(
     };
     let mut info = TypeInfo {
         kind,
+        top_level: parent.is_some_and(|p| p.kind() == "program"),
         outer,
         superclass: None,
         interfaces: Vec::new(),
@@ -402,11 +441,9 @@ fn summarize_type(
         // Member types of interfaces are implicitly public (JLS 9.5).
         let in_interface =
             parent.is_some_and(|p| matches!(p.kind(), "interface_body" | "annotation_type_body"));
-        info.is_private = has_modifier(node, "private");
-        info.package_access = !in_interface
-            && !info.is_private
-            && !has_modifier(node, "public")
-            && !has_modifier(node, "protected");
+        let flags = modifiers(node);
+        info.is_private = flags.private;
+        info.package_access = !in_interface && flags.package_access;
     }
     if kind == Kind::Anonymous {
         let parent = parent?;
@@ -497,7 +534,12 @@ fn summarize_type(
     Some(info)
 }
 
-fn summarize(file: &FileEntry, tree: &Tree) -> FileSummary {
+pub(super) fn summarize(
+    file: &FileEntry,
+    tree: &Tree,
+    matched_calls: &[(Node<'_>, &str)],
+    extracted: &mut Vec<ExtractedCall>,
+) -> FileSummary {
     let root = tree.root_node();
     let source = file.content.as_str();
     let top = children(root);
@@ -518,9 +560,11 @@ fn summarize(file: &FileEntry, tree: &Tree) -> FileSummary {
             )
         });
     let mut summary = FileSummary {
+        calls: HashMap::new(),
         package,
         imports: Vec::new(),
         has_error: root.has_error(),
+        is_test: is_test_path(&file.path),
         types: HashMap::new(),
         top: HashMap::new(),
         method_owners: HashMap::new(),
@@ -551,57 +595,180 @@ fn summarize(file: &FileEntry, tree: &Tree) -> FileSummary {
             }
         }
     }
-    let mut stack: Vec<(Node<'_>, Node<'_>, Option<usize>)> =
-        top.into_iter().map(|n| (n, root, None)).collect();
-    while let Some((n, parent, outer)) = stack.pop() {
-        let mut inner = outer;
-        if let Some(key) = type_key(n, Some(parent)) {
-            if let Some(info) = summarize_type(n, Some(parent), outer, source) {
+    let mut site = Site {
+        source,
+        possible_bindings: HashMap::new(),
+    };
+    let mut invocations = Vec::new();
+    let mut callers = HashMap::new();
+    let mut caller_ids = HashMap::new();
+    walk(tree, |n, parent, scope| match n.kind() {
+        "method_declaration" | "constructor_declaration" | "lambda_expression" => {
+            let label = match n.kind() {
+                "lambda_expression" => "Function",
+                "constructor_declaration" => "Constructor",
+                _ => "Method",
+            };
+            if n.kind() != "lambda_expression" {
+                scope.method = Some(n);
+            }
+            if !matched_calls.is_empty() {
+                if let Some(id) =
+                    super::parsing::find_function_like_name_node(&n).and_then(|id| text(id, source))
+                {
+                    scope.caller = Some(n.start_byte());
+                    caller_ids.insert(
+                        n.start_byte(),
+                        generate_id(label, &format!("{}:{id}", file.path)),
+                    );
+                }
+            }
+        }
+        "method_invocation" | "object_creation_expression" => {
+            let called = if n.kind() == "method_invocation" {
+                name(n, source)
+            } else {
+                n.child_by_field_name("type").and_then(|t| text(t, source))
+            };
+            if let Some(called) = called {
+                invocations.push((n, called, scope.owner, scope.method));
+                if let Some(caller) = scope.caller {
+                    if !matched_calls.is_empty() {
+                        callers.insert(n.id(), caller);
+                    }
+                }
+            }
+        }
+        "identifier" => {
+            if !is_value_use(n, parent) {
+                if let Some(id) = text(n, source) {
+                    site.possible_bindings
+                        .entry(id)
+                        .or_default()
+                        .push(n.start_byte());
+                }
+            }
+        }
+        _ if type_key(n, parent).is_some() => {
+            let key = n.start_byte();
+            if let Some(info) = summarize_type(n, parent, scope.owner, source) {
                 for id in info.methods.keys() {
                     *summary.method_owners.entry(id.clone()).or_default() += 1;
                 }
                 summary.types.insert(key, info);
             }
-            inner = Some(key);
-            // A block-local class is visible only from its declaration.
-            // Refrain from resolving this simple name anywhere in the unit.
+            scope.owner = Some(key);
+            scope.method = None;
             if is_type(n)
-                && !matches!(
-                    parent.kind(),
-                    "program"
-                        | "class_body"
-                        | "interface_body"
-                        | "enum_body_declarations"
-                        | "annotation_type_body"
-                )
+                && parent.is_some_and(|p| {
+                    !matches!(
+                        p.kind(),
+                        "program"
+                            | "class_body"
+                            | "interface_body"
+                            | "enum_body_declarations"
+                            | "annotation_type_body"
+                    )
+                })
             {
                 if let Some(id) = name(n, source) {
                     summary.local_types.insert(id.to_owned());
                 }
             }
         }
-        let mut cursor = n.walk();
-        stack.extend(n.named_children(&mut cursor).map(|c| (c, n, inner)));
+        _ => {}
+    });
+    let file_id = generate_id("File", &file.path);
+    for &(node, called) in matched_calls {
+        let source_id = callers
+            .get(&node.id())
+            .and_then(|caller| caller_ids.get(caller))
+            .unwrap_or(&file_id);
+        extracted.push(ExtractedCall {
+            file_path: file.path.clone(),
+            called_name: called.to_owned(),
+            source_id: source_id.clone(),
+            arg_count: None,
+            call_form: CallForm::Free,
+            receiver_name: None,
+            receiver_type_name: None,
+            start_byte: Some(node.start_byte()),
+        });
+    }
+    // Bindings in unsupported syntactic roles anywhere in the method can
+    // shadow a receiver, including after the call. Classify after the walk.
+    // For a repeated (start byte, name) in a chain the innermost node wins.
+    for (node, called, owner, method) in invocations {
+        let calls = summary.calls.entry(called.to_owned()).or_default();
+        if node.kind() == "object_creation_expression" {
+            calls.insert(node.start_byte(), Invocation::Constructor);
+            continue;
+        }
+        let invocation = owner.and_then(|owner| {
+            let args = node.child_by_field_name("arguments")?;
+            let arity = args
+                .named_children(&mut args.walk())
+                .filter(|n| !n.is_extra())
+                .count();
+            let receiver = match node.child_by_field_name("object") {
+                None => Receiver::Unqualified,
+                Some(obj) => match obj.kind() {
+                    "this" => Receiver::This,
+                    "super" => Receiver::Super,
+                    "identifier" | "field_access" => {
+                        let info = summary.types.get(&owner)?;
+                        if info.kind != Kind::Class || !info.top_level {
+                            return None;
+                        }
+                        named_receiver(&site, method?, info, node, obj)?
+                    }
+                    _ => return None,
+                },
+            };
+            Some(Invocation::Method {
+                owner,
+                arity,
+                receiver,
+            })
+        });
+        if let Some(invocation) = invocation {
+            calls.insert(node.start_byte(), invocation);
+        } else {
+            calls.remove(&node.start_byte());
+        }
     }
     summary
 }
 
-/// Visit every node in document order with its ancestors, root first.
-fn walk<'t>(tree: &'t Tree, mut visit: impl FnMut(Node<'t>, &[Node<'t>])) {
+#[derive(Clone, Copy, Default)]
+struct Scope<'t> {
+    owner: Option<usize>,
+    // Receiver binding stops at the innermost type, whereas attribution of
+    // calls in a local/anonymous field initializer can use an outer method.
+    method: Option<Node<'t>>,
+    caller: Option<usize>,
+}
+
+/// Carry lexical scope down the tree; Tree-sitter's Node::parent searches
+/// from the root and is expensive for files with thousands of declarations.
+fn walk<'t>(tree: &'t Tree, mut visit: impl FnMut(Node<'t>, Option<Node<'t>>, &mut Scope<'t>)) {
     let mut cursor = tree.walk();
-    let mut ancestors = Vec::new();
+    let mut parents: Vec<(Node<'t>, Scope<'t>)> = Vec::new();
     loop {
         let node = cursor.node();
-        visit(node, &ancestors);
+        let mut scope = parents.last().map(|(_, scope)| *scope).unwrap_or_default();
+        if node.is_named() {
+            visit(node, parents.last().map(|(p, _)| *p), &mut scope);
+        }
         if cursor.goto_first_child() {
-            ancestors.push(node);
+            parents.push((node, scope));
             continue;
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
                 return;
             }
-            ancestors.pop();
+            parents.pop();
         }
     }
 }
@@ -619,21 +786,6 @@ fn parent_within<'t>(top: Node<'t>, node: Node<'t>) -> Option<Node<'t>> {
     }
 }
 
-fn possible_bindings<'s>(tree: &Tree, source: &'s str) -> HashMap<&'s str, Vec<usize>> {
-    let mut bindings: HashMap<&str, Vec<usize>> = HashMap::new();
-    walk(tree, |n, ancestors| {
-        if n.kind() == "identifier" && !is_value_use(n, ancestors.last().copied()) {
-            if let Some(id) = text(n, source) {
-                bindings.entry(id).or_default().push(n.start_byte());
-            }
-        }
-    });
-    for positions in bindings.values_mut() {
-        positions.sort_unstable();
-    }
-    bindings
-}
-
 fn java_parser() -> Parser {
     let mut parser = Parser::new();
     parser
@@ -643,19 +795,31 @@ fn java_parser() -> Parser {
 }
 
 impl<'a> JavaIndex<'a> {
-    pub(super) fn build(files: &'a [FileEntry]) -> Self {
-        let summaries: Vec<(&'a FileEntry, FileSummary)> = files
+    pub(super) fn build(
+        files: &'a [FileEntry],
+        mut prepared: HashMap<String, FileSummary>,
+    ) -> Self {
+        // Cached parse results from previous analyses contain no live AST.
+        // Recreate only the missing file-local facts, using the current source.
+        let missing: Vec<_> = files
             .par_iter()
-            .filter(|f| f.path.ends_with(".java"))
+            .filter(|f| f.path.ends_with(".java") && !prepared.contains_key(&f.path))
             .map_init(java_parser, |parser, file| {
-                parser
-                    .parse(&file.content, None)
-                    .map(|tree| (file, summarize(file, &tree)))
+                parser.parse(&file.content, None).map(|tree| {
+                    (
+                        file.path.clone(),
+                        summarize(file, &tree, &[], &mut Vec::new()),
+                    )
+                })
             })
             .flatten()
             .collect();
+        prepared.extend(missing);
         let mut index = Self::default();
-        for (file, summary) in summaries {
+        for file in files {
+            let Some(summary) = prepared.remove(&file.path) else {
+                continue;
+            };
             for ty in summary.top.keys() {
                 index
                     .top_types
@@ -663,132 +827,66 @@ impl<'a> JavaIndex<'a> {
                     .and_modify(|path| *path = None)
                     .or_insert(Some(&file.path));
             }
-            index.entries.insert(&file.path, file);
             index.files.insert(&file.path, summary);
         }
         index
     }
 
-    /// Resolve every call; the result is aligned with `calls`.
     pub(super) fn resolve_all(&self, calls: &[ExtractedCall]) -> Vec<JavaCall> {
-        let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (i, call) in calls.iter().enumerate() {
-            if self.files.contains_key(call.file_path.as_str()) {
-                by_file.entry(call.file_path.as_str()).or_default().push(i);
-            }
-        }
-        let groups: Vec<_> = by_file.into_iter().collect();
-        let resolved: Vec<(usize, JavaCall)> = groups
+        calls
             .par_iter()
-            .map_init(java_parser, |parser, (path, indices)| {
-                let (Some(file), Some(summary)) = (self.entries.get(path), self.files.get(path))
-                else {
-                    return Vec::new();
+            .map(|call| {
+                let path = call.file_path.as_str();
+                let Some((path, file)) = self.files.get_key_value(path) else {
+                    return JavaCall::Unresolved;
                 };
-                let Some(tree) = parser.parse(&file.content, None) else {
-                    return Vec::new();
-                };
-                let source = file.content.as_str();
-                let site = Site {
-                    path: &file.path,
-                    source,
-                    summary,
-                    possible_bindings: possible_bindings(&tree, source),
-                };
-                // Calls that start at the same byte with the same name are
-                // nested (a chain): like before, the innermost node wins.
-                let mut wanted: HashMap<(usize, &str), Vec<usize>> = HashMap::new();
-                for &i in indices {
-                    if let Some(offset) = calls[i].start_byte {
-                        wanted
-                            .entry((offset, calls[i].called_name.as_str()))
-                            .or_default()
-                            .push(i);
-                    }
+                let called = call.called_name.as_str();
+                let invocation = call
+                    .start_byte
+                    .and_then(|offset| file.calls.get(called)?.get(&offset));
+                match invocation {
+                    Some(Invocation::Constructor) => JavaCall::Constructor,
+                    Some(Invocation::Method {
+                        owner,
+                        arity,
+                        receiver,
+                    }) if !file.has_error => self
+                        .method_target(path, file, *owner, called, *arity, receiver)
+                        .map_or(JavaCall::Unresolved, |(p, reason, confidence)| {
+                            JavaCall::Method(format!("Method:{p}:{called}"), reason, confidence)
+                        }),
+                    _ => JavaCall::Unresolved,
                 }
-                let mut found: HashMap<(usize, &str), JavaCall> = HashMap::new();
-                walk(&tree, |node, ancestors| {
-                    let kind = node.kind();
-                    let called = match kind {
-                        "method_invocation" => name(node, source),
-                        "object_creation_expression" => node
-                            .child_by_field_name("type")
-                            .and_then(|n| text(n, source)),
-                        _ => return,
-                    };
-                    let Some(called) = called else {
-                        return;
-                    };
-                    let Some((&key, _)) = wanted.get_key_value(&(node.start_byte(), called)) else {
-                        return;
-                    };
-                    let call = if kind == "object_creation_expression" {
-                        JavaCall::Constructor
-                    } else {
-                        self.method_target(&site, node, ancestors, called).map_or(
-                            JavaCall::Unresolved,
-                            |(path, reason, confidence)| {
-                                JavaCall::Method(
-                                    format!("Method:{path}:{called}"),
-                                    reason,
-                                    confidence,
-                                )
-                            },
-                        )
-                    };
-                    found.insert(key, call);
-                });
-                let mut out = Vec::with_capacity(indices.len());
-                for (key, call) in found {
-                    for &i in &wanted[&key] {
-                        out.push((i, call.clone()));
-                    }
-                }
-                out
             })
-            .flatten()
-            .collect();
-        let mut out: Vec<JavaCall> = calls.iter().map(|_| JavaCall::Unresolved).collect();
-        for (i, call) in resolved {
-            out[i] = call;
-        }
-        out
+            .collect()
     }
 
     fn method_target<'s>(
         &'s self,
-        site: &Site<'s>,
-        invocation: Node<'_>,
-        ancestors: &[Node<'_>],
+        caller: &'s str,
+        file: &FileSummary,
+        key: usize,
         called: &str,
+        arity: usize,
+        receiver: &Receiver,
     ) -> Option<(&'s str, &'static str, f64)> {
-        if site.summary.has_error {
-            return None;
-        }
-        let args = invocation.child_by_field_name("arguments")?;
-        let arity = children(args).iter().filter(|n| !n.is_extra()).count();
-        let object = invocation.child_by_field_name("object");
-        let (path, reason, sure) = match object.map(|n| n.kind()) {
-            None => self.unqualified(site, ancestors, called, arity)?,
-            Some("this") => {
-                let key = enclosing_type(ancestors)?;
-                match self.lookup(site.path, key, called, arity, false) {
-                    Lookup::Found {
-                        path,
-                        sure,
-                        inherited,
-                    } => (path, reason(false, inherited, sure), sure),
-                    _ => return None,
-                }
-            }
-            Some("super") => {
-                let key = enclosing_type(ancestors)?;
-                let info = site.summary.types.get(&key)?;
+        let (path, reason, sure) = match receiver {
+            Receiver::Unqualified => self.unqualified(caller, file, key, called, arity)?,
+            Receiver::This => match self.lookup(caller, key, called, arity, false) {
+                Lookup::Found {
+                    path,
+                    sure,
+                    inherited,
+                } => (path, reason(false, inherited, sure), sure),
+                _ => return None,
+            },
+            Receiver::Super => {
+                let info = file.types.get(&key)?;
                 if !matches!(info.kind, Kind::Class | Kind::Anonymous) {
                     return None;
                 }
                 let Resolved::Known(p, k) =
-                    self.resolve_type(site.path, info.outer, info.superclass.as_ref()?)
+                    self.resolve_type(caller, info.outer, info.superclass.as_ref()?)
                 else {
                     return None;
                 };
@@ -799,16 +897,23 @@ impl<'a> JavaIndex<'a> {
                     _ => return None,
                 }
             }
-            Some("identifier" | "field_access") => {
-                let (path, reason) =
-                    self.receiver_target(site, invocation, ancestors, object?, called, arity)?;
+            Receiver::Named { name, binding } => {
+                let info = file.types.get(&key)?;
+                let (path, reason) = self.receiver_target(
+                    caller,
+                    file,
+                    info,
+                    name,
+                    binding.as_deref(),
+                    called,
+                    arity,
+                )?;
                 (path, reason, true)
             }
-            _ => return None,
         };
         let target = self.files.get(path)?;
         if target.has_error
-            || crosses_into_tests(site.path, path)
+            || (!file.is_test && target.is_test)
             || target.method_owners.get(called).copied().unwrap_or(0) > 1
         {
             return None;
@@ -820,19 +925,18 @@ impl<'a> JavaIndex<'a> {
     /// which the method is a member. Lambdas do not open a type.
     fn unqualified<'s>(
         &'s self,
-        site: &Site<'s>,
-        ancestors: &[Node<'_>],
+        caller: &'s str,
+        file: &FileSummary,
+        key: usize,
         called: &str,
         arity: usize,
     ) -> Option<(&'s str, &'static str, bool)> {
         let mut doubt = false;
         let mut crossed = false;
-        for (i, &node) in ancestors.iter().enumerate().rev() {
-            let parent = i.checked_sub(1).map(|j| ancestors[j]);
-            let Some(key) = type_key(node, parent) else {
-                continue;
-            };
-            match self.lookup(site.path, key, called, arity, false) {
+        let mut current = Some(key);
+        while let Some(key) = current {
+            current = file.types.get(&key)?.outer;
+            match self.lookup(caller, key, called, arity, false) {
                 Lookup::NotMember => {}
                 Lookup::Doubt => doubt = true,
                 Lookup::Abstain => return None,
@@ -851,7 +955,7 @@ impl<'a> JavaIndex<'a> {
         if doubt {
             return None;
         }
-        let import = explicit_import(site.summary, called, true)??;
+        let import = explicit_import(file, called, true)??;
         let (pkg, ty) = import.rsplit_once('.')?.0.rsplit_once('.')?;
         let (p, k) = self.top_type(pkg, ty)?;
         match self.lookup(p, k, called, arity, true) {
@@ -864,85 +968,36 @@ impl<'a> JavaIndex<'a> {
 
     /// A call on a local, a parameter, a field or a type name, in a method of
     /// a top-level class (lambdas included). Nested types are not followed.
+    #[allow(clippy::too_many_arguments)]
     fn receiver_target<'s>(
         &'s self,
-        site: &Site<'s>,
-        invocation: Node<'_>,
-        ancestors: &[Node<'_>],
-        object: Node<'_>,
+        caller: &'s str,
+        file: &FileSummary,
+        info: &TypeInfo,
+        receiver: &str,
+        binding: Option<&str>,
         called: &str,
         arity: usize,
     ) -> Option<(&'s str, &'static str)> {
-        let source = site.source;
-        let mut method = None;
-        let mut class = None;
-        for (i, &node) in ancestors.iter().enumerate().rev() {
-            if method.is_none()
-                && matches!(
-                    node.kind(),
-                    "method_declaration" | "constructor_declaration"
-                )
-            {
-                method = Some(node);
-            }
-            let parent = i.checked_sub(1).map(|j| ancestors[j]);
-            if type_key(node, parent).is_some() {
-                class = Some((node, parent));
-                break;
-            }
-        }
-        let (method, (class, class_parent)) = (method?, class?);
-        if class.kind() != "class_declaration" || class_parent?.kind() != "program" {
-            return None;
-        }
-        let info = site.summary.types.get(&class.start_byte())?;
-        let (receiver, binding) = if object.kind() == "field_access" {
-            if object.child_by_field_name("object")?.kind() != "this" {
-                return None;
-            }
-            let receiver = text(object.child_by_field_name("field")?, source)?;
-            (receiver, Some(info.fields.get(receiver)?.as_deref()?))
-        } else {
-            let receiver = text(object, source)?;
-            (
-                receiver,
-                value_binding(site, method, info, invocation, receiver)?,
-            )
-        };
         let (ty, static_only) = (binding.unwrap_or(receiver), binding.is_none());
-        let method_params = method
-            .child_by_field_name("type_parameters")
-            .map(children)
-            .unwrap_or_default();
-        if info.type_params.iter().any(|p| p == ty)
-            || method_params.into_iter().any(|p| {
-                children(p)
-                    .into_iter()
-                    .find(|n| n.kind() == "type_identifier")
-                    .and_then(|n| text(n, source))
-                    == Some(ty)
-            })
-        {
+        if info.has_bases() && !self.base_names_are_clear(file, info, receiver, ty) {
             return None;
         }
-        if info.has_bases() && !self.base_names_are_clear(site, info, receiver, ty) {
-            return None;
-        }
-        if site.summary.local_types.contains(ty) {
+        if file.local_types.contains(ty) {
             return None;
         }
         // A static import can also introduce a field or a member type.
-        if explicit_import(site.summary, ty, true)?.is_some() {
+        if explicit_import(file, ty, true)?.is_some() {
             return None;
         }
         let (path, owner, reason) = if let Some(&k) = info.nested.get(ty) {
-            (site.path, k, "java-member-type")
-        } else if let Some(import) = explicit_import(site.summary, ty, false)? {
+            (caller, k, "java-member-type")
+        } else if let Some(import) = explicit_import(file, ty, false)? {
             let (pkg, name) = import.rsplit_once('.')?;
             let (p, k) = self.top_type(pkg, name)?;
             (p, k, "java-explicit-import")
         } else {
-            let (p, k) = self.top_type(&site.summary.package, ty)?;
+            let (p, k) = self.top_type(&file.package, ty)?;
             (
                 p,
                 k,
@@ -965,7 +1020,7 @@ impl<'a> JavaIndex<'a> {
     // deeper hierarchies can contribute unknown member types or values.
     fn base_names_are_clear(
         &self,
-        site: &Site<'_>,
+        file: &FileSummary,
         info: &TypeInfo,
         receiver: &str,
         ty: &str,
@@ -977,12 +1032,12 @@ impl<'a> JavaIndex<'a> {
             let TypeRef::Name(simple) = info.superclass.as_ref()? else {
                 return None;
             };
-            if simple.contains('.') || explicit_import(site.summary, simple, true)?.is_some() {
+            if simple.contains('.') || explicit_import(file, simple, true)?.is_some() {
                 return None;
             }
-            let (pkg, base) = match explicit_import(site.summary, simple, false)? {
+            let (pkg, base) = match explicit_import(file, simple, false)? {
                 Some(path) => path.rsplit_once('.')?,
-                None => (site.summary.package.as_str(), simple.as_str()),
+                None => (file.package.as_str(), simple.as_str()),
             };
             let (p, k) = self.top_type(pkg, base)?;
             let other = self.files.get(p)?;
@@ -1313,6 +1368,27 @@ impl<'a> JavaIndex<'a> {
         arity: usize,
         static_only: bool,
     ) -> Lookup<'s> {
+        // A class with only Object as its base has no competing declaration
+        // for an ordinary name. Multiple fitting overloads share its graph ID.
+        if let Some(info) = self.files.get(path).and_then(|f| f.types.get(&key)) {
+            if info.kind == Kind::Class && !info.has_bases() && !OBJECT.contains(&called) {
+                return match info.methods.get(called) {
+                    None => Lookup::NotMember,
+                    Some(methods)
+                        if methods
+                            .iter()
+                            .any(|sig| sig.fits(arity) && (!static_only || sig.is_static)) =>
+                    {
+                        Lookup::Found {
+                            path,
+                            sure: true,
+                            inherited: false,
+                        }
+                    }
+                    Some(_) => Lookup::Abstain,
+                };
+            }
+        }
         let mut search = Search {
             called,
             arity,
@@ -1608,15 +1684,6 @@ fn reason(crossed: bool, inherited: bool, sure: bool) -> &'static str {
     }
 }
 
-/// The innermost type among `ancestors` (root first); lambdas do not open one.
-fn enclosing_type(ancestors: &[Node<'_>]) -> Option<usize> {
-    ancestors
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(i, &node)| type_key(node, i.checked_sub(1).map(|j| ancestors[j])))
-}
-
 // An on-demand import may supply a value or type from outside the index.
 fn explicit_import<'s>(
     summary: &'s FileSummary,
@@ -1636,6 +1703,49 @@ fn explicit_import<'s>(
         }
     }
     Some(found)
+}
+
+fn named_receiver(
+    site: &Site<'_>,
+    method: Node<'_>,
+    info: &TypeInfo,
+    invocation: Node<'_>,
+    object: Node<'_>,
+) -> Option<Receiver> {
+    let source = site.source;
+    let (receiver, binding) = if object.kind() == "field_access" {
+        if object.child_by_field_name("object")?.kind() != "this" {
+            return None;
+        }
+        let receiver = text(object.child_by_field_name("field")?, source)?;
+        (receiver, Some(info.fields.get(receiver)?.as_deref()?))
+    } else {
+        let receiver = text(object, source)?;
+        (
+            receiver,
+            value_binding(site, method, info, invocation, receiver)?,
+        )
+    };
+    let ty = binding.unwrap_or(receiver);
+    let method_params = method
+        .child_by_field_name("type_parameters")
+        .map(children)
+        .unwrap_or_default();
+    if info.type_params.iter().any(|p| p == ty)
+        || method_params.into_iter().any(|p| {
+            children(p)
+                .into_iter()
+                .find(|n| n.kind() == "type_identifier")
+                .and_then(|n| text(n, source))
+                == Some(ty)
+        })
+    {
+        return None;
+    }
+    Some(Receiver::Named {
+        name: receiver.to_owned(),
+        binding: binding.map(str::to_owned),
+    })
 }
 
 fn is_value_use(node: Node<'_>, parent: Option<Node<'_>>) -> bool {

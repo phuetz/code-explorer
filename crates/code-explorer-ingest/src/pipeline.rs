@@ -236,11 +236,13 @@ pub(crate) fn run_local_pipeline(
     // Phase 2: Parsing - extract symbols from AST
     send_progress(PipelinePhase::Parsing, 0.0, "Parsing files...");
     let phase_start = Instant::now();
+    let mut java_files = std::collections::HashMap::new();
     let (extracted, parsed_files, incremental_fallback) = phases::parsing::parse_files_cached(
         &mut graph,
         &file_entries,
         &repo_path.join(".codeexplorer"),
         options.incremental && !options.force,
+        &mut java_files,
     )?;
 
     // Phase 2b: Detect component libraries from .csproj project files.
@@ -330,7 +332,7 @@ pub(crate) fn run_local_pipeline(
     // Phase 4: Call resolution
     send_progress(PipelinePhase::Calls, 0.0, "Resolving calls...");
     let phase_start = Instant::now();
-    phases::calls::resolve_calls(
+    phases::calls::resolve_calls_prepared(
         &mut graph,
         &extracted,
         &symbol_table,
@@ -341,6 +343,7 @@ pub(crate) fn run_local_pipeline(
         &module_alias_map,
         &file_entries,
         repo_path,
+        java_files,
     )?;
     // Safety net: re-point any CALLS edge whose source node doesn't exist to its File
     // node (keeps best-effort source attribution, e.g. C/C++, from leaving orphan edges).
