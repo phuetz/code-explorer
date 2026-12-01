@@ -331,6 +331,8 @@ enum Commands {
         #[arg(long, default_value = "claude")]
         client: String,
     },
+    /// Suggest a Code Explorer lookup for an agent search event read from stdin
+    HookGuide,
     /// Launch interactive REPL shell for exploring the knowledge graph
     Shell {
         /// Path to the repository (defaults to current directory)
@@ -640,6 +642,11 @@ enum Commands {
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "hook-guide") && args.next().is_none() {
+        commands::hook_guide::run();
+        return Ok(());
+    }
     // Keep Rust's ignored SIGPIPE: the shared handler turns EPIPE into exit 0.
     closed_pipe::install_panic_hook();
 
@@ -875,6 +882,10 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Commands::Setup => commands::setup::run(),
         Commands::McpInstall { scope, client } => commands::mcp_install::run(&scope, &client),
+        Commands::HookGuide => {
+            commands::hook_guide::run();
+            Ok(())
+        }
         Commands::Shell { path } => commands::shell::run(path.as_deref()).await,
         Commands::Generate {
             json,
