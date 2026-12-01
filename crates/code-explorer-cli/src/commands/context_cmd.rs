@@ -6,8 +6,14 @@ use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::storage::repo_manager;
 use code_explorer_core::symbol::selection::select_symbol_with_test_filter;
 use code_explorer_core::test_paths::is_test_symbol;
+use code_explorer_ingest::phases::parsing::context_source;
 
-pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow::Result<()> {
+pub async fn run(
+    name: &str,
+    repo: Option<&str>,
+    exclude_tests: bool,
+    with_source: bool,
+) -> anyhow::Result<()> {
     let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path);
     let storage = repo_manager::get_storage_paths(&repo_path);
@@ -30,6 +36,22 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
     println!("File:   {}", node.properties.file_path);
     if let (Some(s), Some(e)) = (node.properties.start_line, node.properties.end_line) {
         println!("Lines:  {}-{}", s, e);
+    }
+    let details = context_source::for_node(&repo_path, node, with_source, || true);
+    if let Some(signature) = details.signature {
+        println!("Signature: {signature}");
+    }
+    if with_source {
+        if let Some(excerpt) = details.excerpt {
+            let status = if excerpt.truncated {
+                " (truncated)"
+            } else {
+                ""
+            };
+            println!("\nSource{status}:\n{}\n", excerpt.text);
+        } else {
+            println!("Source unavailable for this symbol.");
+        }
     }
     println!(
         "Usage: {} ({})",

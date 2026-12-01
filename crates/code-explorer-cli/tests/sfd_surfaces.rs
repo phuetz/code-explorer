@@ -109,7 +109,7 @@ impl Server {
 
 fn check_catalogue(response: &Value, enabled: bool) {
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), if enabled { 10 } else { 7 });
+    assert_eq!(tools.len(), if enabled { 11 } else { 8 });
     for name in ["list_sfd_pages", "write_sfd_draft", "validate_sfd"] {
         assert_eq!(tools.iter().any(|t| t["name"] == name), enabled);
     }

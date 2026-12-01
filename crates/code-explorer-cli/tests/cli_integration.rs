@@ -2771,6 +2771,70 @@ fn query_pasted_exact_name_precedes_project_partials() {
 
 #[cfg(unix)]
 #[test]
+fn context_shows_signatures_and_optional_bounded_source() {
+    let repo = TestRepo::new("context-source");
+    let fixtures = [
+        (
+            "src/lib.rs",
+            "total_rs",
+            "fn total_rs(value: i32) -> i32",
+            "fn total_rs(value: i32) -> i32 { value + 1 }\n".to_owned(),
+        ),
+        (
+            "src/app.ts",
+            "total_ts",
+            "export const total_ts = (value: number): number =>",
+            "export const total_ts = (value: number): number => value + 1; const other = 2;\n"
+                .to_owned(),
+        ),
+        (
+            "src/app.py",
+            "total_py",
+            "def total_py(value: int) -> int:",
+            format!(
+                "def total_py(value: int) -> int:\n{}    return value + 1\n",
+                "    # retained line\n".repeat(125)
+            ),
+        ),
+    ];
+    for (path, _, _, source) in &fixtures {
+        fs::write(repo.path().join(path), source).unwrap();
+    }
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+
+    for (_, name, signature, _) in fixtures {
+        let output = repo.explorer(&["context", name, "--repo", path]);
+        assert_success(&output, "context");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains(&format!("Signature: {signature}\n")),
+            "{text}"
+        );
+        assert!(
+            !text.contains("value + 1") && !text.contains("retained line"),
+            "{text}"
+        );
+
+        let output = repo.explorer(&["context", name, "--repo", path, "--with-source"]);
+        assert_success(&output, "context --with-source");
+        let text = String::from_utf8(output.stdout).unwrap();
+        if name == "total_py" {
+            let source = text.split_once("Source (truncated):\n").unwrap().1;
+            let source = source.split_once("\n\nUsage:").unwrap().0;
+            assert_eq!(source.lines().count(), 120);
+            assert!(!source.contains("return value"));
+        } else {
+            assert!(
+                text.contains("Source:\n") && text.contains("value + 1"),
+                "{text}"
+            );
+            assert!(!text.contains("const other"), "{text}");
+        }
+    }
+}
+
+#[test]
 fn context_with_closed_stdout_exits_silently() {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;

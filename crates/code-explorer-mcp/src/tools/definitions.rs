@@ -66,7 +66,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "context",
-            description: "Get 360-degree context for a code symbol: callers, callees, imports, exports, class hierarchy, and related community.",
+            description: "Get a symbol's signature, callers, callees, imports, exports, class hierarchy, related community, and optional source.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -90,6 +90,11 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                     "file": {
                         "type": "string",
                         "description": "Filter to symbols in this file path"
+                    },
+                    "include_source": {
+                        "type": "boolean",
+                        "description": "Include a source excerpt of up to 120 lines and 4096 UTF-8 bytes.",
+                        "default": false
                     }
                 },
                 "required": ["name"],
@@ -770,7 +775,14 @@ pub fn tools_list_json_with_sfd(sfd_tools: bool) -> Value {
 pub fn is_essential_tool(name: &str) -> bool {
     matches!(
         name,
-        "list_repos" | "query" | "context" | "impact" | "cypher" | "search_code" | "read_file"
+        "list_repos"
+            | "query"
+            | "context"
+            | "impact"
+            | "path"
+            | "cypher"
+            | "search_code"
+            | "read_file"
     )
 }
 
@@ -806,10 +818,9 @@ fn compact_essential(tool: &mut ToolDefinition) {
     tool.description = match tool.name {
         "list_repos" => "List indexed repositories.",
         "query" => "Find code by natural language. Returns symbols and execution flows.",
-        "context" => {
-            "Symbol context: callers, callees, inheritance. Ambiguous names return candidates."
-        }
+        "context" => "Symbol signature and relationships. Ambiguous names return candidates.",
         "impact" => "Transitive callers/callees. Set expand_owners=false for call-only chains.",
+        "path" => "Shortest directed path with edge evidence.",
         "cypher" => "Read-only Cypher over the graph; use File nodes for paths.",
         "search_code" => {
             "Search code with snippets. Optional hybrid/rerank need configured models."
@@ -826,6 +837,7 @@ fn compact_essential(tool: &mut ToolDefinition) {
                 "group_by_process" => Some("Group by execution flow."),
                 "uid" => Some("Exact node ID."),
                 "file" => Some("File path filter."),
+                "include_source" => Some("Include source (120 lines, 4096 bytes max)."),
                 "hybrid" => Some("Fuse embeddings with BM25."),
                 "rerank" => Some("LLM reranking."),
                 _ => None,
@@ -891,7 +903,12 @@ mod tests {
     fn test_tools_list_json() {
         let json = tools_list_json();
         let tools = json["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
+        assert!(tools.iter().any(|tool| tool["name"] == "path"));
+        let context = tools.iter().find(|tool| tool["name"] == "context").unwrap();
+        let include_source = &context["inputSchema"]["properties"]["include_source"];
+        assert_eq!(include_source["type"], "boolean");
+        assert_eq!(include_source["default"], false);
         for tool in tools {
             assert!(tool.get("name").is_some());
             assert!(tool.get("description").is_some());
@@ -908,9 +925,9 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 7);
+        assert_eq!(names.len(), 8);
         assert!(names.iter().all(|name| is_essential_tool(name)));
-        assert!(serde_json::to_vec(&essential).unwrap().len() < 4_000);
+        assert!(serde_json::to_vec(&essential).unwrap().len() < 4_600);
         assert_eq!(
             tools_list_json_for_profile(false, true)["tools"]
                 .as_array()
@@ -930,7 +947,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            10
+            11
         );
     }
 

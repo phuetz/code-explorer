@@ -38,8 +38,20 @@ Relancer `code-explorer analyze . --force` pour mettre à jour les index existan
 
 `code-explorer path début arrivée --rel CALLS --max-depth 8` affiche un plus
 court chemin dirigé et les éléments qui justifient chaque arête. On peut
-utiliser aussi les identifiants exacts affichés par `context`. Le même outil
-est disponible dans le profil MCP `--all-tools`.
+utiliser aussi les identifiants exacts affichés par `context`. `path` est disponible
+dans le profil MCP par défaut.
+
+## Contexte d’un symbole
+
+`context` affiche la signature des fonctions et méthodes Rust, TypeScript et
+Python à partir des sources qui correspondent à l’index. Le nom indexé reste
+visible si la déclaration ne peut pas être relue. `context <symbole> --with-source`
+en CLI et `include_source: true` en MCP ajoutent un extrait quand la source est
+accessible, limité à 120 lignes et 4 096 octets UTF-8. En MCP, `n.source_truncated`
+indique si ces limites ont raccourci l’extrait. `outgoing_total` et
+`incoming_total` comptent les arêtes distinctes après filtrage.
+`outgoing_truncated` et `incoming_truncated` signalent une liste limitée à
+1 000 arêtes.
 
 ## Recherche en phrase
 
@@ -63,7 +75,7 @@ inscrits au registre. `mcp --repo <nom-ou-chemin>` fixe un défaut explicite ; l
 `repo` de chaque appel reste prioritaire. Hors dépôt, le repli sur un unique dépôt
 inscrit est conservé. Le chat web garde son périmètre de dépôt unique.
 
-Le catalogue par défaut contient 7 outils essentiels. `mcp --all-tools` active
+Le catalogue par défaut contient 8 outils essentiels. `mcp --all-tools` active
 le catalogue complet de 28 outils d’analyse. `mcp --sfd-tools` ajoute trois
 outils SFD (`list_sfd_pages`, `write_sfd_draft`, `validate_sfd`) au catalogue choisi
 et active leur exécution.

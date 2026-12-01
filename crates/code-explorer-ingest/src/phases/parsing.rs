@@ -16,6 +16,7 @@ use crate::phases::structure::FileEntry;
 use crate::pipeline::ProgressSender;
 
 pub(crate) mod cobol;
+pub mod context_source;
 mod cpp;
 mod csharp;
 mod fortran;

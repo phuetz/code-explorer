@@ -91,7 +91,7 @@ enum Commands {
         /// Include the three SFD document authoring tools
         #[arg(long)]
         sfd_tools: bool,
-        /// Expose the full MCP catalog instead of the seven essential tools
+        /// Expose the full MCP catalog instead of the eight essential tools
         #[arg(long)]
         all_tools: bool,
     },
@@ -115,7 +115,7 @@ enum Commands {
         /// Include the three SFD document authoring tools in the HTTP MCP API
         #[arg(long)]
         sfd_tools: bool,
-        /// Expose the full MCP catalog instead of the seven essential tools
+        /// Expose the full MCP catalog instead of the eight essential tools
         #[arg(long)]
         all_tools: bool,
     },
@@ -240,7 +240,7 @@ enum Commands {
     },
     /// 360-degree symbol view
     #[command(
-        after_help = "Examples:\n  code-explorer context UserService\n  code-explorer context handleRequest --repo my-project"
+        after_help = "Examples:\n  code-explorer context UserService\n  code-explorer context handleRequest --repo my-project --with-source"
     )]
     Context {
         /// Symbol name to look up
@@ -251,6 +251,9 @@ enum Commands {
         /// Exclude recognised test files and inline test symbols
         #[arg(long)]
         exclude_tests: bool,
+        /// Include up to 120 lines and 4096 bytes of source
+        #[arg(long)]
+        with_source: bool,
     },
     /// Estimate graph output vs whole-file context (not a measured agent session)
     #[command(
@@ -843,7 +846,8 @@ async fn async_main() -> anyhow::Result<()> {
             name,
             repo,
             exclude_tests,
-        } => commands::context_cmd::run(&name, repo.as_deref(), exclude_tests).await,
+            with_source,
+        } => commands::context_cmd::run(&name, repo.as_deref(), exclude_tests, with_source).await,
         Commands::Demo { path, symbol } => {
             commands::demo::run(path.as_deref(), symbol.as_deref()).await
         }

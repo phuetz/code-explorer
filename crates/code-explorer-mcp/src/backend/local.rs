@@ -19,6 +19,7 @@ use code_explorer_db::query;
 use code_explorer_git::coupling::CouplingError;
 use code_explorer_git::hotspots::HotspotError;
 use code_explorer_git::ownership::OwnershipError;
+use code_explorer_ingest::phases::parsing::context_source;
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::embeddings::{
     generate_embeddings, load_embeddings, search_semantic, EmbeddingConfig,
@@ -36,6 +37,8 @@ pub type RepoIndexes = (
     Arc<GraphIndexes>,
     Arc<FtsIndex>,
 );
+
+const MAX_EDGES_PER_DIRECTION: usize = 1000;
 
 /// Local MCP backend: manages connections and dispatches tool calls.
 pub struct LocalBackend {
@@ -1076,6 +1079,7 @@ impl LocalBackend {
             .get("exclude_tests")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let include_source = args["include_source"].as_bool().unwrap_or(false);
         let is_excluded = |n: &code_explorer_core::graph::types::GraphNode| {
             exclude_tests && code_explorer_core::test_paths::is_test_symbol(&n.properties)
         };
@@ -1089,10 +1093,8 @@ impl LocalBackend {
         // so the query always failed to parse on real data. Implement the
         // 360° lookup directly against the loaded snapshot — same pattern
         // as `tool_impact` below.
-        let snap_path = {
-            let entry = self.resolve_repo(repo_name)?;
-            std::path::Path::new(&entry.storage_path).join("graph.bin")
-        };
+        let entry = self.resolve_repo(repo_name)?;
+        let snap_path = std::path::Path::new(&entry.storage_path).join("graph.bin");
         let query_start = Instant::now();
         let graph = self.load_cached_snapshot(&snap_path)?;
 
@@ -1135,7 +1137,10 @@ impl LocalBackend {
                 continue;
             }
             let rel_type = rel.rel_type.as_str();
-            if rel.source_id == node_id && outgoing_seen.insert((rel_type, rel.target_id.clone())) {
+            if rel.source_id == node_id
+                && outgoing_seen.insert((rel_type, rel.target_id.clone()))
+                && outgoing.len() < MAX_EDGES_PER_DIRECTION
+            {
                 let target_name = graph
                     .get_node(&rel.target_id)
                     .map(|n| n.properties.name.clone())
@@ -1148,7 +1153,10 @@ impl LocalBackend {
                     "reason": rel.reason,
                 }));
             }
-            if rel.target_id == node_id && incoming_seen.insert((rel_type, rel.source_id.clone())) {
+            if rel.target_id == node_id
+                && incoming_seen.insert((rel_type, rel.source_id.clone()))
+                && incoming.len() < MAX_EDGES_PER_DIRECTION
+            {
                 let source_name = graph
                     .get_node(&rel.source_id)
                     .map(|n| n.properties.name.clone())
@@ -1163,28 +1171,28 @@ impl LocalBackend {
             }
         }
 
-        // Cap the payload so we don't flood the LLM context with hub nodes.
-        const MAX_EDGES_PER_DIRECTION: usize = 1000;
-        if outgoing.len() > MAX_EDGES_PER_DIRECTION {
+        let outgoing_total = outgoing_seen.len();
+        let incoming_total = incoming_seen.len();
+        let outgoing_truncated = outgoing_total > outgoing.len();
+        let incoming_truncated = incoming_total > incoming.len();
+        if outgoing_truncated {
             tracing::warn!(
-                total = outgoing.len(),
+                total = outgoing_total,
                 "context: truncating outgoing edges to {}",
                 MAX_EDGES_PER_DIRECTION
             );
-            outgoing.truncate(MAX_EDGES_PER_DIRECTION);
         }
-        if incoming.len() > MAX_EDGES_PER_DIRECTION {
+        if incoming_truncated {
             tracing::warn!(
-                total = incoming.len(),
+                total = incoming_total,
                 "context: truncating incoming edges to {}",
                 MAX_EDGES_PER_DIRECTION
             );
-            incoming.truncate(MAX_EDGES_PER_DIRECTION);
         }
 
         let node = graph.get_node(&node_id).expect("node_id was just resolved");
         let p = &node.properties;
-        let node_json = json!({
+        let mut node_json = json!({
             "id": node.id,
             "label": node.label.as_str(),
             "name": p.name,
@@ -1194,6 +1202,19 @@ impl LocalBackend {
             "livenessStatus":p.liveness_status.as_deref().unwrap_or("unknown"),
             "livenessReason": if exclude_tests { None } else { p.liveness_reason.as_ref() },
         });
+        let details = context_source::for_node(
+            std::path::Path::new(&entry.path),
+            node,
+            include_source,
+            || self.check_source_access(&entry.path, &p.file_path).is_ok(),
+        );
+        if let Some(signature) = details.signature {
+            node_json["signature"] = json!(signature);
+        }
+        if let Some(excerpt) = details.excerpt {
+            node_json["source"] = json!(excerpt.text);
+            node_json["source_truncated"] = json!(excerpt.truncated);
+        }
 
         let mut enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
         if exclude_tests {
@@ -1223,7 +1244,11 @@ impl LocalBackend {
         let results = vec![json!({
             "n": node_json,
             "outgoing": outgoing,
+            "outgoing_total": outgoing_total,
+            "outgoing_truncated": outgoing_truncated,
             "incoming": incoming,
+            "incoming_total": incoming_total,
+            "incoming_truncated": incoming_truncated,
             "dispatchesTo": dispatches_to,
         })];
 
@@ -5467,6 +5492,224 @@ mod tests {
         }
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn context_signatures_and_opt_in_source_use_indexed_declarations() {
+        use code_explorer_core::config::languages::SupportedLanguage;
+        use code_explorer_ingest::phases::{parsing::parse_files, structure::FileEntry};
+
+        let repo = tempfile::tempdir().unwrap();
+        let fixtures = [
+            (
+                "lib.rs",
+                "identity_rs",
+                "pub fn identity_rs<T>(value: T) -> T\nwhere T: Copy",
+                "pub fn identity_rs<T>(value: T) -> T\nwhere T: Copy { value }\n",
+            ),
+            (
+                "app.ts",
+                "Label.format_ts",
+                "format_ts(value: { name: string }): string",
+                "class Label { format_ts(value: { name: string }): string { return value.name; } } \
+                 class Other { format_ts(): string { return 'other'; } }\n",
+            ),
+            (
+                "app.py",
+                "Service.format_py",
+                "async def format_py(value: str = 'a:b') -> str:",
+                "class Service:\n    @staticmethod\n    async def format_py(value: str = 'a:b') -> str:\n        return value.upper()\n",
+            ),
+        ];
+        let files = fixtures.map(|(path, _, _, source)| {
+            std::fs::write(repo.path().join(path), source).unwrap();
+            FileEntry {
+                path: path.into(),
+                content: source.into(),
+                size: source.len(),
+                language: SupportedLanguage::from_filename(path),
+            }
+        });
+        let mut graph = KnowledgeGraph::new();
+        parse_files(&mut graph, &files, None).unwrap();
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for (_, name, signature, _) in fixtures {
+            let result = backend
+                .call_tool("context", &json!({"name": name}))
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let node = &rows[0]["n"];
+            assert_eq!(node["signature"], signature, "{name}");
+            assert!(node.get("source").is_none(), "{name}");
+            assert!(node.get("source_truncated").is_none(), "{name}");
+
+            let result = backend
+                .call_tool("context", &json!({"name": name, "include_source": true}))
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let node = &rows[0]["n"];
+            assert_eq!(node["signature"], signature, "{name}");
+            let source = node["source"].as_str().unwrap();
+            assert!(source.contains(signature), "{name}: {source}");
+            assert!(!source.ends_with(signature), "{name}: {source}");
+            assert!(!source.contains("class Other"), "{name}: {source}");
+            assert_eq!(node["source_truncated"], false, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn context_caps_source_by_lines_and_utf8_bytes_and_handles_stale_source() {
+        let repo = tempfile::tempdir().unwrap();
+        let line_source = format!("def many_lines():\n{}", "    pass\n".repeat(125));
+        let byte_source = format!("def many_bytes():\n    return 'x{}'\n", "é".repeat(3000));
+        let mut graph = KnowledgeGraph::new();
+        for (name, source) in [("many_lines", &line_source), ("many_bytes", &byte_source)] {
+            let path = format!("{name}.py");
+            std::fs::write(repo.path().join(&path), source).unwrap();
+            let mut symbol = test_node(
+                &format!("Function:{path}:{name}"),
+                NodeLabel::Function,
+                name,
+                &path,
+            );
+            symbol.properties.start_line = Some(1);
+            symbol.properties.end_line = Some(source.lines().count() as u32);
+            graph.add_node(symbol);
+        }
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for (name, source) in [("many_lines", &line_source), ("many_bytes", &byte_source)] {
+            let result = backend
+                .call_tool("context", &json!({"name": name, "include_source": true}))
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let node = &rows[0]["n"];
+            assert_eq!(node["signature"], format!("def {name}():"));
+            assert_eq!(node["source_truncated"], true);
+            let excerpt = node["source"].as_str().unwrap();
+            assert!(source.starts_with(excerpt));
+            assert!(excerpt.lines().count() <= 120 && excerpt.len() <= 4096);
+            if name == "many_lines" {
+                assert_eq!(excerpt.lines().count(), 120);
+            } else {
+                assert_eq!(excerpt.len(), 4095);
+            }
+        }
+
+        std::fs::write(
+            repo.path().join("many_bytes.py"),
+            "def different():\n    pass\n",
+        )
+        .unwrap();
+        let result = backend
+            .call_tool(
+                "context",
+                &json!({"name": "many_bytes", "include_source": true}),
+            )
+            .await
+            .unwrap();
+        let rows = context_rows(&result);
+        assert_eq!(rows[0]["n"]["signature"], "many_bytes");
+        assert!(rows[0]["n"].get("source").is_none());
+    }
+
+    #[tokio::test]
+    async fn context_totals_count_distinct_filtered_edges_before_limiting_each_direction() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut graph = KnowledgeGraph::new();
+        let hub = "Function:hub.rs:hub";
+        graph.add_node(test_node(hub, NodeLabel::Function, "hub", "hub.rs"));
+        for index in 0..MAX_EDGES_PER_DIRECTION + 2 {
+            let path = if index == MAX_EDGES_PER_DIRECTION + 1 {
+                "tests/peer.rs"
+            } else {
+                "peer.rs"
+            };
+            let name = format!("peer{index}");
+            let id = format!("Function:{path}:{name}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &name, path));
+            graph.add_relationship(test_rel(
+                &format!("out{index}"),
+                hub,
+                &id,
+                RelationshipType::Calls,
+            ));
+            if index != MAX_EDGES_PER_DIRECTION {
+                graph.add_relationship(test_rel(
+                    &format!("in{index}"),
+                    &id,
+                    hub,
+                    RelationshipType::Calls,
+                ));
+            }
+        }
+        graph.add_relationship(test_rel(
+            "duplicate-out",
+            hub,
+            "Function:peer.rs:peer0",
+            RelationshipType::Calls,
+        ));
+        graph.add_relationship(test_rel(
+            "duplicate-in",
+            "Function:peer.rs:peer0",
+            hub,
+            RelationshipType::Calls,
+        ));
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for exclude_tests in [false, true] {
+            let result = backend
+                .call_tool(
+                    "context",
+                    &json!({"name": "hub", "exclude_tests": exclude_tests}),
+                )
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let row = &rows[0];
+            let excluded = usize::from(exclude_tests);
+            assert_eq!(
+                row["outgoing_total"],
+                MAX_EDGES_PER_DIRECTION + 2 - excluded
+            );
+            assert_eq!(
+                row["incoming_total"],
+                MAX_EDGES_PER_DIRECTION + 1 - excluded
+            );
+            assert_eq!(row["outgoing_truncated"], true);
+            assert_eq!(row["incoming_truncated"], !exclude_tests);
+            for direction in ["outgoing", "incoming"] {
+                assert_eq!(
+                    row[direction].as_array().unwrap().len(),
+                    MAX_EDGES_PER_DIRECTION
+                );
+            }
+        }
+    }
+
+    fn context_rows(result: &Value) -> Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn context_backend(repo: &std::path::Path, graph: &KnowledgeGraph) -> LocalBackend {
+        let storage = repo.join(".codeexplorer");
+        code_explorer_db::snapshot::save_snapshot(graph, &storage.join("graph.bin")).unwrap();
+        repo_manager::save_meta(
+            &storage,
+            &repo_manager::RepoMeta {
+                repo_path: repo.display().to_string(),
+                last_commit: "fixture".into(),
+                indexed_at: "2026-12-02T00:00:00Z".into(),
+                stats: None,
+                schema_version: None,
+            },
+        )
+        .unwrap();
+        LocalBackend::for_repo(repo).unwrap()
     }
 
     #[test]

@@ -170,8 +170,8 @@ code-explorer mcp-install --scope project
 ```
 
 Or configure your MCP client to launch `code-explorer mcp` over stdio. The default
-catalogue contains `list_repos`, `query`, `context`, `impact`, `cypher`, `search_code`
-and `read_file`. `mcp --all-tools` enables the additional analysis tools.
+catalogue contains `list_repos`, `query`, `context`, `impact`, `path`, `cypher`,
+`search_code` and `read_file`. `mcp --all-tools` enables the additional analysis tools.
 The installed integration belongs to the repository and must be reviewed before committing.
 See [the integration guide](docs/agent-install.md).
 

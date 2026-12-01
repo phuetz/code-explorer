@@ -170,8 +170,8 @@ code-explorer mcp-install --scope project
 ```
 
 Ou configurer son client MCP pour lancer `code-explorer mcp` en stdio. Le catalogue
-par défaut contient `list_repos`, `query`, `context`, `impact`, `cypher`, `search_code`
-et `read_file`. `mcp --all-tools` active les outils d’analyse supplémentaires.
+par défaut contient `list_repos`, `query`, `context`, `impact`, `path`, `cypher`,
+`search_code` et `read_file`. `mcp --all-tools` active les outils d’analyse supplémentaires.
 L’intégration installée appartient au dépôt et doit être relue avant commit.
 Voir [le guide d’intégration](docs/agent-install.md).
 

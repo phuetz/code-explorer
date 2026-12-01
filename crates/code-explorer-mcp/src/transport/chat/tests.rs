@@ -304,8 +304,9 @@ async fn every_published_mcp_tool_is_callable_in_chat_scope() {
             );
             assert_ne!(result["result"]["isError"], true, "{name}: {result}");
         }
-        assert_eq!(tools.len(), if all_tools { 11 } else { 7 });
-        for name in ["find_cycles", "get_complexity", "list_endpoints", "path"] {
+        assert_eq!(tools.len(), if all_tools { 11 } else { 8 });
+        assert!(tools.iter().any(|tool| tool["name"] == "path"));
+        for name in ["find_cycles", "get_complexity", "list_endpoints"] {
             assert_eq!(tools.iter().any(|tool| tool["name"] == name), all_tools);
             if !all_tools {
                 let payload = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
