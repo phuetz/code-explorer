@@ -38,12 +38,16 @@ binary of this version:
 | File → file import link through a PSR-4 namespace | PHP |
 | Package or namespace imports (no file → file link) | Kotlin, Go, C#, Swift: the call is still resolved |
 
-For Java, `impact` follows the compiler’s method lookup in common cases: an unqualified call to the current class, an enclosing class or an indexed supertype (lambdas, anonymous classes, records, enums, interfaces and nested classes included); a call on a class of the same package or an explicitly imported one; a call on a parameter, local variable or field of declared type (under the conditions below); an explicit static import. As in javac, a private method, a static interface method, or a package-access method seen from another package is not inherited, so a static import of the same name applies. A method overrides or hides a supertype’s method when their erased parameter types, each read in its own file, are the same, an `int...` parameter counting as `int[]`; two `Arg` types from different packages remain two overloads. A concrete method inherited from the superclass hides an interface `default` method with the same signature; if that superclass method is abstract, both remain possible and the call has no edge. A private member type of a supertype, or a package-access one seen from another package, is not inherited either: in the subclass, the same name denotes the imported type or the one of the package. The edge is kept as a candidate, with confidence 0.5, when a supertype outside the repository (JDK, library) could also declare the method or give a parameter type another meaning; other Java edges have confidence 0.85.
+For Java, `impact` can link a call to the current class, an enclosing class or an indexed supertype, including calls inside lambdas, anonymous classes, records and enums. It also recognises calls on a same-package or explicitly imported class, on a parameter, local variable or field with a declared type, and through an explicit static import. A subclass does not inherit private methods, static interface methods or package-access methods from another package. An explicit static import of the same name can then apply.
+
+The resolver compares erased parameter types in the scope of each declaration. For arrays it reads the element type and number of dimensions from the syntax tree. `int... parts`, `int @Mark [] parts`, `int /* comment */ [] parts` and `int parts[]` all declare an `int[]` parameter. When the class declaring `checkout` inherits both the concrete `Grand.cost` and the interface default `Discount.cost` with that signature, its unqualified call `cost(new int[]{3})` links `checkout` to `Grand.cost`. Different array ranks or two types named `Arg` from different packages describe distinct overloads. The resolver abstains when an abstract superclass method and an interface default have the same signature. It also accounts for the visibility of inherited member types when identifying parameter types.
+
+For an unqualified call or a call on `this`, a target can remain a candidate with confidence 0.5 when a supertype outside the repository could declare another method or change the meaning of a parameter type. Method targets established by this resolver have confidence 0.85.
 
 Known Java limits:
 
-- overloads in one file share one node, so `impact` on one counts the callers of all; same-named methods of several types in one file share that node too;
-- no edge is created when the class and one of its supertypes each declare a method of that name accepting the same number of arguments without overriding it (an overload spread over several files);
+- overloads in one file share one node, so `impact` on one counts the callers of all; if several types in the file declare that name, the resolver abstains;
+- the resolver abstains when the name, arity and form of the call still match more than one file after it checks for overrides;
 - an override after substitution of a generic superclass’s type argument is not recognised: with `class App extends Base<String>`, javac treats `total(String)` as overriding `total(T)`, but Code Explorer sees two overloads and the call `total("article")` has no edge;
 - no edge is created for a `var` receiver, `new X().m()`, a chained call (`get().m()`), a receiver of generic type, a pattern, `catch` or resource variable, a lambda parameter, an implicit record accessor, or a method named like an `Object` or `Enum` method called with arguments;
 - a qualified call (`Type.m()`, `field.m()`, `parameter.m()`) gets an edge only in a top-level class, possibly inside one of its lambdas, that implements no interface and whose superclass, if any, is a repository class without a parent; it stays without an edge in a nested or anonymous class, an enum, a record, an interface, or in a file with an on-demand (`*`) import.
@@ -52,7 +56,13 @@ An empty result therefore does not prove that a method has no callers.
 
 Compared with 0.2.2, Java resolution is stricter and some calls that 0.2.2 linked now have no edge. On three repositories measured on 30 November 2026, call edges go from 97 to 163 (Spring Petclinic), from 5,231 to 3,924 (Gson) and from 5,079 to 6,914 (Apache Commons Lang 3.14.0); among the 0.2.2 edges that disappear, 13, 894 and 298 pointed to the method javac actually calls. On these three repositories, no Java-resolved edge points to a file other than that of the method javac calls.
 
-On Linux, indexing all of Apache Commons Lang 3.14.0, Git history excluded, peaks at 184 to 188 MiB resident memory with four threads and 256 to 260 MiB with twenty-four, against 180 and 228 to 229 MiB for 0.2.2 (medians of two series of five alternating runs). Processor time grows by 27% in one series and by 51 to 52% in the other, with four as with twenty-four threads. These figures come from a shared 24-core machine that was loaded during the series; only ratios between versions, measured in alternation, are comparable, and they vary from one series to the next.
+The Linux benchmark on 1 December 2026 ran five full indexes per version, alternating their order and excluding Git history. Both binaries used the same four cores for the four-thread runs. The figures are medians on this shared machine.
+
+| Workload | Threads | User CPU time 0.2.2 → 0.2.3 | Peak resident memory 0.2.2 → 0.2.3 |
+|---|---:|---:|---:|
+| Class with 4,000 methods | 4 | 0.22 → 0.24 s (+9.1%) | 69.8 → 77.1 MiB |
+| Apache Commons Lang 3.14.0 | 4 | 3.54 → 1.57 s (−55.6%) | 182.4 → 182.0 MiB |
+| Apache Commons Lang 3.14.0 | 24 | 7.20 → 3.01 s (−58.2%) | 226.2 → 223.9 MiB |
 
 The Linux binary examined during acceptance testing requires GLIBC 2.39 or later; the binary produced by CI must be checked separately.
 
