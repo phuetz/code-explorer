@@ -636,7 +636,9 @@ pub async fn run(
     insecure_no_auth: bool,
     sfd_tools: bool,
     all_tools: bool,
+    storage: code_explorer_core::storage::repo_manager::IndexStorage,
 ) -> anyhow::Result<()> {
+    storage.check_registry()?;
     let configured_token = http_auth_token();
     let generated_token = configured_token.is_none() && !insecure_no_auth;
     let auth_token = match resolve_auth_policy(host, configured_token, insecure_no_auth)
@@ -657,7 +659,7 @@ pub async fn run(
         }
     }
 
-    let mut backend = LocalBackend::new()
+    let mut backend = LocalBackend::with_index_storage(storage)
         .with_sfd_tools(sfd_tools)
         .with_all_tools(all_tools);
     if let Err(e) = backend.init() {

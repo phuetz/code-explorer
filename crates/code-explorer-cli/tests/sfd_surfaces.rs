@@ -127,6 +127,64 @@ fn tool_args(repo: &Path, name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn empty_sfd_and_unsupported_draft_names_block_delivery() {
+    let repo = indexed_repo();
+    let drafts = repo.path().join(".codeexplorer/docs/_drafts");
+    std::fs::create_dir_all(&drafts).unwrap();
+    let mut backend = code_explorer_mcp::backend::local::LocalBackend::new().with_sfd_tools(true);
+    let validate = tool_args(repo.path(), "validate_sfd");
+    let empty = backend
+        .call_tool("validate_sfd", &validate["arguments"])
+        .await
+        .unwrap();
+    assert_eq!(empty["_meta"]["status"], "red", "{empty}");
+    assert_eq!(empty["_meta"]["report"]["total_pages"], 0);
+
+    let mut write = tool_args(repo.path(), "write_sfd_draft");
+    for name in ["etude-economie", "etude-economie.MD", ".md"] {
+        write["arguments"]["page"] = json!(name);
+        let error = backend
+            .call_tool("write_sfd_draft", &write["arguments"])
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            code_explorer_mcp::error::McpError::InvalidArguments { reason, .. }
+                if reason.contains(".md extension")
+        ));
+    }
+    assert_eq!(std::fs::read_dir(&drafts).unwrap().count(), 0);
+    let empty = backend
+        .call_tool("validate_sfd", &validate["arguments"])
+        .await
+        .unwrap();
+    assert_eq!(empty["_meta"]["status"], "red");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+        .current_dir(repo.path())
+        .args(["validate-docs", "--docs-dir"])
+        .arg(&drafts)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let empty: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(empty["status"], "red");
+    assert_eq!(empty["total_pages"], 0);
+
+    write["arguments"]["page"] = json!("etude-economie.md");
+    backend
+        .call_tool("write_sfd_draft", &write["arguments"])
+        .await
+        .unwrap();
+    let report = backend
+        .call_tool("validate_sfd", &validate["arguments"])
+        .await
+        .unwrap();
+    assert_eq!(report["_meta"]["report"]["total_pages"], 1);
+}
+
+#[tokio::test]
 async fn http_sfd_option_controls_catalogue_and_execution() {
     for enabled in [false, true] {
         let repo = indexed_repo();

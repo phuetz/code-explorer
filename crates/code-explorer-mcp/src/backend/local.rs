@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use tracing::{info, warn};
@@ -11,7 +11,9 @@ use tracing::{info, warn};
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::impact::{analyze_impact_with_options, ImpactNode, ImpactOptions};
-use code_explorer_core::storage::repo_manager::{self, registry_entry_id, RegistryEntry};
+use code_explorer_core::storage::repo_manager::{
+    self, registry_entry_id, IndexStorage, RegistryEntry,
+};
 use code_explorer_db::inmemory::cypher::GraphIndexes;
 use code_explorer_db::inmemory::fts::{fts_result_to_json, FtsIndex, FtsResult};
 use code_explorer_db::pool::ConnectionPool;
@@ -50,6 +52,7 @@ pub struct LocalBackend {
     all_tools: bool,
     pool: ConnectionPool,
     registry: Vec<RegistryEntry>,
+    index_storage: IndexStorage,
     /// Registry file this backend mirrors. Overridable so tests (and embedders)
     /// can point at a sandbox registry without touching process-wide env vars.
     registry_path: PathBuf,
@@ -161,12 +164,12 @@ fn index_is_present(entry: &RegistryEntry) -> bool {
 /// Build a registry entry from an index sitting on disk, for a repository the
 /// registry does not know about. Returns `None` unless the path is a directory
 /// carrying a readable `.codeexplorer/meta.json`.
-fn entry_from_disk(raw: &str) -> Option<RegistryEntry> {
+fn entry_from_disk(raw: &str, index_storage: &IndexStorage) -> Option<RegistryEntry> {
     let path = std::path::Path::new(raw).canonicalize().ok()?;
     if !path.is_dir() {
         return None;
     }
-    let storage = repo_manager::get_storage_path(&path);
+    let storage = index_storage.paths(&path).ok()?.storage_path;
     let meta = repo_manager::load_meta(&storage).ok().flatten()?;
     Some(RegistryEntry {
         name: path
@@ -188,6 +191,12 @@ impl LocalBackend {
         Self::with_registry_path(repo_manager::get_global_registry_path())
     }
 
+    pub fn with_index_storage(storage: IndexStorage) -> Self {
+        let mut backend = Self::with_registry_path(storage.registry_path());
+        backend.index_storage = storage;
+        backend
+    }
+
     /// Create a backend bound to an explicit registry file.
     pub fn with_registry_path(registry_path: PathBuf) -> Self {
         Self {
@@ -198,6 +207,7 @@ impl LocalBackend {
             all_tools: false,
             pool: ConnectionPool::new(),
             registry: Vec::new(),
+            index_storage: IndexStorage::default(),
             registry_path,
             registry_fingerprint: None,
             follow_registry_file: false,
@@ -261,7 +271,7 @@ impl LocalBackend {
     }
 
     pub fn for_repo(path: &std::path::Path) -> Result<Self> {
-        let entry = entry_from_disk(&path.to_string_lossy())
+        let entry = entry_from_disk(&path.to_string_lossy(), &IndexStorage::default())
             .filter(index_is_present)
             .ok_or_else(|| {
                 McpError::RepoNotFound(
@@ -556,6 +566,9 @@ impl LocalBackend {
 
     /// Read the registry file and remember its fingerprint.
     fn reload_registry(&mut self) -> Result<()> {
+        self.index_storage
+            .check_registry()
+            .map_err(code_explorer_core::error::CoreError::Io)?;
         self.registry =
             repo_manager::read_registry_from(&self.registry_path).map_err(McpError::Core)?;
         self.registry_fingerprint = FileFingerprint::read(&self.registry_path).ok();
@@ -615,7 +628,8 @@ impl LocalBackend {
                     if let Some(cwd) = &self.current_dir {
                         for path in cwd.ancestors() {
                             if let Some(entry) =
-                                entry_from_disk(&path.to_string_lossy()).filter(index_is_present)
+                                entry_from_disk(&path.to_string_lossy(), &self.index_storage)
+                                    .filter(index_is_present)
                             {
                                 return Ok(entry);
                             }
@@ -623,7 +637,7 @@ impl LocalBackend {
                     }
                 }
                 if self.registry.len() == 1 {
-                    Ok(self.registry[0].clone())
+                    self.checked_entry(&self.registry[0])
                 } else if self.registry.is_empty() {
                     Err(McpError::RepoNotFound(
                         "No repositories indexed. Run `code-explorer analyze <path>` first.".into(),
@@ -640,7 +654,7 @@ impl LocalBackend {
             }
             Some(name_or_path) => {
                 if let Some(entry) = self.lookup_registry(name_or_path)? {
-                    return Ok(entry.clone());
+                    return self.checked_entry(entry);
                 }
                 if self.scoped {
                     return Err(McpError::RepoNotFound(
@@ -652,7 +666,7 @@ impl LocalBackend {
                 // different CODE_EXPLORER_HOME, index copied with the checkout).
                 // The CLI reads such an index without complaining; the MCP
                 // server must not be stricter than the CLI on the same data.
-                if let Some(entry) = entry_from_disk(name_or_path) {
+                if let Some(entry) = entry_from_disk(name_or_path, &self.index_storage) {
                     info!(
                         "LocalBackend: '{}' is not in the registry but has an index on disk; using it",
                         name_or_path
@@ -662,6 +676,18 @@ impl LocalBackend {
                 Err(self.repo_not_found(name_or_path))
             }
         }
+    }
+
+    fn checked_entry(&self, entry: &RegistryEntry) -> Result<RegistryEntry> {
+        let mut entry = entry.clone();
+        if self.index_storage.is_external() {
+            let paths = self
+                .index_storage
+                .paths(Path::new(&entry.path))
+                .map_err(code_explorer_core::error::CoreError::Io)?;
+            entry.storage_path = paths.storage_path.display().to_string();
+        }
+        Ok(entry)
     }
 
     /// Match a repo argument against the in-memory registry.
@@ -736,11 +762,13 @@ impl LocalBackend {
 
         let as_path = std::path::Path::new(name_or_path);
         if as_path.is_dir() {
-            let storage = repo_manager::get_storage_path(as_path);
-            message.push_str(&format!(
-                " The directory exists but has no readable index at '{}'.",
-                storage.join("meta.json").display()
-            ));
+            match self.index_storage.paths(as_path) {
+                Ok(paths) => message.push_str(&format!(
+                    " The directory exists but has no readable index at '{}'.",
+                    paths.meta_path.display()
+                )),
+                Err(error) => message.push_str(&format!(" {error}.")),
+            }
         } else {
             message.push_str(" No such directory on this machine.");
         }
@@ -863,10 +891,16 @@ impl LocalBackend {
                         head,
                     )
             });
-            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
-                path,
-                self.verified_sources.entry(path.to_path_buf()).or_default(),
-            );
+            let verified = self.verified_sources.entry(path.to_path_buf()).or_default();
+            let dirty = if self.index_storage.is_external() {
+                code_explorer_ingest::freshness::indexed_sources_changed_in(
+                    path,
+                    Path::new(&entry.storage_path),
+                    verified,
+                )
+            } else {
+                code_explorer_ingest::freshness::indexed_sources_changed_with(path, verified)
+            };
             let warning = (commit_changed || dirty).then(|| {
                 format!(
                     "index perime (commit {}, HEAD {}{})",
@@ -899,7 +933,12 @@ impl LocalBackend {
             .registry
             .iter()
             .filter(|e| {
-                let present = index_is_present(e);
+                let present = if self.index_storage.is_external() {
+                    self.checked_entry(e)
+                        .is_ok_and(|entry| index_is_present(&entry))
+                } else {
+                    index_is_present(e)
+                };
                 if !present {
                     stale += 1;
                 }
@@ -1469,7 +1508,7 @@ impl LocalBackend {
         };
 
         // Parse `git diff --unified=0 HEAD` to get file + line-range hunks.
-        let diff_hunks = collect_git_diff_hunks(&repo_path);
+        let diff_hunks = collect_git_diff_hunks(&repo_path, !self.index_storage.is_external());
         let untracked_files = collect_git_untracked(&repo_path);
         let changed_files: Vec<String> = diff_hunks.iter().map(|(p, _)| p.clone()).collect();
 
@@ -1694,6 +1733,12 @@ impl LocalBackend {
             .get("dry_run")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        if self.index_storage.is_external() && !dry_run {
+            return Err(McpError::InvalidArguments {
+                tool: "rename".into(),
+                reason: "Applying a rename is unavailable with --storage-dir; use dry_run=true to preview edits".into(),
+            });
+        }
 
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let (repo_path, snap_path) = {
@@ -3120,7 +3165,9 @@ impl LocalBackend {
         let repo_name = args["repo"].as_str();
 
         // Determine storage path
-        let memory_dir = if scope == "global" {
+        let memory_dir = if scope == "global" && self.index_storage.is_external() {
+            self.registry_path.with_file_name("memory")
+        } else if scope == "global" {
             // Global memory: ~/.codeexplorer/memory/
             let home = std::env::var("USERPROFILE")
                 .or_else(|_| std::env::var("HOME"))
@@ -3133,6 +3180,14 @@ impl LocalBackend {
             let entry = self.resolve_repo(repo_name)?;
             std::path::PathBuf::from(&entry.storage_path).join("memory")
         };
+
+        if self.index_storage.is_external() {
+            self.index_storage
+                .check_registry()
+                .map_err(code_explorer_core::error::CoreError::Io)?;
+            repo_manager::ensure_external_output_not_linked(&memory_dir)
+                .map_err(code_explorer_core::error::CoreError::Io)?;
+        }
 
         std::fs::create_dir_all(&memory_dir)
             .map_err(|e| McpError::Internal(format!("Cannot create memory dir: {e}")))?;
@@ -3741,11 +3796,22 @@ impl LocalBackend {
     // sandboxing (no `..`, no absolute paths, no traversal outside the docs
     // tree) so we can pass LLM-supplied parameters straight through.
 
+    fn external_sfd_root<'a>(&self, entry: &'a RegistryEntry) -> Option<&'a Path> {
+        if self.index_storage.is_external() {
+            // The external bucket also uses `.codeexplorer/docs` below its root.
+            return Path::new(&entry.storage_path).parent();
+        }
+        None
+    }
+
     async fn tool_list_sfd_pages(&self, args: &Value) -> Result<Value> {
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let listing = code_explorer_rag::sfd::list_pages(repo_path);
+        let listing = match self.external_sfd_root(&entry) {
+            Some(root) => code_explorer_rag::sfd::list_pages_with(root, false),
+            None => code_explorer_rag::sfd::list_pages(repo_path),
+        };
         let summary = if listing.missing {
             format!(
                 "No docs directory at {} — run `code-explorer generate docs` first.",
@@ -3795,13 +3861,14 @@ impl LocalBackend {
             })?;
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let written =
-            code_explorer_rag::sfd::write_draft(repo_path, page, content).map_err(|e| {
-                McpError::InvalidArguments {
-                    tool: "write_sfd_draft".into(),
-                    reason: e.to_string(),
-                }
-            })?;
+        let written = match self.external_sfd_root(&entry) {
+            Some(root) => code_explorer_rag::sfd::write_draft_with(root, page, content, false),
+            None => code_explorer_rag::sfd::write_draft(repo_path, page, content),
+        }
+        .map_err(|e| McpError::InvalidArguments {
+            tool: "write_sfd_draft".into(),
+            reason: e.to_string(),
+        })?;
         let summary = format!(
             "Draft written: {} ({} bytes). Call `validate_sfd` with `path: \"_drafts\"` \
              to lint it before promotion.",
@@ -3822,24 +3889,29 @@ impl LocalBackend {
         let sub_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let report = code_explorer_rag::sfd::validate_draft(repo_path, sub_path).map_err(|e| {
-            McpError::InvalidArguments {
-                tool: "validate_sfd".into(),
-                reason: e.to_string(),
-            }
+        let mut report = match self.external_sfd_root(&entry) {
+            Some(root) => code_explorer_rag::sfd::validate_draft_with(root, sub_path, false),
+            None => code_explorer_rag::sfd::validate_draft(repo_path, sub_path),
+        }
+        .map_err(|e| McpError::InvalidArguments {
+            tool: "validate_sfd".into(),
+            reason: e.to_string(),
         })?;
-        let status = if report.red_count == 0 && report.yellow_count == 0 {
-            "GREEN — ready to ship"
-        } else if report.red_count == 0 {
-            "YELLOW — ships but has style issues"
+        report.repo = entry.path;
+        let (status, verdict) = if report.total_pages == 0 {
+            ("red", "RED — no Markdown pages found")
+        } else if report.is_blocked() {
+            ("red", "RED — blocked, must fix")
+        } else if report.yellow_count > 0 {
+            ("yellow", "YELLOW — ships but has style issues")
         } else {
-            "RED — blocked, must fix"
+            ("green", "GREEN — ready to ship")
         };
         let mut summary = format!(
             "**Validation: {}**\n\n\
              - {} pages scanned, {} with issues\n\
              - {} RED issues, {} YELLOW issues\n",
-            status,
+            verdict,
             report.total_pages,
             report.pages_with_issues,
             report.red_count,
@@ -3885,11 +3957,7 @@ impl LocalBackend {
             "content": [{ "type": "text", "text": summary }],
             "_meta": {
                 "report": report_json,
-                "status": match (report.red_count, report.yellow_count) {
-                    (0, 0) => "green",
-                    (0, _) => "yellow",
-                    _ => "red",
-                },
+                "status": status,
             }
         }))
     }
@@ -3941,10 +4009,15 @@ impl Default for LocalBackend {
 
 /// Parse `git diff --unified=0 HEAD` into `Vec<(file, Vec<(start_line, end_line)>)>`.
 /// Each range is inclusive and uses the NEW line numbering.
-fn collect_git_diff_hunks(repo_path: &std::path::Path) -> Vec<(String, Vec<(u32, u32)>)> {
-    let output = code_explorer_core::storage::git::command(repo_path)
-        .args(["diff", "--unified=0", "HEAD"])
-        .output();
+fn collect_git_diff_hunks(
+    repo_path: &Path,
+    allow_optional_locks: bool,
+) -> Vec<(String, Vec<(u32, u32)>)> {
+    let mut git = code_explorer_core::storage::git::command(repo_path);
+    if !allow_optional_locks {
+        git.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    let output = git.args(["diff", "--unified=0", "HEAD"]).output();
     let stdout = match output {
         Ok(out) if out.status.success() => out.stdout,
         _ => return Vec::new(),

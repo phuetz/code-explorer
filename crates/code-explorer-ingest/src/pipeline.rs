@@ -52,6 +52,8 @@ pub struct PipelineOptions {
     pub include_generated: bool,
     /// If true and a manifest exists, use incremental indexing instead of full.
     pub incremental: bool,
+    /// Cache directory override for indexing a repository in read-only mode.
+    pub storage_path: Option<std::path::PathBuf>,
     /// If Some, run Phase 8 LLM enrichment with the given config.
     pub llm_enrich: Option<phases::llm_enrichment::LlmEnrichmentConfig>,
     /// Index prose files (Markdown, text, reStructuredText).
@@ -134,6 +136,8 @@ pub(crate) fn run_local_pipeline(
 ) -> Result<PipelineResult, crate::IngestError> {
     let pipeline_start = Instant::now();
     let repo_path_str = repo_path.display().to_string();
+    let default_storage = repo_path.join(".codeexplorer");
+    let storage_path = options.storage_path.as_deref().unwrap_or(&default_storage);
     let mut phase_timings: Vec<PhaseTiming> = Vec::new();
 
     // Helper to send progress
@@ -242,7 +246,7 @@ pub(crate) fn run_local_pipeline(
     let (extracted, parsed_files, incremental_fallback) = phases::parsing::parse_files_cached(
         &mut graph,
         &file_entries,
-        &repo_path.join(".codeexplorer"),
+        storage_path,
         options.incremental && !options.force,
         &mut java_files,
     )?;
@@ -396,7 +400,7 @@ pub(crate) fn run_local_pipeline(
     // neighbors, as well as neighbors stored with the previous artifacts.
     let phase_start = Instant::now();
     let mut local_enrichment = phases::local_enrichment::LocalEnrichment::new(
-        &repo_path.join(".codeexplorer"),
+        storage_path,
         &file_entries,
         options.incremental && !options.force,
     );

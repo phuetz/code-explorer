@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
-use code_explorer_core::storage::repo_manager;
+use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_core::symbol::selection::find_symbols;
 use code_explorer_db::inmemory::fts::{is_exact_name, FtsIndex, FtsResult};
 use code_explorer_search::bm25::BM25SearchResult;
@@ -27,7 +27,12 @@ pub struct QueryOptions<'a> {
     pub hybrid_mode: bool,
 }
 
-pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> anyhow::Result<()> {
+pub async fn run(
+    query: &str,
+    repo: Option<&str>,
+    index_storage: &IndexStorage,
+    options: QueryOptions<'_>,
+) -> anyhow::Result<()> {
     let QueryOptions {
         limit,
         file_type,
@@ -43,9 +48,9 @@ pub async fn run(query: &str, repo: Option<&str>, options: QueryOptions<'_>) -> 
         );
     }
     let (offset, page_size, pool) = page_window(page, limit)?;
-    let repo_path = resolve_repo_path(repo)?;
-    crate::commands::utils::check_and_warn_stale_index(&repo_path);
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let repo_path = resolve_repo_path_with(repo, index_storage)?;
+    let storage = index_storage.paths(&repo_path)?;
+    crate::commands::utils::check_and_warn_stale_index(&repo_path, &storage.storage_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
 
     if !snap.exists() {
@@ -1069,6 +1074,13 @@ async fn run_reranker(query: &str, fts: &[FtsResult]) -> anyhow::Result<Vec<Cand
 }
 
 pub fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<PathBuf> {
+    resolve_repo_path_with(repo, &IndexStorage::default())
+}
+
+pub fn resolve_repo_path_with(
+    repo: Option<&str>,
+    storage: &IndexStorage,
+) -> anyhow::Result<PathBuf> {
     let start = match repo {
         Some(r) => {
             let p = Path::new(r);
@@ -1076,7 +1088,7 @@ pub fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<PathBuf> {
         }
         None => std::env::current_dir()?,
     };
-    Ok(repo_manager::resolve_repo_root(&start))
+    Ok(storage.resolve_repo_root(&start))
 }
 
 #[cfg(test)]

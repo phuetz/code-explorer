@@ -49,6 +49,12 @@ pub struct ValidationReport {
     pub pages: Vec<PageReport>,
 }
 
+impl ValidationReport {
+    pub fn is_blocked(&self) -> bool {
+        self.total_pages == 0 || self.red_count > 0
+    }
+}
+
 /// Library entry point — runs every check against the docs tree and returns
 /// a structured report without touching stdout, stderr, or the exit code.
 pub fn validate(docs_dir: &Path, repo_label: &str) -> Result<ValidationReport> {

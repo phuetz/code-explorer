@@ -1,6 +1,9 @@
 //! The `status` command: check Code Explorer index status for the current directory.
 
-use code_explorer_core::storage::{git, repo_manager};
+use code_explorer_core::storage::{
+    git,
+    repo_manager::{self, IndexStorage},
+};
 use std::path::Path;
 
 /// Without Git, the source comparison still proves freshness when a valid
@@ -23,17 +26,20 @@ fn revision_matches_index(
     }
 }
 
-pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
-    let cwd = crate::commands::query_cmd::resolve_repo_path(repo)?;
-    let storage_paths = repo_manager::get_storage_paths(&cwd);
-    let indexed = repo_manager::has_index(&cwd);
+pub fn run(repo: Option<&str>, json: bool, index_storage: &IndexStorage) -> anyhow::Result<()> {
+    let cwd = crate::commands::query_cmd::resolve_repo_path_with(repo, index_storage)?;
+    let storage_paths = index_storage.paths(&cwd)?;
+    let indexed = storage_paths.has_index();
     if indexed {
         let snapshot = code_explorer_db::snapshot::snapshot_path(&storage_paths.storage_path);
         code_explorer_db::snapshot::load_snapshot(&snapshot).map_err(|error| {
             anyhow::anyhow!("Cannot read graph snapshot {}: {error}. Run 'code-explorer analyze --force' to rebuild the index.", snapshot.display())
         })?;
     }
-    let changed_sources = code_explorer_ingest::freshness::indexed_source_change_count(&cwd);
+    let changed_sources = code_explorer_ingest::freshness::indexed_source_change_count_in(
+        &cwd,
+        &storage_paths.storage_path,
+    );
     let dirty = changed_sources.is_none_or(|count| count > 0);
     if json {
         let meta = if indexed {
@@ -64,7 +70,7 @@ pub fn run(repo: Option<&str>, json: bool) -> anyhow::Result<()> {
                 "indexed": indexed && meta.is_some(),
                 "status": if !indexed { "NOT INDEXED" } else if up_to_date { "INDEXED" } else { "STALE" },
                 "up_to_date": up_to_date,
-                "dirty_working_tree": git::has_uncommitted_changes(&cwd),
+                "dirty_working_tree": git::has_uncommitted_changes_with_locks(&cwd, !index_storage.is_external()),
                 "indexed_sources_changed": dirty,
                 "changed_source_files": changed_sources,
                 "agent_integration_only_commit_change": integration_only,

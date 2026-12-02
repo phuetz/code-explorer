@@ -3,6 +3,7 @@ mod closed_pipe;
 mod commands;
 
 use clap::{Parser, Subcommand};
+use commands::utils::StorageArgs;
 
 #[derive(Parser)]
 #[command(
@@ -24,6 +25,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer analyze\n  code-explorer analyze C:\\repos\\MyProject\n  code-explorer analyze --force --verbose\n  code-explorer analyze --llm-enrich"
     )]
     Analyze {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Path to the repository (defaults to current directory)
         #[arg(default_value = ".")]
         path: String,
@@ -85,6 +88,8 @@ enum Commands {
     },
     /// Start MCP server (stdio transport)
     Mcp {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Default repository name or path (otherwise use the launch directory)
         #[arg(long)]
         repo: Option<String>,
@@ -102,6 +107,8 @@ enum Commands {
     Logout,
     /// Start HTTP server for web UI
     Serve {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Port to listen on
         #[arg(short, long, default_value = "3010")]
         port: u16,
@@ -141,6 +148,8 @@ enum Commands {
     },
     /// Show index status for the current directory
     Status {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Repository path (defaults to the current directory)
         path: Option<String>,
         #[arg(short, long, conflicts_with = "path", help = "Repository name or path")]
@@ -179,6 +188,8 @@ enum Commands {
         after_help = "Exact symbol names rank first; identifier parts match camelCase/snake_case names. Call relationships: use context SYMBOL, not query. For literal source text, use the MCP tool search_code (literal fallback over indexed files).\n\nExamples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
     )]
     Query {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Natural language query; start with TODO/FIXME/HACK/XXX for indexed comments
         query: String,
         /// Repository name or path
@@ -243,6 +254,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer context UserService\n  code-explorer context handleRequest --repo my-project --with-source"
     )]
     Context {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Symbol name to look up
         name: String,
         /// Repository name or path
@@ -271,6 +284,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer impact handleRequest --direction both\n  code-explorer impact UserService --direction upstream"
     )]
     Impact {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Symbol name or node ID
         target: String,
         /// Repository name or path
@@ -612,7 +627,7 @@ enum Commands {
     },
     /// Lint generated documentation before delivery (residual TODOs, broken
     /// links, unfilled GNX anchors, missing §4 Algorithmes per project template).
-    /// Exits with code 2 if any RED-severity issue is found.
+    /// Exits with code 2 if no Markdown page is found or any issue is RED.
     #[command(
         after_help = "Examples:\n  code-explorer validate-docs\n  code-explorer validate-docs --repo C:\\repos\\sample-app\n  code-explorer validate-docs --docs-dir C:\\repos\\sample-app\\livrables\\2026-04-26\n  code-explorer validate-docs --json"
     )]
@@ -701,6 +716,7 @@ async fn async_main() -> anyhow::Result<()> {
 
     match cli.command {
         Commands::Analyze {
+            storage,
             path,
             force,
             embeddings,
@@ -726,6 +742,7 @@ async fn async_main() -> anyhow::Result<()> {
             };
             commands::analyze::run(
                 &path,
+                &storage.resolve()?,
                 force,
                 embeddings,
                 verbose,
@@ -747,10 +764,11 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Mcp {
+            storage,
             repo,
             sfd_tools,
             all_tools,
-        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools).await,
+        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools, storage.resolve()?).await,
         Commands::Login => match auth::login().await {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("login failed: {e}")),
@@ -763,12 +781,23 @@ async fn async_main() -> anyhow::Result<()> {
             Err(e) => Err(anyhow::anyhow!("logout failed: {e}")),
         },
         Commands::Serve {
+            storage,
             port,
             host,
             insecure_no_auth,
             sfd_tools,
             all_tools,
-        } => commands::serve::run(port, &host, insecure_no_auth, sfd_tools, all_tools).await,
+        } => {
+            commands::serve::run(
+                port,
+                &host,
+                insecure_no_auth,
+                sfd_tools,
+                all_tools,
+                storage.resolve()?,
+            )
+            .await
+        }
         Commands::ServeChat {
             repo,
             host,
@@ -777,9 +806,16 @@ async fn async_main() -> anyhow::Result<()> {
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
         Commands::List { json } => commands::list::run(json),
-        Commands::Status { path, repo, json } => {
-            commands::status::run(path.as_deref().or(repo.as_deref()), json)
-        }
+        Commands::Status {
+            storage,
+            path,
+            repo,
+            json,
+        } => commands::status::run(
+            path.as_deref().or(repo.as_deref()),
+            json,
+            &storage.resolve()?,
+        ),
         Commands::Doctor {
             path,
             json,
@@ -797,6 +833,7 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Commands::Clean { force, all } => commands::clean::run(force, all),
         Commands::Query {
+            storage,
             query,
             repo,
             limit,
@@ -810,6 +847,7 @@ async fn async_main() -> anyhow::Result<()> {
             commands::query_cmd::run(
                 &query,
                 repo.as_deref(),
+                &storage.resolve()?,
                 commands::query_cmd::QueryOptions {
                     limit,
                     file_type: file_type.as_deref(),
@@ -843,15 +881,26 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Context {
+            storage,
             name,
             repo,
             exclude_tests,
             with_source,
-        } => commands::context_cmd::run(&name, repo.as_deref(), exclude_tests, with_source).await,
+        } => {
+            commands::context_cmd::run(
+                &name,
+                repo.as_deref(),
+                exclude_tests,
+                with_source,
+                &storage.resolve()?,
+            )
+            .await
+        }
         Commands::Demo { path, symbol } => {
             commands::demo::run(path.as_deref(), symbol.as_deref()).await
         }
         Commands::Impact {
+            storage,
             target,
             repo,
             direction,
@@ -870,6 +919,7 @@ async fn async_main() -> anyhow::Result<()> {
                     exclude_tests,
                 },
                 no_owner_expansion,
+                &storage.resolve()?,
             )
             .await
         }

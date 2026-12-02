@@ -726,7 +726,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                     },
                     "page": {
                         "type": "string",
-                        "description": "Bare file name, e.g. 'dossiers.md'. No path traversal."
+                        "description": "File name ending in lowercase .md, e.g. 'dossiers.md'. No path traversal."
                     },
                     "content": {
                         "type": "string",
@@ -741,7 +741,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
         // uses; returns a structured RED/YELLOW report.
         ToolDefinition {
             name: "validate_sfd",
-            description: "Run the pre-delivery linter (residual TODO/TBD, unfilled GNX:* anchors, broken links, short sections, missing §4 Algorithmes). Returns RED/YELLOW counts plus per-page issue details. Pass path='_drafts' to lint only drafts.",
+            description: "Run the pre-delivery linter (residual TODO/TBD, unfilled GNX:* anchors, broken links, short sections, missing §4 Algorithmes). Returns RED/YELLOW counts plus per-page issue details. Zero Markdown pages is RED. Pass path='_drafts' to lint only drafts.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

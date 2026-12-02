@@ -161,6 +161,28 @@ contient les commandes, codes de retour, durées et l’empreinte du binaire tes
 Les résultats d’un petit exemple ne mesurent ni le rappel général ni le coût
 d’une session d’agent.
 
+### Indexer un dépôt en lecture seule
+
+Choisir un dossier de stockage hors du dépôt et le réutiliser pour consulter l’index.
+
+```bash
+code-explorer analyze /sources/projet --storage-dir /cache/code-explorer
+code-explorer status /sources/projet --storage-dir /cache/code-explorer
+code-explorer query normalize_name --repo /sources/projet --storage-dir /cache/code-explorer
+```
+
+`CODE_EXPLORER_STORAGE_DIR` fournit le même réglage à `analyze`, `status`, `query`,
+`context`, `impact`, `mcp` et `serve` (MCP sur HTTP). Une option `--storage-dir`
+explicite prend le dessus. Chaque chemin de dépôt résolu reçoit son propre
+sous-dossier dans le dossier choisi, même si plusieurs dépôts portent le même nom.
+Le stockage contient les graphes, les caches d’analyse et son `registry.json`.
+Les chemins de stockage qui traversent un lien symbolique sont refusés.
+
+Pour retrouver ces dépôts dans `list_repos`, lancer `code-explorer mcp` avec le
+même réglage. Avec `--sfd-tools`, les brouillons sont écrits sous `docs/_drafts`
+dans l’index externe. Avec `--all-tools`, `rename` est disponible en aperçu.
+Le stockage par défaut reste `<dépôt>/.codeexplorer` avec le registre du profil utilisateur.
+
 ## Connecter un agent
 
 Indexer le dépôt puis exécuter :
@@ -174,6 +196,12 @@ par défaut contient `list_repos`, `query`, `context`, `impact`, `path`, `cypher
 `search_code` et `read_file`. `mcp --all-tools` active les outils d’analyse supplémentaires.
 L’intégration installée appartient au dépôt et doit être relue avant commit.
 Voir [le guide d’intégration](docs/agent-install.md).
+
+Avec `mcp --sfd-tools`, `write_sfd_draft` exige l’extension `.md` en minuscules
+et renvoie `INVALID_ARGUMENTS` pour un nom comme `etude-economie`. Si le dossier
+ne contient aucune page Markdown, `validate_sfd` indique `RED` avec zéro page
+scannée. `validate-docs` donne aussi `RED` et sort avec le code `2`
+(`status: "red"` et `total_pages: 0` avec `--json`).
 
 ## Ce que l’on peut vérifier
 

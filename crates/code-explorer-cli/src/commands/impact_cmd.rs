@@ -3,7 +3,7 @@
 use code_explorer_core::impact::{
     analyze_impact_with_options, ImpactDirectionResult, ImpactOptions,
 };
-use code_explorer_core::storage::repo_manager;
+use code_explorer_core::storage::repo_manager::IndexStorage;
 
 pub(super) const DEPENDENCIES_HEADING: &str = "Downstream (calls / dependencies)";
 pub(super) const DEPENDENTS_HEADING: &str =
@@ -16,13 +16,14 @@ pub async fn run(
     max_depth: usize,
     options: ImpactOptions,
     no_owner_expansion: bool,
+    index_storage: &IndexStorage,
 ) -> anyhow::Result<()> {
     if target.trim().is_empty() {
         anyhow::bail!("Impact target cannot be empty. Provide a symbol, for example: code-explorer impact normalize_name.");
     }
-    let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
-    crate::commands::utils::check_and_warn_stale_index(&repo_path);
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let repo_path = crate::commands::query_cmd::resolve_repo_path_with(repo, index_storage)?;
+    let storage = index_storage.paths(&repo_path)?;
+    crate::commands::utils::check_and_warn_stale_index(&repo_path, &storage.storage_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
 
     if !snap.exists() {

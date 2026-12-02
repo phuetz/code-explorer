@@ -1,18 +1,45 @@
-use code_explorer_core::storage::{git, repo_manager};
-use std::path::Path;
+use code_explorer_core::storage::{
+    git,
+    repo_manager::{self, IndexStorage},
+};
+use std::path::{Path, PathBuf};
 
 pub use code_explorer_ingest::freshness::{
     indexed_sources_changed, only_agent_integration_committed,
 };
 
-pub fn check_and_warn_stale_index(repo_path: &Path) {
-    let storage_paths = repo_manager::get_storage_paths(repo_path);
-    if let Ok(Some(meta)) = repo_manager::load_meta(&storage_paths.storage_path) {
+#[derive(clap::Args)]
+pub struct StorageArgs {
+    /// External root for per-repository indexes and their registry [env: CODE_EXPLORER_STORAGE_DIR]
+    #[arg(long, value_name = "DIR")]
+    storage_dir: Option<PathBuf>,
+}
+
+impl StorageArgs {
+    pub fn resolve(self) -> anyhow::Result<IndexStorage> {
+        let root = self.storage_dir.or_else(|| {
+            std::env::var_os("CODE_EXPLORER_STORAGE_DIR")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        });
+        Ok(IndexStorage::new(root.as_deref())?)
+    }
+}
+
+pub fn check_and_warn_stale_index(repo_path: &Path, storage_path: &Path) {
+    if let Ok(Some(meta)) = repo_manager::load_meta(storage_path) {
+        let sources_changed = || {
+            code_explorer_ingest::freshness::indexed_sources_changed_in(
+                repo_path,
+                storage_path,
+                &mut Default::default(),
+            )
+        };
         if let Some(current_commit) = git::current_commit(repo_path) {
             let integration_only =
                 only_agent_integration_committed(repo_path, &meta.last_commit, &current_commit);
             let commit_changed = current_commit != meta.last_commit && !integration_only;
-            let dirty = indexed_sources_changed(repo_path);
+            let dirty = sources_changed();
             if commit_changed || dirty {
                 let reason = if dirty {
                     "; sources modifiees depuis indexation"
@@ -24,7 +51,7 @@ pub fn check_and_warn_stale_index(repo_path: &Path) {
                     meta.last_commit, current_commit, reason
                 );
             }
-        } else if indexed_sources_changed(repo_path) {
+        } else if sources_changed() {
             eprintln!(
                 "WARNING: index perime (commit {}, HEAD unknown; sources modifiees depuis indexation)",
                 meta.last_commit

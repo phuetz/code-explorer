@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
-use code_explorer_core::storage::repo_manager;
+use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_core::symbol::selection::select_symbol_with_test_filter;
 use code_explorer_core::test_paths::is_test_symbol;
 use code_explorer_ingest::phases::parsing::context_source;
@@ -13,10 +13,11 @@ pub async fn run(
     repo: Option<&str>,
     exclude_tests: bool,
     with_source: bool,
+    index_storage: &IndexStorage,
 ) -> anyhow::Result<()> {
-    let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
-    crate::commands::utils::check_and_warn_stale_index(&repo_path);
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let repo_path = crate::commands::query_cmd::resolve_repo_path_with(repo, index_storage)?;
+    let storage = index_storage.paths(&repo_path)?;
+    crate::commands::utils::check_and_warn_stale_index(&repo_path, &storage.storage_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
 
     if !snap.exists() {

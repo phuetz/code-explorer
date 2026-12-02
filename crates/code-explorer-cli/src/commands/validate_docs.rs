@@ -3,7 +3,7 @@
 //! The actual checks live in `code_explorer_rag::validator` so the desktop chat
 //! tool `validate_sfd` can run them too. This module is just the CLI front:
 //! parse args, call the lib, write the JSON sidecar, print to stdout, and
-//! set the exit code so CI pipelines can fail-fast on RED issues.
+//! set the exit code so CI pipelines can fail-fast on empty scans or RED issues.
 
 use std::path::{Path, PathBuf};
 
@@ -39,7 +39,20 @@ pub fn run(repo_path: Option<&str>, docs_dir_override: Option<&str>, json: bool)
 
     // Persist a JSON sidecar for CI / scripted consumption.
     let json_path = docs_dir.join("_meta").join("validation.json");
-    let json_str = serde_json::to_string_pretty(&report)?;
+    let json_str = if report.total_pages == 0 {
+        #[derive(serde::Serialize)]
+        struct EmptyReport<'a> {
+            status: &'static str,
+            #[serde(flatten)]
+            report: &'a ValidationReport,
+        }
+        serde_json::to_string_pretty(&EmptyReport {
+            status: "red",
+            report: &report,
+        })?
+    } else {
+        serde_json::to_string_pretty(&report)?
+    };
     DocumentationDir::open(&docs_dir)
         .and_then(|docs| docs.write_file(Path::new("_meta/validation.json"), json_str.as_bytes()))
         .with_context(|| format!("Cannot write {}", json_path.display()))?;
@@ -50,8 +63,7 @@ pub fn run(repo_path: Option<&str>, docs_dir_override: Option<&str>, json: bool)
         print_console_report(&report, &json_path);
     }
 
-    // Exit non-zero if any RED issue: lets CI / shell pipelines fail-fast.
-    if report.red_count > 0 {
+    if report.is_blocked() {
         std::process::exit(2);
     }
     Ok(())
@@ -72,8 +84,12 @@ fn print_console_report(report: &ValidationReport, json_path: &std::path::Path) 
         report.yellow_count.to_string().yellow().bold(),
     );
 
-    if report.pages.is_empty() {
-        println!("{} No issues found — ready to ship.", "OK".green().bold());
+    if report.total_pages == 0 || report.pages.is_empty() {
+        if report.total_pages == 0 {
+            println!("{} No Markdown pages found.", "RED".red().bold());
+        } else {
+            println!("{} No issues found — ready to ship.", "OK".green().bold());
+        }
         println!("Report written to: {}", json_path.display());
         return;
     }

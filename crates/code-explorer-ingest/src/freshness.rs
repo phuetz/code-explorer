@@ -89,23 +89,45 @@ pub fn indexed_sources_changed(repo_path: &Path) -> bool {
     indexed_sources_changed_with(repo_path, &mut VerifiedSources::default())
 }
 
+pub fn indexed_sources_changed_with(repo_path: &Path, verified: &mut VerifiedSources) -> bool {
+    indexed_sources_changed_in(
+        repo_path,
+        &repo_manager::get_storage_path(repo_path),
+        verified,
+    )
+}
+
 /// Same check, skipping the read of sources whose stamp is unchanged since
 /// they were last found identical. A source is remembered only when its last
 /// change is older than the check by a safety margin, so a write landing in
 /// the same timestamp tick as the read cannot be mistaken for no change.
-pub fn indexed_sources_changed_with(repo_path: &Path, verified: &mut VerifiedSources) -> bool {
-    sources_changed_at(repo_path, verified, SystemTime::now())
+pub fn indexed_sources_changed_in(
+    repo_path: &Path,
+    storage: &Path,
+    verified: &mut VerifiedSources,
+) -> bool {
+    sources_changed_at(repo_path, storage, verified, SystemTime::now())
 }
 
-fn sources_changed_at(repo_path: &Path, verified: &mut VerifiedSources, now: SystemTime) -> bool {
-    source_change_count_at(repo_path, verified, now, false).is_none_or(|count| count > 0)
+fn sources_changed_at(
+    repo_path: &Path,
+    storage: &Path,
+    verified: &mut VerifiedSources,
+    now: SystemTime,
+) -> bool {
+    source_change_count_at(repo_path, storage, verified, now, false).is_none_or(|count| count > 0)
 }
 
 /// Count changed sources against the index, not against HEAD. Untracked sources
 /// obey the same exclusions as indexing. `None` means freshness is unprovable.
 pub fn indexed_source_change_count(repo_path: &Path) -> Option<usize> {
+    indexed_source_change_count_in(repo_path, &repo_manager::get_storage_path(repo_path))
+}
+
+pub fn indexed_source_change_count_in(repo_path: &Path, storage: &Path) -> Option<usize> {
     source_change_count_at(
         repo_path,
+        storage,
         &mut VerifiedSources::default(),
         SystemTime::now(),
         true,
@@ -114,13 +136,13 @@ pub fn indexed_source_change_count(repo_path: &Path) -> Option<usize> {
 
 fn source_change_count_at(
     repo_path: &Path,
+    storage: &Path,
     verified: &mut VerifiedSources,
     now: SystemTime,
     count_all: bool,
 ) -> Option<usize> {
     use crate::{manifest, phases::structure};
-    let storage = repo_manager::get_storage_path(repo_path);
-    let manifest_file = manifest::manifest_path(&storage);
+    let manifest_file = manifest::manifest_path(storage);
     let stamp = std::fs::metadata(&manifest_file)
         .ok()
         .map(|metadata| SourceStamp::of(&metadata));
@@ -254,7 +276,12 @@ mod tests {
         let repo = indexed_repo("rewrite");
         let later = SystemTime::now() + Duration::from_secs(60);
         let mut verified = VerifiedSources::default();
-        assert!(!sources_changed_at(&repo, &mut verified, later));
+        assert!(!sources_changed_at(
+            &repo,
+            &repo.join(".codeexplorer"),
+            &mut verified,
+            later
+        ));
         assert_eq!(verified.files.len(), 1);
 
         let file = repo.join("src/app.js");
@@ -267,7 +294,12 @@ mod tests {
             .unwrap()
             .set_modified(modified)
             .unwrap();
-        assert!(sources_changed_at(&repo, &mut verified, later));
+        assert!(sources_changed_at(
+            &repo,
+            &repo.join(".codeexplorer"),
+            &mut verified,
+            later
+        ));
         assert!(indexed_sources_changed(&repo));
         std::fs::remove_dir_all(&repo).unwrap();
     }

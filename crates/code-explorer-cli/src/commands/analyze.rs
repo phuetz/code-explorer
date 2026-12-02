@@ -5,7 +5,10 @@ use std::path::Path;
 use indicatif::{ProgressBar, ProgressStyle};
 
 use code_explorer_core::config::exclusions::ExclusionRules;
-use code_explorer_core::storage::{git, repo_manager};
+use code_explorer_core::storage::{
+    git,
+    repo_manager::{self, IndexStorage},
+};
 
 /// What the caller asked to keep out of (or back into) the walk.
 #[derive(Debug, Default, Clone)]
@@ -40,6 +43,7 @@ impl WalkOptions {
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     path: &str,
+    index_storage: &IndexStorage,
     force: bool,
     embeddings: bool,
     verbose: bool,
@@ -68,7 +72,32 @@ pub async fn run(
     println!("Indexing repository: {}", repo_path.display());
     // Refuse a `.codeexplorer` that is a link before the pipeline reads the
     // manifest or writes anything next to it.
-    repo_manager::ensure_storage_not_linked(&repo_manager::get_storage_path(&repo_path))?;
+    let storage_paths = index_storage.paths(&repo_path)?;
+    repo_manager::ensure_storage_not_linked(&storage_paths.storage_path)?;
+    index_storage.check_registry()?;
+    if index_storage.is_external() {
+        let storage = &storage_paths.storage_path;
+        let csv = storage.join("csv");
+        for path in [
+            storage.join("analyze.json"),
+            storage_paths.lbug_path.clone(),
+            csv.clone(),
+        ] {
+            repo_manager::ensure_external_output_not_linked(&path)?;
+        }
+        match std::fs::read_dir(csv) {
+            Ok(entries) => {
+                for entry in entries {
+                    let path = entry?.path();
+                    if path.extension().is_some_and(|ext| ext == "csv") {
+                        repo_manager::ensure_external_output_not_linked(&path)?;
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
 
     let exclusions = walk.resolve(&repo_path);
     let include_generated = walk.include_generated || walk.third_party.include_third_party;
@@ -111,16 +140,16 @@ pub async fn run(
     // Reuse an index only when both its revision and source contents still match.
     // A dirty tree, an older HEAD or an interrupted run must be refreshable
     // without requiring the caller to know about --force.
-    if !force && !incremental && repo_manager::has_index(&repo_path) {
-        let storage = repo_manager::get_storage_path(&repo_path);
-        let meta = repo_manager::load_meta(&storage)?;
+    if !force && !incremental && storage_paths.has_index() {
+        let storage = &storage_paths.storage_path;
+        let meta = repo_manager::load_meta(storage)?;
         let head = git::current_commit(&repo_path);
         let same_revision = meta
             .as_ref()
             .zip(head.as_ref())
             .is_some_and(|(meta, head)| meta.last_commit == *head);
         let old_manifest = code_explorer_ingest::manifest::load_manifest(
-            &code_explorer_ingest::manifest::manifest_path(&storage),
+            &code_explorer_ingest::manifest::manifest_path(storage),
         )
         .ok()
         .flatten();
@@ -217,6 +246,9 @@ pub async fn run(
         verbose,
         skip_git,
         incremental,
+        storage_path: index_storage
+            .is_external()
+            .then(|| storage_paths.storage_path.clone()),
         llm_enrich: llm_config,
         include_docs,
         exclusions: Some(exclusions.clone()),
@@ -252,7 +284,6 @@ pub async fn run(
                 }),
             };
 
-            let storage_paths = repo_manager::get_storage_paths(&repo_path);
             // Persist the detailed performance metrics (per-phase breakdown + throughput).
             {
                 let secs = result.total_duration_ms as f64 / 1000.0;
@@ -347,7 +378,7 @@ pub async fn run(
                     "source_options": source_options
                 }))?,
             )?;
-            repo_manager::register_repo(&repo_path, &meta)?;
+            index_storage.register_repo(&repo_path, &meta)?;
             // Publish freshness only after all required persistence succeeds.
             repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
 
@@ -356,9 +387,15 @@ pub async fn run(
             println!("  Files:       {}", result.total_file_count);
             println!("  Parsed:      {}", result.parsed_files);
             if !result.parse_diagnostics.is_empty() {
+                let report_path = if index_storage.is_external() {
+                    storage_paths.storage_path.join("analyze.json")
+                } else {
+                    std::path::PathBuf::from(".codeexplorer/analyze.json")
+                };
                 println!(
-                    "  Parse diagnostics: {} (details in .codeexplorer/analyze.json)",
-                    result.parse_diagnostics.len()
+                    "  Parse diagnostics: {} (details in {})",
+                    result.parse_diagnostics.len(),
+                    report_path.display(),
                 );
                 for (file, reason) in result.parse_diagnostics.iter().take(10) {
                     println!("    {file}: {reason}");

@@ -214,10 +214,14 @@ fn docs_path_stays_in_repo(repo_path: &Path, path: &Path, allow_external: bool) 
 /// the sorted list of `.md` file names. The returned struct also flags the
 /// "no docs yet" case so callers can surface a friendly hint.
 pub fn list_pages(repo_path: &Path) -> SfdPagesList {
+    list_pages_with(repo_path, allow_external_docs_root())
+}
+
+pub fn list_pages_with(repo_path: &Path, allow_external: bool) -> SfdPagesList {
     let docs_dir = repo_path.join(".codeexplorer").join("docs");
 
     #[cfg(unix)]
-    if !allow_external_docs_root() {
+    if !allow_external {
         // Every component below the repository is opened without following
         // links: a link anywhere on the chain means "no docs" here.
         let docs = nofollow::open_root(repo_path)
@@ -247,9 +251,7 @@ pub fn list_pages(repo_path: &Path) -> SfdPagesList {
         };
     }
 
-    if !docs_dir.exists()
-        || !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root())
-    {
+    if !docs_dir.exists() || !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external) {
         return SfdPagesList {
             docs_dir,
             missing: true,
@@ -296,14 +298,13 @@ fn collect_md_filenames(dir: &Path) -> Vec<String> {
 /// (write to `.tmp` then rename, so a partial flush never leaves a half-
 /// written `.md` for the validator to choke on).
 ///
-/// `page` must be a bare file name (e.g. `dossiers.md`). Path traversal,
-/// backslashes, leading slashes and empty names are rejected — drafts must
-/// land inside the drafts directory, never anywhere else on disk.
+/// `page` must end in the lowercase `.md` extension scanned by the validator.
+/// Path traversal, backslashes, leading slashes and empty names are rejected.
 pub fn write_draft(repo_path: &Path, page: &str, content: &str) -> Result<DraftWritten> {
     write_draft_with(repo_path, page, content, allow_external_docs_root())
 }
 
-fn write_draft_with(
+pub fn write_draft_with(
     repo_path: &Path,
     page: &str,
     content: &str,
@@ -318,6 +319,11 @@ fn write_draft_with(
         return Err(anyhow!(
             "invalid page name '{}' (no '..', '\\', leading '/', or empty)",
             page
+        ));
+    }
+    if Path::new(trimmed).extension() != Some(std::ffi::OsStr::new("md")) {
+        return Err(anyhow!(
+            "invalid page name '{page}': use the .md extension (for example, 'dossiers.md')"
         ));
     }
     #[cfg(unix)]
@@ -445,6 +451,14 @@ fn write_draft_nofollow(
 /// `sub_path` is sandboxed: `..` and absolute paths are rejected so callers
 /// can pass it straight from untrusted LLM output.
 pub fn validate_draft(repo_path: &Path, sub_path: &str) -> Result<ValidationReport> {
+    validate_draft_with(repo_path, sub_path, allow_external_docs_root())
+}
+
+pub fn validate_draft_with(
+    repo_path: &Path,
+    sub_path: &str,
+    allow_external: bool,
+) -> Result<ValidationReport> {
     let docs_dir = if sub_path.is_empty() {
         repo_path.join(".codeexplorer").join("docs")
     } else {
@@ -457,7 +471,7 @@ pub fn validate_draft(repo_path: &Path, sub_path: &str) -> Result<ValidationRepo
         repo_path.join(".codeexplorer").join("docs").join(sub_path)
     };
     #[cfg(unix)]
-    if !allow_external_docs_root() {
+    if !allow_external {
         let mut dir = nofollow::open_root(repo_path)
             .with_context(|| "refusing to validate repository root")?;
         let components = [".codeexplorer", "docs"]
@@ -476,7 +490,7 @@ pub fn validate_draft(repo_path: &Path, sub_path: &str) -> Result<ValidationRepo
         );
     }
     #[cfg(not(unix))]
-    if !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external_docs_root()) {
+    if !docs_path_stays_in_repo(repo_path, &docs_dir, allow_external) {
         return Err(anyhow!(
             "refusing to validate '{}': it resolves outside the repository \
              (set CODE_EXPLORER_ALLOW_EXTERNAL_DOCS=1 if .codeexplorer is deliberately linked elsewhere)",
