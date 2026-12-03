@@ -404,7 +404,7 @@ fn save_config(config: &ChatConfig) -> Result<(), String> {
     let path = config_path();
     let content = serde_json::to_string_pretty(&PersistedChatConfig::from(config))
         .map_err(|e| e.to_string())?;
-    code_explorer_core::secret_store::chat_config::write(&path, content.as_bytes())
+    code_explorer_core::secret_store::chat_config::write_preserving_key(&path, content.as_bytes())
         .map_err(|e| e.to_string())?;
     Ok(())
 }

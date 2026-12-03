@@ -248,9 +248,10 @@ async fn llm_config_handler() -> impl IntoResponse {
 async fn save_llm_config_handler(
     Json(update): Json<LlmConfigUpdate>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let preserve_key = update.api_key.is_none();
     let config = normalize_llm_config_update(update)
         .map_err(|message| api_error(StatusCode::BAD_REQUEST, message))?;
-    crate::llm_config::save_llm_config(&config).map_err(|err| {
+    crate::llm_config::save_llm_config_update(&config, preserve_key).map_err(|err| {
         let status = if err.kind() == std::io::ErrorKind::InvalidInput {
             StatusCode::BAD_REQUEST
         } else {

@@ -1,57 +1,122 @@
 #![cfg(windows)]
 
-use code_explorer_mcp::llm_config::{load_llm_config_raw, save_llm_config_at, LlmConfig};
-use serde_json::json;
-use std::fs;
+use code_explorer_core::secret_store::chat_config;
+use code_explorer_mcp::llm_config::{save_llm_config_at, LlmConfig};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+
+const MARKER: &str = "example.com/fixture";
+
+fn settings() -> Value {
+    json!({"provider":"local", "base_url":"https://example.com/v1",
+        "model":"fixture", "api_key":MARKER, "extraOption":true})
+}
+
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat-config.json");
+    (dir, path)
+}
+
+fn load(path: &Path) -> LlmConfig {
+    chat_config::read(path).unwrap()
+}
+
+fn verify_protection(path: &Path) {
+    let bytes = fs::read(path).unwrap();
+    assert!(!bytes
+        .windows(MARKER.len())
+        .any(|part| part == MARKER.as_bytes()));
+    // The pre-DPAPI reader used this exact JSON deserializer.
+    let old: LlmConfig = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old.model, "fixture");
+    assert!(old.api_key.is_empty());
+    assert_eq!(load(path).api_key, MARKER);
+}
 
 #[test]
-fn windows_chat_key_is_protected_on_save_and_on_legacy_load() {
-    let home = tempfile::tempdir().unwrap();
-    for var in ["HOME", "USERPROFILE"] {
-        std::env::set_var(var, home.path());
-    }
-    std::env::remove_var("HOMEDRIVE");
-    std::env::remove_var("HOMEPATH");
-    let path = home.path().join(".codeexplorer/chat-config.json");
-    // A public fixture label stands in for the key.
-    let marker = "example.com/fixture";
-    let legacy = json!({"provider":"local", "base_url":"https://example.com/v1",
-        "model":"fixture", "api_key":marker, "extraOption":true});
+fn windows_chat_key_roundtrip_and_legacy_migration() {
+    // Only the test file is redirected. The OS keeps its actual CurrentUser profile.
+    let (_dir, path) = fixture();
+    let legacy = settings();
     let config: LlmConfig = serde_json::from_value(legacy.clone()).unwrap();
-    let saved = save_llm_config_at(&path, &config);
-    if std::env::var("CODE_EXPLORER_TEST_EXPECT_DPAPI_ACCESS_DENIED").as_deref() == Ok("1") {
-        let error = saved.unwrap_err();
-        let os_error = error
-            .get_ref()
-            .and_then(|e| e.source())
-            .and_then(|cause| cause.downcast_ref::<std::io::Error>());
-        assert_eq!(os_error.and_then(std::io::Error::raw_os_error), Some(5));
-        assert!(error.to_string().contains("DPAPI"));
-        assert!(!path.exists());
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let original = legacy.to_string();
-        fs::write(&path, &original).unwrap();
-        assert!(load_llm_config_raw().is_none());
-        assert!(save_llm_config_at(&path, &config).is_err());
-        assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
-        let mut keyless = config;
-        keyless.api_key.clear();
-        save_llm_config_at(&path, &keyless).unwrap();
-        assert!(load_llm_config_raw().unwrap().api_key.is_empty());
-        return;
+    save_llm_config_at(&path, &config).unwrap();
+    verify_protection(&path);
+    for name in ["api_key", "apiKey"] {
+        let mut original = legacy.clone();
+        original.as_object_mut().unwrap().remove("api_key");
+        original[name] = json!(MARKER);
+        fs::write(&path, format!("\u{feff}{original}")).unwrap();
+        assert_eq!(load(&path).api_key, MARKER);
+        verify_protection(&path);
+        let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk["extraOption"], true);
     }
-    saved.unwrap();
-    let verify = || {
-        let bytes = fs::read(&path).unwrap();
-        assert!(!bytes
-            .windows(marker.len())
-            .any(|part| part == marker.as_bytes()));
-        assert_eq!(load_llm_config_raw().unwrap().api_key, marker);
-    };
-    verify();
-    fs::write(&path, format!("\u{feff}{legacy}")).unwrap();
-    assert_eq!(load_llm_config_raw().unwrap().api_key, marker);
-    verify();
-    let disk: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(disk["extraOption"], true);
+}
+
+#[test]
+fn windows_unreadable_key_keeps_public_settings() {
+    let (_dir, path) = fixture();
+    let mut previous = settings();
+    previous["api_key"] = json!({"dpapi":[1,2,3]});
+    let original = previous.to_string();
+    fs::write(&path, &original).unwrap();
+    let config = load(&path);
+    assert_eq!(config.model, "fixture");
+    assert_eq!(config.base_url, "https://example.com/v1");
+    assert!(config.api_key.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let mut edit = serde_json::to_value(&config).unwrap();
+    edit["model"] = json!("edited");
+    chat_config::write_preserving_key(&path, &serde_json::to_vec(&edit).unwrap()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let old_reader: LlmConfig = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old_reader.model, "edited");
+    assert!(old_reader.api_key.is_empty());
+    let disk: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(disk["api_key_dpapi"], json!([1, 2, 3]));
+    assert_eq!(load(&path).model, "edited");
+    edit["base_url"] = json!("https://example.com/other");
+    chat_config::write_preserving_key(&path, &serde_json::to_vec(&edit).unwrap()).unwrap();
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(disk.get("api_key_dpapi").is_none());
+    fs::write(&path, &original).unwrap();
+    save_llm_config_at(&path, &config).unwrap();
+    assert!(load(&path).api_key.is_empty());
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(disk.get("api_key_dpapi").is_none());
+}
+
+#[test]
+#[ignore = "requires a Windows profile where CryptProtectData returns access denied"]
+fn windows_denied_dpapi_allows_legacy_read_and_keyless_repair() {
+    let (_dir, path) = fixture();
+    let legacy = settings();
+    let config: LlmConfig = serde_json::from_value(legacy.clone()).unwrap();
+    let error = save_llm_config_at(&path, &config).unwrap_err();
+    let os_error = error
+        .get_ref()
+        .and_then(|e| e.source())
+        .and_then(|e| e.downcast_ref::<std::io::Error>());
+    assert_eq!(os_error.and_then(std::io::Error::raw_os_error), Some(5));
+    assert!(!path.exists());
+    let original = legacy.to_string();
+    fs::write(&path, &original).unwrap();
+    let mut recovered = load(&path);
+    assert_eq!(recovered.api_key, MARKER);
+    assert_eq!(recovered.model, "fixture");
+    assert!(save_llm_config_at(&path, &recovered).is_err());
+    let update = serde_json::to_vec(&recovered).unwrap();
+    let explanation = chat_config::write_preserving_key(&path, &update).unwrap_err();
+    assert_eq!(explanation.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(explanation
+        .to_string()
+        .contains("Effacer la clé enregistrée"));
+    assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+    recovered.api_key.clear();
+    recovered.model = "repaired".into();
+    save_llm_config_at(&path, &recovered).unwrap();
+    let updated = load(&path);
+    assert_eq!(updated.model, "repaired");
+    assert!(updated.api_key.is_empty());
 }

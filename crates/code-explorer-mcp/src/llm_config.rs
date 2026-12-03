@@ -92,20 +92,37 @@ fn stored_configs() -> impl Iterator<Item = io::Result<LlmConfig>> {
 }
 
 pub fn save_llm_config(config: &LlmConfig) -> io::Result<PathBuf> {
+    save_llm_config_update(config, false)
+}
+
+pub(crate) fn save_llm_config_update(
+    config: &LlmConfig,
+    preserve_key: bool,
+) -> io::Result<PathBuf> {
     let path = default_config_path().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "Impossible de trouver le dossier utilisateur pour ~/.codeexplorer/chat-config.json",
         )
     })?;
-    save_llm_config_at(&path, config)?;
+    write_llm_config(&path, config, preserve_key)?;
     Ok(path)
 }
 
 pub fn save_llm_config_at(path: &Path, config: &LlmConfig) -> io::Result<()> {
+    write_llm_config(path, config, false)
+}
+
+fn write_llm_config(path: &Path, config: &LlmConfig, preserve_key: bool) -> io::Result<()> {
+    use code_explorer_core::secret_store::chat_config;
     let raw = serde_json::to_string_pretty(config)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    code_explorer_core::secret_store::chat_config::write(path, format!("{raw}\n").as_bytes())
+    let write = if preserve_key {
+        chat_config::write_preserving_key
+    } else {
+        chat_config::write
+    };
+    write(path, format!("{raw}\n").as_bytes())
 }
 
 fn config_path_candidates() -> Vec<PathBuf> {
