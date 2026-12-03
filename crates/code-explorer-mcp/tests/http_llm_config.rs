@@ -80,3 +80,21 @@ async fn llm_config_repairs_invalid_json_after_validating_the_replacement() {
         assert_eq!(saved["api_key"], "");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn linked_config_directory_explains_how_to_repair_the_request() {
+    let _guard = HOME_LOCK.lock().await;
+    let home = isolated_home();
+    let app = router();
+    let target = home.path().join("dotfiles");
+    fs::create_dir(&target).unwrap();
+    std::os::unix::fs::symlink(&target, home.path().join(".codeexplorer")).unwrap();
+    let (status, body) = save(&app, "https://example.com/v1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let message = body["error"].as_str().unwrap();
+    assert!(message.contains("lien symbolique") && message.contains("dossier réel"));
+    assert!(!target.join("chat-config.json").exists());
+    fs::remove_dir(target).unwrap();
+    assert_eq!(save(&app, "https://example.com/v1").await, (status, body));
+}

@@ -120,11 +120,18 @@ pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
 
 fn prepare_private_directory(path: &std::path::Path) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
-    create_private_dir_all(path)?;
+    let created = create_private_dir_all(path);
+    if path.is_symlink() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Le dossier de configuration est un lien symbolique. Remplacez ce lien par un dossier réel et privé, puis réessayez.",
+        ));
+    }
+    created?;
     if !std::fs::symlink_metadata(path)?.is_dir() {
         return Err(Error::new(
             ErrorKind::PermissionDenied,
-            "refusing a linked secret directory",
+            "Le stockage des secrets nécessite un dossier réel et privé.",
         ));
     }
     #[cfg(unix)]

@@ -250,8 +250,14 @@ async fn save_llm_config_handler(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = normalize_llm_config_update(update)
         .map_err(|message| api_error(StatusCode::BAD_REQUEST, message))?;
-    crate::llm_config::save_llm_config(&config)
-        .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    crate::llm_config::save_llm_config(&config).map_err(|err| {
+        let status = if err.kind() == std::io::ErrorKind::InvalidInput {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status, err.to_string())
+    })?;
     Ok(Json(llm_config_payload()))
 }
 

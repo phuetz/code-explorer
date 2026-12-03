@@ -738,7 +738,8 @@ mod tests {
         assert!(!dir.join("new.json").exists());
         let linked_store = root.path().join("linked-store");
         symlink(root.path(), &linked_store).unwrap();
-        assert!(save_auth(&linked_store.join("auth/new.json"), &auth).is_err());
+        let error = save_auth(&linked_store.join("auth/new.json"), &auth).unwrap_err();
+        assert!(error.to_string().contains("dossier réel"));
         assert!(!dir.join("new.json").exists());
     }
 
