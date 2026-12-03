@@ -4,6 +4,7 @@
 //! direct HTTP integration without MCP protocol overhead.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -1150,27 +1151,27 @@ fn normalize_repo_relative_path(raw: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-fn safe_repo_file_path(repo_root: &FsPath, relative_path: &str) -> Result<PathBuf, String> {
-    let relative_path = normalize_repo_relative_path(relative_path)?;
-    if relative_path.is_empty() {
-        return Err("Query parameter 'path' is required.".to_string());
+fn open_repo_source(repo_root: &FsPath, relative_path: &str) -> Result<std::fs::File, String> {
+    use code_explorer_core::source_read::{is_private_source_path, open_checked_source};
+    const DENIED: &str = "Access denied: private repository file.";
+    if is_private_source_path(FsPath::new(relative_path)) {
+        return Err(DENIED.into());
     }
 
     let repo_canonical = repo_root
         .canonicalize()
         .map_err(|e| format!("Failed to resolve repository path: {e}"))?;
-    let full_path = repo_root.join(&relative_path);
+    let full_path = repo_canonical.join(relative_path);
     let file_canonical = full_path
         .canonicalize()
         .map_err(|e| format!("Failed to resolve file '{relative_path}': {e}"))?;
-    if !file_canonical.starts_with(&repo_canonical) {
-        return Err("Access denied: path is outside the repository.".to_string());
+    let resolved = file_canonical
+        .strip_prefix(&repo_canonical)
+        .map_err(|_| "Access denied: path is outside the repository.")?;
+    if is_private_source_path(resolved) {
+        return Err(DENIED.into());
     }
-    if !file_canonical.is_file() {
-        return Err(format!("'{relative_path}' is not a file."));
-    }
-
-    Ok(file_canonical)
+    open_checked_source(&repo_canonical, &file_canonical)
 }
 
 fn language_for_path(path: &str) -> Option<String> {
@@ -1375,14 +1376,20 @@ async fn source_handler(
     drop(backend_guard);
 
     let repo_root = FsPath::new(&entry.path);
-    let safe_path = safe_repo_file_path(repo_root, &relative_path)
+    let file = open_repo_source(repo_root, &relative_path)
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
-    let metadata = std::fs::metadata(&safe_path).map_err(|e| {
+    let metadata = file.metadata().map_err(|e| {
         api_error(
             StatusCode::BAD_REQUEST,
             format!("Failed to read metadata for '{relative_path}': {e}"),
         )
     })?;
+    if !metadata.is_file() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Source must be a regular file.",
+        ));
+    }
     if metadata.len() > MAX_SOURCE_FILE_BYTES {
         return Err(api_error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -1394,12 +1401,21 @@ async fn source_handler(
         ));
     }
 
-    let content = std::fs::read_to_string(&safe_path).map_err(|e| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            format!("Failed to read file '{relative_path}': {e}"),
-        )
-    })?;
+    let mut content = String::new();
+    file.take(MAX_SOURCE_FILE_BYTES + 1)
+        .read_to_string(&mut content)
+        .map_err(|e| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Failed to read file '{relative_path}': {e}"),
+            )
+        })?;
+    if content.len() as u64 > MAX_SOURCE_FILE_BYTES {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "File is too large for preview.",
+        ));
+    }
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 
