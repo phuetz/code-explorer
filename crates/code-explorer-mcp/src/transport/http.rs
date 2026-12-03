@@ -375,9 +375,10 @@ fn normalize_llm_config_update(
     if base_url.is_empty() {
         return Err("L'URL de base du fournisseur LLM est obligatoire.".to_string());
     }
-    if !is_allowed_llm_base_url(&base_url) {
-        return Err("L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale.".to_string());
-    }
+    let endpoint = parse_llm_base_url(&base_url).ok_or_else(|| {
+        "L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale, sans identifiants."
+            .to_string()
+    })?;
     if let Some(temperature) = update.temperature {
         if !(0.0..=2.0).contains(&temperature) {
             return Err("La température doit être comprise entre 0 et 2.".to_string());
@@ -428,8 +429,11 @@ fn normalize_llm_config_update(
             .unwrap_or_default(),
         None => String::new(),
     };
-    if base_url.to_ascii_lowercase().starts_with("http://")
-        && !is_loopback_llm_base_url(&base_url)
+    if endpoint.scheme() == "http"
+        && !matches!(
+            endpoint.host_str().map(|h| h.trim_end_matches('.')),
+            Some("localhost" | "127.0.0.1")
+        )
         && !api_key.is_empty()
     {
         return Err("Refus d'enregistrer une clé API vers un endpoint HTTP non local. Utilise HTTPS ou laisse la clé vide pour Ollama/Tailscale.".to_string());
@@ -469,50 +473,29 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn is_allowed_llm_base_url(base_url: &str) -> bool {
-    let lower = base_url.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return true;
-    }
-    if !lower.starts_with("http://") {
-        return false;
-    }
-    llm_http_host(base_url)
-        .as_deref()
-        .is_some_and(is_private_or_tailnet_host)
-}
-
-fn is_loopback_llm_base_url(base_url: &str) -> bool {
-    llm_http_host(base_url)
-        .as_deref()
-        .is_some_and(|host| host == "localhost" || host == "127.0.0.1")
-}
-
-fn llm_http_host(base_url: &str) -> Option<String> {
-    let rest = base_url
-        .trim()
-        .strip_prefix("http://")
-        .or_else(|| base_url.trim().strip_prefix("HTTP://"))?;
-    let authority = rest.split('/').next()?.trim();
-    if authority.is_empty() {
+fn parse_llm_base_url(base_url: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    // URL parsing normalizes empty userinfo away. Require an explicit authority
+    // and check its empty-credential prefixes before using the parsed host.
+    let rest = base_url.get(url.scheme().len()..)?.strip_prefix("://")?;
+    if base_url.bytes().any(|b| b.is_ascii_control())
+        || rest.starts_with(['/', '\\', '@'])
+        || rest.starts_with(":@")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
-    let host = if authority.starts_with('[') {
-        authority
-            .trim_start_matches('[')
-            .split(']')
-            .next()
-            .unwrap_or_default()
-            .to_string()
-    } else {
-        authority.split(':').next().unwrap_or_default().to_string()
-    };
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
+    let host = url.host_str()?.trim_end_matches('.');
+    (url.scheme() == "https" || (url.scheme() == "http" && is_private_or_tailnet_host(host)))
+        .then_some(url)
 }
 
 fn is_private_or_tailnet_host(host: &str) -> bool {
-    if host == "localhost" || host == "::1" || host.ends_with(".local") || host.ends_with(".ts.net")
+    if host == "localhost"
+        || host == "[::1]"
+        || host.ends_with(".local")
+        || host.ends_with(".ts.net")
     {
         return true;
     }
