@@ -22,15 +22,10 @@
 //! ChatGPT account metadata needed by the Codex Responses backend, doing an
 //! opportunistic refresh when the cached token is older than an hour.
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use anyhow::{Context, Result};
 use axum::extract::{Query, State};
@@ -44,6 +39,7 @@ use chrono::Utc;
 use code_explorer_core::llm::sanitize_llm_error_body;
 use code_explorer_core::secret_store::{
     decode_secret_from_storage, encode_secret_for_storage, secret_payload_needs_migration,
+    write_private_auth_file,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -183,7 +179,7 @@ fn load_auth() -> Result<Option<AuthFile>, AuthError> {
             let raw = decode_secret_from_storage(&stored)?;
             let parsed: AuthFile = serde_json::from_slice(&raw)?;
             if needs_migration {
-                save_auth(&parsed)?;
+                save_auth(&path, &parsed)?;
             }
             Ok(Some(parsed))
         }
@@ -192,26 +188,12 @@ fn load_auth() -> Result<Option<AuthFile>, AuthError> {
     }
 }
 
-fn save_auth(auth: &AuthFile) -> Result<(), AuthError> {
-    let path = auth_file_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+fn save_auth(path: &Path, auth: &AuthFile) -> Result<(), AuthError> {
     let raw = serde_json::to_string_pretty(auth)?;
     let stored = encode_secret_for_storage(raw.as_bytes())?;
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(&path)?;
-    file.write_all(&stored)?;
-    restrict_auth_file_permissions(&path)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn restrict_auth_file_permissions(path: &Path) -> Result<(), AuthError> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    write_private_auth_file(path, &stored)?;
+    #[cfg(windows)]
+    restrict_auth_file_permissions(path)?;
     Ok(())
 }
 
@@ -254,11 +236,6 @@ fn restrict_auth_file_permissions(path: &Path) -> Result<(), AuthError> {
             tracing::warn!("Could not run icacls for ChatGPT auth file ACL: {err}");
         }
     }
-    Ok(())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn restrict_auth_file_permissions(_path: &Path) -> Result<(), AuthError> {
     Ok(())
 }
 
@@ -442,7 +419,7 @@ async fn load_current_auth() -> Result<Option<AuthFile>, AuthError> {
         Ok(fresh) => {
             apply_token_refresh(&mut auth.tokens, fresh);
             auth.last_refresh = Utc::now().to_rfc3339();
-            save_auth(&auth)?;
+            save_auth(&auth_file_path(), &auth)?;
             Ok(Some(auth))
         }
         Err(AuthError::Refresh(msg)) => {
@@ -666,7 +643,7 @@ pub async fn login() -> Result<(), AuthError> {
         tokens,
         last_refresh: Utc::now().to_rfc3339(),
     };
-    save_auth(&auth)?;
+    save_auth(&auth_file_path(), &auth)?;
     eprintln!("Saved tokens to {}", auth_file_path().display());
     Ok(())
 }
@@ -711,6 +688,59 @@ fn percent_encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn oauth_saves_are_private_atomic_and_reject_links() {
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("auth");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("openai.json");
+        let mut auth = AuthFile {
+            tokens: OauthTokens {
+                id_token: String::new(),
+                access_token: String::new(),
+                refresh_token: String::new(),
+                account_id: None,
+            },
+            last_refresh: "first".into(),
+        };
+        save_auth(&path, &auth).unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let previous = dir.join("previous");
+        fs::hard_link(&path, &previous).unwrap();
+        let old_bytes = fs::read(&previous).unwrap();
+        auth.last_refresh = "second".into();
+        save_auth(&path, &auth).unwrap();
+        assert_eq!(fs::read(&previous).unwrap(), old_bytes);
+        assert_ne!(fs::read(&path).unwrap(), old_bytes);
+        fs::remove_file(&path).unwrap();
+        symlink(&previous, &path).unwrap();
+        assert!(save_auth(&path, &auth).is_err());
+        assert_eq!(fs::read(&previous).unwrap(), old_bytes);
+
+        let linked_dir = root.path().join("linked-auth");
+        symlink(&dir, &linked_dir).unwrap();
+        assert!(save_auth(&linked_dir.join("new.json"), &auth).is_err());
+        assert!(!dir.join("new.json").exists());
+        let linked_store = root.path().join("linked-store");
+        symlink(root.path(), &linked_store).unwrap();
+        assert!(save_auth(&linked_store.join("auth/new.json"), &auth).is_err());
+        assert!(!dir.join("new.json").exists());
+    }
 
     fn unsigned_jwt(claims: serde_json::Value) -> String {
         let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none"}"#);

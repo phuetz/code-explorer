@@ -7,8 +7,6 @@
 //!   4. Call an OpenAI-compatible LLM API
 //!   5. Return the answer with source citations
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,9 +17,6 @@ use reqwest::header;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
 use code_explorer_core::graph::types::*;
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::llm::{
@@ -30,6 +25,7 @@ use code_explorer_core::llm::{
 };
 use code_explorer_core::secret_store::{
     decode_secret_from_storage, encode_secret_for_storage, secret_payload_needs_migration,
+    write_private_auth_file,
 };
 use code_explorer_db::inmemory::fts::FtsIndex;
 use code_explorer_mcp::backend::local::LocalBackend;
@@ -183,7 +179,7 @@ fn load_desktop_auth_file() -> Result<Option<DesktopAuthFile>, String> {
             let parsed: DesktopAuthFile = serde_json::from_slice(&raw)
                 .map_err(|e| format!("ChatGPT auth file JSON error: {e}"))?;
             if needs_migration {
-                save_desktop_auth_file(&parsed)?;
+                save_desktop_auth_file(&path, &parsed)?;
             }
             Ok(Some(parsed))
         }
@@ -192,28 +188,14 @@ fn load_desktop_auth_file() -> Result<Option<DesktopAuthFile>, String> {
     }
 }
 
-fn save_desktop_auth_file(auth: &DesktopAuthFile) -> Result<(), String> {
-    let path = chatgpt_auth_file_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+fn save_desktop_auth_file(path: &Path, auth: &DesktopAuthFile) -> Result<(), String> {
     let raw = serde_json::to_string_pretty(auth).map_err(|e| e.to_string())?;
     let stored = encode_secret_for_storage(raw.as_bytes())
         .map_err(|e| format!("ChatGPT auth secret storage error: {e}"))?;
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(&path).map_err(|e| e.to_string())?;
-    file.write_all(&stored).map_err(|e| e.to_string())?;
-    restrict_chatgpt_auth_file_permissions(&path)?;
+    write_private_auth_file(path, &stored).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    restrict_chatgpt_auth_file_permissions(path)?;
     Ok(())
-}
-
-#[cfg(unix)]
-fn restrict_chatgpt_auth_file_permissions(path: &Path) -> Result<(), String> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
@@ -249,11 +231,6 @@ fn restrict_chatgpt_auth_file_permissions(path: &Path) -> Result<(), String> {
         ),
         Err(err) => tracing::warn!("Could not run icacls for ChatGPT auth file ACL: {err}"),
     }
-    Ok(())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn restrict_chatgpt_auth_file_permissions(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -358,7 +335,7 @@ async fn load_chatgpt_auth_for_desktop() -> Result<Option<DesktopChatGptAuth>, S
                 DesktopChatGptAuth::from_tokens(&auth_file.tokens).account_id;
         }
         auth_file.last_refresh = Utc::now().to_rfc3339();
-        save_desktop_auth_file(&auth_file)?;
+        save_desktop_auth_file(&chatgpt_auth_file_path(), &auth_file)?;
     }
 
     Ok(Some(DesktopChatGptAuth::from_tokens(&auth_file.tokens)))
@@ -4605,6 +4582,59 @@ fn build_graph_only_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn oauth_saves_are_private_atomic_and_reject_links() {
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("auth");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("openai.json");
+        let mut auth = DesktopAuthFile {
+            tokens: DesktopOauthTokens {
+                id_token: String::new(),
+                access_token: String::new(),
+                refresh_token: String::new(),
+                account_id: None,
+            },
+            last_refresh: "first".into(),
+        };
+        save_desktop_auth_file(&path, &auth).unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let previous = dir.join("previous");
+        fs::hard_link(&path, &previous).unwrap();
+        let old_bytes = fs::read(&previous).unwrap();
+        auth.last_refresh = "second".into();
+        save_desktop_auth_file(&path, &auth).unwrap();
+        assert_eq!(fs::read(&previous).unwrap(), old_bytes);
+        assert_ne!(fs::read(&path).unwrap(), old_bytes);
+        fs::remove_file(&path).unwrap();
+        symlink(&previous, &path).unwrap();
+        assert!(save_desktop_auth_file(&path, &auth).is_err());
+        assert_eq!(fs::read(&previous).unwrap(), old_bytes);
+
+        let linked_dir = root.path().join("linked-auth");
+        symlink(&dir, &linked_dir).unwrap();
+        assert!(save_desktop_auth_file(&linked_dir.join("new.json"), &auth).is_err());
+        assert!(!dir.join("new.json").exists());
+        let linked_store = root.path().join("linked-store");
+        symlink(root.path(), &linked_store).unwrap();
+        assert!(save_desktop_auth_file(&linked_store.join("auth/new.json"), &auth).is_err());
+        assert!(!dir.join("new.json").exists());
+    }
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
