@@ -486,8 +486,10 @@ fn parse_llm_base_url(base_url: &str) -> Option<reqwest::Url> {
     // URL parsing normalizes empty userinfo away. Require an explicit authority
     // and check its empty-credential prefixes before using the parsed host.
     let rest = base_url.get(url.scheme().len()..)?.strip_prefix("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
     if base_url.bytes().any(|b| b.is_ascii_control())
-        || rest.starts_with(['/', '\\', '@'])
+        || authority.contains('\\')
+        || rest.starts_with(['/', '@'])
         || rest.starts_with(":@")
         || !url.username().is_empty()
         || url.password().is_some()

@@ -43,21 +43,30 @@ async fn llm_config_validates_endpoint_authority_before_saving() {
     let _guard = HOME_LOCK.lock().await;
     let _home = isolated_home();
     let app = router();
+    let mut mismatches = Vec::new();
     for (url, expected) in [
-        ("https://user@localhost/v1", StatusCode::BAD_REQUEST),
         (
             "http://localhost:80@evil.example.com/v1",
             StatusCode::BAD_REQUEST,
         ),
         ("http://[::1]@evil.example.com/v1", StatusCode::BAD_REQUEST),
+        ("https://user@localhost/v1", StatusCode::BAD_REQUEST),
+        (
+            r"http://localhost\@evil.example.com/v1",
+            StatusCode::BAD_REQUEST,
+        ),
         ("http://user:pass@localhost/v1", StatusCode::BAD_REQUEST),
         ("https://@example.com/v1", StatusCode::BAD_REQUEST),
         ("http://localhost:11434/v1", StatusCode::OK),
         ("http://127.0.0.1:1234/v1", StatusCode::OK),
         ("https://example.com/v1/@model", StatusCode::OK),
     ] {
-        assert_eq!(save(&app, url).await.0, expected, "{url}");
+        let actual = save(&app, url).await.0;
+        if actual != expected {
+            mismatches.push((url, actual, expected));
+        }
     }
+    assert!(mismatches.is_empty(), "URL, reçu, attendu : {mismatches:?}");
 }
 
 #[tokio::test]
