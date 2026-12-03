@@ -407,7 +407,16 @@ fn normalize_llm_config_update(
         }
     }
 
-    let existing = crate::llm_config::load_llm_config_raw();
+    let existing = crate::llm_config::load_llm_config_raw_checked().map_err(|e| {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+        ) {
+            "La configuration LLM enregistrée contient du JSON invalide.".to_string()
+        } else {
+            format!("Impossible de lire la configuration LLM enregistrée : {e}")
+        }
+    })?;
     let same_provider = existing
         .as_ref()
         .map(crate::llm_config::display_provider)

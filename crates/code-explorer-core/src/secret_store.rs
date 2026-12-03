@@ -6,6 +6,7 @@
 //! file permissions.
 
 use thiserror::Error;
+pub mod chat_config;
 
 #[derive(Debug, Error)]
 pub enum SecretStoreError {

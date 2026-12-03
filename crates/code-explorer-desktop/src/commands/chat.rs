@@ -387,28 +387,24 @@ fn hydrate_api_key_from_env(mut config: ChatConfig) -> ChatConfig {
 }
 
 fn load_persisted_config() -> ChatConfig {
-    let path = config_path();
-    if path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let content = content.trim_start_matches('\u{feff}');
-            if let Ok(config) = serde_json::from_str::<PersistedChatConfig>(content) {
-                return hydrate_api_key_from_env(config.into());
-            }
+    let config = match code_explorer_core::secret_store::chat_config::read::<PersistedChatConfig>(
+        &config_path(),
+    ) {
+        Ok(config) => config.into(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ChatConfig::default(),
+        Err(e) => {
+            tracing::warn!("Cannot load chat configuration: {e}");
+            ChatConfig::default()
         }
-    }
-    hydrate_api_key_from_env(ChatConfig::default())
+    };
+    hydrate_api_key_from_env(config)
 }
 
 fn save_config(config: &ChatConfig) -> Result<(), String> {
     let path = config_path();
-    // The file holds the provider API key in clear text: keep it owner-only.
-    if let Some(parent) = path.parent() {
-        code_explorer_core::secret_store::create_private_dir_all(parent)
-            .map_err(|e| e.to_string())?;
-    }
     let content = serde_json::to_string_pretty(&PersistedChatConfig::from(config))
         .map_err(|e| e.to_string())?;
-    code_explorer_core::secret_store::write_private_file(&path, content.as_bytes())
+    code_explorer_core::secret_store::chat_config::write(&path, content.as_bytes())
         .map_err(|e| e.to_string())?;
     Ok(())
 }

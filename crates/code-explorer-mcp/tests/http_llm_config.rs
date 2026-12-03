@@ -12,6 +12,8 @@ async fn llm_config_validates_endpoint_authority_before_saving() {
     for var in ["HOME", "USERPROFILE"] {
         std::env::set_var(var, home.path());
     }
+    std::env::remove_var("HOMEDRIVE");
+    std::env::remove_var("HOMEPATH");
     let app = mcp_http_router_with_auth(None).with_state(Arc::new(Mutex::new(LocalBackend::new())));
     for (url, expected) in [
         ("https://user@localhost/v1", StatusCode::BAD_REQUEST),
