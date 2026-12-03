@@ -31,12 +31,22 @@ async fn unscoped_source_denies_sensitive_names_and_targets() {
     backend.init().unwrap();
     let app = mcp_http_router_with_auth(None).with_state(Arc::new(Mutex::new(backend)));
 
-    // A protected name must receive the same denial whether or not it exists.
+    let env = root.join(".env");
+    fs::write(&env, "example.com/fixture").unwrap();
+    let denied_env = preview(&app, ".env").await;
+    assert!(
+        matches!(
+            denied_env.0,
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN
+        ),
+        "private .env returned {}",
+        denied_env.0
+    );
+    assert!(denied_env.1.get("content").is_none());
+    // Both cases must produce the same generic denial.
+    fs::remove_file(env).unwrap();
     let missing = preview(&app, ".env").await;
-    assert!(matches!(
-        missing.0,
-        StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN
-    ));
+    assert_eq!(denied_env, missing);
     assert!(
         !missing.1.to_string().contains(".env"),
         "expected a generic denial"
