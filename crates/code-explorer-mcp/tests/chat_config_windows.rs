@@ -55,6 +55,33 @@ fn windows_chat_key_roundtrip_and_legacy_migration() {
 }
 
 #[test]
+fn windows_protected_key_survives_public_edit_on_same_endpoint() {
+    let (_dir, path) = fixture();
+    let config: LlmConfig = serde_json::from_value(settings()).unwrap();
+    save_llm_config_at(&path, &config).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(saved["api_key_dpapi"].is_array());
+    // A public edit sends no key: the decryptable ciphertext must follow it.
+    let mut edit = serde_json::to_value(load(&path)).unwrap();
+    edit["model"] = json!("edited");
+    edit["api_key"] = json!("");
+    chat_config::write_preserving_key(&path, &serde_json::to_vec(&edit).unwrap()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(!bytes
+        .windows(MARKER.len())
+        .any(|part| part == MARKER.as_bytes()));
+    let edited = load(&path);
+    assert_eq!(edited.model, "edited");
+    assert_eq!(edited.api_key, MARKER);
+    // Another endpoint never inherits the key.
+    edit["base_url"] = json!("https://example.com/other");
+    chat_config::write_preserving_key(&path, &serde_json::to_vec(&edit).unwrap()).unwrap();
+    assert!(load(&path).api_key.is_empty());
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(disk.get("api_key_dpapi").is_none());
+}
+
+#[test]
 fn windows_unreadable_key_keeps_public_settings() {
     let (_dir, path) = fixture();
     let mut previous = settings();
