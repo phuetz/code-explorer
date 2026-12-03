@@ -1,20 +1,48 @@
-use axum::{body::Body, http::Request, http::StatusCode};
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
 use code_explorer_mcp::{backend::local::LocalBackend, transport::http::mcp_http_router_with_auth};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::fs;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-#[tokio::test]
-async fn llm_config_validates_endpoint_authority_before_saving() {
-    // This integration test has its own process. All saves go to its temporary home.
+static HOME_LOCK: Mutex<()> = Mutex::const_new(());
+
+fn isolated_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     for var in ["HOME", "USERPROFILE"] {
         std::env::set_var(var, home.path());
     }
     std::env::remove_var("HOMEDRIVE");
     std::env::remove_var("HOMEPATH");
-    let app = mcp_http_router_with_auth(None).with_state(Arc::new(Mutex::new(LocalBackend::new())));
+    home
+}
+
+fn router() -> Router {
+    mcp_http_router_with_auth(None).with_state(Arc::new(Mutex::new(LocalBackend::new())))
+}
+
+async fn save(app: &Router, url: &str) -> (StatusCode, Value) {
+    let body = json!({"provider":"local","baseUrl":url,"model":"fixture","apiKey":""});
+    let request = Request::post("/api/llm-config")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn llm_config_validates_endpoint_authority_before_saving() {
+    let _guard = HOME_LOCK.lock().await;
+    let _home = isolated_home();
+    let app = router();
     for (url, expected) in [
         ("https://user@localhost/v1", StatusCode::BAD_REQUEST),
         (
@@ -28,15 +56,27 @@ async fn llm_config_validates_endpoint_authority_before_saving() {
         ("http://127.0.0.1:1234/v1", StatusCode::OK),
         ("https://example.com/v1/@model", StatusCode::OK),
     ] {
-        let body = json!({"provider": "local", "baseUrl": url, "model": "fixture", "apiKey": ""});
-        let request = Request::post("/api/llm-config")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        assert_eq!(
-            app.clone().oneshot(request).await.unwrap().status(),
-            expected,
-            "{url}"
-        );
+        assert_eq!(save(&app, url).await.0, expected, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn llm_config_repairs_invalid_json_after_validating_the_replacement() {
+    let _guard = HOME_LOCK.lock().await;
+    let home = isolated_home();
+    let app = router();
+    let dir = home.path().join(".codeexplorer");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("chat-config.json");
+    for damaged in ["{ pas du json", "{"] {
+        fs::write(&path, damaged).unwrap();
+        assert_eq!(save(&app, "").await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+        let (status, body) = save(&app, "https://example.com/v1").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["configured"], true);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["model"], "fixture");
+        assert_eq!(saved["api_key"], "");
     }
 }

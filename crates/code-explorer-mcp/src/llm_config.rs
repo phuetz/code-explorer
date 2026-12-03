@@ -67,9 +67,19 @@ pub fn load_llm_config_raw() -> Option<LlmConfig> {
     stored_configs().find_map(Result::ok)
 }
 
-// On edit, report a failure to read the preferred file before replacing it.
+// A validated form can repair malformed JSON. An I/O error still stops the write.
 pub(crate) fn load_llm_config_raw_checked() -> io::Result<Option<LlmConfig>> {
-    stored_configs().next().transpose()
+    match stored_configs().next().transpose() {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(None)
+        }
+        result => result,
+    }
 }
 
 fn stored_configs() -> impl Iterator<Item = io::Result<LlmConfig>> {
