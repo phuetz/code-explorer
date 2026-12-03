@@ -75,7 +75,7 @@ cargo clippy --workspace
 
 ```
 code-explorer-cli (binary: "code-explorer")
-  ├── code-explorer-mcp        (MCP server: 7 tools by default, 31 with --all-tools --sfd-tools; stdio/HTTP transport, JSON-RPC 2.0)
+  ├── code-explorer-mcp        (MCP server with 8 tools by default and 31 with --all-tools --sfd-tools, JSON-RPC 2.0 over stdio/HTTP)
   ├── code-explorer-search      (Hybrid search: BM25 + optional ONNX semantic + RRF fusion)
   ├── code-explorer-db          (Database adapter: InMemory backend or optional KuzuDB)
   ├── code-explorer-ingest      (7 static phases plus optional enrichment as phase 8, parallel with rayon)

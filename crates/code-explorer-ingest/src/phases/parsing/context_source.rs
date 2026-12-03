@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use code_explorer_core::config::languages::SupportedLanguage;
-use code_explorer_core::graph::types::{GraphNode, NodeLabel};
+use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
+use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::id::generate_id;
 use code_explorer_core::source_read::read_source;
 use tree_sitter::{Node, Parser};
@@ -15,7 +16,7 @@ const MAX_SOURCE_BYTES: usize = 4096;
 
 pub struct ContextSource {
     pub signature: Option<String>,
-    pub excerpt: Option<SourceExcerpt>,
+    pub source: Option<Result<SourceExcerpt, &'static str>>,
 }
 
 pub struct SourceExcerpt {
@@ -25,6 +26,7 @@ pub struct SourceExcerpt {
 
 pub fn for_node(
     repo: &Path,
+    graph: &KnowledgeGraph,
     symbol: &GraphNode,
     include_source: bool,
     source_allowed: impl FnOnce() -> bool,
@@ -41,44 +43,98 @@ pub fn for_node(
         callable
             && matches!(
                 lang,
-                SupportedLanguage::Rust | SupportedLanguage::TypeScript | SupportedLanguage::Python
+                SupportedLanguage::Rust
+                    | SupportedLanguage::TypeScript
+                    | SupportedLanguage::JavaScript
+                    | SupportedLanguage::Python
             )
     });
     let mut result = ContextSource {
-        signature: callable.then(|| properties.name.clone()),
-        excerpt: None,
+        signature: declaration_language.map(|_| properties.name.clone()),
+        source: None,
     };
-    if properties.start_line.is_none()
-        || (!include_source && declaration_language.is_none())
-        || !source_allowed()
-    {
+    if !include_source && declaration_language.is_none() {
         return result;
     }
-    let Ok((_, source)) = read_source(repo, &properties.file_path, None) else {
-        return result;
-    };
 
-    let mut excerpt = None;
-    if let Some(language) = declaration_language {
-        // If the indexed declaration no longer matches, do not return the
-        // contents of whatever now occupies its old line range.
-        if let Some((signature, source)) = declaration_text(symbol, language, &source) {
-            result.signature = Some(bounded(signature).to_owned());
-            excerpt = Some(source);
+    let source = (|| {
+        let start = properties
+            .start_line
+            .ok_or("The index has no source range for this symbol.")?;
+        if declaration_language == Some(SupportedLanguage::Python)
+            && has_multiple_method_owners(graph, &symbol.id)
+        {
+            return Err(
+                "Several Python classes share this indexed method. Its source is ambiguous.",
+            );
         }
-    } else if include_source {
-        excerpt = indexed_lines(&source, properties.start_line, properties.end_line);
-    }
+        if !source_allowed() {
+            return Err("The source file is unavailable in the selected repository.");
+        }
+        let (_, text) = read_source(repo, &properties.file_path, None)
+            .map_err(|_| "The source file could not be read with the source access rules.")?;
+        let file = graph
+            .get_node(&generate_id(
+                NodeLabel::File.as_str(),
+                &properties.file_path,
+            ))
+            .map(|node| &node.properties);
+        let indexed_hash = file.and_then(|file| file.indexed_source_hash.as_deref());
+        // Use the exact text that the parser saw. Code ingestion removes a
+        // UTF-8 BOM, while document indexing reads the text as-is.
+        let text = if file.is_some_and(|file| file.language.is_some()) {
+            text.trim_start_matches('\u{feff}')
+        } else {
+            &text
+        };
+        // Compare the buffer that will be returned, against the fingerprint in
+        // this snapshot. Reading a separate manifest could race a reindex.
+        if indexed_hash.is_some_and(|hash| hash != crate::manifest::compute_hash_from_content(text))
+        {
+            return Err(
+                "The source file changed since indexing. Reindex before requesting source.",
+            );
+        }
+
+        let declaration =
+            declaration_language.and_then(|lang| declaration_text(symbol, lang, text));
+        if let Some((signature, _)) = declaration {
+            result.signature = Some(bounded(signature).to_owned());
+        }
+        if !include_source {
+            return Ok(None);
+        }
+        if indexed_hash.is_none() {
+            return Err(
+                "The index lacks a source fingerprint. Run 'code-explorer analyze --force'.",
+            );
+        }
+        let excerpt = match declaration_language {
+            Some(_) => declaration.map(|(_, source)| source),
+            None => indexed_lines(text, start, properties.end_line),
+        }
+        .filter(|text| !text.is_empty())
+        .ok_or("The indexed source range could not be matched to a declaration.")?;
+        let prefix = bounded(excerpt);
+        Ok(Some(SourceExcerpt {
+            text: prefix.to_owned(),
+            truncated: prefix.len() < excerpt.len(),
+        }))
+    })();
     if include_source {
-        result.excerpt = excerpt.filter(|text| !text.is_empty()).map(|text| {
-            let prefix = bounded(text);
-            SourceExcerpt {
-                text: prefix.to_owned(),
-                truncated: prefix.len() < text.len(),
-            }
-        });
+        result.source = source.transpose();
     }
     result
+}
+
+fn has_multiple_method_owners(graph: &KnowledgeGraph, symbol_id: &str) -> bool {
+    let mut owners = graph
+        .iter_relationships()
+        .filter(|edge| edge.rel_type == RelationshipType::HasMethod && edge.target_id == symbol_id)
+        .map(|edge| &edge.source_id);
+    owners
+        .next()
+        .is_some_and(|first| owners.any(|owner| owner != first))
 }
 
 fn declaration_text<'a>(
@@ -119,7 +175,7 @@ fn declaration_text<'a>(
                         SupportedLanguage::Rust => {
                             super::rust::function_id(name, &props.file_path, text.as_bytes())
                         }
-                        SupportedLanguage::TypeScript => {
+                        SupportedLanguage::TypeScript | SupportedLanguage::JavaScript => {
                             super::script_method_name(name, &props.name, text.as_bytes()).map(
                                 |qualified| {
                                     generate_id(
@@ -228,7 +284,7 @@ fn declaration_at<'tree>(
     Some((name, callable))
 }
 
-// Match the callable bindings indexed by the TypeScript queries, including an
+// Match the callable bindings indexed by the JS/TS queries, including an
 // inline callback inside one nested wrapper and memo/forwardRef by reference.
 fn wrapped_callable<'tree>(call: Node<'tree>, text: &[u8]) -> Option<Node<'tree>> {
     let arguments = call.child_by_field_name("arguments")?;
@@ -236,10 +292,10 @@ fn wrapped_callable<'tree>(call: Node<'tree>, text: &[u8]) -> Option<Node<'tree>
         return Some(inline);
     }
     let mut cursor = arguments.walk();
-    let mut args = arguments
+    if !arguments
         .named_children(&mut cursor)
-        .filter(|arg| !arg.is_extra());
-    if args.next()?.kind() != "identifier" || args.next().is_some() {
+        .any(|arg| arg.kind() == "identifier")
+    {
         return None;
     }
     let wrapper = call.child_by_field_name("function")?;
@@ -285,8 +341,7 @@ fn declaration_start(mut node: Node<'_>) -> usize {
         .map_or(node.start_byte(), |parent| parent.start_byte())
 }
 
-fn indexed_lines(text: &str, start: Option<u32>, end: Option<u32>) -> Option<&str> {
-    let start = start?;
+fn indexed_lines(text: &str, start: u32, end: Option<u32>) -> Option<&str> {
     let mut lines = text.split_inclusive('\n');
     let mut offset = 0;
     for _ in 0..start.checked_sub(1)? {
@@ -307,5 +362,10 @@ fn bounded(text: &str) -> &str {
         .match_indices('\n')
         .nth(MAX_SOURCE_LINES - 1)
         .map_or(text.len(), |(offset, _)| offset);
-    &text[..floor_char_boundary(text, line_end.min(MAX_SOURCE_BYTES))]
+    let end = floor_char_boundary(text, line_end.min(MAX_SOURCE_BYTES));
+    let prefix = &text[..end];
+    if text.as_bytes().get(end) == Some(&b'\n') {
+        return prefix.strip_suffix('\r').unwrap_or(prefix);
+    }
+    prefix
 }

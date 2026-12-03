@@ -2839,6 +2839,29 @@ fn context_shows_signatures_and_optional_bounded_source() {
     }
 }
 
+#[test]
+fn context_shows_react_memo_with_comparator() {
+    let repo = TestRepo::new("context-memo-comparator");
+    let declaration = "export const MemoCompare = React.memo(Inner, areEqual)";
+    fs::write(
+        repo.path().join("src/component.tsx"),
+        format!("function Inner() {{ return null; }}\nfunction areEqual() {{ return true; }}\n{declaration};\n"),
+    ).unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+    let output = repo.explorer(&["context", "MemoCompare", "--repo", path, "--with-source"]);
+    assert_success(&output, "context --with-source");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains(&format!("Signature: {declaration}\n")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("Source:\n{declaration}\n")),
+        "{stdout}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn context_with_closed_stdout_exits_silently() {

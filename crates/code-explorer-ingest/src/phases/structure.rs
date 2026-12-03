@@ -397,6 +397,8 @@ pub fn create_structure_nodes_with(
                         name: part.to_string(),
                         file_path: current_path.clone(),
                         language: if is_file { file.language } else { None },
+                        indexed_source_hash: is_file
+                            .then(|| crate::manifest::compute_hash_from_content(&file.content)),
                         third_party: tag.0.clone().filter(|_| is_file),
                         third_party_reason: tag.1.clone().filter(|_| is_file),
                         ..Default::default()

@@ -38,20 +38,21 @@ pub async fn run(
     if let (Some(s), Some(e)) = (node.properties.start_line, node.properties.end_line) {
         println!("Lines:  {}-{}", s, e);
     }
-    let details = context_source::for_node(&repo_path, node, with_source, || true);
+    let details = context_source::for_node(&repo_path, &graph, node, with_source, || true);
     if let Some(signature) = details.signature {
         println!("Signature: {signature}");
     }
-    if with_source {
-        if let Some(excerpt) = details.excerpt {
-            let status = if excerpt.truncated {
-                " (truncated)"
-            } else {
-                ""
-            };
-            println!("\nSource{status}:\n{}\n", excerpt.text);
-        } else {
-            println!("Source unavailable for this symbol.");
+    if let Some(source) = details.source {
+        match source {
+            Ok(excerpt) => {
+                let status = if excerpt.truncated {
+                    " (truncated)"
+                } else {
+                    ""
+                };
+                println!("\nSource{status}:\n{}\n", excerpt.text);
+            }
+            Err(reason) => println!("Source unavailable for this symbol. {reason}"),
         }
     }
     println!(

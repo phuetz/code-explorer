@@ -58,7 +58,7 @@ cd crates/code-explorer-desktop/ui && npx tsc --noEmit
 |-------|-------|------|
 | **Binary** | `code-explorer-cli` | CLI tool |
 | **Desktop** | `code-explorer-desktop` | Tauri v2 + React 19 app |
-| **Protocol** | `code-explorer-mcp` | MCP server (7 tools by default; 31 with `--all-tools --sfd-tools`) |
+| **Protocol** | `code-explorer-mcp` | MCP server (8 tools by default, 31 with `--all-tools --sfd-tools`) |
 | **Analytics** | `code-explorer-git` | Git history analysis |
 | **Search** | `code-explorer-search` | BM25 + semantic search |
 | **Storage** | `code-explorer-db` | Database adapter |

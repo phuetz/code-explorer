@@ -1118,7 +1118,13 @@ impl LocalBackend {
             .get("exclude_tests")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let include_source = args["include_source"].as_bool().unwrap_or(false);
+        let include_source = match args.get("include_source") {
+            None => false,
+            Some(value) => value.as_bool().ok_or_else(|| McpError::InvalidArguments {
+                tool: "context".into(),
+                reason: "include_source must be a boolean".into(),
+            })?,
+        };
         let is_excluded = |n: &code_explorer_core::graph::types::GraphNode| {
             exclude_tests && code_explorer_core::test_paths::is_test_symbol(&n.properties)
         };
@@ -1243,6 +1249,7 @@ impl LocalBackend {
         });
         let details = context_source::for_node(
             std::path::Path::new(&entry.path),
+            &graph,
             node,
             include_source,
             || self.check_source_access(&entry.path, &p.file_path).is_ok(),
@@ -1250,9 +1257,14 @@ impl LocalBackend {
         if let Some(signature) = details.signature {
             node_json["signature"] = json!(signature);
         }
-        if let Some(excerpt) = details.excerpt {
-            node_json["source"] = json!(excerpt.text);
-            node_json["source_truncated"] = json!(excerpt.truncated);
+        if let Some(source) = details.source {
+            match source {
+                Ok(excerpt) => {
+                    node_json["source"] = json!(excerpt.text);
+                    node_json["source_truncated"] = json!(excerpt.truncated);
+                }
+                Err(reason) => node_json["source_unavailable"] = json!(reason),
+            }
         }
 
         let mut enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
@@ -5569,9 +5581,6 @@ mod tests {
 
     #[tokio::test]
     async fn context_signatures_and_opt_in_source_use_indexed_declarations() {
-        use code_explorer_core::config::languages::SupportedLanguage;
-        use code_explorer_ingest::phases::{parsing::parse_files, structure::FileEntry};
-
         let repo = tempfile::tempdir().unwrap();
         let fixtures = [
             (
@@ -5593,18 +5602,15 @@ mod tests {
                 "async def format_py(value: str = 'a:b') -> str:",
                 "class Service:\n    @staticmethod\n    async def format_py(value: str = 'a:b') -> str:\n        return value.upper()\n",
             ),
+            (
+                "app.js",
+                "format_js",
+                "export function format_js(value)",
+                "export function format_js(value) { return value.toUpperCase(); }\n",
+            ),
         ];
-        let files = fixtures.map(|(path, _, _, source)| {
-            std::fs::write(repo.path().join(path), source).unwrap();
-            FileEntry {
-                path: path.into(),
-                content: source.into(),
-                size: source.len(),
-                language: SupportedLanguage::from_filename(path),
-            }
-        });
-        let mut graph = KnowledgeGraph::new();
-        parse_files(&mut graph, &files, None).unwrap();
+        let files = fixtures.map(|(path, _, _, source)| (path, source));
+        let graph = context_fixture(repo.path(), &files);
         let mut backend = context_backend(repo.path(), &graph);
 
         for (_, name, signature, _) in fixtures {
@@ -5638,20 +5644,13 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let line_source = format!("def many_lines():\n{}", "    pass\n".repeat(125));
         let byte_source = format!("def many_bytes():\n    return 'x{}'\n", "é".repeat(3000));
-        let mut graph = KnowledgeGraph::new();
-        for (name, source) in [("many_lines", &line_source), ("many_bytes", &byte_source)] {
-            let path = format!("{name}.py");
-            std::fs::write(repo.path().join(&path), source).unwrap();
-            let mut symbol = test_node(
-                &format!("Function:{path}:{name}"),
-                NodeLabel::Function,
-                name,
-                &path,
-            );
-            symbol.properties.start_line = Some(1);
-            symbol.properties.end_line = Some(source.lines().count() as u32);
-            graph.add_node(symbol);
-        }
+        let graph = context_fixture(
+            repo.path(),
+            &[
+                ("many_lines.py", &line_source),
+                ("many_bytes.py", &byte_source),
+            ],
+        );
         let mut backend = context_backend(repo.path(), &graph);
 
         for (name, source) in [("many_lines", &line_source), ("many_bytes", &byte_source)] {
@@ -5688,6 +5687,137 @@ mod tests {
         let rows = context_rows(&result);
         assert_eq!(rows[0]["n"]["signature"], "many_bytes");
         assert!(rows[0]["n"].get("source").is_none());
+    }
+
+    #[tokio::test]
+    async fn context_caps_crlf_source_without_a_lone_carriage_return() {
+        let repo = tempfile::tempdir().unwrap();
+        let source = format!("def crlf_limit():\r\n{}", "    pass\r\n".repeat(120));
+        let graph = context_fixture(repo.path(), &[("crlf.py", &source)]);
+        let mut backend = context_backend(repo.path(), &graph);
+        let reply = backend
+            .call_tool(
+                "context",
+                &json!({"name": "crlf_limit", "include_source": true}),
+            )
+            .await
+            .unwrap();
+        let rows = context_rows(&reply);
+        let node = &rows[0]["n"];
+        let excerpt = node["source"].as_str().unwrap();
+        assert_eq!(node["source_truncated"], true);
+        assert_eq!(excerpt.lines().count(), 120);
+        assert!(source.starts_with(excerpt));
+        assert!(
+            excerpt.ends_with("    pass"),
+            "last line: {:?}",
+            excerpt.rsplit('\n').next()
+        );
+    }
+
+    #[tokio::test]
+    async fn context_rejects_a_non_boolean_include_source_argument() {
+        let repo = tempfile::tempdir().unwrap();
+        let graph = context_fixture(repo.path(), &[("app.py", "def target():\n    pass\n")]);
+        let mut backend = context_backend(repo.path(), &graph);
+        for invalid in [json!("true"), Value::Null, json!(1), json!([]), json!({})] {
+            let result = backend
+                .call_tool(
+                    "context",
+                    &json!({"name":"target", "include_source": invalid}),
+                )
+                .await;
+            let error = result.expect_err("include_source must be a boolean");
+            assert_eq!(error.error_code(), -32602, "{error}");
+            assert!(error.to_string().contains("include_source"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn context_explains_unavailability_only_when_source_is_requested() {
+        let repo = tempfile::tempdir().unwrap();
+        let graph = context_fixture(repo.path(), &[("app.py", "def target():\n    pass\n")]);
+        let mut backend = context_backend(repo.path(), &graph);
+        std::fs::remove_file(repo.path().join("app.py")).unwrap();
+        for include_source in [false, true] {
+            let reply = backend
+                .call_tool(
+                    "context",
+                    &json!({"name": "target", "include_source": include_source}),
+                )
+                .await
+                .unwrap();
+            let rows = context_rows(&reply);
+            let node = &rows[0]["n"];
+            assert!(node.get("source").is_none(), "{node}");
+            assert!(node.get("source_truncated").is_none(), "{node}");
+            assert_eq!(
+                node["source_unavailable"]
+                    .as_str()
+                    .is_some_and(|reason| !reason.is_empty()),
+                include_source,
+                "{node}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn context_keeps_legacy_signatures_but_requires_verified_excerpts() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut graph = context_fixture(repo.path(), &[("app.py", "def target():\n    pass\n")]);
+        graph
+            .get_node_mut("File:app.py")
+            .unwrap()
+            .properties
+            .indexed_source_hash = None;
+        let mut backend = context_backend(repo.path(), &graph);
+
+        let reply = backend
+            .call_tool(
+                "context",
+                &json!({"name": "target", "include_source": true}),
+            )
+            .await
+            .unwrap();
+        let rows = context_rows(&reply);
+        let node = &rows[0]["n"];
+        assert_eq!(node["signature"], "def target():");
+        assert!(node.get("source").is_none(), "{node}");
+        assert!(
+            node["source_unavailable"]
+                .as_str()
+                .unwrap()
+                .contains("analyze --force"),
+            "{node}"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_refuses_source_for_merged_python_methods() {
+        let repo = tempfile::tempdir().unwrap();
+        let graph = context_fixture(repo.path(), &[(
+            "model.py",
+            "class Alpha:\n    def dup_method(self, a):\n        return a\n\nclass Beta:\n    def dup_method(self, b):\n        return b\n",
+        )]);
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for name in ["Alpha.dup_method", "Beta.dup_method"] {
+            let reply = backend
+                .call_tool("context", &json!({"name": name, "include_source": true}))
+                .await
+                .unwrap();
+            let rows = context_rows(&reply);
+            let node = &rows[0]["n"];
+            assert!(node.get("source").is_none(), "{name}: {node}");
+            assert_eq!(node["signature"], "dup_method", "{node}");
+            assert!(
+                node["source_unavailable"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Several Python classes"),
+                "{node}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -5766,6 +5896,28 @@ mod tests {
 
     fn context_rows(result: &Value) -> Value {
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn context_fixture(repo: &std::path::Path, files: &[(&str, &str)]) -> KnowledgeGraph {
+        use code_explorer_core::config::languages::SupportedLanguage;
+        use code_explorer_ingest::phases::{parsing, structure};
+
+        let files: Vec<_> = files
+            .iter()
+            .map(|&(path, source)| {
+                std::fs::write(repo.join(path), source).unwrap();
+                structure::FileEntry {
+                    path: path.into(),
+                    content: source.into(),
+                    size: source.len(),
+                    language: SupportedLanguage::from_filename(path),
+                }
+            })
+            .collect();
+        let mut graph = KnowledgeGraph::new();
+        structure::create_structure_nodes(&mut graph, &files);
+        parsing::parse_files(&mut graph, &files, None).unwrap();
+        graph
     }
 
     fn context_backend(repo: &std::path::Path, graph: &KnowledgeGraph) -> LocalBackend {

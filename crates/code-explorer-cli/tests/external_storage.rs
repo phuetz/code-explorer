@@ -63,6 +63,88 @@ fn rpc(mut command: Command, calls: &[(&str, Value)]) -> Vec<Value> {
 }
 
 #[test]
+fn context_refuses_stale_source_ranges_in_external_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let home = root.join("home");
+    let storage = root.join("cache");
+    let repo = source(root, "checkout", "unchanged");
+    let fixtures = [
+        (
+            "config.rs",
+            "Config",
+            "pub struct Config {\n    pub port: u16,\n}\n",
+        ),
+        (
+            "widget.ts",
+            "Widget",
+            "export class Widget {\n    size = 1;\n}\n",
+        ),
+        (
+            "utils.js",
+            "add",
+            "export function add(x, y) {\n    return x + y;\n}\n",
+        ),
+    ];
+    for (path, _, text) in fixtures {
+        std::fs::write(repo.join(path), text).unwrap();
+    }
+    let command = || {
+        let mut command = cli(&home, &repo);
+        command.env("CODE_EXPLORER_STORAGE_DIR", &storage);
+        command
+    };
+    stdout(command().args(["analyze", "--skip-git"]).output().unwrap());
+
+    let context = |name| {
+        let mut mcp = command();
+        mcp.arg("mcp");
+        let replies = rpc(
+            mcp,
+            &[(
+                "tools/call",
+                json!({"name": "context", "arguments": {"name": name, "include_source": true}}),
+            )],
+        );
+        let rows: Value =
+            serde_json::from_str(replies[0]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        rows[0]["n"].clone()
+    };
+
+    for (path, name, text) in fixtures {
+        assert_eq!(context(name)["source"], text.trim_end());
+        std::fs::write(
+            repo.join(path),
+            format!("// unrelated lines\n// inserted after indexing\n{text}"),
+        )
+        .unwrap();
+    }
+    for (_, name, _) in fixtures {
+        let node = context(name);
+        assert!(node.get("source").is_none(), "{name}: {node}");
+        assert!(
+            node["source_unavailable"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("changed since indexing")),
+            "{node}"
+        );
+    }
+    assert_eq!(
+        context("unchanged")["source"],
+        "def unchanged():\n    return 17"
+    );
+    let output = command()
+        .args(["context", "Config", "--with-source"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(output.contains("changed since indexing"), "{output}");
+    assert!(!output.contains("unrelated lines"), "{output}");
+}
+
+#[test]
 fn external_index_storage_keeps_two_checkouts_and_the_mcp_registry_separate() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

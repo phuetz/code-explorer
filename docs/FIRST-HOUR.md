@@ -43,12 +43,14 @@ dans le profil MCP par défaut.
 
 ## Contexte d’un symbole
 
-`context` affiche la signature des fonctions et méthodes Rust, TypeScript et
-Python à partir des sources qui correspondent à l’index. Le nom indexé reste
-visible si la déclaration ne peut pas être relue. `context <symbole> --with-source`
-en CLI et `include_source: true` en MCP ajoutent un extrait quand la source est
-accessible, limité à 120 lignes et 4 096 octets UTF-8. En MCP, `n.source_truncated`
-indique si ces limites ont raccourci l’extrait. `outgoing_total` et
+`context` affiche la signature des fonctions et méthodes Rust, JavaScript,
+TypeScript et Python. Pour ces langages, le nom indexé sert de repli quand la
+déclaration ne peut pas être relue. `context <symbole> --with-source` en CLI et
+`include_source: true` en MCP ajoutent un extrait de 120 lignes et 4 096 octets
+UTF-8 au maximum, après vérification de l’empreinte du fichier. `n.source_truncated`
+signale une coupe. `n.source_unavailable` donne la raison d’un extrait indisponible.
+Un index créé sans empreintes de fichier peut être régénéré avec
+`code-explorer analyze --force`. `outgoing_total` et
 `incoming_total` comptent les arêtes distinctes après filtrage.
 `outgoing_truncated` et `incoming_truncated` signalent une liste limitée à
 1 000 arêtes.
