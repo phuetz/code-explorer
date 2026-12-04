@@ -574,10 +574,12 @@ dependencies = [
  "code-explorer-search",
  "colored",
  "crossterm",
+ "fd-lock",
  "futures-util",
  "glob",
  "ignore",
  "indicatif",
+ "jsonc-parser",
  "jsonrepair",
  "libc",
  "notify",
@@ -595,6 +597,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
+ "toml_edit 0.20.2",
  "tower-http",
  "tracing",
  "tracing-subscriber",
@@ -2808,6 +2811,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "jsonc-parser"
+version = "0.26.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d6d80e6d70e7911a29f3cf3f44f452df85d06f73572b494ca99a2cad3fcf8f4"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

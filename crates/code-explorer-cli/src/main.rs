@@ -340,14 +340,37 @@ enum Commands {
     /// Configure MCP for supported editors (VS Code, Cursor, etc.)
     Setup,
     /// Install Code Explorer as an MCP server for supported clients
-    #[command(name = "mcp-install")]
+    #[command(
+        name = "mcp-install",
+        after_help = "Exemples\n  code-explorer mcp-install --detect --dry-run --json\n  code-explorer mcp-install --detect\n  code-explorer mcp-install --client gemini --scope project\n\nChaque fichier modifié est sauvegardé avec le suffixe .bak. Une seconde exécution identique conserve les fichiers."
+    )]
     McpInstall {
-        /// Installation scope: "project" (default) or "global"
-        #[arg(long, default_value = "project")]
-        scope: String,
-        /// Client to configure: "claude", "codex", "claude-desktop", "cursor", "vscode", "both", or "all"
-        #[arg(long, default_value = "claude")]
-        client: String,
+        /// Target project or global scope (detection defaults to global, individual clients to project when supported)
+        #[arg(long, value_enum)]
+        scope: Option<commands::mcp_install::Scope>,
+        /// Client: claude, claude-desktop, codex, cursor, vscode, windsurf, gemini, opencode, antigravity, code-buddy, both, all
+        #[arg(long)]
+        client: Option<String>,
+        /// Discover profiles and executables, and configure only detected clients
+        #[arg(long)]
+        detect: bool,
+        /// Preview the files and contents without writing
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit detected clients, target paths and exact file contents as JSON
+        #[arg(long)]
+        json: bool,
+        /// OpenCode config generation (1 or 2). Existing mcp.servers implies 2, otherwise 1
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
+        opencode_major: Option<u8>,
+    },
+    /// Gérer l’analyse incrémentale en arrière-plan après un commit Git
+    #[command(
+        after_help = "Le hook existant est chaîné. Les erreurs d’analyse sont consignées dans post-commit.code-explorer/analysis.log sous le répertoire des hooks Git."
+    )]
+    Hook {
+        #[command(subcommand)]
+        action: commands::hook::Action,
     },
     /// Suggest a Code Explorer lookup for an agent search event read from stdin
     HookGuide,
@@ -935,7 +958,22 @@ async fn async_main() -> anyhow::Result<()> {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }
         Commands::Setup => commands::setup::run(),
-        Commands::McpInstall { scope, client } => commands::mcp_install::run(&scope, &client),
+        Commands::McpInstall {
+            scope,
+            client,
+            detect,
+            dry_run,
+            json,
+            opencode_major,
+        } => commands::mcp_install::run(
+            scope,
+            client.as_deref(),
+            detect,
+            dry_run,
+            json,
+            opencode_major,
+        ),
+        Commands::Hook { action } => commands::hook::run(action),
         Commands::HookGuide => {
             commands::hook_guide::run();
             Ok(())

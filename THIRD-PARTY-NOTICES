@@ -965,6 +965,12 @@ Source: https://crates.io/api/v1/crates/itoa/1.0.18/download
   TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e — crate:itoa@1.0.18/LICENSE-APACHE
   TEXT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 — crate:itoa@1.0.18/LICENSE-MIT
 
+cargo: jsonc-parser@0.26.3
+Declared: MIT
+Selected: MIT
+Source: https://crates.io/api/v1/crates/jsonc-parser/0.26.3/download
+  TEXT b1f397e882e63feef0d0331a7d55e2b36deddf8d098a6216f4754397710b60df — crate:jsonc-parser@0.26.3/LICENSE
+
 cargo: jsonrepair@0.1.0
 Declared: MIT OR Apache-2.0
 Selected: MIT
@@ -20793,6 +20799,29 @@ Apache License
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+===== TEXT b1f397e882e63feef0d0331a7d55e2b36deddf8d098a6216f4754397710b60df
+The MIT License (MIT)
+
+Copyright (c) 2020 David Sherret
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ===== TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e
 Apache License

@@ -15,6 +15,7 @@ pub mod embed;
 pub mod export_docx;
 pub mod generate;
 pub mod generate_aspnet;
+pub mod hook;
 pub mod hook_guide;
 pub mod hotspots;
 pub mod impact_cmd;

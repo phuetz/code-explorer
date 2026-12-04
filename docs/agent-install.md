@@ -195,7 +195,7 @@ This writes `.vscode/mcp.json` using VS Code's `servers` MCP shape:
 }
 ```
 
-VS Code user/global MCP configuration is profile-dependent, so Code Explorer currently writes only workspace `.vscode/mcp.json`. For user scope, use the VS Code command `MCP: Add Server`.
+Use `--scope global` for the default VS Code user profile. For a named profile, open its MCP configuration in VS Code.
 
 Restart VS Code or run `MCP: List Servers` after installation.
 
@@ -235,12 +235,11 @@ code-explorer analyze .
 code-explorer mcp-install --client all --scope project
 ```
 
-This creates:
-
-- `.mcp.json` for Claude Code
-- Codex user config entry in `%USERPROFILE%\.codex\config.toml`, `~/.codex/config.toml`, or `$CODEX_HOME/config.toml`
-- `.cursor/mcp.json` for Cursor
-- `.vscode/mcp.json` for VS Code
+This configures all ten clients. With project scope, Claude Desktop, Codex
+and Windsurf use their user files. To configure only installed clients, use
+`code-explorer mcp-install --detect`. Preview the exact files and contents with
+`code-explorer mcp-install --detect --dry-run --json`. See the [client paths
+and version-specific formats](../README.md#connecter-un-agent).
 
 ## 10. Try It
 

@@ -8,12 +8,12 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "cfcbb35001062eca825077420ce32c9bf55355e695d7913c10ca59780f659e28",
+    "Cargo.lock": "08bff559b429384b076d704f567b2828f8b01ba5cbf5b00feb45f70c736a7cdb",
     "Cargo.toml": "b77360df3a088cae118b4962beb6a610a0423e29f5fbfd9d7a3ec670ed9bfcf4",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
-    "crates/code-explorer-cli/Cargo.toml": "9752511e2d53a124d9b55e64729584e4c337551bc3fdcf466259609b069ebdb3",
-    "crates/code-explorer-core/Cargo.toml": "97e133cbf3edc0a0455a2ff38bddb6012e286f3a1fc808b604c98c02c1f8fd63",
+    "crates/code-explorer-cli/Cargo.toml": "2eb8b2c18c65cf69b2ab9877b51d36173e9ca29fc7a2ff17fe0be9957dacec8d",
+    "crates/code-explorer-core/Cargo.toml": "505a834b0ca22934700d8042088b5d8078636390ca7d28fd4883b563504779e6",
     "crates/code-explorer-db/Cargo.toml": "3e04327b10efb02c749b6082a6c531d0d93854922522c9006d8b48a9e8b10cc7",
     "crates/code-explorer-desktop/Cargo.toml": "ed68ed80b8f4aa83ee65b912a5937c1044f6f11818e00c48e6e2c53c5495ffda",
     "crates/code-explorer-desktop/ui/package-lock.json": "de352de55e6be3a688e0a0375316acfd2056f6046d13e470596d510aed21b946",
@@ -53,7 +53,7 @@
     "vendor/tree-sitter-vb6/LICENSE.tree-sitter": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
     "vendor/tree-sitter-vb6/PROVENANCE.md": "9bf419f9d13ba0ea64cf8d8ad59d72b12ef4a773dbc299f3ce880a3d27578869"
   },
-  "notices_sha256": "805365207d2f3e862ed0dc919775dac60d787b7bc2d32c2da12fe77774978943",
+  "notices_sha256": "1cec473fe776c19f7bfdfe6bd7156572381fec4def92c32b8298cac87051a926",
   "components": [
     {
       "ecosystem": "cargo",
@@ -3727,6 +3727,29 @@
         {
           "source": "crate:itoa@1.0.18/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "jsonc-parser",
+      "version": "0.26.3",
+      "license": "MIT",
+      "selected": "MIT",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "source": "https://crates.io/api/v1/crates/jsonc-parser/0.26.3/download",
+      "crate_sha256": "1d6d80e6d70e7911a29f3cf3f44f452df85d06f73572b494ca99a2cad3fcf8f4",
+      "source_revision": "cf46d1089aac3fe39b477e29f552fc208f0dd46a",
+      "source_dirty": false,
+      "repository": "https://github.com/dprint/jsonc-parser",
+      "documents": [
+        {
+          "source": "crate:jsonc-parser@0.26.3/LICENSE",
+          "sha256": "b1f397e882e63feef0d0331a7d55e2b36deddf8d098a6216f4754397710b60df"
         }
       ]
     },

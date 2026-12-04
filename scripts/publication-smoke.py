@@ -13,7 +13,7 @@ import time
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--output', type=Path, help='Write the detailed smoke report to this file')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     report = {'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'commands': []}
@@ -85,7 +85,10 @@ def main():
             assert result.returncode == 0, result.stderr
             responses = {r['id']: r for line in result.stdout.splitlines() if line.strip()
                          for r in [json.loads(line)] if 'id' in r}
-            tools = responses[2]['result']['tools']
+            catalog = responses[2]['result']
+            report['essential_catalog_bytes'] = len(json.dumps(catalog, separators=(',', ':'), ensure_ascii=False).encode())
+            assert report['essential_catalog_bytes'] < 4096, report['essential_catalog_bytes']
+            tools = catalog['tools']
             assert len(tools) == 8 and {t['name'] for t in tools} == {
                 'list_repos', 'query', 'context', 'impact', 'path', 'cypher', 'search_code', 'read_file'}
             for ident in [4, 5]:
@@ -102,12 +105,14 @@ def main():
             report['passed'] = False
             report['failure'] = str(error)
         finally:
-            # Avoid retaining host paths in the portable result.
-            text = json.dumps(report, ensure_ascii=False, indent=2).replace(str(sandbox), '<sandbox>')
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(text + '\n')
+            if args.output:
+                # Avoid retaining host paths in the portable result.
+                text = json.dumps(report, ensure_ascii=False, indent=2).replace(str(sandbox), '<sandbox>')
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(text + '\n')
     print(json.dumps({'passed': report['passed'], 'commands': len(report['commands']),
-                      'binary_sha256': report['binary_sha256']}))
+                      'binary_sha256': report['binary_sha256'],
+                      'essential_catalog_bytes': report.get('essential_catalog_bytes')}))
     return 0 if report['passed'] else 1
 
 

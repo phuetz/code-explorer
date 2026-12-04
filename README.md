@@ -203,17 +203,65 @@ Le stockage par défaut reste `<dépôt>/.codeexplorer` avec le registre du prof
 
 ## Connecter un agent
 
-Indexer le dépôt puis exécuter :
+Depuis le dépôt, prévisualiser les dix clients, puis configurer ceux dont le
+profil ou l’exécutable a été trouvé. La détection utilise les fichiers locaux
+et le PATH. La recherche fonctionne sans lancer les clients.
 
-```bash
-code-explorer mcp-install --scope project
+```sh
+code-explorer mcp-install --detect --dry-run --json
+code-explorer mcp-install --detect
+code-explorer analyze .
 ```
 
-Ou configurer son client MCP pour lancer `code-explorer mcp` en stdio. Le catalogue
-par défaut contient `list_repos`, `query`, `context`, `impact`, `path`, `cypher`,
-`search_code` et `read_file`. `mcp --all-tools` active les outils d’analyse supplémentaires.
-L’intégration installée appartient au dépôt et doit être relue avant commit.
-Voir [le guide d’intégration](docs/agent-install.md).
+L’aperçu indique pour chaque client `detected`, `selected`, `scope`, `path`,
+`changed` et le texte complet `content`. Avec `--detect`, la portée par défaut
+est le profil utilisateur. Un fichier modifié est sauvegardé à côté sous le
+suffixe `.bak`. Une nouvelle exécution à contenu identique conserve le fichier
+et sa sauvegarde. Relancer le client pour charger le serveur stdio.
+
+| Client (`--client`) | Fichier du profil utilisateur |
+|---|---|
+| Claude Code (`claude`) | `~/.claude.json` |
+| Claude Desktop (`claude-desktop`) | `Claude/claude_desktop_config.json` dans le dossier de configuration des applications |
+| Codex (`codex`) | `$CODEX_HOME/config.toml`, par défaut `~/.codex/config.toml` |
+| Cursor (`cursor`) | `~/.cursor/mcp.json` |
+| VS Code (`vscode`) | `Code/User/mcp.json` dans le dossier de configuration des applications, pour le profil par défaut |
+| Windsurf Cascade (`windsurf`) | `~/.codeium/windsurf/mcp_config.json` |
+| Gemini CLI (`gemini`) | `~/.gemini/settings.json` |
+| OpenCode (`opencode`) | `~/.config/opencode/opencode.json`, ou `opencode.jsonc` existant |
+| Google Antigravity (`antigravity`) | `~/.gemini/config/mcp_config.json` |
+| Code Buddy (`code-buddy`, commande `buddy`) | `~/.codebuddy/mcp.json` |
+
+OpenCode 1.x utilise `mcp`. Pour un profil vierge OpenCode 2.x, ajouter
+`--opencode-major 2` pour écrire sous `mcp.servers`. Un fichier qui contient
+déjà cette structure est reconnu automatiquement. Sous Linux, les chemins de
+configuration des applications et d’OpenCode suivent `XDG_CONFIG_HOME`.
+
+Pour configurer Claude Code dans le dépôt, exécuter
+`code-explorer mcp-install --client claude --scope project`. Cette commande
+met aussi à jour la section Code Explorer de `CLAUDE.md` et `AGENTS.md`.
+La configuration contient le chemin de l’exécutable de la machine.
+Le catalogue MCP par défaut contient `list_repos`, `query`, `context`,
+`impact`, `path`, `cypher`, `search_code` et `read_file`.
+Pour les autres portées et exemples, consulter le [guide d’intégration](docs/agent-install.md).
+
+### Actualiser l’index après un commit
+
+```sh
+code-explorer hook install
+git commit -m "Mise à jour"
+code-explorer status --json
+code-explorer hook uninstall
+```
+
+Le hook `post-commit` appelle le hook exécutable qui était déjà en place.
+Il lance `code-explorer analyze --incremental` en arrière-plan. Les analyses de
+commits rapprochés s’exécutent en série. Après le commit, `status --json`
+indique `INDEXED` et `changed_source_files: 0` une fois l’analyse terminée.
+Les erreurs se retrouvent dans `post-commit.code-explorer/analysis.log` sous
+le répertoire de hooks indiqué à l’installation. La désinstallation restaure
+le hook précédent et son mode. Un `core.hooksPath` interne au dépôt est pris
+en compte. Un répertoire de hooks extérieur partagé est signalé à l’utilisateur.
 
 Avec `mcp --sfd-tools`, `write_sfd_draft` exige l’extension `.md` en minuscules
 et renvoie `INVALID_ARGUMENTS` pour un nom comme `etude-economie`. Si le dossier
