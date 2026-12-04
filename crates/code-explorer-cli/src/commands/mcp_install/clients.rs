@@ -44,6 +44,26 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+const ANTIGRAVITY_DIRS: &[&str] = &[
+    "config",
+    "antigravity",
+    "antigravity-cli",
+    "antigravity-ide",
+];
+
+fn gemini_profile(base: &Path) -> bool {
+    let dir = base.join(".gemini");
+    if !dir.is_dir() {
+        return false;
+    }
+    // Antigravity creates this parent too. Look for an independent Gemini CLI
+    // profile marker if the directory already contains Antigravity's files.
+    !ANTIGRAVITY_DIRS.iter().any(|name| dir.join(name).is_dir())
+        || ["settings.json", "tmp", "extensions", "GEMINI.md"]
+            .iter()
+            .any(|name| dir.join(name).exists())
+}
+
 impl Profiles {
     pub fn current() -> Result<Self> {
         let home = env::home_dir().context("Cannot locate the user profile")?;
@@ -116,15 +136,16 @@ impl Profiles {
                     || self.project.join(".vscode").is_dir()
             }
             Windsurf => self.home.join(".codeium/windsurf").is_dir(),
-            Gemini => self.home.join(".gemini").is_dir() || self.project.join(".gemini").is_dir(),
+            Gemini => gemini_profile(&self.home) || gemini_profile(&self.project),
             Opencode => {
                 self.config.join("opencode").is_dir() || self.project.join(".opencode").is_dir()
             }
             Antigravity => {
-                ["config", "antigravity", "antigravity-cli"]
+                ANTIGRAVITY_DIRS
                     .iter()
                     .any(|d| self.home.join(".gemini").join(d).is_dir())
                     || self.home.join(".antigravity").is_dir()
+                    || self.home.join(".antigravity-ide").is_dir()
                     || self.desktop.join("Antigravity").is_dir()
             }
             CodeBuddy => {

@@ -32,7 +32,7 @@ fn json_config(
     exe: &str,
     opencode_major: Option<u8>,
 ) -> Result<String> {
-    let text = previous.unwrap_or("{}");
+    let text = previous.filter(|s| !s.trim().is_empty()).unwrap_or("{}");
     let jsonc = matches!(client, Client::Vscode | Client::Opencode | Client::Gemini);
     let options = ParseOptions {
         allow_comments: jsonc,
@@ -85,6 +85,15 @@ fn json_config(
     for (depth, key) in path.iter().enumerate() {
         let indent = "  ".repeat(depth + 1);
         if let Some(prop) = object.get(key) {
+            ensure!(
+                object
+                    .properties
+                    .iter()
+                    .filter(|p| p.name.as_str() == *key)
+                    .count()
+                    == 1,
+                "Duplicate configuration key {key}"
+            );
             if depth == path.len() - 1 {
                 if Value::from(prop.value.clone()) == server {
                     return Ok(output);

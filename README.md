@@ -234,7 +234,9 @@ et sa sauvegarde. Relancer le client pour charger le serveur stdio.
 
 OpenCode 1.x utilise `mcp`. Pour un profil vierge OpenCode 2.x, ajouter
 `--opencode-major 2` pour écrire sous `mcp.servers`. Un fichier qui contient
-déjà cette structure est reconnu automatiquement. Sous Linux, les chemins de
+déjà cette structure est reconnu automatiquement. La présence d’Antigravity dans
+`~/.gemini` demande un indice supplémentaire pour détecter Gemini CLI, par
+exemple son exécutable ou son fichier `settings.json`. Sous Linux, les chemins de
 configuration des applications et d’OpenCode suivent `XDG_CONFIG_HOME`.
 
 Pour configurer Claude Code dans le dépôt, exécuter

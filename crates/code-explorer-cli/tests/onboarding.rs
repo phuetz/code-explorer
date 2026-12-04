@@ -80,6 +80,17 @@ fn ten_profiles_preview_backup_and_no_second_write() {
         .iter()
         .all(|p| p["detected"] == false));
     assert!(!home.exists());
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let google = run(&["--detect", "--dry-run", "--json"]);
+    let detected: Vec<_> = google["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["selected"] == true)
+        .map(|p| p["client"].as_str().unwrap())
+        .collect();
+    assert_eq!(detected, ["antigravity"]);
+    fs::create_dir_all(home.join(".gemini/tmp")).unwrap();
     fs::create_dir_all(home.join(".claude")).unwrap();
     for (_, path) in &files {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -206,6 +217,11 @@ fn existing_jsonc_and_invalid_config_are_preserved() {
     assert_eq!(doc["mcp"]["servers"]["code-explorer"]["type"], "local");
     assert_eq!(plan["clients"][0]["content"], actual);
     assert_eq!(json(run())["clients"][0]["changed"], false);
+    fs::write(&path, r#"{"mcp": {}, "mcp": {}}"#).unwrap();
+    assert!(!run().status.success());
+    fs::write(&path, "").unwrap();
+    assert!(run().status.success());
+    assert_eq!(fs::read(path.with_extension("jsonc.bak")).unwrap(), b"");
     fs::write(&path, "{ broken ").unwrap();
     let previous_backup = fs::read(path.with_extension("jsonc.bak")).unwrap();
     assert!(!run().status.success());
