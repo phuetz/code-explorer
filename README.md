@@ -77,6 +77,24 @@ les déclarations et résout les liens dont la portée est établie.
 
 ## Installer la CLI
 
+Depuis le dépôt, donner à l’installateur l’URL du répertoire des assets de la
+release choisie. Il télécharge le paquet et sa somme SHA-256, vérifie la somme,
+puis installe l’exécutable dans `~/.local/bin`. Le code de sortie est non nul
+si la vérification échoue. Une installation existante reste utilisable dans ce cas.
+
+```sh
+sh scripts/install.sh --base-url "$RELEASE_URL"
+```
+
+```powershell
+./scripts/install.ps1 -BaseUrl $ReleaseUrl
+```
+
+Le script sh sélectionne Linux x86_64 ou macOS Apple Silicon. Le script
+PowerShell installe le paquet Windows x86_64. Utiliser `--install-dir` ou
+`-InstallDir` pour choisir un répertoire déjà dans le PATH. Les deux scripts
+acceptent aussi `CODE_EXPLORER_BASE_URL` et `CODE_EXPLORER_INSTALL_DIR`.
+
 **Windows PowerShell** : suivre le [parcours Windows](INSTALLATION.md#windows-x64--archive-précompilée)
 pour vérifier/extracter le ZIP, construire la CLI seule et lancer la démonstration.
 Les exemples Bash ci-dessous demandent un shell compatible ; PowerShell utilise
