@@ -21,6 +21,7 @@ pub struct QueryOptions<'a> {
     pub limit: usize,
     pub file_type: Option<&'a str>,
     pub page: usize,
+    pub offset: Option<usize>,
     pub compact: bool,
     pub include_third_party: bool,
     pub rerank: bool,
@@ -37,6 +38,7 @@ pub async fn run(
         limit,
         file_type,
         page,
+        offset,
         compact,
         include_third_party,
         rerank,
@@ -47,7 +49,8 @@ pub async fn run(
             "Search query cannot be empty. Provide a symbol or search terms, for example: code-explorer query \"normalize_name\"."
         );
     }
-    let (offset, page_size, pool) = page_window(page, limit)?;
+    let offset_requested = offset.is_some();
+    let (offset, page_size, pool) = page_window(page, limit, offset)?;
     let repo_path = resolve_repo_path_with(repo, index_storage)?;
     let storage = index_storage.paths(&repo_path)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path, &storage.storage_path);
@@ -60,7 +63,15 @@ pub async fn run(
     }
 
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
-    if print_comment_query(&graph, query, file_type, offset, page_size, page) {
+    if print_comment_query(
+        &graph,
+        query,
+        file_type,
+        offset,
+        page_size,
+        page,
+        offset_requested,
+    ) {
         return Ok(());
     }
     super::utils::warn_if_no_symbols(&graph);
@@ -74,6 +85,7 @@ pub async fn run(
                 (offset, page_size),
                 page,
                 compact,
+                offset_requested,
             );
             return Ok(());
         }
@@ -93,12 +105,21 @@ pub async fn run(
     }
     // Retrieve enough candidates before demoting third-party files, otherwise
     // a vendor-heavy top-K can hide every application result.
-    if !rerank && !hybrid_mode {
+    if offset_requested || (!rerank && !hybrid_mode) {
         pool = pool.max(5000);
     }
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
     let live_matches = if !rerank && !hybrid_mode {
         let mut matches = live_declaration_hits(&graph, &repo_path, query, file_type);
+        if offset_requested {
+            matches.sort_by(|a, b| {
+                (&a.file_path, a.start_line, &a.node_id).cmp(&(
+                    &b.file_path,
+                    b.start_line,
+                    &b.node_id,
+                ))
+            });
+        }
         matches.extend(shell_declaration_hits(&repo_path, query, file_type));
         matches
     } else {
@@ -135,7 +156,8 @@ pub async fn run(
         .iter()
         .any(|candidate| candidate.label != "File" && is_exact_name(&candidate.name, query));
     if !has_exact_symbol && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
-        let source_matches = source_code_hits(&graph, &repo_path, query, file_type);
+        let source_matches =
+            source_code_hits(&graph, &repo_path, query, file_type, offset_requested);
         if !source_matches.is_empty() {
             let source_paths: HashSet<&str> = source_matches
                 .iter()
@@ -246,7 +268,7 @@ pub async fn run(
             }
         }
     }
-    if candidates.len() > end {
+    if candidates.len() > end && !offset_requested {
         println!("Next page: --page {}", page + 1);
     }
     if !include_third_party {
@@ -261,6 +283,9 @@ pub async fn run(
         }
     }
 
+    if candidates.len() > end && offset_requested {
+        println!("page suivante : --offset {end}");
+    }
     Ok(())
 }
 
@@ -273,6 +298,7 @@ fn print_comment_query(
     offset: usize,
     limit: usize,
     page: usize,
+    offset_requested: bool,
 ) -> bool {
     const KINDS: &[&str] = &["TODO", "FIXME", "HACK", "XXX"];
     let words: Vec<&str> = query.split_whitespace().collect();
@@ -323,7 +349,11 @@ fn print_comment_query(
         );
     }
     if matches.len() > offset.saturating_add(limit) {
-        println!("Next page: --page {}", page + 1);
+        if offset_requested {
+            println!("page suivante : --offset {}", offset + limit);
+        } else {
+            println!("Next page: --page {}", page + 1);
+        }
     }
     true
 }
@@ -394,6 +424,7 @@ fn print_callers(
     window: (usize, usize),
     page: usize,
     compact: bool,
+    offset_requested: bool,
 ) {
     println!("Callers of {symbol}:");
     for (i, caller) in callers.iter().enumerate().skip(window.0).take(window.1) {
@@ -423,7 +454,11 @@ fn print_callers(
         }
     }
     if callers.len() > window.0 + window.1 {
-        println!("Next page: --page {}", page + 1);
+        if offset_requested {
+            println!("page suivante : --offset {}", window.0 + window.1);
+        } else {
+            println!("Next page: --page {}", page + 1);
+        }
     }
 }
 
@@ -503,13 +538,20 @@ fn third_party_file(repo: &Path, path: &str) -> bool {
     vendored
 }
 
-fn page_window(page: usize, limit: usize) -> anyhow::Result<(usize, usize, usize)> {
+fn page_window(
+    page: usize,
+    limit: usize,
+    requested_offset: Option<usize>,
+) -> anyhow::Result<(usize, usize, usize)> {
     if page == 0 || limit == 0 || limit > 50 {
         anyhow::bail!("--page must be >= 1 and --limit must be between 1 and 50");
     }
-    let offset = (page - 1)
-        .checked_mul(limit)
-        .ok_or_else(|| anyhow::anyhow!("page overflow"))?;
+    let offset = match requested_offset {
+        Some(offset) => offset,
+        None => (page - 1)
+            .checked_mul(limit)
+            .ok_or_else(|| anyhow::anyhow!("page overflow"))?,
+    };
     let pool = offset
         .checked_add(limit + 1)
         .ok_or_else(|| anyhow::anyhow!("page overflow"))?;
@@ -555,6 +597,7 @@ fn source_code_hits(
     repo: &Path,
     query: &str,
     file_type: Option<&str>,
+    stable: bool,
 ) -> Vec<Candidate> {
     let marker_boundary = |ch: char| !ch.is_ascii_alphanumeric() && ch != '_';
     let markers: Vec<String> = query
@@ -580,10 +623,16 @@ fn source_code_hits(
     let mut paths = HashSet::new();
     let mut bytes_read = 0u64;
     let mut hits = Vec::new();
-    for node in graph
+    let mut files: Vec<_> = graph
         .iter_nodes()
         .filter(|node| node.label == NodeLabel::File)
-    {
+        .collect();
+    if stable {
+        files.sort_by(|a, b| {
+            (&a.properties.file_path, &a.id).cmp(&(&b.properties.file_path, &b.id))
+        });
+    }
+    for node in files {
         let path = node.properties.file_path.as_str();
         if !paths.insert(path) || is_test_source(path) || !is_source_file(path, file_type) {
             continue;
@@ -869,11 +918,12 @@ mod pagination_tests {
 
     #[test]
     fn pages_are_bounded_and_do_not_overlap() {
-        assert_eq!(page_window(1, 10).unwrap(), (0, 10, 11));
-        assert_eq!(page_window(2, 10).unwrap(), (10, 10, 21));
-        assert!(page_window(0, 10).is_err());
-        assert!(page_window(1, 51).is_err());
-        assert!(page_window(501, 10).is_err());
+        assert_eq!(page_window(1, 10, Some(21)).unwrap(), (21, 10, 32));
+        assert_eq!(page_window(1, 10, None).unwrap(), (0, 10, 11));
+        assert_eq!(page_window(2, 10, None).unwrap(), (10, 10, 21));
+        assert!(page_window(0, 10, None).is_err());
+        assert!(page_window(1, 51, None).is_err());
+        assert!(page_window(501, 10, None).is_err());
     }
 
     #[test]
@@ -918,6 +968,7 @@ mod pagination_tests {
             &dir,
             "Where are WAL and busy_timeout set?",
             Some("cs"),
+            false,
         );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].file_path, "src/Pragma.cs");
@@ -949,10 +1000,16 @@ mod pagination_tests {
                 ..Default::default()
             },
         });
-        let hits = source_code_hits(&graph, dir.path(), "Où CACHE_POLICY est-il lu ?", None);
+        let hits = source_code_hits(
+            &graph,
+            dir.path(),
+            "Où CACHE_POLICY est-il lu ?",
+            None,
+            false,
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].start_line, Some(2));
-        assert!(source_code_hits(&graph, dir.path(), "WAL", None).is_empty());
+        assert!(source_code_hits(&graph, dir.path(), "WAL", None, false).is_empty());
     }
 
     #[test]

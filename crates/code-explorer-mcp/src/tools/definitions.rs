@@ -33,7 +33,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "query",
-            description: "Natural language search across the knowledge graph. By default, groups results by Process (execution flow) with step indexes; symbols not part of any process go into `definitions`. Pass group_by_process=false for the flat list.",
+            description: "Natural language search across the knowledge graph. By default, groups results by Process (execution flow) with step indexes; symbols not part of any process go into `definitions`. Pass group_by_process=false for the flat list. Set offset for pagination.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -50,6 +50,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "description": "Maximum results to return (default: 10)",
                         "default": 10
                     },
+                    "offset": {"type": "integer", "minimum": 0, "maximum": 1000000, "description": "Start at this result; returns pagination metadata."},
                     "goal": {
                         "type": "string",
                         "description": "Additional context about what you're trying to accomplish"
@@ -394,7 +395,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
         // ── New tools (search_code, read_file, get_insights, save_memory) ──
         ToolDefinition {
             name: "search_code",
-            description: "Search symbols with source snippets, callers, and callees (up to 5 per direction, with totals/truncation flags). If no symbols match, search case-sensitive literal text in indexed readable files up to 1 MiB; literal hits contain filePath, startLine, snippet and matchType=literal. This does not scan unindexed or sensitive files. Pass `rerank: true` for LLM reranking (requires ~/.codeexplorer/chat-config.json) and/or `hybrid: true` for BM25 + embeddings (requires code-explorer embed). Both fall back to BM25 on failure.",
+            description: "Search symbols with source snippets, callers, and callees (up to 5 per direction, with totals/truncation flags). If no symbols match, search case-sensitive literal text in indexed readable files up to 1 MiB; literal hits contain filePath, startLine, snippet and matchType=literal. This does not scan unindexed or sensitive files. Pass `rerank: true` for LLM reranking (requires ~/.codeexplorer/chat-config.json) and/or `hybrid: true` for BM25 + embeddings (requires code-explorer embed). Both fall back to BM25 on failure. Set offset for pagination; offset cannot be combined with rerank.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -411,6 +412,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "description": "Maximum results (default: 8, max: 20)",
                         "default": 8
                     },
+                    "offset": {"type": "integer", "minimum": 0, "maximum": 1000000, "description": "Start at this result; returns pagination metadata. Incompatible with rerank."},
                     "rerank": {
                         "type": "boolean",
                         "description": "Post-process top-20 BM25 with an LLM reranker (default: false)",
@@ -817,13 +819,13 @@ pub fn tools_list_json_for_profile(sfd_tools: bool, all_tools: bool) -> Value {
 fn compact_essential(tool: &mut ToolDefinition) {
     tool.description = match tool.name {
         "list_repos" => "List indexed repositories.",
-        "query" => "Find code by natural language. Returns symbols and execution flows.",
+        "query" => "Find code and flows. Set offset for pagination.",
         "context" => "Symbol signature and relationships. Ambiguous names return candidates.",
         "impact" => "Transitive callers/callees. Set expand_owners=false for call-only chains.",
         "path" => "Shortest directed path with edge evidence.",
         "cypher" => "Read-only Cypher over the graph; use File nodes for paths.",
         "search_code" => {
-            "Search code with snippets. Optional hybrid/rerank need configured models."
+            "Search snippets; offset paginates without rerank. Hybrid/rerank need models."
         }
         "read_file" => "Read source lines with symbol context.",
         _ => return,
@@ -918,6 +920,19 @@ mod tests {
 
     #[test]
     fn essential_catalog_budget_and_full_opt_in() {
+        let catalog = tools_list_json();
+        for name in ["query", "search_code"] {
+            let tool = catalog["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["offset"]["type"],
+                "integer"
+            );
+        }
         let essential = tools_list_json();
         let names: Vec<_> = essential["tools"]
             .as_array()
