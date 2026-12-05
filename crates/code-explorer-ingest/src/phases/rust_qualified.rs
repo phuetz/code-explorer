@@ -66,6 +66,340 @@ pub enum RustCallDecision {
     NotAModule,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) enum FactoryReceiver {
+    Typed {
+        ty: String,
+        at: usize,
+    },
+    Free {
+        name: String,
+        at: usize,
+    },
+    Scoped {
+        path: String,
+        name: String,
+        at: usize,
+    },
+    Method {
+        receiver: Box<FactoryReceiver>,
+        name: String,
+    },
+    Try(Box<FactoryReceiver>),
+    Unknown,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct FactorySignature {
+    file: String,
+    at: usize,
+    output: Option<String>,
+    wrapper: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FactoryFacts {
+    pub receivers: HashMap<usize, FactoryReceiver>,
+    // IDs can collide (e.g. cfg alternatives or sibling inline modules).
+    // Keep an explicit tombstone for duplicate or unsupported declarations.
+    signatures: HashMap<String, Option<FactorySignature>>,
+    types: HashMap<String, Option<bool>>, // concrete type, with derived Clone
+}
+
+fn insert_unique<T>(map: &mut HashMap<String, Option<T>>, key: String, value: Option<T>) {
+    map.entry(key)
+        .and_modify(|previous| *previous = None)
+        .or_insert(value);
+}
+
+impl FactoryFacts {
+    pub fn merge(&mut self, other: Self, offset: usize) {
+        self.receivers
+            .extend(other.receivers.into_iter().map(|(i, r)| (i + offset, r)));
+        // Each parse result belongs to a different file.
+        self.signatures.extend(other.signatures);
+        self.types.extend(other.types);
+    }
+
+    pub fn record(&mut self, name: tree_sitter::Node, file: &super::structure::FileEntry) {
+        let Some(item) = name.parent() else { return };
+        let Some(parent) = item.parent() else { return };
+        let bytes = file.content.as_bytes();
+        let text = |n: tree_sitter::Node| n.utf8_text(bytes).ok();
+        let Some(name) = text(name) else { return };
+        let root = parent.kind() == "source_file";
+        match item.kind() {
+            "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item" => {
+                let mut attr = item.prev_named_sibling();
+                let mut clone = false;
+                while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
+                    let compact: String = text(a).unwrap_or("").split_whitespace().collect();
+                    clone |= compact
+                        .strip_prefix("#[derive(")
+                        .and_then(|s| s.strip_suffix(")]"))
+                        .is_some_and(|s| {
+                            s.split(',')
+                                .any(|t| t == "Clone" || t == "std::clone::Clone")
+                        });
+                    attr = a.prev_named_sibling();
+                }
+                insert_unique(
+                    &mut self.types,
+                    format!("{}:{name}", file.path),
+                    (root && matches!(item.kind(), "struct_item" | "enum_item")).then_some(clone),
+                );
+            }
+            "function_item" => {
+                let owner = parent.parent().filter(|n| n.kind() == "impl_item");
+                let owner_node = owner.and_then(|n| n.child_by_field_name("type"));
+                let owner_type = owner_node
+                    .map(|n| n.child_by_field_name("type").unwrap_or(n))
+                    .and_then(text);
+                let key = match owner_type {
+                    Some(ty) => format!("Function:{}:{ty}.{name}", file.path),
+                    None => format!("Function:{}:{name}", file.path),
+                };
+                let supported_impl = owner.is_some_and(|n| {
+                    let implemented_trait = n.child_by_field_name("trait").and_then(text);
+                    (implemented_trait.is_none()
+                        || (name == "clone"
+                            && matches!(
+                                implemented_trait,
+                                Some("Clone" | "std::clone::Clone" | "core::clone::Clone")
+                            )))
+                        && owner_node.is_some_and(|ty| ty.kind() == "type_identifier")
+                        && n.parent().is_some_and(|p| p.kind() == "source_file")
+                });
+                let mut output = item.child_by_field_name("return_type");
+                let mut wrapper = None;
+                if let Some(generic) = output.filter(|n| n.kind() == "generic_type") {
+                    wrapper = generic
+                        .child_by_field_name("type")
+                        .and_then(text)
+                        .map(str::to_owned);
+                    output = generic
+                        .child_by_field_name("type_arguments")
+                        .and_then(|n| n.named_child(0));
+                }
+                let output = output
+                    .filter(|n| matches!(n.kind(), "type_identifier" | "scoped_type_identifier"))
+                    .and_then(text)
+                    .and_then(|ty| if ty == "Self" { owner_type } else { Some(ty) });
+                // Only an identifier bound in this signature is opaque. Unrelated
+                // generic parameters do not change a concrete return type.
+                let concrete = output.into_iter().chain(wrapper.as_deref()).all(|ty| {
+                    !super::parsing::generic_in_scope(
+                        item,
+                        ty.split("::").next().unwrap_or(ty),
+                        bytes,
+                    )
+                });
+                insert_unique(
+                    &mut self.signatures,
+                    key,
+                    (root || supported_impl).then(|| FactorySignature {
+                        file: file.path.clone(),
+                        at: item.start_byte(),
+                        output: output.filter(|_| concrete).map(str::to_owned),
+                        wrapper,
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn nominal(&self, ws: &RustWorkspace, file: &str, ty: &str, at: usize) -> Option<String> {
+        let facts = ws.facts_of(file)?;
+        // Symbol IDs do not encode inline module ownership.
+        if scan::enclosing_inline(&facts.inline_mods, at).is_some() {
+            return None;
+        }
+        let ty = if ty == "Self" {
+            let owner = facts
+                .impls
+                .iter()
+                .find(|imp| imp.start <= at && at < imp.end)?;
+            if owner.trait_name.is_some() {
+                return None;
+            }
+            &owner.owner_type
+        } else {
+            ty
+        };
+        let mode = call_mode_at(&facts.test_ranges, Some(at));
+        let (name, files) = if let Some((module, name)) = split_type_tail(ty) {
+            let (locs, ambiguous) = ws.resolve_locations(
+                file,
+                &module,
+                Some(&facts.aliases),
+                Some(at),
+                &facts.inline_mods,
+                mode,
+            );
+            let [Loc::File(path)] = locs.as_slice() else {
+                return None;
+            };
+            if ambiguous {
+                return None;
+            }
+            (name, vec![path.clone()])
+        } else {
+            match facts.factory_binding(ty, at) {
+                FactoryBinding::Unknown => return None,
+                FactoryBinding::Imported(_)
+                    if visible_type_imports(
+                        &facts.type_imports,
+                        ty,
+                        Some(at),
+                        &facts.inline_mods,
+                    )
+                    .is_empty() =>
+                {
+                    return None
+                }
+                _ => {}
+            }
+            ws.files_for_type_expr(file, ty, &facts, Some(at), mode)
+        };
+        let [file] = files.as_slice() else {
+            return None;
+        };
+        let key = format!("{file}:{name}");
+        self.types.get(&key)?.as_ref()?;
+        Some(key)
+    }
+
+    fn result(&self, ws: &RustWorkspace, id: &str, tried: bool) -> Option<String> {
+        let sig = self.signatures.get(id)?.as_ref()?;
+        match sig.wrapper.as_deref() {
+            None if !tried => {}
+            Some(w) if tried => {
+                if !matches!(
+                    w,
+                    "Result"
+                        | "Option"
+                        | "std::result::Result"
+                        | "core::result::Result"
+                        | "std::option::Option"
+                        | "core::option::Option"
+                ) {
+                    return None;
+                }
+                let facts = ws.facts_of(&sig.file)?;
+                let root = w.split("::").next()?;
+                if self.types.contains_key(&format!("{}:{root}", sig.file)) {
+                    return None;
+                }
+                match facts.factory_binding(root, sig.at) {
+                    FactoryBinding::Local => {}
+                    FactoryBinding::Imported("std::result::Result" | "core::result::Result")
+                        if w == "Result" => {}
+                    FactoryBinding::Imported("std::option::Option" | "core::option::Option")
+                        if w == "Option" => {}
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+        self.nominal(ws, &sig.file, sig.output.as_ref()?, sig.at)
+    }
+
+    fn receiver_type(
+        &self,
+        ws: &RustWorkspace,
+        file: &str,
+        content: &str,
+        expr: &FactoryReceiver,
+        tried: bool,
+        symbols: &SymbolTable,
+    ) -> Option<String> {
+        match expr {
+            FactoryReceiver::Typed { ty, at } if !tried => self.nominal(ws, file, ty, *at),
+            FactoryReceiver::Try(inner) if !tried => {
+                self.receiver_type(ws, file, content, inner, true, symbols)
+            }
+            FactoryReceiver::Free { name, at } | FactoryReceiver::Scoped { name, at, .. } => {
+                let path = match expr {
+                    FactoryReceiver::Scoped { path, .. } => path.as_str(),
+                    _ => "",
+                };
+                if !path.is_empty() {
+                    if let Some(ty) = self.nominal(ws, file, path, *at) {
+                        return self.result(ws, &format!("Function:{ty}.{name}"), tried);
+                    }
+                }
+                if is_type_like(path.rsplit("::").next().unwrap_or("")) {
+                    return None;
+                }
+                let facts = ws.facts_for(file, content);
+                if scan::enclosing_inline(&facts.inline_mods, *at).is_some() {
+                    return None;
+                }
+                if path.is_empty()
+                    && matches!(facts.factory_binding(name, *at), FactoryBinding::Unknown)
+                {
+                    return None;
+                }
+                let id = match ws.decide_at(file, content, path, name, symbols, Some(*at)) {
+                    RustCallDecision::Link { node_id, .. } => node_id,
+                    RustCallDecision::NotAModule
+                        if path.is_empty()
+                            && matches!(
+                                facts.factory_binding(name, *at),
+                                FactoryBinding::Local
+                            ) =>
+                    {
+                        format!("Function:{file}:{name}")
+                    }
+                    _ => return None,
+                };
+                self.result(ws, &id, tried)
+            }
+            FactoryReceiver::Method { receiver, name } => {
+                let ty = self.receiver_type(ws, file, content, receiver, false, symbols)?;
+                let id = format!("Function:{ty}.{name}");
+                if name == "clone"
+                    && !tried
+                    && !self.signatures.contains_key(&id)
+                    && self.types.get(&ty) == Some(&Some(true))
+                    && !symbols.lookup_global(name).into_iter().flatten().any(|d| {
+                        // An inherent clone may be defined outside the type's file.
+                        d.node_id.rsplit(':').next() == id.rsplit(':').next()
+                    })
+                {
+                    return Some(ty);
+                }
+                self.result(ws, &id, tried)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn decide(
+        &self,
+        ws: &RustWorkspace,
+        file: &str,
+        content: &str,
+        receiver: &FactoryReceiver,
+        method: &str,
+        symbols: &SymbolTable,
+    ) -> RustCallDecision {
+        let Some(ty) = self.receiver_type(ws, file, content, receiver, false, symbols) else {
+            return RustCallDecision::Unresolved;
+        };
+        let id = format!("Function:{ty}.{method}");
+        if self.signatures.get(&id).is_some_and(Option::is_some) {
+            RustCallDecision::Link {
+                node_id: id,
+                reason: "rust-factory-return".into(),
+            }
+        } else {
+            RustCallDecision::Unresolved
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Package {
     /// Package name with `-` rewritten to `_` (Rust extern crate name).
@@ -107,7 +441,23 @@ struct PubUse {
 }
 
 #[derive(Debug, Clone)]
+struct FactoryImport {
+    local: String,
+    path: String,
+    block: Option<(usize, usize)>,
+    module: Option<usize>,
+}
+
+enum FactoryBinding<'a> {
+    Local,
+    Imported(&'a str),
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
 struct FileFacts {
+    // Includes external imports and globs which have no indexed location.
+    factory_imports: Vec<FactoryImport>,
     aliases: Vec<Alias>,
     type_imports: Vec<TypeImport>,
     function_imports: Vec<TypeImport>,
@@ -116,6 +466,33 @@ struct FileFacts {
     pub_uses: Vec<PubUse>,
     /// Accolades `#[cfg(test)]` de ce fichier. Un octet dedans est un appel de test.
     test_ranges: Vec<(usize, usize)>,
+}
+
+impl FileFacts {
+    fn factory_binding(&self, name: &str, at: usize) -> FactoryBinding<'_> {
+        let mut path = None;
+        let mut glob = false;
+        for import in &self.factory_imports {
+            if (import.local != name && import.local != "*")
+                || scope_score(import.block, import.module, Some(at), &self.inline_mods).is_none()
+            {
+                continue;
+            }
+            if import.local == "*" {
+                glob = true;
+            } else if path
+                .replace(import.path.as_str())
+                .is_some_and(|p| p != import.path)
+            {
+                return FactoryBinding::Unknown;
+            }
+        }
+        match path {
+            Some(p) => FactoryBinding::Imported(p),
+            None if glob => FactoryBinding::Unknown,
+            None => FactoryBinding::Local,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -608,6 +985,7 @@ impl RustWorkspace {
         self.facts_builds.fetch_add(1, Ordering::SeqCst);
         let (mut inline_mods, impls, blocks) = scan::scan_items(content);
         let test_ranges = scan::cfg_test_ranges(content);
+        let mut factory_imports = Vec::new();
         let mut aliases = Vec::new();
         let mut type_imports = Vec::new();
         let mut function_imports = Vec::new();
@@ -629,6 +1007,12 @@ impl RustWorkspace {
                 if local.is_empty() || path.is_empty() {
                     continue;
                 }
+                factory_imports.push(FactoryImport {
+                    local: local.clone(),
+                    path: path.clone(),
+                    block,
+                    module,
+                });
                 let item = last_segment(&path).to_string();
                 if stmt.is_pub {
                     if item == "*" {
@@ -730,6 +1114,7 @@ impl RustWorkspace {
             }
         }
         FileFacts {
+            factory_imports,
             aliases,
             type_imports,
             function_imports,
