@@ -691,7 +691,7 @@ async fn search_checks_access_even_for_indexed_sensitive_files() {
 }
 
 #[tokio::test]
-async fn model_selection_is_allowlisted_and_updates_default() {
+async fn model_selection_is_allowlisted_and_request_local() {
     let (_dir, mut state) = fixture();
     let mut alternate = Provider::ollama();
     alternate.id = "alternate".into();
@@ -746,10 +746,79 @@ async fn model_selection_is_allowlisted_and_updates_default() {
     )
     .unwrap();
     assert_eq!(
-        current["provider"], "alternate",
-        "GET must return the model selected by POST"
+        current["provider"], "ollama",
+        "one user's selection must not change the server default"
     );
-    assert_eq!(current["model"], "approved");
+    assert_eq!(current["model"], Provider::ollama().model);
+}
+
+#[tokio::test]
+async fn model_selection_does_not_redirect_another_clients_chat() {
+    let (_dir, mut state) = fixture();
+    let (observed_tx, mut observed_rx) = mpsc::unbounded_channel();
+    let provider_app = Router::new().route(
+        "/chat/completions",
+        post(move |Json(payload): Json<Value>| {
+            let observed_tx = observed_tx.clone();
+            async move {
+                observed_tx
+                    .send(payload["model"].as_str().unwrap().to_owned())
+                    .unwrap();
+                ([("content-type", "text/event-stream")], "data: [DONE]\n\n")
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, provider_app).await.unwrap() });
+    let mut primary = Provider::ollama();
+    primary.base_url = url;
+    primary.model = "default-model".into();
+    let mut alternate = primary.clone();
+    alternate.id = "alternate".into();
+    alternate.model = "approved".into();
+    *state.active.lock().await = primary.clone();
+    state.providers = Arc::new(vec![primary, alternate]);
+    let app = router(state);
+
+    // Client B validates a different profile after client A has opened the chat.
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/llm-config",
+            r#"{"provider":"alternate","model":"approved"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for payload in [
+        r#"{"question":"Where is route?"}"#,
+        r#"{"question":"Where is route?","selection":{"provider":"alternate","model":"approved"}}"#,
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("POST", "/api/chat", payload))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        body(response).await;
+    }
+    let first = tokio::time::timeout(Duration::from_secs(2), observed_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(2), observed_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    server.abort();
+    assert_eq!(first, "default-model", "client A must keep its provider");
+    assert_eq!(
+        second, "approved",
+        "client B must use its selected provider"
+    );
 }
 
 #[tokio::test]

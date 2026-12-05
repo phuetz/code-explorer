@@ -9,7 +9,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Pages de présentation : navigation vers les fonctionnalités et lien de licence corrigés, contrôle des liens locaux ajouté.
 - `setup` signale sa dépréciation et indique les commandes `mcp-install` pour VS Code et Cursor.
-- En mode chat, une sélection de modèle autorisée met à jour le modèle actif retourné par la configuration.
 
 ### Analyse et fiabilité
 
