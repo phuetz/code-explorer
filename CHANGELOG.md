@@ -3,6 +3,8 @@
 All notable changes to Code Explorer are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
 - Pagination opt-in par `offset` pour les recherches MCP `query`, `search_code` et la commande CLI `query`.
 
 ## [0.2.3] - 2026-11-28

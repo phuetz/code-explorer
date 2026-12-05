@@ -3072,3 +3072,99 @@ fn query_flags_mismatched_module_excerpt_after_source_changes() {
     assert!(stdout.contains("extrait non concordant"), "{stdout}");
     assert!(!stdout.contains("preuve: // inserted line"), "{stdout}");
 }
+
+#[test]
+fn offset_pages_cover_more_than_5000_results_with_vendored_files() {
+    use std::collections::HashSet;
+    let repo = TestRepo::new("offset-vendored");
+    let mut expected = HashSet::new();
+    for file in 0..55 {
+        let count = if file == 54 { 60 } else { 100 };
+        let path = if file == 54 {
+            "aa_gen.js".to_string()
+        } else {
+            format!("m{file:02}.js")
+        };
+        let content: String = (0..count)
+            .map(|n| {
+                let name = format!("needle_{file:02}_{n:03}");
+                expected.insert(name.clone());
+                format!("export function {name}() {{}}\n")
+            })
+            .collect();
+        fs::write(repo.path().join("src").join(path), content).unwrap();
+    }
+    fs::write(
+        repo.path().join(".gitattributes"),
+        "src/aa_gen.js linguist-vendored\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git", "--no-docs"]),
+        "analyze",
+    );
+    let empty = repo.explorer(&[
+        "query",
+        "needle",
+        "--repo",
+        path,
+        "--limit",
+        "50",
+        "--offset",
+        "9000",
+        "--compact",
+    ]);
+    assert_success(&empty, "query beyond end");
+    let text = String::from_utf8(empty.stdout).unwrap();
+    assert!(text.contains("No results for 'needle' at offset 9000."));
+    assert!(!text.contains("page 1"));
+    let mut offset = 0usize;
+    let mut found = HashSet::new();
+    let mut names = HashSet::new();
+    let mut count = 0;
+    loop {
+        let value = offset.to_string();
+        let output = repo.explorer(&[
+            "query",
+            "needle",
+            "--repo",
+            path,
+            "--limit",
+            "50",
+            "--offset",
+            &value,
+            "--compact",
+        ]);
+        assert_success(&output, "query offset");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for row in stdout.lines().filter(|line| line.contains(" | ")) {
+            let identity = row.split(" | ").next().unwrap();
+            assert!(
+                found.insert(identity.to_string()),
+                "duplicate at offset {offset}: {identity}"
+            );
+            let name = identity.split("] ").nth(1).unwrap();
+            assert!(names.insert(name.to_string()), "duplicate symbol {name}");
+            count += 1;
+        }
+        let next = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("page suivante : --offset "));
+        match next {
+            Some(next) => {
+                let next: usize = next.parse().unwrap();
+                assert!(next > offset && next <= 5460);
+                offset = next;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(count, 5460, "pagination ended at offset {offset}");
+    assert_eq!(found.len(), 5460);
+    assert_eq!(names, expected);
+    assert_eq!(
+        found.iter().filter(|row| row.contains("aa_gen.js")).count(),
+        60
+    );
+}

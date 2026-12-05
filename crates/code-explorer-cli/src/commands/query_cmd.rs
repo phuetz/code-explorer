@@ -105,7 +105,10 @@ pub async fn run(
     }
     // Retrieve enough candidates before demoting third-party files, otherwise
     // a vendor-heavy top-K can hide every application result.
-    if offset_requested || (!rerank && !hybrid_mode) {
+    if offset_requested {
+        // Rank and filter the same complete pool on every page.
+        pool = graph.iter_nodes().count();
+    } else if !rerank && !hybrid_mode {
         pool = pool.max(5000);
     }
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
@@ -205,7 +208,20 @@ pub async fn run(
     let start = offset.min(candidates.len());
     let end = (start + page_size).min(candidates.len());
     let display = &candidates[start..end];
-    if compact {
+    if offset_requested && display.is_empty() {
+        println!("No results for '{query}' at offset {offset}.");
+        return Ok(());
+    }
+    if offset_requested && compact {
+        println!("Results {}-{} for '{}':", start + 1, end, query);
+    } else if offset_requested {
+        println!(
+            "Found {} results for '{}' (offset {}):",
+            display.len(),
+            query,
+            offset
+        );
+    } else if compact {
         println!(
             "Results {}-{} for '{}' (page {}):",
             start + usize::from(!display.is_empty()),

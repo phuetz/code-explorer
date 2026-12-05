@@ -2762,6 +2762,15 @@ impl LocalBackend {
                 {
                     continue;
                 }
+                if offset.is_some() {
+                    results.push(json!({
+                        "nodeId": hit.node_id, "name": node.properties.name,
+                        "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                        "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                        "score": hit.score,
+                    }));
+                    continue;
+                }
                 let snippet = Self::read_code_snippet(
                     &repo_path,
                     &node.properties.file_path,
@@ -2815,6 +2824,15 @@ impl LocalBackend {
                         .check_source_access(&entry.path, &node.properties.file_path)
                         .is_err()
                     {
+                        continue;
+                    }
+                    if offset.is_some() {
+                        results.push(json!({
+                            "nodeId": node.id, "name": node.properties.name,
+                            "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                            "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                            "score": 0.0,
+                        }));
                         continue;
                     }
                     let snippet = Self::read_code_snippet(
@@ -2887,6 +2905,35 @@ impl LocalBackend {
         let total = results.len();
         if let Some(offset) = offset {
             results = results.into_iter().skip(offset).take(page_limit).collect();
+            // Enrich only the selected symbols; literal rows already contain snippets.
+            for row in &mut results {
+                let Some(id) = row["nodeId"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(node) = graph.get_node(&id) else {
+                    continue;
+                };
+                let snippet = Self::read_code_snippet(
+                    &repo_path,
+                    &node.properties.file_path,
+                    node.properties.start_line,
+                    node.properties
+                        .end_line
+                        .or(node.properties.start_line.map(|s| s + 50)),
+                );
+                let (callers, callers_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.incoming, &id, 5);
+                let (callees, callees_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &id, 5);
+                row["snippet"] = json!(snippet);
+                row["callers_total"] = json!(callers_total);
+                row["callers_truncated"] = json!(callers_total > callers.len());
+                row["callers"] = json!(callers);
+                row["callees_total"] = json!(callees_total);
+                row["callees_truncated"] = json!(callees_total > callees.len());
+                row["callees"] = json!(callees);
+                row["enrichment"] = Self::collect_enrichment_for_node(&graph, &id);
+            }
         }
         let duration = start.elapsed();
         let mut response = json!({
@@ -5065,6 +5112,16 @@ mod tests {
         let rows: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(rows.as_array().unwrap().len(), 1, "{result}");
+        let paged = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"literal", "query":"adresse non publique refusée", "offset":0}),
+            )
+            .await
+            .unwrap();
+        let paged_rows: Value =
+            serde_json::from_str(paged["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows, paged_rows);
         assert_eq!(rows[0]["filePath"], "checks.ts");
         assert_eq!(rows[0]["startLine"], 2);
         assert!(rows[0]["snippet"]
@@ -5136,6 +5193,16 @@ mod tests {
                 .unwrap();
             let rows: Value =
                 serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let paged = backend
+                .call_tool(
+                    "search_code",
+                    &json!({"repo":"regression", "query":query, "offset":0}),
+                )
+                .await
+                .unwrap();
+            let paged_rows: Value =
+                serde_json::from_str(paged["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(rows, paged_rows, "{query}");
             let hit = rows
                 .as_array()
                 .unwrap()
