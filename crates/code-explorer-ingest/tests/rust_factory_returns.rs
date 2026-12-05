@@ -177,6 +177,28 @@ pub fn p8_nested_pointer() { let l = Locked::new(); l.guarded(); }
 "#,
     ),
 ];
+// A closure parameter or a pattern rebinds the name to another type: the
+// factory guess must not reach it (the base linked both calls to `A.go`).
+const SHADOWED: &[(&str, &str)] = &[
+    (
+        "shadow_b",
+        r#"
+pub struct B;
+impl B { pub fn go(&self) {} }
+"#,
+    ),
+    (
+        "shadow_a",
+        r#"
+use crate::shadow_b::B;
+pub struct A;
+impl A { pub fn new() -> Self { A } pub fn go(&self) {} }
+pub fn s0_control() { let x = A::new(); x.go(); }
+pub fn s1_closure(bs: Vec<B>) { let x = A::new(); bs.iter().for_each(|x| x.go()); let _ = x; }
+pub fn s2_match(r: Result<(), B>) { let x = A::new(); match r { Err(x) => x.go(), Ok(()) => {} } let _ = x; }
+"#,
+    ),
+];
 const RECALL: &str = r#"
 pub struct Local;
 impl Local { pub fn new() -> Self { Local } pub fn ping(&self) -> Option<u8> { None } pub fn pong(&self) {} pub fn ok(&self) -> bool { true } }
@@ -277,7 +299,7 @@ async fn factory_receivers_have_exact_call_targets() {
     )
     .unwrap();
     let mut lib = SOURCE.to_owned();
-    for (module, text) in POINTERS {
+    for (module, text) in POINTERS.iter().chain(SHADOWED) {
         lib.push_str(&format!("mod {module};\n"));
         std::fs::write(src.join(format!("{module}.rs")), text).unwrap();
     }
@@ -467,6 +489,12 @@ async fn factory_receivers_have_exact_call_targets() {
             "ptr_nested.rs:p8_nested_pointer",
             vec!["ptr_nested.rs:Locked.new"],
         ),
+        (
+            "shadow_a.rs:s0_control",
+            vec!["shadow_a.rs:A.new", "shadow_a.rs:A.go"],
+        ),
+        ("shadow_a.rs:s1_closure", vec!["shadow_a.rs:A.new"]),
+        ("shadow_a.rs:s2_match", vec!["shadow_a.rs:A.new"]),
     ] {
         let source = format!("Function:src/{caller}");
         // An empty expectation must not pass on a misspelled caller.
