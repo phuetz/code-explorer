@@ -555,7 +555,10 @@ fn page_window(
     let pool = offset
         .checked_add(limit + 1)
         .ok_or_else(|| anyhow::anyhow!("page overflow"))?;
-    if pool > 5000 {
+    if requested_offset.is_some() && offset > 1_000_000 {
+        anyhow::bail!("--offset must be at most 1000000");
+    }
+    if requested_offset.is_none() && pool > 5000 {
         anyhow::bail!("at most 5000 search results can be paged");
     }
     Ok((offset, limit, pool))
@@ -918,12 +921,14 @@ mod pagination_tests {
 
     #[test]
     fn pages_are_bounded_and_do_not_overlap() {
+        assert_eq!(page_window(1, 10, Some(5000)).unwrap(), (5000, 10, 5011));
         assert_eq!(page_window(1, 10, Some(21)).unwrap(), (21, 10, 32));
         assert_eq!(page_window(1, 10, None).unwrap(), (0, 10, 11));
         assert_eq!(page_window(2, 10, None).unwrap(), (10, 10, 21));
         assert!(page_window(0, 10, None).is_err());
         assert!(page_window(1, 51, None).is_err());
         assert!(page_window(501, 10, None).is_err());
+        assert!(page_window(1, 10, Some(1_000_001)).is_err());
     }
 
     #[test]
