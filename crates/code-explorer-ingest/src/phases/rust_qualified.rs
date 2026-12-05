@@ -445,6 +445,24 @@ impl FactoryFacts {
                     }
                 }
                 if is_type_like(path.rsplit("::").next().unwrap_or("")) {
+                    // Inline scopes and re-exports may have an exact associated
+                    // call even when we cannot index the receiver as a nominal type.
+                    // Check its signature before allowing a Type::new fallback.
+                    let decision = ws.decide_at(file, content, path, name, symbols, Some(*at));
+                    let decision = if decision == RustCallDecision::NotAModule {
+                        ws.same_file_target(file, content, path, name, Some(*at), symbols)
+                    } else {
+                        Some(decision)
+                    };
+                    if let Some(RustCallDecision::Link { node_id, .. }) = decision {
+                        match self.signatures.get(&node_id) {
+                            Some(None) => return Err(FactoryMiss::Incompatible),
+                            Some(Some(sig)) if sig.is_async || sig.different_constructor_output => {
+                                return self.result(ws, &node_id, projection)
+                            }
+                            _ => {}
+                        }
+                    }
                     return Err(FactoryMiss::Unsupported);
                 }
                 let facts = ws.facts_for(file, content);

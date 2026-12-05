@@ -116,12 +116,17 @@ impl Document {
     async fn new() -> Self { Document }
     fn finish(&self) {}
 }
-trait FutureExt { fn finish(&self) {} }
-impl<F: std::future::Future> FutureExt for F {}
+use crate::product::FutureExt;
+mod child {
+    use super::{Document, FutureExt};
+    pub fn nested_pending() { let d = Document::new(); d.finish(); }
+}
 fn pending() { let d = Document::new(); d.finish(); }
 async fn ready() { let d = Document::new().await; d.finish(); }
 "#;
 const PRODUCT: &str = r#"
+pub trait FutureExt { fn finish(&self) {} }
+impl<F: std::future::Future> FutureExt for F {}
 pub struct HaystackBuilder;
 impl HaystackBuilder { pub fn build_from_result(&self, _: usize) {} pub fn build(&self) {} }
 #[derive(Clone)]
@@ -243,6 +248,10 @@ async fn factory_receivers_have_exact_call_targets() {
         (
             "recall.rs:c12_shadow",
             vec!["recall.rs:Local.ping", "recall.rs:Local.pong"],
+        ),
+        (
+            "deferred.rs:nested_pending",
+            vec!["deferred.rs:Document.new"],
         ),
         ("deferred.rs:pending", vec!["deferred.rs:Document.new"]),
         (
