@@ -100,6 +100,61 @@ struct FactorySignature {
     at: usize,
     output: Option<String>,
     wrapper: Option<String>,
+    // The value is a reference or smart pointer to `output`.
+    #[serde(default)]
+    indirect: bool,
+    #[serde(default)]
+    foreign_pointee: bool,
+}
+
+/// Pointers whose `Deref` exposes the pointee's methods on the returned value.
+const DEREF_POINTERS: &[&str] = &[
+    "Box",
+    "Arc",
+    "Rc",
+    "Pin",
+    "Cow",
+    "Ref",
+    "RefMut",
+    "MutexGuard",
+    "RwLockReadGuard",
+    "RwLockWriteGuard",
+    "ManuallyDrop",
+];
+
+fn first_type_argument(generic: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    let arguments = generic.child_by_field_name("type_arguments")?;
+    let mut cursor = arguments.walk();
+    let first = arguments
+        .named_children(&mut cursor)
+        .find(|n| n.kind() != "lifetime");
+    first
+}
+
+/// Strip references and `Deref` pointers; report whether any was stripped.
+fn peel_deref_pointers<'a>(
+    mut node: Option<tree_sitter::Node<'a>>,
+    source: &[u8],
+) -> (Option<tree_sitter::Node<'a>>, bool) {
+    let mut peeled = false;
+    while let Some(current) = node {
+        let pointee = match current.kind() {
+            "reference_type" => current.child_by_field_name("type"),
+            "generic_type"
+                if current
+                    .child_by_field_name("type")
+                    .and_then(|t| t.utf8_text(source).ok())
+                    .and_then(|t| t.rsplit("::").next())
+                    .is_some_and(|t| DEREF_POINTERS.contains(&t)) =>
+            {
+                first_type_argument(current)
+            }
+            _ => break,
+        };
+        node = pointee;
+        peeled = true;
+    }
+    (node, peeled)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -113,7 +168,55 @@ enum FactoryMiss {
     Unsupported,
     // A known signature or binding rules out the historical guess.
     Incompatible,
+    // The value is a reference or smart pointer to the guessed type: the
+    // guess stands, except for methods the pointer itself provides.
+    Pointer,
 }
+
+/// Methods a `Deref` pointer answers itself (inherent, or from std traits it
+/// implements): `Arc::clone` shadows the pointee's `clone`.
+const POINTER_OWN_METHODS: &[&str] = &[
+    "clone",
+    "clone_from",
+    "clone_into",
+    "to_owned",
+    "deref",
+    "deref_mut",
+    "as_ref",
+    "as_mut",
+    "borrow",
+    "borrow_mut",
+    "fmt",
+    "to_string",
+    "eq",
+    "ne",
+    "partial_cmp",
+    "lt",
+    "le",
+    "gt",
+    "ge",
+    "cmp",
+    "max",
+    "min",
+    "clamp",
+    "hash",
+    "into",
+    "try_into",
+    "type_id",
+    "downcast",
+    "set",
+    "get_ref",
+    "get_mut",
+    "into_ref",
+    "as_deref_mut",
+    "map_unchecked",
+    "map_unchecked_mut",
+    "get_unchecked_mut",
+    "to_mut",
+    "into_owned",
+    "is_borrowed",
+    "is_owned",
+];
 
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FactoryFacts {
@@ -202,28 +305,35 @@ impl FactoryFacts {
                         && owner_node.is_some_and(|ty| ty.kind() == "type_identifier")
                         && n.parent().is_some_and(|p| p.kind() == "source_file")
                 });
-                let mut output = item.child_by_field_name("return_type");
+                // `Arc<Self>`, `Pin<Box<Self>>`, `&'static Self`: the pointee is
+                // reached through `Deref`, so its type still names the value.
+                let (returned, mut indirect) =
+                    peel_deref_pointers(item.child_by_field_name("return_type"), bytes);
                 // Even outside full signature coverage, a constructor returning
                 // another nominal type contradicts the historical Type::new guess.
-                let nominal_output = output
+                let nominal_output = returned
                     .map(|n| n.child_by_field_name("type").unwrap_or(n))
                     .and_then(text);
                 let different_constructor_output = matches!(name, "new" | "default")
                     && nominal_output.is_some_and(|ty| ty != "Self" && Some(ty) != owner_type);
+                let mut output = returned;
                 let mut wrapper = None;
-                if let Some(generic) = output.filter(|n| n.kind() == "generic_type") {
+                if let Some(generic) = output.filter(|n| !indirect && n.kind() == "generic_type") {
                     wrapper = generic
                         .child_by_field_name("type")
                         .and_then(text)
                         .map(str::to_owned);
-                    output = generic
-                        .child_by_field_name("type_arguments")
-                        .and_then(|n| n.named_child(0));
+                    (output, indirect) = peel_deref_pointers(first_type_argument(generic), bytes);
                 }
                 let output = output
                     .filter(|n| matches!(n.kind(), "type_identifier" | "scoped_type_identifier"))
                     .and_then(text)
                     .and_then(|ty| if ty == "Self" { owner_type } else { Some(ty) });
+                // `Box<Other>`, `Option<Arc<Mutex<Self>>>`: whatever wraps it, the
+                // pointee is not the owner, so the `Type::new` guess is wrong.
+                let foreign_pointee = indirect
+                    && matches!(name, "new" | "default")
+                    && output.is_none_or(|ty| Some(ty) != owner_type);
                 // Only an identifier bound in this signature is opaque. Unrelated
                 // generic parameters do not change a concrete return type.
                 let concrete = output.into_iter().chain(wrapper.as_deref()).all(|ty| {
@@ -247,6 +357,8 @@ impl FactoryFacts {
                         at: item.start_byte(),
                         output: output.filter(|_| concrete).map(str::to_owned),
                         wrapper,
+                        indirect,
+                        foreign_pointee,
                     }),
                 );
             }
@@ -383,6 +495,16 @@ impl FactoryFacts {
             }
             _ => return Err(FactoryMiss::Incompatible),
         }
+        if sig.indirect {
+            // The pointer's own methods (`Arc::clone`, `Pin::set`...) compete
+            // with the pointee's: no new edge. The historical `Type::new`
+            // guess stands unless the pointee is another type (`Box<Other>`).
+            return Err(if sig.foreign_pointee {
+                FactoryMiss::Incompatible
+            } else {
+                FactoryMiss::Pointer
+            });
+        }
         self.nominal(
             ws,
             &sig.file,
@@ -441,7 +563,7 @@ impl FactoryFacts {
                             return self.result(ws, &format!("Function:{ty}.{name}"), projection)
                         }
                         Err(FactoryMiss::Incompatible) => return Err(FactoryMiss::Incompatible),
-                        Err(FactoryMiss::Unsupported) => {}
+                        Err(FactoryMiss::Unsupported | FactoryMiss::Pointer) => {}
                     }
                 }
                 if is_type_like(path.rsplit("::").next().unwrap_or("")) {
@@ -493,14 +615,13 @@ impl FactoryFacts {
                 self.result(ws, &id, projection)
             }
             FactoryReceiver::Method { receiver, name } => {
-                let ty = self.receiver_type(
-                    ws,
-                    file,
-                    content,
-                    receiver,
-                    Projection::default(),
-                    symbols,
-                )?;
+                let ty = self
+                    .receiver_type(ws, file, content, receiver, Projection::default(), symbols)
+                    // A method called on the pointer returns something else.
+                    .map_err(|miss| match miss {
+                        FactoryMiss::Pointer => FactoryMiss::Unsupported,
+                        miss => miss,
+                    })?;
                 let id = format!("Function:{ty}.{name}");
                 if name == "clone"
                     && !projection.tried
@@ -540,6 +661,11 @@ impl FactoryFacts {
                 Ok(ty) => ty,
                 Err(FactoryMiss::Unsupported) => return None,
                 Err(FactoryMiss::Incompatible) => return Some(RustCallDecision::Unresolved),
+                Err(FactoryMiss::Pointer) => {
+                    return POINTER_OWN_METHODS
+                        .contains(&call.called_name.as_str())
+                        .then_some(RustCallDecision::Unresolved)
+                }
             };
         let id = format!("Function:{ty}.{}", call.called_name);
         match self.signatures.get(&id) {

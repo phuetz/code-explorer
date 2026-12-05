@@ -2188,24 +2188,23 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
     }
 }
 
-fn contains_rust_name(node: tree_sitter::Node, name: &str, source: &[u8]) -> bool {
-    if node.named_child_count() == 0 {
-        return node.utf8_text(source).ok() == Some(name);
-    }
-    let mut cursor = node.walk();
-    let found = node
-        .named_children(&mut cursor)
-        .any(|n| contains_rust_name(n, name, source));
-    found
-}
-
+/// True when an enclosing item declares `name` as a type or const parameter.
+/// Bounds and defaults (`<S: Into<Style>>`, `<T = Style>`) only mention a
+/// type: they do not make it generic.
 pub(super) fn generic_in_scope(mut node: tree_sitter::Node, name: &str, source: &[u8]) -> bool {
     loop {
-        if node
-            .child_by_field_name("type_parameters")
-            .is_some_and(|p| contains_rust_name(p, name, source))
-        {
-            return true;
+        if let Some(params) = node.child_by_field_name("type_parameters") {
+            let mut cursor = params.walk();
+            let declared = params.named_children(&mut cursor).any(|param| {
+                matches!(param.kind(), "type_parameter" | "const_parameter")
+                    && param
+                        .child_by_field_name("name")
+                        .and_then(|n| n.utf8_text(source).ok())
+                        == Some(name)
+            });
+            if declared {
+                return true;
+            }
         }
         let Some(parent) = node.parent() else {
             return false;
