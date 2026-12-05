@@ -22,6 +22,7 @@ pub mod impact_cmd;
 pub mod list;
 pub mod mcp;
 pub mod mcp_install;
+mod model_fetch;
 pub mod ownership_cmd;
 pub mod path_cmd;
 pub mod query_cmd;
