@@ -691,7 +691,7 @@ async fn search_checks_access_even_for_indexed_sensitive_files() {
 }
 
 #[tokio::test]
-async fn model_selection_is_allowlisted_and_request_local() {
+async fn model_selection_is_allowlisted_and_updates_default() {
     let (_dir, mut state) = fixture();
     let mut alternate = Provider::ollama();
     alternate.id = "alternate".into();
@@ -713,17 +713,29 @@ async fn model_selection_is_allowlisted_and_request_local() {
             StatusCode::BAD_REQUEST
         );
     }
-    assert!(app
+    let response = app
         .clone()
         .oneshot(request(
             "POST",
             "/api/llm-config",
-            r#"{"provider":"alternate","model":"approved"}"#
+            r#"{"provider":"alternate","model":"approved"}"#,
         ))
         .await
-        .unwrap()
-        .status()
-        .is_success());
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let selected: Value = serde_json::from_str(&body(response).await).unwrap();
+    assert_eq!(selected["provider"], "alternate");
+    assert_eq!(selected["model"], "approved");
+    let rejected = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/llm-config",
+            r#"{"provider":"alternate","model":"unapproved"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     let current: Value = serde_json::from_str(
         &body(
             app.oneshot(request("GET", "/api/llm-config", ""))
@@ -734,9 +746,10 @@ async fn model_selection_is_allowlisted_and_request_local() {
     )
     .unwrap();
     assert_eq!(
-        current["provider"], "ollama",
-        "one user's selection must not change the server default"
+        current["provider"], "alternate",
+        "GET must return the model selected by POST"
     );
+    assert_eq!(current["model"], "approved");
 }
 
 #[tokio::test]

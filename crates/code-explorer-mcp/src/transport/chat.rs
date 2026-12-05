@@ -211,6 +211,7 @@ async fn select_model(
     Json(selection): Json<Selection>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
     let provider = selected_provider(&state, &selection)?;
+    *state.active.lock().await = provider.clone();
     Ok(config_for(&state, &provider))
 }
 fn selected_provider(

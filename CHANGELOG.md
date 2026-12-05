@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.2.3] - 2026-11-28
 
+### Interfaces et documentation
+
+- Pages de présentation : navigation vers les fonctionnalités et lien de licence corrigés, contrôle des liens locaux ajouté.
+- `setup` signale sa dépréciation et indique les commandes `mcp-install` pour VS Code et Cursor.
+- En mode chat, une sélection de modèle autorisée met à jour le modèle actif retourné par la configuration.
+
 ### Analyse et fiabilité
 
 - La résolution Java suit les méthodes de la classe courante, des classes englobantes et des supertypes indexés. Elle couvre aussi les receveurs de type déclaré et les imports explicites, y compris statiques. Les règles de visibilité des méthodes et des types membres s’appliquent dans le contexte de chaque déclaration.
