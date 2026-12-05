@@ -86,15 +86,33 @@ pub(crate) enum FactoryReceiver {
         name: String,
     },
     Try(Box<FactoryReceiver>),
+    Await(Box<FactoryReceiver>),
+    Shadowed,
     Unknown,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct FactorySignature {
+    supported: bool,
+    different_constructor_output: bool,
+    is_async: bool,
     file: String,
     at: usize,
     output: Option<String>,
     wrapper: Option<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Projection {
+    awaited: bool,
+    tried: bool,
+}
+
+enum FactoryMiss {
+    // Lack of coverage must not discard an independently resolved call.
+    Unsupported,
+    // A known signature or binding rules out the historical guess.
+    Incompatible,
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -103,7 +121,13 @@ pub(crate) struct FactoryFacts {
     // IDs can collide (e.g. cfg alternatives or sibling inline modules).
     // Keep an explicit tombstone for duplicate or unsupported declarations.
     signatures: HashMap<String, Option<FactorySignature>>,
-    types: HashMap<String, Option<bool>>, // concrete type, with derived Clone
+    types: HashMap<String, Option<TypeDeclaration>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+enum TypeDeclaration {
+    Concrete { derives_clone: bool },
+    Unsupported,
 }
 
 fn insert_unique<T>(map: &mut HashMap<String, Option<T>>, key: String, value: Option<T>) {
@@ -146,7 +170,15 @@ impl FactoryFacts {
                 insert_unique(
                     &mut self.types,
                     format!("{}:{name}", file.path),
-                    (root && matches!(item.kind(), "struct_item" | "enum_item")).then_some(clone),
+                    Some(
+                        if root && matches!(item.kind(), "struct_item" | "enum_item") {
+                            TypeDeclaration::Concrete {
+                                derives_clone: clone,
+                            }
+                        } else {
+                            TypeDeclaration::Unsupported
+                        },
+                    ),
                 );
             }
             "function_item" => {
@@ -171,6 +203,13 @@ impl FactoryFacts {
                         && n.parent().is_some_and(|p| p.kind() == "source_file")
                 });
                 let mut output = item.child_by_field_name("return_type");
+                // Even outside full signature coverage, a constructor returning
+                // another nominal type contradicts the historical Type::new guess.
+                let nominal_output = output
+                    .map(|n| n.child_by_field_name("type").unwrap_or(n))
+                    .and_then(text);
+                let different_constructor_output = matches!(name, "new" | "default")
+                    && nominal_output.is_some_and(|ty| ty != "Self" && Some(ty) != owner_type);
                 let mut wrapper = None;
                 if let Some(generic) = output.filter(|n| n.kind() == "generic_type") {
                     wrapper = generic
@@ -197,7 +236,13 @@ impl FactoryFacts {
                 insert_unique(
                     &mut self.signatures,
                     key,
-                    (root || supported_impl).then(|| FactorySignature {
+                    Some(FactorySignature {
+                        supported: root || supported_impl,
+                        different_constructor_output,
+                        is_async: item.named_children(&mut item.walk()).any(|n| {
+                            n.kind() == "function_modifiers"
+                                && n.children(&mut n.walk()).any(|m| m.kind() == "async")
+                        }),
                         file: file.path.clone(),
                         at: item.start_byte(),
                         output: output.filter(|_| concrete).map(str::to_owned),
@@ -209,19 +254,26 @@ impl FactoryFacts {
         }
     }
 
-    fn nominal(&self, ws: &RustWorkspace, file: &str, ty: &str, at: usize) -> Option<String> {
-        let facts = ws.facts_of(file)?;
+    fn nominal(
+        &self,
+        ws: &RustWorkspace,
+        file: &str,
+        ty: &str,
+        at: usize,
+    ) -> Result<String, FactoryMiss> {
+        let facts = ws.facts_of(file).ok_or(FactoryMiss::Unsupported)?;
         // Symbol IDs do not encode inline module ownership.
         if scan::enclosing_inline(&facts.inline_mods, at).is_some() {
-            return None;
+            return Err(FactoryMiss::Unsupported);
         }
         let ty = if ty == "Self" {
             let owner = facts
                 .impls
                 .iter()
-                .find(|imp| imp.start <= at && at < imp.end)?;
+                .find(|imp| imp.start <= at && at < imp.end)
+                .ok_or(FactoryMiss::Unsupported)?;
             if owner.trait_name.is_some() {
-                return None;
+                return Err(FactoryMiss::Unsupported);
             }
             &owner.owner_type
         } else {
@@ -237,16 +289,22 @@ impl FactoryFacts {
                 &facts.inline_mods,
                 mode,
             );
-            let [Loc::File(path)] = locs.as_slice() else {
-                return None;
-            };
-            if ambiguous {
-                return None;
+            if ambiguous || locs.len() > 1 {
+                return Err(FactoryMiss::Incompatible);
             }
+            let [Loc::File(path)] = locs.as_slice() else {
+                return Err(FactoryMiss::Unsupported);
+            };
+
             (name, vec![path.clone()])
         } else {
             match facts.factory_binding(ty, at) {
-                FactoryBinding::Unknown => return None,
+                FactoryBinding::Ambiguous => return Err(FactoryMiss::Incompatible),
+                FactoryBinding::Glob { nested }
+                    if nested || !self.types.contains_key(&format!("{file}:{ty}")) =>
+                {
+                    return Err(FactoryMiss::Unsupported)
+                }
                 FactoryBinding::Imported(_)
                     if visible_type_imports(
                         &facts.type_imports,
@@ -256,25 +314,48 @@ impl FactoryFacts {
                     )
                     .is_empty() =>
                 {
-                    return None
+                    return Err(FactoryMiss::Unsupported)
                 }
                 _ => {}
             }
             ws.files_for_type_expr(file, ty, &facts, Some(at), mode)
         };
         let [file] = files.as_slice() else {
-            return None;
+            return Err(FactoryMiss::Unsupported);
         };
         let key = format!("{file}:{name}");
-        self.types.get(&key)?.as_ref()?;
-        Some(key)
+        match self.types.get(&key) {
+            Some(Some(TypeDeclaration::Concrete { .. })) => Ok(key),
+            Some(None) => Err(FactoryMiss::Incompatible),
+            _ => Err(FactoryMiss::Unsupported),
+        }
     }
 
-    fn result(&self, ws: &RustWorkspace, id: &str, tried: bool) -> Option<String> {
-        let sig = self.signatures.get(id)?.as_ref()?;
+    fn result(
+        &self,
+        ws: &RustWorkspace,
+        id: &str,
+        projection: Projection,
+    ) -> Result<String, FactoryMiss> {
+        let sig = self
+            .signatures
+            .get(id)
+            .ok_or(FactoryMiss::Unsupported)?
+            .as_ref()
+            .ok_or(FactoryMiss::Incompatible)?;
+        if sig.is_async != projection.awaited {
+            return Err(FactoryMiss::Incompatible);
+        }
+        if !sig.supported {
+            return Err(if sig.different_constructor_output {
+                FactoryMiss::Incompatible
+            } else {
+                FactoryMiss::Unsupported
+            });
+        }
         match sig.wrapper.as_deref() {
-            None if !tried => {}
-            Some(w) if tried => {
+            None if !projection.tried => {}
+            Some(w) if projection.tried => {
                 if !matches!(
                     w,
                     "Result"
@@ -284,12 +365,12 @@ impl FactoryFacts {
                         | "std::option::Option"
                         | "core::option::Option"
                 ) {
-                    return None;
+                    return Err(FactoryMiss::Incompatible);
                 }
-                let facts = ws.facts_of(&sig.file)?;
-                let root = w.split("::").next()?;
+                let facts = ws.facts_of(&sig.file).ok_or(FactoryMiss::Unsupported)?;
+                let root = w.split("::").next().unwrap_or(w);
                 if self.types.contains_key(&format!("{}:{root}", sig.file)) {
-                    return None;
+                    return Err(FactoryMiss::Incompatible);
                 }
                 match facts.factory_binding(root, sig.at) {
                     FactoryBinding::Local => {}
@@ -297,12 +378,20 @@ impl FactoryFacts {
                         if w == "Result" => {}
                     FactoryBinding::Imported("std::option::Option" | "core::option::Option")
                         if w == "Option" => {}
-                    _ => return None,
+                    _ => return Err(FactoryMiss::Incompatible),
                 }
             }
-            _ => return None,
+            _ => return Err(FactoryMiss::Incompatible),
         }
-        self.nominal(ws, &sig.file, sig.output.as_ref()?, sig.at)
+        self.nominal(
+            ws,
+            &sig.file,
+            sig.output.as_ref().ok_or(FactoryMiss::Incompatible)?,
+            sig.at,
+        )
+        // A declared output that we cannot locate does not justify replacing
+        // it with a constructor's syntactic owner.
+        .map_err(|_| FactoryMiss::Incompatible)
     }
 
     fn receiver_type(
@@ -311,35 +400,64 @@ impl FactoryFacts {
         file: &str,
         content: &str,
         expr: &FactoryReceiver,
-        tried: bool,
+        projection: Projection,
         symbols: &SymbolTable,
-    ) -> Option<String> {
+    ) -> Result<String, FactoryMiss> {
         match expr {
-            FactoryReceiver::Typed { ty, at } if !tried => self.nominal(ws, file, ty, *at),
-            FactoryReceiver::Try(inner) if !tried => {
-                self.receiver_type(ws, file, content, inner, true, symbols)
+            FactoryReceiver::Typed { ty, at } if !projection.tried && !projection.awaited => {
+                self.nominal(ws, file, ty, *at)
             }
+            FactoryReceiver::Await(inner) if !projection.awaited => self.receiver_type(
+                ws,
+                file,
+                content,
+                inner,
+                Projection {
+                    awaited: true,
+                    ..projection
+                },
+                symbols,
+            ),
+            FactoryReceiver::Try(inner) if !projection.tried && !projection.awaited => self
+                .receiver_type(
+                    ws,
+                    file,
+                    content,
+                    inner,
+                    Projection {
+                        tried: true,
+                        ..projection
+                    },
+                    symbols,
+                ),
             FactoryReceiver::Free { name, at } | FactoryReceiver::Scoped { name, at, .. } => {
                 let path = match expr {
                     FactoryReceiver::Scoped { path, .. } => path.as_str(),
                     _ => "",
                 };
                 if !path.is_empty() {
-                    if let Some(ty) = self.nominal(ws, file, path, *at) {
-                        return self.result(ws, &format!("Function:{ty}.{name}"), tried);
+                    match self.nominal(ws, file, path, *at) {
+                        Ok(ty) => {
+                            return self.result(ws, &format!("Function:{ty}.{name}"), projection)
+                        }
+                        Err(FactoryMiss::Incompatible) => return Err(FactoryMiss::Incompatible),
+                        Err(FactoryMiss::Unsupported) => {}
                     }
                 }
                 if is_type_like(path.rsplit("::").next().unwrap_or("")) {
-                    return None;
+                    return Err(FactoryMiss::Unsupported);
                 }
                 let facts = ws.facts_for(file, content);
                 if scan::enclosing_inline(&facts.inline_mods, *at).is_some() {
-                    return None;
+                    return Err(FactoryMiss::Unsupported);
                 }
                 if path.is_empty()
-                    && matches!(facts.factory_binding(name, *at), FactoryBinding::Unknown)
+                    && matches!(
+                        facts.factory_binding(name, *at),
+                        FactoryBinding::Glob { .. } | FactoryBinding::Ambiguous
+                    )
                 {
-                    return None;
+                    return Err(FactoryMiss::Incompatible);
                 }
                 let id = match ws.decide_at(file, content, path, name, symbols, Some(*at)) {
                     RustCallDecision::Link { node_id, .. } => node_id,
@@ -352,50 +470,75 @@ impl FactoryFacts {
                     {
                         format!("Function:{file}:{name}")
                     }
-                    _ => return None,
+                    _ => return Err(FactoryMiss::Incompatible),
                 };
-                self.result(ws, &id, tried)
+                self.result(ws, &id, projection)
             }
             FactoryReceiver::Method { receiver, name } => {
-                let ty = self.receiver_type(ws, file, content, receiver, false, symbols)?;
+                let ty = self.receiver_type(
+                    ws,
+                    file,
+                    content,
+                    receiver,
+                    Projection::default(),
+                    symbols,
+                )?;
                 let id = format!("Function:{ty}.{name}");
                 if name == "clone"
-                    && !tried
+                    && !projection.tried
+                    && !projection.awaited
                     && !self.signatures.contains_key(&id)
-                    && self.types.get(&ty) == Some(&Some(true))
+                    && matches!(
+                        self.types.get(&ty),
+                        Some(Some(TypeDeclaration::Concrete {
+                            derives_clone: true
+                        }))
+                    )
                     && !symbols.lookup_global(name).into_iter().flatten().any(|d| {
                         // An inherent clone may be defined outside the type's file.
                         d.node_id.rsplit(':').next() == id.rsplit(':').next()
                     })
                 {
-                    return Some(ty);
+                    return Ok(ty);
                 }
-                self.result(ws, &id, tried)
+                self.result(ws, &id, projection)
             }
-            _ => None,
+            FactoryReceiver::Unknown => Err(FactoryMiss::Unsupported),
+            _ => Err(FactoryMiss::Incompatible),
         }
     }
 
     pub fn decide(
         &self,
         ws: &RustWorkspace,
-        file: &str,
+        call: &super::parsing::ExtractedCall,
         content: &str,
         receiver: &FactoryReceiver,
-        method: &str,
         symbols: &SymbolTable,
-    ) -> RustCallDecision {
-        let Some(ty) = self.receiver_type(ws, file, content, receiver, false, symbols) else {
-            return RustCallDecision::Unresolved;
-        };
-        let id = format!("Function:{ty}.{method}");
-        if self.signatures.get(&id).is_some_and(Option::is_some) {
-            RustCallDecision::Link {
+    ) -> Option<RustCallDecision> {
+        let file = &call.file_path;
+        let ty =
+            match self.receiver_type(ws, file, content, receiver, Projection::default(), symbols) {
+                Ok(ty) => ty,
+                Err(FactoryMiss::Unsupported) => return None,
+                Err(FactoryMiss::Incompatible) => return Some(RustCallDecision::Unresolved),
+            };
+        let id = format!("Function:{ty}.{}", call.called_name);
+        match self.signatures.get(&id) {
+            Some(Some(signature)) if signature.supported => Some(RustCallDecision::Link {
                 node_id: id,
                 reason: "rust-factory-return".into(),
+            }),
+            Some(None) => Some(RustCallDecision::Unresolved),
+            _ => {
+                // Inherent signature coverage is narrower than method resolution
+                // (e.g. trait methods). Keep the latter when both receivers agree.
+                let previous = call
+                    .receiver_type_name
+                    .as_ref()
+                    .and_then(|name| self.nominal(ws, file, name, call.start_byte?).ok());
+                (previous.as_ref() != Some(&ty)).then_some(RustCallDecision::Unresolved)
             }
-        } else {
-            RustCallDecision::Unresolved
         }
     }
 }
@@ -451,7 +594,8 @@ struct FactoryImport {
 enum FactoryBinding<'a> {
     Local,
     Imported(&'a str),
-    Unknown,
+    Glob { nested: bool },
+    Ambiguous,
 }
 
 #[derive(Debug, Clone)]
@@ -471,7 +615,7 @@ struct FileFacts {
 impl FileFacts {
     fn factory_binding(&self, name: &str, at: usize) -> FactoryBinding<'_> {
         let mut path = None;
-        let mut glob = false;
+        let mut glob = None;
         for import in &self.factory_imports {
             if (import.local != name && import.local != "*")
                 || scope_score(import.block, import.module, Some(at), &self.inline_mods).is_none()
@@ -479,18 +623,19 @@ impl FileFacts {
                 continue;
             }
             if import.local == "*" {
-                glob = true;
+                glob = Some(glob.unwrap_or(false) || import.block.is_some());
             } else if path
                 .replace(import.path.as_str())
                 .is_some_and(|p| p != import.path)
             {
-                return FactoryBinding::Unknown;
+                return FactoryBinding::Ambiguous;
             }
         }
         match path {
             Some(p) => FactoryBinding::Imported(p),
-            None if glob => FactoryBinding::Unknown,
-            None => FactoryBinding::Local,
+            None => glob.map_or(FactoryBinding::Local, |nested| FactoryBinding::Glob {
+                nested,
+            }),
         }
     }
 }

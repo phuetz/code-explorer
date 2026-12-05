@@ -1056,15 +1056,10 @@ pub(crate) fn resolve_calls_prepared(
                 .rust_factories
                 .receivers
                 .get(&call_index)
-                .map(|receiver| {
-                    extracted.rust_factories.decide(
-                        &rust_ws,
-                        &call.file_path,
-                        content,
-                        receiver,
-                        &call.called_name,
-                        symbol_table,
-                    )
+                .and_then(|receiver| {
+                    extracted
+                        .rust_factories
+                        .decide(&rust_ws, call, content, receiver, symbol_table)
                 });
             let has_declared_receiver_type = factory.is_some() || call.receiver_type_name.is_some();
             let typed = call.receiver_type_name.as_deref().map(|ty| {

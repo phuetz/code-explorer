@@ -2146,6 +2146,7 @@ fn extract_call(
             (captures.get("call"), captures.get("call.object"))
         {
             let source = file.content.as_bytes();
+            receiver_type_name = rust_receiver_type_at(*call, receiver, source);
             if call
                 .child_by_field_name("function")
                 .is_some_and(|f| f.kind() == "field_expression")
@@ -2155,8 +2156,6 @@ fn extract_call(
                         .rust_factories
                         .receivers
                         .insert(extracted.calls.len(), factory);
-                } else {
-                    receiver_type_name = rust_receiver_type_at(*call, receiver, source);
                 }
             }
         }
@@ -2215,6 +2214,50 @@ pub(super) fn generic_in_scope(mut node: tree_sitter::Node, name: &str, source: 
     }
 }
 
+/// A field label, constructor path, type annotation or match guard does
+/// not introduce a binding, even when it mentions the receiver by name.
+fn rust_pattern_binds(pattern: tree_sitter::Node, receiver: &str, source: &[u8]) -> bool {
+    match pattern.kind() {
+        "identifier" | "shorthand_field_identifier" => {
+            pattern.utf8_text(source).ok() == Some(receiver)
+        }
+        "scoped_identifier" | "range_pattern" => false,
+        _ => {
+            let ty = pattern.child_by_field_name("type");
+            let guard = pattern.child_by_field_name("condition");
+            let mut cursor = pattern.walk();
+            let found = pattern.named_children(&mut cursor).any(|p| {
+                Some(p) != ty && Some(p) != guard && rust_pattern_binds(p, receiver, source)
+            });
+            found
+        }
+    }
+}
+
+fn let_condition_binds(
+    condition: tree_sitter::Node,
+    receiver: &str,
+    at: usize,
+    source: &[u8],
+) -> bool {
+    match condition.kind() {
+        "let_condition" => {
+            condition.end_byte() <= at
+                && condition
+                    .child_by_field_name("pattern")
+                    .is_some_and(|p| rust_pattern_binds(p, receiver, source))
+        }
+        "let_chain" => {
+            let mut cursor = condition.walk();
+            let found = condition
+                .named_children(&mut cursor)
+                .any(|c| let_condition_binds(c, receiver, at, source));
+            found
+        }
+        _ => false,
+    }
+}
+
 enum RustBinding<'a> {
     Declared(tree_sitter::Node<'a>),
     Value(tree_sitter::Node<'a>),
@@ -2257,7 +2300,7 @@ fn rust_binding<'a>(
                             .child_by_field_name("value")
                             .map(RustBinding::Value);
                     }
-                    if contains_rust_name(pattern, receiver, source) {
+                    if rust_pattern_binds(pattern, receiver, source) {
                         return Some(RustBinding::Opaque);
                     }
                 }
@@ -2280,13 +2323,25 @@ fn rust_binding<'a>(
         }
         let pattern = match parent.kind() {
             "closure_expression" => parent.child_by_field_name("parameters"),
-            "for_expression" | "match_arm" => parent.child_by_field_name("pattern"),
-            "if_expression" | "while_expression" => parent
-                .child_by_field_name("condition")
-                .filter(|n| matches!(n.kind(), "let_condition" | "let_chain")),
+            "for_expression" if parent.child_by_field_name("body") == Some(current) => {
+                parent.child_by_field_name("pattern")
+            }
+            "match_arm" => parent.child_by_field_name("pattern"),
+            "if_expression" | "while_expression"
+                if parent.child_by_field_name("alternative") != Some(current) =>
+            {
+                // In a let chain a binding is visible only after its own RHS.
+                if parent
+                    .child_by_field_name("condition")
+                    .is_some_and(|c| let_condition_binds(c, receiver, call.start_byte(), source))
+                {
+                    return Some(RustBinding::Opaque);
+                }
+                None
+            }
             _ => None,
         };
-        if pattern.is_some_and(|p| contains_rust_name(p, receiver, source)) {
+        if pattern.is_some_and(|p| rust_pattern_binds(p, receiver, source)) {
             return Some(RustBinding::Opaque);
         }
         if parent.kind() == "function_item" {
@@ -2322,10 +2377,13 @@ fn factory_receiver(
         "identifier" => match rust_binding(node, node.utf8_text(source).ok()?, source)? {
             RustBinding::Declared(_) => None,
             RustBinding::Value(value) => next(value),
-            RustBinding::Opaque => Some(FactoryReceiver::Unknown),
+            RustBinding::Opaque => Some(FactoryReceiver::Shadowed),
         },
         "reference_expression" => next(node.child_by_field_name("value")?),
         "parenthesized_expression" => next(node.named_child(0)?),
+        "await_expression" => Some(FactoryReceiver::Await(Box::new(next(
+            node.named_child(0)?,
+        )?))),
         "try_expression" => Some(FactoryReceiver::Try(Box::new(next(node.named_child(0)?)?))),
         "call_expression" => {
             let mut function = node.child_by_field_name("function")?;
@@ -2338,7 +2396,7 @@ fn factory_receiver(
                 "identifier" => {
                     let name = text(function)?;
                     if rust_binding(node, &name, source).is_some() {
-                        FactoryReceiver::Unknown
+                        FactoryReceiver::Shadowed
                     } else {
                         FactoryReceiver::Free { name, at }
                     }
@@ -2346,7 +2404,7 @@ fn factory_receiver(
                 "scoped_identifier" => {
                     let path = text(function.child_by_field_name("path")?)?;
                     if generic_in_scope(node, &path, source) {
-                        return Some(FactoryReceiver::Unknown);
+                        return Some(FactoryReceiver::Shadowed);
                     }
                     FactoryReceiver::Scoped {
                         path,
