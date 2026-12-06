@@ -1,6 +1,22 @@
 use std::{fs, process::Command};
 
 #[test]
+fn setup_help_announces_the_deprecation() {
+    let output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let line = stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("setup "))
+        .unwrap_or_default();
+    assert!(line.to_lowercase().contains("deprecated"), "{stdout}");
+    assert!(!line.contains("Configure MCP"), "{line}");
+}
+
+#[test]
 fn setup_redirects_to_the_supported_installer_even_if_editors_are_detected() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");

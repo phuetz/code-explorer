@@ -337,7 +337,7 @@ enum Commands {
         #[arg(short, long)]
         repo: Option<String>,
     },
-    /// Configure MCP for supported editors (VS Code, Cursor, etc.)
+    /// Deprecated: prints how to use mcp-install instead
     Setup,
     /// Install Code Explorer as an MCP server for supported clients
     #[command(
