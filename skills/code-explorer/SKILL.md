@@ -160,7 +160,7 @@ code-explorer rag-import <docs-folder> --path [path]   # Import .md/.docx specs,
 code-explorer watch [path]                     # Re-index on file changes (debounced)
 code-explorer dashboard [path]                 # Interactive terminal UI over the graph
 code-explorer clean [--force|--all]            # Delete an index
-code-explorer setup                            # Configure editor MCP integration
+code-explorer setup                            # Deprecated; use mcp-install instead
 ```
 
 ## How to use this skill
