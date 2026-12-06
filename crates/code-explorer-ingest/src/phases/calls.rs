@@ -1052,7 +1052,16 @@ pub(crate) fn resolve_calls_prepared(
                 .get(call.file_path.as_str())
                 .copied()
                 .unwrap_or("");
-            let has_declared_receiver_type = call.receiver_type_name.is_some();
+            let factory = extracted
+                .rust_factories
+                .receivers
+                .get(&call_index)
+                .and_then(|receiver| {
+                    extracted
+                        .rust_factories
+                        .decide(&rust_ws, call, content, receiver, symbol_table)
+                });
+            let has_declared_receiver_type = factory.is_some() || call.receiver_type_name.is_some();
             let typed = call.receiver_type_name.as_deref().map(|ty| {
                 rust_ws.decide_receiver_type_at(
                     &call.file_path,
@@ -1075,7 +1084,7 @@ pub(crate) fn resolve_calls_prepared(
             } else {
                 None
             };
-            if let Some(decision) = typed.or(imported) {
+            if let Some(decision) = factory.or(typed).or(imported) {
                 match decision {
                     crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
                         let edge_id = format!("calls_rusttype_{}_{}", call.source_id, node_id);

@@ -33,11 +33,15 @@ pub(crate) use cpp::reconcile_out_of_class_methods;
 pub use csharp::detect_csproj_components;
 pub(crate) use go::reconcile_cross_file_methods;
 
+use super::rust_qualified::{FactoryFacts, FactoryReceiver};
+
 /// Data extracted from parsing phase (before resolution).
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExtractedData {
     #[serde(default, skip_serializing_if = "legacy::LegacyData::is_empty")]
     pub legacy: legacy::LegacyData,
+    #[serde(default)]
+    pub(crate) rust_factories: FactoryFacts,
     pub imports: Vec<ExtractedImport>,
     pub calls: Vec<ExtractedCall>,
     pub assignments: Vec<ExtractedAssignment>,
@@ -48,6 +52,8 @@ impl ExtractedData {
     fn merge(&mut self, other: ExtractedData) {
         self.legacy.merge(other.legacy);
         self.imports.extend(other.imports);
+        self.rust_factories
+            .merge(other.rust_factories, self.calls.len());
         self.calls.extend(other.calls);
         self.assignments.extend(other.assignments);
         self.heritage.extend(other.heritage);
@@ -618,6 +624,9 @@ pub(super) fn process_match(
                         }
                     }
                 }
+            }
+            if lang == SupportedLanguage::Rust {
+                extracted.rust_factories.record(*name_node, file);
             }
             create_definition_node(
                 label,
@@ -2131,15 +2140,26 @@ fn extract_call(
         .unwrap_or_else(|| file_node_id.to_string());
 
     let start_byte = captures.get("call").map(|(_, node)| node.start_byte());
-    let receiver_type_name = if lang == SupportedLanguage::Rust {
-        captures.get("call").and_then(|(_, node)| {
-            receiver_name.as_deref().and_then(|receiver| {
-                rust_receiver_type_at(*node, receiver, file.content.as_bytes())
-            })
-        })
-    } else {
-        None
-    };
+    let mut receiver_type_name = None;
+    if lang == SupportedLanguage::Rust {
+        if let (Some((_, call)), Some((receiver, object))) =
+            (captures.get("call"), captures.get("call.object"))
+        {
+            let source = file.content.as_bytes();
+            receiver_type_name = rust_receiver_type_at(*call, receiver, source);
+            if call
+                .child_by_field_name("function")
+                .is_some_and(|f| f.kind() == "field_expression")
+            {
+                if let Some(factory) = factory_receiver(*object, source, 0) {
+                    extracted
+                        .rust_factories
+                        .receivers
+                        .insert(extracted.calls.len(), factory);
+                }
+            }
+        }
+    }
 
     extracted.calls.push(ExtractedCall {
         file_path: file.path.clone(),
@@ -2158,6 +2178,96 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
     if receiver == "self" {
         return Some("Self".into());
     }
+    match rust_binding(call, receiver, source)? {
+        RustBinding::Declared(ty) => {
+            let name = rust_type_base(ty.utf8_text(source).ok()?)?;
+            (!generic_in_scope(ty, &name, source)).then_some(name)
+        }
+        RustBinding::Value(value) => rust_constructor_type(value, source),
+        RustBinding::Opaque => None,
+    }
+}
+
+/// True when an enclosing item declares `name` as a type or const parameter.
+/// Bounds and defaults (`<S: Into<Style>>`, `<T = Style>`) only mention a
+/// type: they do not make it generic.
+pub(super) fn generic_in_scope(mut node: tree_sitter::Node, name: &str, source: &[u8]) -> bool {
+    loop {
+        if let Some(params) = node.child_by_field_name("type_parameters") {
+            let mut cursor = params.walk();
+            let declared = params.named_children(&mut cursor).any(|param| {
+                matches!(param.kind(), "type_parameter" | "const_parameter")
+                    && param
+                        .child_by_field_name("name")
+                        .and_then(|n| n.utf8_text(source).ok())
+                        == Some(name)
+            });
+            if declared {
+                return true;
+            }
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+}
+
+/// A field label, constructor path, type annotation or match guard does
+/// not introduce a binding, even when it mentions the receiver by name.
+fn rust_pattern_binds(pattern: tree_sitter::Node, receiver: &str, source: &[u8]) -> bool {
+    match pattern.kind() {
+        "identifier" | "shorthand_field_identifier" => {
+            pattern.utf8_text(source).ok() == Some(receiver)
+        }
+        "scoped_identifier" | "range_pattern" => false,
+        _ => {
+            let ty = pattern.child_by_field_name("type");
+            let guard = pattern.child_by_field_name("condition");
+            let mut cursor = pattern.walk();
+            let found = pattern.named_children(&mut cursor).any(|p| {
+                Some(p) != ty && Some(p) != guard && rust_pattern_binds(p, receiver, source)
+            });
+            found
+        }
+    }
+}
+
+fn let_condition_binds(
+    condition: tree_sitter::Node,
+    receiver: &str,
+    at: usize,
+    source: &[u8],
+) -> bool {
+    match condition.kind() {
+        "let_condition" => {
+            condition.end_byte() <= at
+                && condition
+                    .child_by_field_name("pattern")
+                    .is_some_and(|p| rust_pattern_binds(p, receiver, source))
+        }
+        "let_chain" => {
+            let mut cursor = condition.walk();
+            let found = condition
+                .named_children(&mut cursor)
+                .any(|c| let_condition_binds(c, receiver, at, source));
+            found
+        }
+        _ => false,
+    }
+}
+
+enum RustBinding<'a> {
+    Declared(tree_sitter::Node<'a>),
+    Value(tree_sitter::Node<'a>),
+    Opaque,
+}
+
+fn rust_binding<'a>(
+    call: tree_sitter::Node<'a>,
+    receiver: &str,
+    source: &[u8],
+) -> Option<RustBinding<'a>> {
     if !receiver
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -2182,12 +2292,15 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
                     };
                     if pattern.utf8_text(source).ok()? == receiver {
                         if let Some(ty) = statement.child_by_field_name("type") {
-                            return rust_type_base(ty.utf8_text(source).ok()?);
+                            return Some(RustBinding::Declared(ty));
                         }
                         // An opaque local shadows any older declaration/type.
                         return statement
                             .child_by_field_name("value")
-                            .and_then(|value| rust_constructor_type(value, source));
+                            .map(RustBinding::Value);
+                    }
+                    if rust_pattern_binds(pattern, receiver, source) {
+                        return Some(RustBinding::Opaque);
                     }
                 }
                 let expression = if statement.kind() == "expression_statement" {
@@ -2203,9 +2316,32 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
                 {
                     return expression
                         .child_by_field_name("right")
-                        .and_then(|value| rust_constructor_type(value, source));
+                        .map(RustBinding::Value);
                 }
             }
+        }
+        let pattern = match parent.kind() {
+            "closure_expression" => parent.child_by_field_name("parameters"),
+            "for_expression" if parent.child_by_field_name("body") == Some(current) => {
+                parent.child_by_field_name("pattern")
+            }
+            "match_arm" => parent.child_by_field_name("pattern"),
+            "if_expression" | "while_expression"
+                if parent.child_by_field_name("alternative") != Some(current) =>
+            {
+                // In a let chain a binding is visible only after its own RHS.
+                if parent
+                    .child_by_field_name("condition")
+                    .is_some_and(|c| let_condition_binds(c, receiver, call.start_byte(), source))
+                {
+                    return Some(RustBinding::Opaque);
+                }
+                None
+            }
+            _ => None,
+        };
+        if pattern.is_some_and(|p| rust_pattern_binds(p, receiver, source)) {
+            return Some(RustBinding::Opaque);
         }
         if parent.kind() == "function_item" {
             let params = parent.child_by_field_name("parameters")?;
@@ -2216,10 +2352,7 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
                     .and_then(|n| n.utf8_text(source).ok())
                     == Some(receiver)
                 {
-                    return param
-                        .child_by_field_name("type")
-                        .and_then(|n| n.utf8_text(source).ok())
-                        .and_then(rust_type_base);
+                    return param.child_by_field_name("type").map(RustBinding::Declared);
                 }
             }
             return None;
@@ -2227,6 +2360,81 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
         current = parent;
     }
     None
+}
+
+/// Keep the producer expression and its lexical position until all files' signatures are known.
+fn factory_receiver(
+    node: tree_sitter::Node,
+    source: &[u8],
+    depth: usize,
+) -> Option<FactoryReceiver> {
+    if depth >= 12 {
+        return Some(FactoryReceiver::Unknown);
+    }
+    let next = |node| factory_receiver(node, source, depth + 1);
+    match node.kind() {
+        "identifier" => match rust_binding(node, node.utf8_text(source).ok()?, source)? {
+            RustBinding::Declared(_) => None,
+            RustBinding::Value(value) => next(value),
+            RustBinding::Opaque => Some(FactoryReceiver::Shadowed),
+        },
+        "reference_expression" => next(node.child_by_field_name("value")?),
+        "parenthesized_expression" => next(node.named_child(0)?),
+        "await_expression" => Some(FactoryReceiver::Await(Box::new(next(
+            node.named_child(0)?,
+        )?))),
+        "try_expression" => Some(FactoryReceiver::Try(Box::new(next(node.named_child(0)?)?))),
+        "call_expression" => {
+            let mut function = node.child_by_field_name("function")?;
+            if function.kind() == "generic_function" {
+                function = function.child_by_field_name("function")?;
+            }
+            let text = |n: tree_sitter::Node| n.utf8_text(source).ok().map(str::to_owned);
+            let at = node.start_byte();
+            let expr = match function.kind() {
+                "identifier" => {
+                    let name = text(function)?;
+                    if rust_binding(node, &name, source).is_some() {
+                        FactoryReceiver::Shadowed
+                    } else {
+                        FactoryReceiver::Free { name, at }
+                    }
+                }
+                "scoped_identifier" => {
+                    let path = text(function.child_by_field_name("path")?)?;
+                    if generic_in_scope(node, &path, source) {
+                        return Some(FactoryReceiver::Shadowed);
+                    }
+                    FactoryReceiver::Scoped {
+                        path,
+                        name: text(function.child_by_field_name("name")?)?,
+                        at,
+                    }
+                }
+                "field_expression" => {
+                    let object = function.child_by_field_name("value")?;
+                    let name = text(function.child_by_field_name("field")?)?;
+                    let receiver = next(object)
+                        .or_else(|| {
+                            let ty = rust_receiver_type_at(
+                                node,
+                                object.utf8_text(source).ok()?,
+                                source,
+                            )?;
+                            Some(FactoryReceiver::Typed { ty, at })
+                        })
+                        .unwrap_or(FactoryReceiver::Unknown);
+                    FactoryReceiver::Method {
+                        receiver: Box::new(receiver),
+                        name,
+                    }
+                }
+                _ => FactoryReceiver::Unknown,
+            };
+            Some(expr)
+        }
+        _ => None,
+    }
 }
 
 fn rust_type_base(ty: &str) -> Option<String> {
