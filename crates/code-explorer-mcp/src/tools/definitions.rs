@@ -422,7 +422,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                     },
                     "hybrid": {
                         "type": "boolean",
-                        "description": "Fuse BM25 with semantic embeddings via Reciprocal Rank Fusion. Requires `code-explorer embed` to have populated .codeexplorer/embeddings.bin (default: false).",
+                        "description": "Reorder lexical matches with semantic embeddings via Reciprocal Rank Fusion, then append up to 20 semantic neighbours marked matchType=semantic after every lexical or literal match. Requires `code-explorer embed` to have populated .codeexplorer/embeddings.bin (default: false).",
                         "default": false
                     }
                 },

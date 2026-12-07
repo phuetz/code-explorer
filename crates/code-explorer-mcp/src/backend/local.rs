@@ -75,6 +75,31 @@ pub struct LocalBackend {
     /// Sources already compared with each repository's manifest, so repeated
     /// queries on a clean index only stat files instead of re-hashing them.
     verified_sources: HashMap<PathBuf, code_explorer_ingest::freshness::VerifiedSources>,
+    /// Turns a hybrid search query into a vector. Real ONNX inference in
+    /// production; tests substitute a deterministic function.
+    query_embedder: QueryEmbedder,
+}
+
+/// Query-to-vector function used by hybrid `search_code`.
+type QueryEmbedder = fn(&str, &EmbeddingConfig) -> Vec<f32>;
+
+fn embed_query(query: &str, config: &EmbeddingConfig) -> Vec<f32> {
+    generate_embeddings(&[query.to_string()], config)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Semantic neighbours that hybrid `search_code` adds after the lexical
+/// matches. Bounded so that `total` counts candidates, not the vector index.
+const HYBRID_SEMANTIC_NEIGHBORS: usize = 20;
+
+/// Hybrid fusion outcome. `lexical` holds exactly the BM25 hits, reordered by
+/// their combined rank; `neighbors` holds semantic-only hits, best first.
+struct HybridOutcome {
+    lexical: Vec<FtsResult>,
+    neighbors: Vec<FtsResult>,
+    applied: bool,
 }
 
 #[derive(Default)]
@@ -297,6 +322,7 @@ impl LocalBackend {
             fts_cache: HashMap::new(),
             browse_cache: HashMap::new(),
             verified_sources: HashMap::new(),
+            query_embedder: embed_query,
         }
     }
 
@@ -2795,23 +2821,24 @@ impl LocalBackend {
             limit.saturating_mul(2)
         };
         let fts_results = fts.search(&graph, query_str, None, pool_size);
-        // Order matters: hybrid fusion first (so the LLM reranker sees a
-        // pool enriched with semantic matches), then LLM rerank.
-        let (fts_results, hybrid_applied) = Self::maybe_hybrid_fuse(
+        // Hybrid mode reorders the lexical hits with their semantic rank and
+        // keeps semantic-only neighbours apart: they are appended after every
+        // lexical match (BM25, name, literal), so they never hide one and never
+        // decide whether the literal fallback runs. The reranker then reorders
+        // the lexical hits only, which keeps its input within `pool_size`.
+        let HybridOutcome {
+            lexical: fts_results,
+            neighbors: semantic_neighbors,
+            applied: hybrid_applied,
+        } = Self::maybe_hybrid_fuse(
             hybrid_mode,
             query_str,
             &graph,
             &storage_path,
             fts_results,
-            pool_size,
+            self.query_embedder,
         )
         .await;
-        // Keep the rerank request bounded to its existing candidate budget.
-        let fts_results = if rerank {
-            fts_results.into_iter().take(pool_size).collect()
-        } else {
-            fts_results
-        };
         let fts_results = Self::maybe_rerank_fts(rerank, query_str, fts_results).await;
 
         // Also try name-contains fallback
@@ -2974,6 +3001,55 @@ impl LocalBackend {
             }
         }
 
+        // Semantic neighbours last, marked so a caller can tell them from
+        // lexical evidence: they need not contain the query text.
+        for hit in &semantic_neighbors {
+            if results.len() >= limit {
+                break;
+            }
+            if !seen.insert(hit.node_id.clone()) {
+                continue;
+            }
+            let Some(node) = graph.get_node(&hit.node_id) else {
+                continue;
+            };
+            if self
+                .check_source_access(&entry.path, &node.properties.file_path)
+                .is_err()
+            {
+                continue;
+            }
+            let mut row = json!({
+                "nodeId": hit.node_id, "name": node.properties.name,
+                "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                "score": hit.score, "matchType": "semantic",
+            });
+            if offset.is_none() {
+                // Paged rows are enriched after the page is selected, below.
+                let (callers, callers_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.incoming, &hit.node_id, 5);
+                let (callees, callees_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &hit.node_id, 5);
+                row["snippet"] = json!(Self::read_code_snippet(
+                    &repo_path,
+                    &node.properties.file_path,
+                    node.properties.start_line,
+                    node.properties
+                        .end_line
+                        .or(node.properties.start_line.map(|s| s + 50)),
+                ));
+                row["callers_total"] = json!(callers_total);
+                row["callers_truncated"] = json!(callers_total > callers.len());
+                row["callers"] = json!(callers);
+                row["callees_total"] = json!(callees_total);
+                row["callees_truncated"] = json!(callees_total > callees.len());
+                row["callees"] = json!(callees);
+                row["enrichment"] = Self::collect_enrichment_for_node(&graph, &hit.node_id);
+            }
+            results.push(row);
+        }
+
         let total = results.len();
         // Literal rows come from the current sources: identify each row by
         // position and matched line so an edit between pages is detected.
@@ -3043,20 +3119,26 @@ impl LocalBackend {
         Ok(response)
     }
 
-    /// Fuse BM25 results with semantic (embedding) top-K via Reciprocal Rank
-    /// Fusion. Silently falls back to the original BM25 order on any failure
-    /// (missing embeddings file, missing meta, inference error). Never drops
-    /// results — the `fused` output is a reordered superset of the input.
+    /// Combine BM25 results with semantic neighbours via Reciprocal Rank Fusion.
+    /// Lexical hits come back complete, reordered by their fused rank; hits found
+    /// only by the semantic side come back separately, best first, capped at
+    /// `HYBRID_SEMANTIC_NEIGHBORS`. Falls back to BM25 order with no neighbours
+    /// on any failure (missing embeddings file, missing meta, inference error).
     async fn maybe_hybrid_fuse(
         hybrid_mode: bool,
         query_str: &str,
         graph: &std::sync::Arc<code_explorer_core::graph::KnowledgeGraph>,
         storage_path: &std::path::Path,
         fts_results: Vec<FtsResult>,
-        semantic_limit: usize,
-    ) -> (Vec<FtsResult>, bool) {
+        embed: QueryEmbedder,
+    ) -> HybridOutcome {
+        let unfused = |lexical: Vec<FtsResult>| HybridOutcome {
+            lexical,
+            neighbors: Vec::new(),
+            applied: false,
+        };
         if !hybrid_mode {
-            return (fts_results, false);
+            return unfused(fts_results);
         }
         let emb_path = storage_path.join("embeddings.bin");
         let meta_path = storage_path.join("embeddings.meta.json");
@@ -3065,69 +3147,70 @@ impl LocalBackend {
                 "hybrid=true but embeddings files missing at {} — run 'code-explorer embed' first; using BM25 order",
                 storage_path.display()
             );
-            return (fts_results, false);
+            return unfused(fts_results);
         }
 
         let query_str = query_str.to_string();
         let graph = graph.clone();
-        let emb_path = emb_path.clone();
-        let meta_path = meta_path.clone();
         let fts_clone = fts_results.clone();
 
         // ONNX inference is blocking; run on the blocking pool.
-        let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<FtsResult>> {
-            let cfg: EmbeddingConfig = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
-            let store = load_embeddings(&emb_path)?;
-            if store.header.dimension != cfg.dimension {
-                anyhow::bail!(
-                    "embeddings.bin dim {} differs from meta dim {}",
-                    store.header.dimension,
-                    cfg.dimension
-                );
-            }
-            let q_vecs = generate_embeddings(std::slice::from_ref(&query_str), &cfg);
-            let q_vec = q_vecs
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("generate_embeddings returned no output"))?;
-            if q_vec.iter().all(|&v| v == 0.0) {
-                anyhow::bail!("query embedding is all zeros (model/tokenizer missing?)");
-            }
-            let stored: Vec<(String, Vec<f32>)> = store.entries;
-            let mut semantic_results = search_semantic(&q_vec, &stored, semantic_limit);
-            if semantic_results.is_empty() {
-                anyhow::bail!("no semantic results are available");
-            }
-            for s in &mut semantic_results {
-                if let Some(n) = graph.get_node(&s.node_id) {
-                    s.file_path = n.properties.file_path.clone();
-                    s.name = n.properties.name.clone();
-                    s.label = format!("{:?}", n.label);
-                    s.start_line = n.properties.start_line;
-                    s.end_line = n.properties.end_line;
+        let outcome = tokio::task::spawn_blocking(
+            move || -> anyhow::Result<(Vec<FtsResult>, Vec<FtsResult>)> {
+                let cfg: EmbeddingConfig =
+                    serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+                let store = load_embeddings(&emb_path)?;
+                if store.header.dimension != cfg.dimension {
+                    anyhow::bail!(
+                        "embeddings.bin dim {} differs from meta dim {}",
+                        store.header.dimension,
+                        cfg.dimension
+                    );
                 }
-            }
-            let bm25_wrapped: Vec<BM25SearchResult> = fts_clone
-                .iter()
-                .enumerate()
-                .map(|(i, r)| BM25SearchResult {
-                    file_path: r.file_path.clone(),
-                    score: r.score,
-                    rank: i + 1,
-                    node_id: r.node_id.clone(),
-                    name: r.name.clone(),
-                    label: r.label.clone(),
-                    start_line: r.start_line,
-                    end_line: r.end_line,
-                })
-                .collect();
-            // Preserve the full union until the requested page is selected.
-            // The number of lexical matches must not cap semantic recall.
-            let union_limit = bm25_wrapped.len().saturating_add(semantic_results.len());
-            let fused = hybrid::merge_with_rrf(&bm25_wrapped, &semantic_results, union_limit);
-            Ok(fused
-                .into_iter()
-                .map(|h| FtsResult {
+                let q_vec = embed(&query_str, &cfg);
+                if q_vec.is_empty() || q_vec.iter().all(|&v| v == 0.0) {
+                    anyhow::bail!(
+                        "query embedding is empty or all zeros (model/tokenizer missing?)"
+                    );
+                }
+                let stored: Vec<(String, Vec<f32>)> = store.entries;
+                // Enough semantic candidates to rescore every lexical hit and
+                // still leave room for the bounded set of new neighbours.
+                let semantic_limit = fts_clone.len().saturating_add(HYBRID_SEMANTIC_NEIGHBORS);
+                let mut semantic_results = search_semantic(&q_vec, &stored, semantic_limit);
+                if semantic_results.is_empty() {
+                    anyhow::bail!("no semantic results are available");
+                }
+                for s in &mut semantic_results {
+                    if let Some(n) = graph.get_node(&s.node_id) {
+                        s.file_path = n.properties.file_path.clone();
+                        s.name = n.properties.name.clone();
+                        s.label = format!("{:?}", n.label);
+                        s.start_line = n.properties.start_line;
+                        s.end_line = n.properties.end_line;
+                    }
+                }
+                let bm25_wrapped: Vec<BM25SearchResult> = fts_clone
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| BM25SearchResult {
+                        file_path: r.file_path.clone(),
+                        score: r.score,
+                        rank: i + 1,
+                        node_id: r.node_id.clone(),
+                        name: r.name.clone(),
+                        label: r.label.clone(),
+                        start_line: r.start_line,
+                        end_line: r.end_line,
+                    })
+                    .collect();
+                let union_limit = bm25_wrapped.len().saturating_add(semantic_results.len());
+                let fused = hybrid::merge_with_rrf(&bm25_wrapped, &semantic_results, union_limit);
+                let (lexical, mut neighbors): (Vec<_>, Vec<_>) = fused
+                    .into_iter()
+                    .partition(|h| h.sources.iter().any(|s| s == "bm25"));
+                neighbors.truncate(HYBRID_SEMANTIC_NEIGHBORS);
+                let to_fts = |h: hybrid::HybridSearchResult| FtsResult {
                     node_id: h.node_id,
                     score: h.score,
                     name: h.name,
@@ -3135,20 +3218,28 @@ impl LocalBackend {
                     label: h.label,
                     start_line: h.start_line,
                     end_line: h.end_line,
-                })
-                .collect())
-        })
+                };
+                Ok((
+                    lexical.into_iter().map(to_fts).collect(),
+                    neighbors.into_iter().map(to_fts).collect(),
+                ))
+            },
+        )
         .await;
 
         match outcome {
-            Ok(Ok(v)) => (v, true),
+            Ok(Ok((lexical, neighbors))) => HybridOutcome {
+                lexical,
+                neighbors,
+                applied: true,
+            },
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "hybrid fuse failed; using BM25 order");
-                (fts_results, false)
+                unfused(fts_results)
             }
             Err(e) => {
                 tracing::warn!(error = %e, "hybrid fuse task panicked; using BM25 order");
-                (fts_results, false)
+                unfused(fts_results)
             }
         }
     }
@@ -4913,6 +5004,234 @@ mod tests {
             serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(rows.len(), 3, "{response}");
         assert_eq!(response["_meta"]["hybrid"], false, "{response}");
+    }
+
+    /// Writes real `embeddings.bin` and `embeddings.meta.json` files, as
+    /// `code-explorer embed` does, for the given vectors.
+    fn write_test_embeddings(storage: &std::path::Path, entries: Vec<(String, Vec<f32>)>) {
+        let dimension = entries[0].1.len();
+        code_explorer_search::embeddings::save_embeddings(
+            &storage.join("embeddings.bin"),
+            &code_explorer_search::embeddings::EmbeddingStore {
+                header: code_explorer_search::embeddings::EmbeddingHeader {
+                    model_name: "test-axis".into(),
+                    dimension,
+                    count: entries.len(),
+                    generated_at: "2026-04-24T00:00:00Z".into(),
+                },
+                entries,
+            },
+        )
+        .unwrap();
+        let config = EmbeddingConfig {
+            model_name: "test-axis".into(),
+            dimension,
+            ..Default::default()
+        };
+        std::fs::write(
+            storage.join("embeddings.meta.json"),
+            serde_json::to_string(&config).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// Deterministic query vector: every query points along the first axis.
+    fn axis_query(_: &str, _: &EmbeddingConfig) -> Vec<f32> {
+        vec![1.0, 0.0, 0.0, 0.0]
+    }
+
+    /// Stored vector whose similarity to `axis_query` decreases with `rank`.
+    fn near_axis(rank: usize) -> Vec<f32> {
+        vec![1.0, rank as f32 * 0.05, 0.0, 0.0]
+    }
+
+    fn hybrid_backend(temp: &std::path::Path, storage: &std::path::Path) -> LocalBackend {
+        let mut backend = LocalBackend::new();
+        backend.query_embedder = axis_query;
+        backend.registry.push(RegistryEntry {
+            name: "hybrid".into(),
+            path: temp.display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        backend
+    }
+
+    fn rows_of(response: &Value) -> Vec<Value> {
+        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// Hybrid mode with embeddings present: semantic neighbours always exist,
+    /// so they must not suppress the literal fallback nor come before it.
+    #[tokio::test]
+    async fn hybrid_search_code_keeps_literal_rows_before_semantic_neighbours() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let marker = "Deux réponses sont déjà en cours";
+        std::fs::write(
+            temp.path().join("checks.ts"),
+            format!("export function check() {{\n  throw new Error('{marker}');\n}}\n"),
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("file", NodeLabel::File, "checks.ts", "checks.ts"));
+        let mut vectors = vec![("file".to_string(), near_axis(40))];
+        for n in 0..30 {
+            let id = format!("other{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "checks.ts"));
+            vectors.push((id, near_axis(n)));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        write_test_embeddings(&storage, vectors);
+        let mut backend = hybrid_backend(temp.path(), &storage);
+
+        let response = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": marker, "hybrid": true, "limit": 50}),
+            )
+            .await
+            .unwrap();
+        let rows = rows_of(&response);
+        assert_eq!(response["_meta"]["hybrid"], true, "{response}");
+        assert_eq!(rows[0]["matchType"], "literal", "{response}");
+        assert_eq!(rows[0]["filePath"], "checks.ts");
+        assert_eq!(rows[0]["startLine"], 2);
+        assert!(rows[0]["snippet"].as_str().unwrap().contains(marker));
+        // One page holds at most 20 rows: the literal one, then neighbours.
+        assert_eq!(rows.len(), 20, "{response}");
+        assert!(rows[1..].iter().all(|row| row["matchType"] == "semantic"));
+        assert_eq!(rows[1]["nodeId"], "other00", "best neighbour first");
+
+        let paged = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": marker, "hybrid": true, "limit": 50, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            paged["_meta"]["total"],
+            1 + HYBRID_SEMANTIC_NEIGHBORS,
+            "{paged}"
+        );
+        assert_eq!(rows_of(&paged), rows);
+    }
+
+    /// Paged hybrid search: every BM25 hit is kept, name-contains hits stay
+    /// lexical evidence, and `total` counts at most 20 semantic neighbours
+    /// rather than the size of the vector index.
+    #[tokio::test]
+    async fn hybrid_search_code_pages_keep_every_lexical_hit_and_bound_neighbours() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        let mut vectors = Vec::new();
+        for n in 0..53 {
+            let id = format!("needle{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, "needle", "sample.rs"));
+            // Lexical hits are semantically far: the closest vectors belong to
+            // the unrelated nodes, as with a real model on a literal query.
+            vectors.push((id, near_axis(100 + n)));
+        }
+        for n in 0..40 {
+            let id = format!("other{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "sample.rs"));
+            vectors.push((id, near_axis(n)));
+        }
+        let lexical: std::collections::BTreeSet<String> = FtsIndex::build(&graph)
+            .search(&graph, "needle", None, 1000)
+            .into_iter()
+            .map(|hit| hit.node_id)
+            .collect();
+        assert_eq!(lexical.len(), 53);
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        write_test_embeddings(&storage, vectors);
+        let mut backend = hybrid_backend(temp.path(), &storage);
+
+        let mut rows = Vec::new();
+        let mut offset = 0;
+        let mut list_id = Value::Null;
+        loop {
+            let mut args = json!({"repo": "hybrid", "query": "needle", "hybrid": true, "limit": 7, "offset": offset});
+            if offset > 0 {
+                args["list_id"] = list_id.clone();
+            }
+            let page = backend.tool_search_code(&args).await.unwrap();
+            assert_eq!(page["_meta"]["hybrid"], true, "{page}");
+            assert_eq!(
+                page["_meta"]["total"],
+                53 + HYBRID_SEMANTIC_NEIGHBORS,
+                "{page}"
+            );
+            list_id = page["_meta"]["list_id"].clone();
+            rows.extend(rows_of(&page));
+            if !page["_meta"]["has_more"].as_bool().unwrap() {
+                break;
+            }
+            offset = page["_meta"]["next_offset"].as_u64().unwrap() as usize;
+        }
+        let ids: Vec<String> = rows
+            .iter()
+            .map(|row| row["nodeId"].as_str().unwrap().to_string())
+            .collect();
+        let head: std::collections::BTreeSet<String> = ids[..53].iter().cloned().collect();
+        assert_eq!(head, lexical, "every BM25 hit, before any neighbour");
+        assert!(rows[..53].iter().all(|row| row.get("matchType").is_none()));
+        let expected_neighbours: Vec<String> = (0..HYBRID_SEMANTIC_NEIGHBORS)
+            .map(|n| format!("other{n:02}"))
+            .collect();
+        assert_eq!(ids[53..], expected_neighbours[..]);
+        assert!(rows[53..].iter().all(|row| row["matchType"] == "semantic"));
+    }
+
+    /// A name-contains hit (no BM25 token) is lexical evidence too: it comes
+    /// before semantic neighbours even when its vector is the farthest.
+    #[tokio::test]
+    async fn hybrid_search_code_keeps_name_matches_before_semantic_neighbours() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node(
+            "named",
+            NodeLabel::Function,
+            "parseConfigFile",
+            "sample.rs",
+        ));
+        let mut vectors = vec![("named".to_string(), vec![0.0, 1.0, 0.0, 0.0])];
+        for n in 0..25 {
+            let id = format!("other{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "sample.rs"));
+            vectors.push((id, near_axis(n)));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        write_test_embeddings(&storage, vectors);
+        let mut backend = hybrid_backend(temp.path(), &storage);
+
+        let response = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": "seConfigFi", "hybrid": true, "limit": 50}),
+            )
+            .await
+            .unwrap();
+        let rows = rows_of(&response);
+        assert_eq!(response["_meta"]["hybrid"], true, "{response}");
+        assert_eq!(rows[0]["nodeId"], "named", "{response}");
+        assert!(rows[0].get("matchType").is_none());
+        assert_eq!(rows.len(), 20, "{response}");
+        assert!(rows[1..].iter().all(|row| row["matchType"] == "semantic"));
+        let paged = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": "seConfigFi", "hybrid": true, "limit": 50, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            paged["_meta"]["total"],
+            1 + HYBRID_SEMANTIC_NEIGHBORS,
+            "{paged}"
+        );
+        assert_eq!(rows_of(&paged), rows);
     }
 
     #[tokio::test]
