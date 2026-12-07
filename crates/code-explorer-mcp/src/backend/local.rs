@@ -134,6 +134,32 @@ fn clamp_limit(raw: Option<u64>, default: usize, max: usize) -> usize {
     raw.map(|v| v as usize).unwrap_or(default).clamp(1, max)
 }
 
+fn requested_offset(args: &Value, tool: &str) -> Result<Option<usize>> {
+    match args.get("offset") {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| *n <= 1_000_000)
+            .map(|n| Some(n as usize))
+            .ok_or_else(|| McpError::InvalidArguments {
+                tool: tool.into(),
+                reason: "offset must be an integer between 0 and 1000000".into(),
+            }),
+    }
+}
+
+fn add_page_meta(response: &mut Value, total: usize, offset: usize, returned: usize) {
+    let has_more = offset.saturating_add(returned) < total;
+    let meta = response["_meta"].as_object_mut().expect("metadata object");
+    meta.insert("total".into(), json!(total));
+    meta.insert("returned".into(), json!(returned));
+    meta.insert("offset".into(), json!(offset));
+    meta.insert("has_more".into(), json!(has_more));
+    if has_more {
+        meta.insert("next_offset".into(), json!(offset + returned));
+    }
+}
+
 fn normalize_repo_lookup_key(raw: &str) -> String {
     let mut key = raw.trim().replace('\\', "/").to_lowercase();
     if let Some(rest) = key.strip_prefix("//?/unc/") {
@@ -1017,12 +1043,28 @@ impl LocalBackend {
         };
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
-        let results = fts.search(&graph, query_text, None, limit);
+        let offset = requested_offset(args, "query")?;
+        let all_results = fts.search(
+            &graph,
+            query_text,
+            None,
+            if offset.is_some() {
+                graph.iter_nodes().count()
+            } else {
+                limit
+            },
+        );
+        let total = all_results.len();
+        let results: Vec<_> = if let Some(offset) = offset {
+            all_results.into_iter().skip(offset).take(limit).collect()
+        } else {
+            all_results
+        };
 
         // Opt-out path: flat results, using the same snapshot FTS data as CLI search.
         if !group_by_process {
             let results_json: Vec<Value> = results.iter().map(fts_result_to_json).collect();
-            return Ok(json!({
+            let mut response = json!({
                 "content": [{
                     "type": "text",
                     "text": serde_json::to_string_pretty(&results_json).unwrap_or_else(|_| "[]".to_string())
@@ -1031,7 +1073,11 @@ impl LocalBackend {
                     "hint": hints::hint_for("query"),
                     "resultCount": results.len(),
                 }
-            }));
+            });
+            if let Some(offset) = offset {
+                add_page_meta(&mut response, total, offset, results.len());
+            }
+            return Ok(response);
         }
 
         // Group by Process using the snapshot's STEP_IN_PROCESS edges.
@@ -1086,10 +1132,16 @@ impl LocalBackend {
         processes_vec.sort_by(|a, b| {
             let sa = a.get("step_count").and_then(|v| v.as_u64()).unwrap_or(0);
             let sb = b.get("step_count").and_then(|v| v.as_u64()).unwrap_or(0);
-            sb.cmp(&sa)
+            sb.cmp(&sa).then_with(|| {
+                if offset.is_some() {
+                    a["process_id"].as_str().cmp(&b["process_id"].as_str())
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
         });
 
-        Ok(json!({
+        let mut response = json!({
             "content": [{
                 "type": "text",
                 "text": serde_json::to_string_pretty(&json!({
@@ -1103,7 +1155,11 @@ impl LocalBackend {
                 "resultCount": results.len(),
                 "processCount": processes_vec.len(),
             }
-        }))
+        });
+        if let Some(offset) = offset {
+            add_page_meta(&mut response, total, offset, results.len());
+        }
+        Ok(response)
     }
 
     async fn tool_context(&mut self, args: &Value) -> Result<Value> {
@@ -2635,13 +2691,25 @@ impl LocalBackend {
             });
         }
         let repo_name = args["repo"].as_str();
-        let limit = clamp_limit(args["limit"].as_u64(), 8, 20);
+        let page_limit = clamp_limit(args["limit"].as_u64(), 8, 20);
+        let offset = requested_offset(args, "search_code")?;
+        let limit = if offset.is_some() {
+            usize::MAX
+        } else {
+            page_limit
+        };
         // Post-retrieval LLM reranking (opt-in). Requires ~/.codeexplorer/chat-config.json.
         // On config miss or reranker error we silently fall back to BM25 order.
         let rerank = args
             .get("rerank")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        if offset.is_some() && rerank {
+            return Err(McpError::InvalidArguments {
+                tool: "search_code".into(),
+                reason: "offset cannot be combined with nondeterministic reranking".into(),
+            });
+        }
         if self.scoped && rerank {
             return Err(McpError::InvalidArguments {
                 tool: "search_code".into(),
@@ -2664,7 +2732,7 @@ impl LocalBackend {
         let pool_size = if rerank || hybrid_mode {
             limit.max(20)
         } else {
-            limit * 2
+            limit.saturating_mul(2)
         };
         let fts_results = fts.search(&graph, query_str, None, pool_size);
         // Order matters: hybrid fusion first (so the LLM reranker sees a
@@ -2692,6 +2760,15 @@ impl LocalBackend {
                     .check_source_access(&entry.path, &node.properties.file_path)
                     .is_err()
                 {
+                    continue;
+                }
+                if offset.is_some() {
+                    results.push(json!({
+                        "nodeId": hit.node_id, "name": node.properties.name,
+                        "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                        "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                        "score": hit.score,
+                    }));
                     continue;
                 }
                 let snippet = Self::read_code_snippet(
@@ -2730,7 +2807,11 @@ impl LocalBackend {
 
         // Name-contains fallback if FTS gave few results
         if results.len() < limit {
-            for node in graph.iter_nodes() {
+            let mut nodes: Vec<_> = graph.iter_nodes().collect();
+            if offset.is_some() {
+                nodes.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+            for node in nodes {
                 if results.len() >= limit {
                     break;
                 }
@@ -2743,6 +2824,15 @@ impl LocalBackend {
                         .check_source_access(&entry.path, &node.properties.file_path)
                         .is_err()
                     {
+                        continue;
+                    }
+                    if offset.is_some() {
+                        results.push(json!({
+                            "nodeId": node.id, "name": node.properties.name,
+                            "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                            "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                            "score": 0.0,
+                        }));
                         continue;
                     }
                     let snippet = Self::read_code_snippet(
@@ -2812,8 +2902,41 @@ impl LocalBackend {
             }
         }
 
+        let total = results.len();
+        if let Some(offset) = offset {
+            results = results.into_iter().skip(offset).take(page_limit).collect();
+            // Enrich only the selected symbols; literal rows already contain snippets.
+            for row in &mut results {
+                let Some(id) = row["nodeId"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(node) = graph.get_node(&id) else {
+                    continue;
+                };
+                let snippet = Self::read_code_snippet(
+                    &repo_path,
+                    &node.properties.file_path,
+                    node.properties.start_line,
+                    node.properties
+                        .end_line
+                        .or(node.properties.start_line.map(|s| s + 50)),
+                );
+                let (callers, callers_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.incoming, &id, 5);
+                let (callees, callees_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &id, 5);
+                row["snippet"] = json!(snippet);
+                row["callers_total"] = json!(callers_total);
+                row["callers_truncated"] = json!(callers_total > callers.len());
+                row["callers"] = json!(callers);
+                row["callees_total"] = json!(callees_total);
+                row["callees_truncated"] = json!(callees_total > callees.len());
+                row["callees"] = json!(callees);
+                row["enrichment"] = Self::collect_enrichment_for_node(&graph, &id);
+            }
+        }
         let duration = start.elapsed();
-        Ok(json!({
+        let mut response = json!({
             "content": [{
                 "type": "text",
                 "text": serde_json::to_string_pretty(&results).unwrap_or_default()
@@ -2825,7 +2948,11 @@ impl LocalBackend {
                 "reranked": rerank,
                 "hybrid": hybrid_mode,
             }
-        }))
+        });
+        if let Some(offset) = offset {
+            add_page_meta(&mut response, total, offset, results.len());
+        }
+        Ok(response)
     }
 
     /// Fuse BM25 results with semantic (embedding) top-K via Reciprocal Rank
@@ -4660,6 +4787,71 @@ mod tests {
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
 
     #[tokio::test]
+    async fn offset_pages_cover_all_results_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for n in 0..53 {
+            graph.add_node(test_node(
+                &format!("node{n:02}"),
+                NodeLabel::Function,
+                "needle",
+                "sample.rs",
+            ));
+        }
+        let expected: Vec<_> = FtsIndex::build(&graph)
+            .search(&graph, "needle", None, 100)
+            .into_iter()
+            .map(|hit| hit.node_id)
+            .collect();
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "pages".into(),
+            path: temp.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        assert!(backend
+            .tool_search_code(&json!({"query": "needle", "offset": 0, "rerank": true}))
+            .await
+            .is_err());
+        assert!(backend
+            .tool_query(&json!({"repo": "pages", "query": "needle", "offset": -1}))
+            .await
+            .is_err());
+        for tool in ["query", "search_code"] {
+            let mut ids = Vec::new();
+            let mut offset = 0;
+            loop {
+                let result = backend.call_tool(tool, &json!({"repo":"pages", "query":"needle", "limit": 7, "offset": offset, "group_by_process": false})).await.unwrap();
+                let page: Vec<Value> =
+                    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(result["_meta"]["total"], 53);
+                assert_eq!(result["_meta"]["returned"], page.len());
+                ids.extend(
+                    page.iter()
+                        .map(|row| row["nodeId"].as_str().unwrap().to_string()),
+                );
+                if !result["_meta"]["has_more"].as_bool().unwrap() {
+                    break;
+                }
+                offset = result["_meta"]["next_offset"].as_u64().unwrap() as usize;
+            }
+            assert_eq!(ids, expected);
+            let mut sorted = ids.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(sorted.len(), 53);
+            let past = backend.call_tool(tool, &json!({"repo":"pages", "query":"needle", "offset": 999, "group_by_process": false})).await.unwrap();
+            assert_eq!(past["_meta"]["returned"], 0);
+            assert_eq!(past["_meta"]["has_more"], false);
+        }
+    }
+
+    #[tokio::test]
     async fn query_rejects_blank_text_before_resolving_a_repository() {
         let dir = tempfile::tempdir().unwrap();
         let mut backend = LocalBackend::with_registry_path(dir.path().join("registry.json"));
@@ -4920,6 +5112,16 @@ mod tests {
         let rows: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(rows.as_array().unwrap().len(), 1, "{result}");
+        let paged = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"literal", "query":"adresse non publique refusée", "offset":0}),
+            )
+            .await
+            .unwrap();
+        let paged_rows: Value =
+            serde_json::from_str(paged["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows, paged_rows);
         assert_eq!(rows[0]["filePath"], "checks.ts");
         assert_eq!(rows[0]["startLine"], 2);
         assert!(rows[0]["snippet"]
@@ -4991,6 +5193,16 @@ mod tests {
                 .unwrap();
             let rows: Value =
                 serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let paged = backend
+                .call_tool(
+                    "search_code",
+                    &json!({"repo":"regression", "query":query, "offset":0}),
+                )
+                .await
+                .unwrap();
+            let paged_rows: Value =
+                serde_json::from_str(paged["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(rows, paged_rows, "{query}");
             let hit = rows
                 .as_array()
                 .unwrap()

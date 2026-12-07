@@ -204,6 +204,9 @@ enum Commands {
         /// One-based result page. Each page contains at most --limit results.
         #[arg(long, default_value = "1")]
         page: usize,
+        /// Zero-based result offset (conflicts with --page and --rerank).
+        #[arg(long, conflicts_with_all = ["page", "rerank"])]
+        offset: Option<usize>,
         /// One result per line, with a short source excerpt.
         #[arg(long)]
         compact: bool,
@@ -862,6 +865,7 @@ async fn async_main() -> anyhow::Result<()> {
             limit,
             file_type,
             page,
+            offset,
             compact,
             include_third_party,
             rerank,
@@ -875,6 +879,7 @@ async fn async_main() -> anyhow::Result<()> {
                     limit,
                     file_type: file_type.as_deref(),
                     page,
+                    offset,
                     compact,
                     include_third_party,
                     rerank,
