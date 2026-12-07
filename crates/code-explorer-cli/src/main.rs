@@ -739,7 +739,9 @@ async fn async_main() -> anyhow::Result<()> {
     let log_level = match &cli.command {
         Commands::Analyze { verbose, .. } if *verbose => tracing::Level::DEBUG,
         Commands::Analyze { .. } => tracing::Level::WARN,
-        Commands::Mcp { .. } => tracing::Level::WARN, // Quiet for stdio MCP
+        // Keep ONNX runtime's INFO diagnostics out of embedding progress;
+        // warnings and errors remain visible, as they do for stdio MCP.
+        Commands::Mcp { .. } | Commands::Embed { .. } => tracing::Level::WARN,
         _ => tracing::Level::INFO,
     };
 
