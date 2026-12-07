@@ -6,6 +6,7 @@
 //! file permissions.
 
 use thiserror::Error;
+pub mod chat_config;
 
 #[derive(Debug, Error)]
 pub enum SecretStoreError {
@@ -117,6 +118,58 @@ pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+fn prepare_private_directory(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let created = create_private_dir_all(path);
+    if path.is_symlink() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Le dossier de configuration est un lien symbolique. Remplacez ce lien par un dossier réel et privé, puis réessayez.",
+        ));
+    }
+    created?;
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "Le stockage des secrets nécessite un dossier réel et privé.",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let directory = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        let metadata = directory.metadata()?;
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o1000 != 0 {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "a secret requires a private directory owned by this user",
+            ));
+        }
+        directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// The OAuth cache lives one level below the application storage root. Secure
+/// that root before creating or replacing anything under its auth directory.
+pub fn write_private_auth_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    let root = path
+        .parent()
+        .and_then(std::path::Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "missing auth storage root",
+            )
+        })?;
+    prepare_private_directory(root)?;
+    write_private_file(path, contents)
+}
+
 /// Atomically replace a secret file without following a target symlink.
 /// The parent is owner-only (0700), the new inode is 0600, and failed writes
 /// remove their temporary file. Existing hard links keep the previous bytes.
@@ -129,19 +182,7 @@ pub fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::R
     let name = path
         .file_name()
         .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "secret path needs a file name"))?;
-    create_private_dir_all(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let metadata = std::fs::metadata(parent)?;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o1000 != 0 {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "a secret requires a private directory owned by this user",
-            ));
-        }
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
-    }
+    prepare_private_directory(parent)?;
     let check_target = || -> std::io::Result<()> {
         match std::fs::symlink_metadata(path) {
             Ok(meta) if !meta.file_type().is_file() => Err(Error::new(

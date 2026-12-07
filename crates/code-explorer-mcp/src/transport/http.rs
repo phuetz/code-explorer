@@ -4,6 +4,7 @@
 //! direct HTTP integration without MCP protocol overhead.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -247,10 +248,17 @@ async fn llm_config_handler() -> impl IntoResponse {
 async fn save_llm_config_handler(
     Json(update): Json<LlmConfigUpdate>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let preserve_key = update.api_key.is_none();
     let config = normalize_llm_config_update(update)
         .map_err(|message| api_error(StatusCode::BAD_REQUEST, message))?;
-    crate::llm_config::save_llm_config(&config)
-        .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    crate::llm_config::save_llm_config_update(&config, preserve_key).map_err(|err| {
+        let status = if err.kind() == std::io::ErrorKind::InvalidInput {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status, err.to_string())
+    })?;
     Ok(Json(llm_config_payload()))
 }
 
@@ -375,9 +383,10 @@ fn normalize_llm_config_update(
     if base_url.is_empty() {
         return Err("L'URL de base du fournisseur LLM est obligatoire.".to_string());
     }
-    if !is_allowed_llm_base_url(&base_url) {
-        return Err("L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale.".to_string());
-    }
+    let endpoint = parse_llm_base_url(&base_url).ok_or_else(|| {
+        "L'URL LLM doit être en HTTPS, ou en HTTP local/privé/Tailscale, sans identifiants."
+            .to_string()
+    })?;
     if let Some(temperature) = update.temperature {
         if !(0.0..=2.0).contains(&temperature) {
             return Err("La température doit être comprise entre 0 et 2.".to_string());
@@ -405,7 +414,8 @@ fn normalize_llm_config_update(
         }
     }
 
-    let existing = crate::llm_config::load_llm_config_raw();
+    let existing = crate::llm_config::load_llm_config_raw_checked()
+        .map_err(|e| format!("Impossible de lire la configuration LLM enregistrée : {e}"))?;
     let same_provider = existing
         .as_ref()
         .map(crate::llm_config::display_provider)
@@ -428,8 +438,11 @@ fn normalize_llm_config_update(
             .unwrap_or_default(),
         None => String::new(),
     };
-    if base_url.to_ascii_lowercase().starts_with("http://")
-        && !is_loopback_llm_base_url(&base_url)
+    if endpoint.scheme() == "http"
+        && !matches!(
+            endpoint.host_str().map(|h| h.trim_end_matches('.')),
+            Some("localhost" | "127.0.0.1")
+        )
         && !api_key.is_empty()
     {
         return Err("Refus d'enregistrer une clé API vers un endpoint HTTP non local. Utilise HTTPS ou laisse la clé vide pour Ollama/Tailscale.".to_string());
@@ -469,50 +482,31 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn is_allowed_llm_base_url(base_url: &str) -> bool {
-    let lower = base_url.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return true;
-    }
-    if !lower.starts_with("http://") {
-        return false;
-    }
-    llm_http_host(base_url)
-        .as_deref()
-        .is_some_and(is_private_or_tailnet_host)
-}
-
-fn is_loopback_llm_base_url(base_url: &str) -> bool {
-    llm_http_host(base_url)
-        .as_deref()
-        .is_some_and(|host| host == "localhost" || host == "127.0.0.1")
-}
-
-fn llm_http_host(base_url: &str) -> Option<String> {
-    let rest = base_url
-        .trim()
-        .strip_prefix("http://")
-        .or_else(|| base_url.trim().strip_prefix("HTTP://"))?;
-    let authority = rest.split('/').next()?.trim();
-    if authority.is_empty() {
+fn parse_llm_base_url(base_url: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    // URL parsing normalizes empty userinfo away. Require an explicit authority
+    // and check its empty-credential prefixes before using the parsed host.
+    let rest = base_url.get(url.scheme().len()..)?.strip_prefix("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if base_url.bytes().any(|b| b.is_ascii_control())
+        || authority.contains('\\')
+        || rest.starts_with(['/', '@'])
+        || rest.starts_with(":@")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
-    let host = if authority.starts_with('[') {
-        authority
-            .trim_start_matches('[')
-            .split(']')
-            .next()
-            .unwrap_or_default()
-            .to_string()
-    } else {
-        authority.split(':').next().unwrap_or_default().to_string()
-    };
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
+    let host = url.host_str()?.trim_end_matches('.');
+    (url.scheme() == "https" || (url.scheme() == "http" && is_private_or_tailnet_host(host)))
+        .then_some(url)
 }
 
 fn is_private_or_tailnet_host(host: &str) -> bool {
-    if host == "localhost" || host == "::1" || host.ends_with(".local") || host.ends_with(".ts.net")
+    if host == "localhost"
+        || host == "[::1]"
+        || host.ends_with(".local")
+        || host.ends_with(".ts.net")
     {
         return true;
     }
@@ -1167,27 +1161,27 @@ fn normalize_repo_relative_path(raw: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-fn safe_repo_file_path(repo_root: &FsPath, relative_path: &str) -> Result<PathBuf, String> {
-    let relative_path = normalize_repo_relative_path(relative_path)?;
-    if relative_path.is_empty() {
-        return Err("Query parameter 'path' is required.".to_string());
+fn open_repo_source(repo_root: &FsPath, relative_path: &str) -> Result<std::fs::File, String> {
+    use code_explorer_core::source_read::{is_private_source_path, open_checked_source};
+    const DENIED: &str = "Access denied: private repository file.";
+    if is_private_source_path(FsPath::new(relative_path)) {
+        return Err(DENIED.into());
     }
 
     let repo_canonical = repo_root
         .canonicalize()
         .map_err(|e| format!("Failed to resolve repository path: {e}"))?;
-    let full_path = repo_root.join(&relative_path);
+    let full_path = repo_canonical.join(relative_path);
     let file_canonical = full_path
         .canonicalize()
         .map_err(|e| format!("Failed to resolve file '{relative_path}': {e}"))?;
-    if !file_canonical.starts_with(&repo_canonical) {
-        return Err("Access denied: path is outside the repository.".to_string());
+    let resolved = file_canonical
+        .strip_prefix(&repo_canonical)
+        .map_err(|_| "Access denied: path is outside the repository.")?;
+    if is_private_source_path(resolved) {
+        return Err(DENIED.into());
     }
-    if !file_canonical.is_file() {
-        return Err(format!("'{relative_path}' is not a file."));
-    }
-
-    Ok(file_canonical)
+    open_checked_source(&repo_canonical, &file_canonical)
 }
 
 fn language_for_path(path: &str) -> Option<String> {
@@ -1392,14 +1386,20 @@ async fn source_handler(
     drop(backend_guard);
 
     let repo_root = FsPath::new(&entry.path);
-    let safe_path = safe_repo_file_path(repo_root, &relative_path)
+    let file = open_repo_source(repo_root, &relative_path)
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
-    let metadata = std::fs::metadata(&safe_path).map_err(|e| {
+    let metadata = file.metadata().map_err(|e| {
         api_error(
             StatusCode::BAD_REQUEST,
             format!("Failed to read metadata for '{relative_path}': {e}"),
         )
     })?;
+    if !metadata.is_file() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Source must be a regular file.",
+        ));
+    }
     if metadata.len() > MAX_SOURCE_FILE_BYTES {
         return Err(api_error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -1411,12 +1411,21 @@ async fn source_handler(
         ));
     }
 
-    let content = std::fs::read_to_string(&safe_path).map_err(|e| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            format!("Failed to read file '{relative_path}': {e}"),
-        )
-    })?;
+    let mut content = String::new();
+    file.take(MAX_SOURCE_FILE_BYTES + 1)
+        .read_to_string(&mut content)
+        .map_err(|e| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Failed to read file '{relative_path}': {e}"),
+            )
+        })?;
+    if content.len() as u64 > MAX_SOURCE_FILE_BYTES {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "File is too large for preview.",
+        ));
+    }
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 

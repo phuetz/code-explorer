@@ -37,6 +37,7 @@ interface LlmSettingsForm {
   baseUrl: string;
   model: string;
   apiKey: string;
+  clearStoredKey: boolean;
   reasoningEffort: string;
   maxTokens: string;
 }
@@ -219,6 +220,7 @@ export function LlmStatus({ llm }: Props) {
       baseUrl: preset.baseUrl,
       model: preset.model,
       apiKey: '',
+      clearStoredKey: false,
       reasoningEffort: preset.reasoningEffort,
       maxTokens: String(preset.maxTokens),
     };
@@ -245,7 +247,7 @@ export function LlmStatus({ llm }: Props) {
     try {
       await save(formToUpdate(form));
       setSaved(true);
-      setForm((current) => ({ ...current, apiKey: '' }));
+      setForm((current) => ({ ...current, apiKey: '', clearStoredKey: false }));
       window.setTimeout(() => setSaved(false), 1800);
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -391,6 +393,7 @@ export function LlmStatus({ llm }: Props) {
                   className={FIELD_CLASS}
                   type="password"
                   value={form.apiKey}
+                  disabled={form.clearStoredKey}
                   placeholder={activePreset.requiresKey ? 'laisser vide pour conserver/env' : 'facultatif'}
                   onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))}
                 />
@@ -404,6 +407,19 @@ export function LlmStatus({ llm }: Props) {
                   onChange={(event) => setForm((current) => ({ ...current, maxTokens: event.target.value }))}
                 />
               </label>
+              {config?.configured && (
+                <label className="col-span-2 flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={form.clearStoredKey}
+                    onChange={(event) => {
+                      const clearStoredKey = event.target.checked;
+                      setForm((current) => ({ ...current, clearStoredKey }));
+                    }}
+                  />
+                  Effacer la clé enregistrée
+                </label>
+              )}
             </div>
 
             <p className="mb-3 text-[var(--text-muted)]">
@@ -560,6 +576,7 @@ function formFromConfig(config: LlmConfigState['config']): LlmSettingsForm {
     baseUrl: preset.baseUrl,
     model: config?.model?.trim() || preset.model,
     apiKey: '',
+    clearStoredKey: false,
     reasoningEffort: config?.reasoningEffort?.trim().toLowerCase() || preset.reasoningEffort,
     maxTokens: String(config?.maxTokens ?? preset.maxTokens),
   };
@@ -571,7 +588,7 @@ function formToUpdate(form: LlmSettingsForm) {
     provider: form.provider.trim(),
     baseUrl: form.baseUrl.trim(),
     model: form.model.trim(),
-    apiKey: form.apiKey.trim() ? form.apiKey.trim() : undefined,
+    apiKey: form.clearStoredKey ? '' : form.apiKey.trim() || undefined,
     reasoningEffort: form.reasoningEffort.trim() || undefined,
     maxTokens: Number.isFinite(maxTokens) ? maxTokens : undefined,
   };

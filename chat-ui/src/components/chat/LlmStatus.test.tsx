@@ -147,6 +147,20 @@ describe('LlmStatus', () => {
     });
   });
 
+  it('sends an explicit empty key only after confirming the edit with Save', async () => {
+    render(<LlmStatus llm={readyState} />);
+    fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
+    const clear = screen.getByRole<HTMLInputElement>('checkbox', { name: /effacer la clé enregistrée/i });
+    expect(clear.checked).toBe(false);
+    fireEvent.click(clear);
+    expect(readyState.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /enregistrer/i }));
+    await waitFor(() => {
+      expect(readyState.save).toHaveBeenCalledWith(expect.objectContaining({ apiKey: '' }));
+      expect(clear.checked).toBe(false);
+    });
+  });
+
   it('keeps a manual model and saves the configured endpoint', async () => {
     render(<LlmStatus llm={readyState} />);
     fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
