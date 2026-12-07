@@ -2787,7 +2787,9 @@ impl LocalBackend {
         let snap_path = code_explorer_db::snapshot::snapshot_path(&storage_path);
         let (graph, indexes, fts) = self.load_cached_indexes(&snap_path)?;
 
-        let pool_size = if rerank || hybrid_mode {
+        let pool_size = if offset.is_some() {
+            graph.iter_nodes().count().max(page_limit)
+        } else if rerank || hybrid_mode {
             limit.max(20)
         } else {
             limit.saturating_mul(2)
@@ -2795,9 +2797,21 @@ impl LocalBackend {
         let fts_results = fts.search(&graph, query_str, None, pool_size);
         // Order matters: hybrid fusion first (so the LLM reranker sees a
         // pool enriched with semantic matches), then LLM rerank.
-        let fts_results =
-            Self::maybe_hybrid_fuse(hybrid_mode, query_str, &graph, &storage_path, fts_results)
-                .await;
+        let (fts_results, hybrid_applied) = Self::maybe_hybrid_fuse(
+            hybrid_mode,
+            query_str,
+            &graph,
+            &storage_path,
+            fts_results,
+            pool_size,
+        )
+        .await;
+        // Keep the rerank request bounded to its existing candidate budget.
+        let fts_results = if rerank {
+            fts_results.into_iter().take(pool_size).collect()
+        } else {
+            fts_results
+        };
         let fts_results = Self::maybe_rerank_fts(rerank, query_str, fts_results).await;
 
         // Also try name-contains fallback
@@ -3020,7 +3034,7 @@ impl LocalBackend {
                 "resultCount": results.len(),
                 "durationMs": duration.as_millis() as u64,
                 "reranked": rerank,
-                "hybrid": hybrid_mode,
+                "hybrid": hybrid_applied,
             }
         });
         if let Some(offset) = offset {
@@ -3039,9 +3053,10 @@ impl LocalBackend {
         graph: &std::sync::Arc<code_explorer_core::graph::KnowledgeGraph>,
         storage_path: &std::path::Path,
         fts_results: Vec<FtsResult>,
-    ) -> Vec<FtsResult> {
-        if !hybrid_mode || fts_results.len() < 2 {
-            return fts_results;
+        semantic_limit: usize,
+    ) -> (Vec<FtsResult>, bool) {
+        if !hybrid_mode {
+            return (fts_results, false);
         }
         let emb_path = storage_path.join("embeddings.bin");
         let meta_path = storage_path.join("embeddings.meta.json");
@@ -3050,7 +3065,7 @@ impl LocalBackend {
                 "hybrid=true but embeddings files missing at {} — run 'code-explorer embed' first; using BM25 order",
                 storage_path.display()
             );
-            return fts_results;
+            return (fts_results, false);
         }
 
         let query_str = query_str.to_string();
@@ -3079,8 +3094,10 @@ impl LocalBackend {
                 anyhow::bail!("query embedding is all zeros (model/tokenizer missing?)");
             }
             let stored: Vec<(String, Vec<f32>)> = store.entries;
-            let top_k = fts_clone.len();
-            let mut semantic_results = search_semantic(&q_vec, &stored, top_k);
+            let mut semantic_results = search_semantic(&q_vec, &stored, semantic_limit);
+            if semantic_results.is_empty() {
+                anyhow::bail!("no semantic results are available");
+            }
             for s in &mut semantic_results {
                 if let Some(n) = graph.get_node(&s.node_id) {
                     s.file_path = n.properties.file_path.clone();
@@ -3104,7 +3121,10 @@ impl LocalBackend {
                     end_line: r.end_line,
                 })
                 .collect();
-            let fused = hybrid::merge_with_rrf(&bm25_wrapped, &semantic_results, top_k);
+            // Preserve the full union until the requested page is selected.
+            // The number of lexical matches must not cap semantic recall.
+            let union_limit = bm25_wrapped.len().saturating_add(semantic_results.len());
+            let fused = hybrid::merge_with_rrf(&bm25_wrapped, &semantic_results, union_limit);
             Ok(fused
                 .into_iter()
                 .map(|h| FtsResult {
@@ -3121,14 +3141,14 @@ impl LocalBackend {
         .await;
 
         match outcome {
-            Ok(Ok(v)) => v,
+            Ok(Ok(v)) => (v, true),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "hybrid fuse failed; using BM25 order");
-                fts_results
+                (fts_results, false)
             }
             Err(e) => {
                 tracing::warn!(error = %e, "hybrid fuse task panicked; using BM25 order");
-                fts_results
+                (fts_results, false)
             }
         }
     }
@@ -4859,6 +4879,41 @@ mod tests {
     }
     use super::*;
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
+
+    #[tokio::test]
+    async fn search_code_reports_bm25_when_hybrid_embeddings_are_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for n in 0..3 {
+            graph.add_node(test_node(
+                &format!("hybrid{n}"),
+                NodeLabel::Function,
+                "needle",
+                "sample.rs",
+            ));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "no-embeddings".into(),
+            path: temp.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let response = backend
+            .tool_search_code(
+                &json!({"repo": "no-embeddings", "query": "needle", "hybrid": true, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        let rows: Vec<Value> =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.len(), 3, "{response}");
+        assert_eq!(response["_meta"]["hybrid"], false, "{response}");
+    }
 
     #[tokio::test]
     async fn offset_pages_cover_all_results_once() {
