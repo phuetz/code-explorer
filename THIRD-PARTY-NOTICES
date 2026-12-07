@@ -576,12 +576,12 @@ Source: https://crates.io/api/v1/crates/foreign-types-shared/0.1.1/download
   TEXT a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae — crate:foreign-types-shared@0.1.1/LICENSE-APACHE
   TEXT 333ea3aaa3cadb819f4acd9f9153f9feee060a995ca8710f32bc5bd9a4b91734 — crate:foreign-types-shared@0.1.1/LICENSE-MIT
 
-cargo: form_urlencoded@1.2.2
+cargo: form_urlencoded@1.2.3
 Declared: MIT OR Apache-2.0
 Selected: MIT
-Source: https://crates.io/api/v1/crates/form_urlencoded/1.2.2/download
-  TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4 — crate:form_urlencoded@1.2.2/LICENSE-APACHE
-  TEXT 20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e — crate:form_urlencoded@1.2.2/LICENSE-MIT
+Source: https://crates.io/api/v1/crates/form_urlencoded/1.2.3/download
+  TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4 — crate:form_urlencoded@1.2.3/LICENSE-APACHE
+  TEXT 20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e — crate:form_urlencoded@1.2.3/LICENSE-MIT
 
 cargo: fsevent-sys@4.1.0
 Declared: MIT
@@ -1283,12 +1283,12 @@ Source: https://crates.io/api/v1/crates/onig_sys/69.9.1/download
   TEXT 926ba65afbebf2ff7024ac64308890b3207fe742238e46754877c049f61e5cee — crate:onig_sys@69.9.1/LICENSE.md
   TEXT 70ba5469ea0bab6e18a32d7009068f996503168d27be57747e08da34337ff26f — crate:onig_sys@69.9.1/oniguruma/COPYING
 
-cargo: openssl@0.10.76
+cargo: openssl@0.10.80
 Declared: Apache-2.0
 Selected: Apache-2.0
-Source: https://crates.io/api/v1/crates/openssl/0.10.76/download
-  TEXT f3d4287b4a21c5176fea2f9bd4ae800696004e2fb8e05cbc818be513f188a941 — crate:openssl@0.10.76/LICENSE
-  TEXT a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae — crate:openssl@0.10.76/LICENSE-APACHE
+Source: https://crates.io/api/v1/crates/openssl/0.10.80/download
+  TEXT f3d4287b4a21c5176fea2f9bd4ae800696004e2fb8e05cbc818be513f188a941 — crate:openssl@0.10.80/LICENSE
+  TEXT a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae — crate:openssl@0.10.80/LICENSE-APACHE
 
 cargo: openssl-macros@0.1.1
 Declared: MIT/Apache-2.0
@@ -1304,11 +1304,11 @@ Source: https://crates.io/api/v1/crates/openssl-probe/0.2.1/download
   TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4 — crate:openssl-probe@0.2.1/LICENSE-APACHE
   TEXT 378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397 — crate:openssl-probe@0.2.1/LICENSE-MIT
 
-cargo: openssl-sys@0.9.112
+cargo: openssl-sys@0.9.118
 Declared: MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/openssl-sys/0.9.112/download
-  TEXT 378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397 — crate:openssl-sys@0.9.112/LICENSE-MIT
+Source: https://crates.io/api/v1/crates/openssl-sys/0.9.118/download
+  TEXT 378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397 — crate:openssl-sys@0.9.118/LICENSE-MIT
 
 cargo: ort@2.0.0-rc.12
 Declared: MIT OR Apache-2.0
@@ -2204,12 +2204,12 @@ Selected: MIT
 Source: https://crates.io/api/v1/crates/ureq-proto/0.6.0/download
   TEXT 5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b — crate:ureq-proto@0.6.0/LICENSE-MIT.txt
 
-cargo: url@2.5.8
+cargo: url@2.5.9
 Declared: MIT OR Apache-2.0
 Selected: MIT
-Source: https://crates.io/api/v1/crates/url/2.5.8/download
-  TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4 — crate:url@2.5.8/LICENSE-APACHE
-  TEXT b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5 — crate:url@2.5.8/LICENSE-MIT
+Source: https://crates.io/api/v1/crates/url/2.5.9/download
+  TEXT 143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4 — crate:url@2.5.9/LICENSE-APACHE
+  TEXT b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5 — crate:url@2.5.9/LICENSE-MIT
 
 cargo: utf8-zero@0.8.1
 Declared: MIT OR Apache-2.0
@@ -2275,11 +2275,11 @@ Source: https://crates.io/api/v1/crates/webbrowser/1.2.7/download
   TEXT 75711cd8ebcc4a879c61a94c52c64eb9523e070c6ea628bb7ca69d04b33505e9 — crate:webbrowser@1.2.7/LICENSE-APACHE
   TEXT 7f0f4f8802c102d35110806d1755b7681127575b644f64750810cc47fa78df5b — crate:webbrowser@1.2.7/LICENSE-MIT
 
-cargo: webpki-root-certs@1.0.6
+cargo: webpki-root-certs@1.0.10
 Declared: CDLA-Permissive-2.0
 Selected: CDLA-Permissive-2.0
-Source: https://crates.io/api/v1/crates/webpki-root-certs/1.0.6/download
-  TEXT e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8 — crate:webpki-root-certs@1.0.6/LICENSE
+Source: https://crates.io/api/v1/crates/webpki-root-certs/1.0.10/download
+  TEXT e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8 — crate:webpki-root-certs@1.0.10/LICENSE
 
 cargo: webpki-roots@1.0.12
 Declared: CDLA-Permissive-2.0

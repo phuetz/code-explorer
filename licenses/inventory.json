@@ -8,7 +8,7 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "08bff559b429384b076d704f567b2828f8b01ba5cbf5b00feb45f70c736a7cdb",
+    "Cargo.lock": "bfa685467f884f8f7eb9a07dc148febe9cc3354c5b25699b59a31c6fff0eb5ed",
     "Cargo.toml": "b77360df3a088cae118b4962beb6a610a0423e29f5fbfd9d7a3ec670ed9bfcf4",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
@@ -31,7 +31,7 @@
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
     "docs/RELEASE-LICENSES.md": "db271730f61b9ebc2f4de2cb3eae5087c417b4d486a6e947209a6ae114153919",
     "export-runtime/package-lock.json": "04cb40d645d7514d2aa28fa9181570d7af4cee9bc1a00aff77a06aec215b07d2",
-    "licenses/cargo-excluded.json": "14dc785b2e8075790343359c39579ab7c0488fb75c1382fe3e379311ca9677dd",
+    "licenses/cargo-excluded.json": "57df74c435e039db64e9b2e3d35343ef657fb1873826b50074d740ab3e32c184",
     "scripts/build-release-cli.py": "e68b666b3153d81dcee09dede65efb268a3bd04275a8125cd5d813828b1a01cb",
     "scripts/build-release.py": "0634af4d72454e6aa9c3c1d16d1107665015f2c90dc5e6e56cdfbcdbe3eacb3d",
     "scripts/package-release.py": "855a7cdf597e451ccde6c4bdd7f00b2e55b83567b7e5b7248284950c81965187",
@@ -53,7 +53,7 @@
     "vendor/tree-sitter-vb6/LICENSE.tree-sitter": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
     "vendor/tree-sitter-vb6/PROVENANCE.md": "9bf419f9d13ba0ea64cf8d8ad59d72b12ef4a773dbc299f3ce880a3d27578869"
   },
-  "notices_sha256": "1cec473fe776c19f7bfdfe6bd7156572381fec4def92c32b8298cac87051a926",
+  "notices_sha256": "6d6c5dee9b6825b9136c1d3385db5f3f8f79acc0812429e0c6a3aa0def468a27",
   "components": [
     {
       "ecosystem": "cargo",
@@ -2242,7 +2242,7 @@
     {
       "ecosystem": "cargo",
       "name": "form_urlencoded",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "license": "MIT OR Apache-2.0",
       "selected": "MIT",
       "targets": [
@@ -2250,18 +2250,18 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/form_urlencoded/1.2.2/download",
-      "crate_sha256": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf",
-      "source_revision": "91377f48bf35011d042aa5abef9e7f2a0a625aaa",
-      "source_dirty": true,
+      "source": "https://crates.io/api/v1/crates/form_urlencoded/1.2.3/download",
+      "crate_sha256": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
+      "source_revision": "ad1c66cbff6e318393d872641e30589ff9687b9c",
+      "source_dirty": false,
       "repository": "https://github.com/servo/rust-url",
       "documents": [
         {
-          "source": "crate:form_urlencoded@1.2.2/LICENSE-APACHE",
+          "source": "crate:form_urlencoded@1.2.3/LICENSE-APACHE",
           "sha256": "143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4"
         },
         {
-          "source": "crate:form_urlencoded@1.2.2/LICENSE-MIT",
+          "source": "crate:form_urlencoded@1.2.3/LICENSE-MIT",
           "sha256": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e"
         }
       ]
@@ -4939,7 +4939,7 @@
     {
       "ecosystem": "cargo",
       "name": "openssl",
-      "version": "0.10.76",
+      "version": "0.10.80",
       "license": "Apache-2.0",
       "selected": "Apache-2.0",
       "targets": [
@@ -4947,18 +4947,18 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/openssl/0.10.76/download",
-      "crate_sha256": "951c002c75e16ea2c65b8c7e4d3d51d5530d8dfa7d060b4776828c88cfb18ecf",
-      "source_revision": "6b94124930ff926b281d947e060dd21dfc0e966a",
+      "source": "https://crates.io/api/v1/crates/openssl/0.10.80/download",
+      "crate_sha256": "a45fa2aa886c42762255da344f0a0d313e254066c46aad76f300c3d3da62d967",
+      "source_revision": "35be7ae43b207fc0448a648a21e9156bc360c9af",
       "source_dirty": false,
       "repository": "https://github.com/rust-openssl/rust-openssl",
       "documents": [
         {
-          "source": "crate:openssl@0.10.76/LICENSE",
+          "source": "crate:openssl@0.10.80/LICENSE",
           "sha256": "f3d4287b4a21c5176fea2f9bd4ae800696004e2fb8e05cbc818be513f188a941"
         },
         {
-          "source": "crate:openssl@0.10.76/LICENSE-APACHE",
+          "source": "crate:openssl@0.10.80/LICENSE-APACHE",
           "sha256": "a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae"
         }
       ]
@@ -5020,7 +5020,7 @@
     {
       "ecosystem": "cargo",
       "name": "openssl-sys",
-      "version": "0.9.112",
+      "version": "0.9.118",
       "license": "MIT",
       "selected": "MIT",
       "targets": [
@@ -5028,14 +5028,14 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/openssl-sys/0.9.112/download",
-      "crate_sha256": "57d55af3b3e226502be1526dfdba67ab0e9c96fc293004e79576b2b9edb0dbdb",
-      "source_revision": "6b94124930ff926b281d947e060dd21dfc0e966a",
+      "source": "https://crates.io/api/v1/crates/openssl-sys/0.9.118/download",
+      "crate_sha256": "19c413d6ec9ebaf5e1c829d355cb3e9f783778d700f135be0921d52fce3c60ae",
+      "source_revision": "321ba6c2877ecdd475e4a43043ea8f8f0500e37a",
       "source_dirty": false,
       "repository": "https://github.com/rust-openssl/rust-openssl",
       "documents": [
         {
-          "source": "crate:openssl-sys@0.9.112/LICENSE-MIT",
+          "source": "crate:openssl-sys@0.9.118/LICENSE-MIT",
           "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
         }
       ]
@@ -8484,7 +8484,7 @@
     {
       "ecosystem": "cargo",
       "name": "url",
-      "version": "2.5.8",
+      "version": "2.5.9",
       "license": "MIT OR Apache-2.0",
       "selected": "MIT",
       "targets": [
@@ -8492,18 +8492,18 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/url/2.5.8/download",
-      "crate_sha256": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed",
-      "source_revision": "d6ea13c5f8e7e6e627f6390161b3e185bda5e5ce",
+      "source": "https://crates.io/api/v1/crates/url/2.5.9/download",
+      "crate_sha256": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
+      "source_revision": "ad1c66cbff6e318393d872641e30589ff9687b9c",
       "source_dirty": false,
       "repository": "https://github.com/servo/rust-url",
       "documents": [
         {
-          "source": "crate:url@2.5.8/LICENSE-APACHE",
+          "source": "crate:url@2.5.9/LICENSE-APACHE",
           "sha256": "143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4"
         },
         {
-          "source": "crate:url@2.5.8/LICENSE-MIT",
+          "source": "crate:url@2.5.9/LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5"
         }
       ]
@@ -8758,7 +8758,7 @@
     {
       "ecosystem": "cargo",
       "name": "webpki-root-certs",
-      "version": "1.0.6",
+      "version": "1.0.10",
       "license": "CDLA-Permissive-2.0",
       "selected": "CDLA-Permissive-2.0",
       "targets": [
@@ -8766,14 +8766,14 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/webpki-root-certs/1.0.6/download",
-      "crate_sha256": "804f18a4ac2676ffb4e8b5b5fa9ae38af06df08162314f96a68d2a363e21a8ca",
-      "source_revision": "c97def9fb9fcf4c6f687a6f11c376c021b4811a1",
+      "source": "https://crates.io/api/v1/crates/webpki-root-certs/1.0.10/download",
+      "crate_sha256": "58ec80e73fd8baf57bf0d9615554c75348bda990d6d5bbeab964dd068319fecb",
+      "source_revision": "70760478b9d3ea729b22faa0b5324da38a297c1c",
       "source_dirty": false,
       "repository": "https://github.com/rustls/webpki-roots",
       "documents": [
         {
-          "source": "crate:webpki-root-certs@1.0.6/LICENSE",
+          "source": "crate:webpki-root-certs@1.0.10/LICENSE",
           "sha256": "e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8"
         }
       ]

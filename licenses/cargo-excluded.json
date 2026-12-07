@@ -118,6 +118,11 @@
       "checksum": "d067ad48b8650848b989a59a86c6c36a995d02d2bf778d45c3c5d57bc2718f02"
     },
     {
+      "name": "chacha20",
+      "version": "0.10.2",
+      "checksum": "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+    },
+    {
       "name": "cmake",
       "version": "0.1.57",
       "checksum": "75443c44cd6b379beb8c5b45d85d0773baf31cce901fe7bb252f4eff3008ef7d"
@@ -134,8 +139,8 @@
     },
     {
       "name": "cookie",
-      "version": "0.18.1",
-      "checksum": "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+      "version": "0.18.3",
+      "checksum": "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
     },
     {
       "name": "core-foundation",
@@ -151,6 +156,11 @@
       "name": "core-graphics-types",
       "version": "0.2.0",
       "checksum": "3d44a101f213f6c4cdc1853d4b78aef6db6bdfa3468798cc1d9912f4735013eb"
+    },
+    {
+      "name": "cpufeatures",
+      "version": "0.3.1",
+      "checksum": "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
     },
     {
       "name": "crossbeam-channel",
@@ -924,13 +934,13 @@
     },
     {
       "name": "quinn-proto",
-      "version": "0.11.14",
-      "checksum": "434b42fec591c96ef50e21e886936e66d3cc3f737104fdb9b737c40ffb94c098"
+      "version": "0.11.19",
+      "checksum": "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
     },
     {
       "name": "quinn-udp",
-      "version": "0.5.14",
-      "checksum": "addec6a0dcad8a8d96a771f815f0eaf55f9d1805756410b39f5fa81332574cbd"
+      "version": "0.5.16",
+      "checksum": "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
     },
     {
       "name": "r-efi",
@@ -944,6 +954,11 @@
     },
     {
       "name": "rand",
+      "version": "0.10.4",
+      "checksum": "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+    },
+    {
+      "name": "rand",
       "version": "0.7.3",
       "checksum": "6a6b1679d49b24bbfe0c803429aa1874472f50d9b363131f0e89fc356b544d03"
     },
@@ -954,6 +969,11 @@
     },
     {
       "name": "rand_core",
+      "version": "0.10.1",
+      "checksum": "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+    },
+    {
+      "name": "rand_core",
       "version": "0.5.1",
       "checksum": "90bde5296fc891b0cef12a6d03ddccc162ce7b2aff54160af9338f8d40df6d19"
     },
@@ -961,6 +981,11 @@
       "name": "rand_hc",
       "version": "0.2.0",
       "checksum": "ca3129af7b92a17112d59ad498c6f81eaf463253766b90396d39ea7a39d6613c"
+    },
+    {
+      "name": "rand_pcg",
+      "version": "0.10.3",
+      "checksum": "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
     },
     {
       "name": "rand_pcg",

@@ -135,7 +135,10 @@ jobs:
 
       - name: cargo audit
         run: cargo audit
-        continue-on-error: true
+
+      - name: cargo audit (Nexus Brain)
+        working-directory: nexus-brain/src-tauri
+        run: cargo audit --no-fetch
 
       - uses: actions/setup-node@v4
         with:
