@@ -5,7 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- Pagination opt-in par `offset` pour les recherches MCP `query`, `search_code` et la commande CLI `query`.
+- Pagination opt-in par `offset` pour les recherches MCP `query`, `search_code` et la commande CLI `query`. Les pages suivantes transmettent l'identifiant de liste fourni par la première page ; si les résultats changent, la continuation est refusée et la recherche reprend à zéro. Les doublons entre déclarations et extraits d'une même ligne sont regroupés.
 
 ## [0.2.3] - 2026-11-28
 

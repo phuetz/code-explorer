@@ -51,6 +51,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "default": 10
                     },
                     "offset": {"type": "integer", "minimum": 0, "maximum": 1000000, "description": "Start at this result; returns pagination metadata."},
+                    "list_id": {"type": "string", "description": "Required when offset > 0: _meta.list_id of the previous page. A changed result list is refused; restart at offset 0."},
                     "goal": {
                         "type": "string",
                         "description": "Additional context about what you're trying to accomplish"
@@ -413,6 +414,7 @@ pub fn tool_definitions_with_sfd(sfd_tools: bool) -> Vec<ToolDefinition> {
                         "default": 8
                     },
                     "offset": {"type": "integer", "minimum": 0, "maximum": 1000000, "description": "Start at this result; returns pagination metadata. Incompatible with rerank."},
+                    "list_id": {"type": "string", "description": "Required when offset > 0: _meta.list_id of the previous page. A changed result list is refused; restart at offset 0."},
                     "rerank": {
                         "type": "boolean",
                         "description": "Post-process top-20 BM25 with an LLM reranker (default: false)",
@@ -842,6 +844,9 @@ fn compact_essential(tool: &mut ToolDefinition) {
                 "include_source" => Some("Include source (120 lines, 4096 bytes max)."),
                 "hybrid" => Some("Fuse embeddings with BM25."),
                 "rerank" => Some("LLM reranking."),
+                "list_id" => {
+                    Some("Required if offset > 0: previous _meta.list_id; mismatch: restart at 0.")
+                }
                 _ => None,
             };
             if let Some(description) = description {

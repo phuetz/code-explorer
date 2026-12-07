@@ -148,9 +148,63 @@ fn requested_offset(args: &Value, tool: &str) -> Result<Option<usize>> {
     }
 }
 
-fn add_page_meta(response: &mut Value, total: usize, offset: usize, returned: usize) {
+/// Fingerprint of a complete ordered result list. Pages of one walk share it;
+/// a different value means the list changed (sources edited, index rebuilt).
+fn list_fingerprint<I, S>(identities: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for identity in identities {
+        hasher.update(identity.as_ref().as_bytes());
+        hasher.update([0]);
+    }
+    hasher.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Refuse a page whose list no longer matches the `list_id` of the previous
+/// page, so that a walk never repeats or skips results silently. Every page
+/// after the first must carry it: a bare offset cannot detect a changed list.
+fn check_list_id(args: &Value, tool: &str, offset: usize, actual: &str) -> Result<()> {
+    let Some(value) = args.get("list_id") else {
+        if offset == 0 {
+            return Ok(());
+        }
+        return Err(McpError::InvalidArguments {
+            tool: tool.into(),
+            reason: "offset > 0 requires list_id from the previous page's _meta.list_id; start at offset 0".into(),
+        });
+    };
+    let expected = value.as_str().ok_or_else(|| McpError::InvalidArguments {
+        tool: tool.into(),
+        reason: "list_id must be the string returned in _meta.list_id".into(),
+    })?;
+    if expected == actual {
+        return Ok(());
+    }
+    Err(McpError::InvalidArguments {
+        tool: tool.into(),
+        reason: format!(
+            "the result list changed since list_id {expected} (now {actual}); restart at offset 0"
+        ),
+    })
+}
+
+fn add_page_meta(
+    response: &mut Value,
+    total: usize,
+    offset: usize,
+    returned: usize,
+    list_id: &str,
+) {
     let has_more = offset.saturating_add(returned) < total;
     let meta = response["_meta"].as_object_mut().expect("metadata object");
+    meta.insert("list_id".into(), json!(list_id));
     meta.insert("total".into(), json!(total));
     meta.insert("returned".into(), json!(returned));
     meta.insert("offset".into(), json!(offset));
@@ -1055,6 +1109,10 @@ impl LocalBackend {
             },
         );
         let total = all_results.len();
+        let list_id = list_fingerprint(all_results.iter().map(|hit| hit.node_id.as_str()));
+        if let Some(offset) = offset {
+            check_list_id(args, "query", offset, &list_id)?;
+        }
         let results: Vec<_> = if let Some(offset) = offset {
             all_results.into_iter().skip(offset).take(limit).collect()
         } else {
@@ -1075,7 +1133,7 @@ impl LocalBackend {
                 }
             });
             if let Some(offset) = offset {
-                add_page_meta(&mut response, total, offset, results.len());
+                add_page_meta(&mut response, total, offset, results.len(), &list_id);
             }
             return Ok(response);
         }
@@ -1157,7 +1215,7 @@ impl LocalBackend {
             }
         });
         if let Some(offset) = offset {
-            add_page_meta(&mut response, total, offset, results.len());
+            add_page_meta(&mut response, total, offset, results.len(), &list_id);
         }
         Ok(response)
     }
@@ -2903,7 +2961,23 @@ impl LocalBackend {
         }
 
         let total = results.len();
+        // Literal rows come from the current sources: identify each row by
+        // position and matched line so an edit between pages is detected.
+        let list_id = list_fingerprint(results.iter().map(|row| {
+            [
+                "nodeId",
+                "label",
+                "filePath",
+                "startLine",
+                "endLine",
+                "name",
+                "snippet",
+            ]
+            .map(|key| row[key].to_string())
+            .join("\t")
+        }));
         if let Some(offset) = offset {
+            check_list_id(args, "search_code", offset, &list_id)?;
             results = results.into_iter().skip(offset).take(page_limit).collect();
             // Enrich only the selected symbols; literal rows already contain snippets.
             for row in &mut results {
@@ -2950,7 +3024,7 @@ impl LocalBackend {
             }
         });
         if let Some(offset) = offset {
-            add_page_meta(&mut response, total, offset, results.len());
+            add_page_meta(&mut response, total, offset, results.len(), &list_id);
         }
         Ok(response)
     }
@@ -4825,8 +4899,14 @@ mod tests {
         for tool in ["query", "search_code"] {
             let mut ids = Vec::new();
             let mut offset = 0;
+            let mut list_id = Value::Null;
             loop {
-                let result = backend.call_tool(tool, &json!({"repo":"pages", "query":"needle", "limit": 7, "offset": offset, "group_by_process": false})).await.unwrap();
+                let mut args = json!({"repo":"pages", "query":"needle", "limit": 7, "offset": offset, "group_by_process": false});
+                if offset > 0 {
+                    args["list_id"] = list_id.clone();
+                }
+                let result = backend.call_tool(tool, &args).await.unwrap();
+                list_id = result["_meta"]["list_id"].clone();
                 let page: Vec<Value> =
                     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
                 assert_eq!(result["_meta"]["total"], 53);
@@ -4845,7 +4925,7 @@ mod tests {
             sorted.sort();
             sorted.dedup();
             assert_eq!(sorted.len(), 53);
-            let past = backend.call_tool(tool, &json!({"repo":"pages", "query":"needle", "offset": 999, "group_by_process": false})).await.unwrap();
+            let past = backend.call_tool(tool, &json!({"repo":"pages", "query":"needle", "offset": 999, "list_id": list_id, "group_by_process": false})).await.unwrap();
             assert_eq!(past["_meta"]["returned"], 0);
             assert_eq!(past["_meta"]["has_more"], false);
         }
@@ -5128,6 +5208,112 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("adresse non publique refusée"));
+    }
+
+    /// `search_code` re-reads sources for literal rows. A source edited between
+    /// two pages must not shift the announced offset silently: the `list_id`
+    /// returned with a page makes the next one refuse a changed list.
+    #[tokio::test]
+    async fn offset_pages_refuse_a_list_changed_since_list_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let marker = "Adresse non publique refusée !";
+        let mut graph = KnowledgeGraph::new();
+        for name in ["alpha.ts", "beta.ts", "gamma.ts"] {
+            let tail = if name == "alpha.ts" {
+                String::new()
+            } else {
+                format!("// {marker}\n")
+            };
+            std::fs::write(
+                temp.path().join(name),
+                format!("export const x = 1;\n{tail}"),
+            )
+            .unwrap();
+            graph.add_node(test_node(name, NodeLabel::File, name, name));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "liste".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let page = |result: &Value| {
+            let rows: Vec<Value> =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            rows[0]["filePath"].as_str().unwrap().to_string()
+        };
+        let first = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page(&first), "beta.ts");
+        let list_id = first["_meta"]["list_id"].as_str().unwrap().to_string();
+        let unchanged = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 1, "list_id": list_id}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page(&unchanged), "gamma.ts");
+        assert_eq!(unchanged["_meta"]["list_id"], list_id.as_str());
+        let bare = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 1}),
+            )
+            .await
+            .expect_err("a later page without list_id cannot detect a change");
+        assert!(bare.to_string().contains("requires list_id"), "{bare}");
+
+        let alpha = temp.path().join("alpha.ts");
+        let source = std::fs::read_to_string(&alpha).unwrap() + &format!("// {marker}\n");
+        std::fs::write(&alpha, source).unwrap();
+        let changed = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 1, "list_id": list_id}),
+            )
+            .await
+            .expect_err("a changed list must be refused");
+        assert!(
+            changed.to_string().contains("restart at offset 0"),
+            "{changed}"
+        );
+        let restart = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page(&restart), "alpha.ts");
+        assert_ne!(restart["_meta"]["list_id"], list_id.as_str());
+
+        // `query` carries the same contract over the indexed list.
+        let indexed = backend
+            .call_tool(
+                "query",
+                &json!({"repo":"liste", "query":"gamma", "offset": 0, "group_by_process": false}),
+            )
+            .await
+            .unwrap();
+        assert!(indexed["_meta"]["list_id"].is_string(), "{indexed}");
+        assert!(backend
+            .call_tool(
+                "query",
+                &json!({"repo":"liste", "query":"gamma", "offset": 0, "list_id": "autre", "group_by_process": false}),
+            )
+            .await
+            .is_err());
     }
 
     #[tokio::test]

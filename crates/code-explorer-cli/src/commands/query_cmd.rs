@@ -22,6 +22,7 @@ pub struct QueryOptions<'a> {
     pub file_type: Option<&'a str>,
     pub page: usize,
     pub offset: Option<usize>,
+    pub list_id: Option<&'a str>,
     pub compact: bool,
     pub include_third_party: bool,
     pub rerank: bool,
@@ -39,6 +40,7 @@ pub async fn run(
         file_type,
         page,
         offset,
+        list_id,
         compact,
         include_third_party,
         rerank,
@@ -51,6 +53,13 @@ pub async fn run(
     }
     let offset_requested = offset.is_some();
     let (offset, page_size, pool) = page_window(page, limit, offset)?;
+    if offset_requested && offset > 0 && list_id.is_none() {
+        // A bare offset cannot tell whether the list changed since the
+        // previous page; the walk would repeat or skip results silently.
+        anyhow::bail!(
+            "--offset {offset} exige le --list-id affiché par la page précédente (« page suivante : … ») ; commencer par --offset 0."
+        );
+    }
     let repo_path = resolve_repo_path_with(repo, index_storage)?;
     let storage = index_storage.paths(&repo_path)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path, &storage.storage_path);
@@ -67,16 +76,23 @@ pub async fn run(
         &graph,
         query,
         file_type,
-        offset,
-        page_size,
+        (offset, page_size),
         page,
-        offset_requested,
-    ) {
+        offset_requested.then_some(list_id),
+    )? {
         return Ok(());
     }
     super::utils::warn_if_no_symbols(&graph);
     if let Some(symbol) = callers_intent(query) {
         let callers = indexed_callers(&graph, &symbol, file_type);
+        let caller_list = list_fingerprint(callers.iter().map(|caller| caller.id.as_str()));
+        if offset_requested && !callers.is_empty() {
+            check_list_id(list_id, &caller_list)?;
+        }
+        if offset_requested && !callers.is_empty() && offset >= callers.len() {
+            println!("No results for '{query}' at offset {offset}.");
+            return Ok(());
+        }
         if !callers.is_empty() {
             print_callers(
                 &repo_path,
@@ -85,7 +101,7 @@ pub async fn run(
                 (offset, page_size),
                 page,
                 compact,
-                offset_requested,
+                offset_requested.then_some(caller_list.as_str()),
             );
             return Ok(());
         }
@@ -112,7 +128,7 @@ pub async fn run(
         pool = pool.max(5000);
     }
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
-    let live_matches = if !rerank && !hybrid_mode {
+    let mut live_matches = if !rerank && !hybrid_mode {
         let mut matches = live_declaration_hits(&graph, &repo_path, query, file_type);
         if offset_requested {
             matches.sort_by(|a, b| {
@@ -170,6 +186,20 @@ pub async fn run(
             candidates.splice(0..0, source_matches);
         }
     }
+    if offset_requested {
+        // If a name appears both inside and beyond the excerpt, we cannot
+        // infer which occurrence declares it. Keep the Source row and let it
+        // carry the identical File evidence instead of returning both rows.
+        coalesce_ambiguous_file_rows(&live_matches, &mut candidates, |row| {
+            source_line(&repo_path, &row.file_path, row.start_line)
+        });
+        // Against the rows actually kept, after the marker scan: a declaration
+        // whose indexed node gave way to a File line elsewhere stays listed.
+        // A File line shows the start of this source line as its evidence below.
+        drop_listed_declarations(&mut live_matches, &candidates, |row| {
+            source_line(&repo_path, &row.file_path, row.start_line)
+        });
+    }
     if !live_matches.is_empty() {
         candidates.splice(0..0, live_matches);
     }
@@ -185,6 +215,9 @@ pub async fn run(
         distinct_files(&mut candidates);
     }
     if candidates.is_empty() {
+        if offset_requested {
+            check_list_id(list_id, &list_fingerprint(std::iter::empty::<&str>()))?;
+        }
         println!("No results for '{query}'.");
         return Ok(());
     }
@@ -205,6 +238,17 @@ pub async fn run(
             !include_third_party && is_third_party(&candidate.file_path),
         )
     });
+    // Source lines are read live: fingerprint the complete ordered list so a
+    // later page can tell whether it still continues the same walk.
+    let walk_id = list_fingerprint(candidates.iter().map(|c| {
+        format!(
+            "{}\t{}\t{}\t{:?}\t{:?}\t{}",
+            c.node_id, c.label, c.file_path, c.start_line, c.end_line, c.name
+        )
+    }));
+    if offset_requested {
+        check_list_id(list_id, &walk_id)?;
+    }
     let start = offset.min(candidates.len());
     let end = (start + page_size).min(candidates.len());
     let display = &candidates[start..end];
@@ -300,7 +344,7 @@ pub async fn run(
     }
 
     if candidates.len() > end && offset_requested {
-        println!("page suivante : --offset {end}");
+        println!("page suivante : --offset {end} --list-id {walk_id}");
     }
     Ok(())
 }
@@ -311,15 +355,16 @@ fn print_comment_query(
     graph: &KnowledgeGraph,
     query: &str,
     file_type: Option<&str>,
-    offset: usize,
-    limit: usize,
+    (offset, limit): (usize, usize),
     page: usize,
-    offset_requested: bool,
-) -> bool {
+    // `Some(expected list id)` when an offset was requested.
+    offset_list: Option<Option<&str>>,
+) -> anyhow::Result<bool> {
+    let offset_requested = offset_list.is_some();
     const KINDS: &[&str] = &["TODO", "FIXME", "HACK", "XXX"];
     let words: Vec<&str> = query.split_whitespace().collect();
     if !words.first().is_some_and(|word| KINDS.contains(word)) {
-        return false;
+        return Ok(false);
     }
     let (kinds, terms): (Vec<_>, Vec<_>) = words.into_iter().partition(|word| KINDS.contains(word));
     let terms: Vec<_> = terms.iter().map(|word| word.to_lowercase()).collect();
@@ -342,10 +387,25 @@ fn print_comment_query(
         })
         .collect();
     matches.sort_by_key(|node| (&node.properties.file_path, node.properties.start_line));
-    println!(
-        "Indexed comments: {} match(es) — page {page}.",
-        matches.len()
-    );
+    let comment_list = list_fingerprint(matches.iter().map(|node| node.id.as_str()));
+    if let Some(expected) = offset_list {
+        check_list_id(expected, &comment_list)?;
+    }
+    if offset_requested && offset >= matches.len() {
+        println!("No results for '{query}' at offset {offset}.");
+        return Ok(true);
+    }
+    if offset_requested {
+        println!(
+            "Indexed comments: {} match(es) — offset {offset}.",
+            matches.len()
+        );
+    } else {
+        println!(
+            "Indexed comments: {} match(es) — page {page}.",
+            matches.len()
+        );
+    }
     for node in matches.iter().skip(offset).take(limit) {
         let p = &node.properties;
         let text: String = p
@@ -366,12 +426,43 @@ fn print_comment_query(
     }
     if matches.len() > offset.saturating_add(limit) {
         if offset_requested {
-            println!("page suivante : --offset {}", offset + limit);
+            println!(
+                "page suivante : --offset {} --list-id {comment_list}",
+                offset + limit
+            );
         } else {
             println!("Next page: --page {}", page + 1);
         }
     }
-    true
+    Ok(true)
+}
+
+/// Fingerprint of a complete ordered result list; pages of one walk share it.
+fn list_fingerprint<I, S>(identities: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for identity in identities {
+        hasher.update(identity.as_ref().as_bytes());
+        hasher.update([0]);
+    }
+    hasher.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Refuse a page that would not continue the walk announced by `--list-id`.
+fn check_list_id(expected: Option<&str>, actual: &str) -> anyhow::Result<()> {
+    match expected {
+        Some(expected) if expected != actual => anyhow::bail!(
+            "La liste de résultats a changé depuis la page précédente (--list-id {expected}, liste actuelle {actual}) : reprendre à --offset 0."
+        ),
+        _ => Ok(()),
+    }
 }
 
 fn callers_intent(query: &str) -> Option<String> {
@@ -440,7 +531,8 @@ fn print_callers(
     window: (usize, usize),
     page: usize,
     compact: bool,
-    offset_requested: bool,
+    // `Some(list id)` when an offset was requested.
+    offset_list: Option<&str>,
 ) {
     println!("Callers of {symbol}:");
     for (i, caller) in callers.iter().enumerate().skip(window.0).take(window.1) {
@@ -470,8 +562,11 @@ fn print_callers(
         }
     }
     if callers.len() > window.0 + window.1 {
-        if offset_requested {
-            println!("page suivante : --offset {}", window.0 + window.1);
+        if let Some(list_id) = offset_list {
+            println!(
+                "page suivante : --offset {} --list-id {list_id}",
+                window.0 + window.1
+            );
         } else {
             println!("Next page: --page {}", page + 1);
         }
@@ -580,7 +675,20 @@ fn page_window(
     Ok((offset, limit, pool))
 }
 
+/// Characters of a trimmed source line that a result shows as its excerpt.
+const EXCERPT_CHARS: usize = 120;
+
 fn source_excerpt(repo: &Path, file_path: &str, line: Option<u32>) -> Option<String> {
+    Some(
+        source_line(repo, file_path, line)?
+            .chars()
+            .take(EXCERPT_CHARS)
+            .collect(),
+    )
+}
+
+/// The whole trimmed source line that `source_excerpt` cuts.
+fn source_line(repo: &Path, file_path: &str, line: Option<u32>) -> Option<String> {
     let line = line?.checked_sub(1)? as usize;
     let relative = Path::new(file_path);
     if relative.is_absolute()
@@ -592,8 +700,7 @@ fn source_excerpt(repo: &Path, file_path: &str, line: Option<u32>) -> Option<Str
     }
     let file = std::fs::File::open(repo.join(relative)).ok()?;
     let text = BufReader::new(file).lines().nth(line)?.ok()?;
-    let excerpt: String = text.trim().chars().take(120).collect();
-    Some(excerpt)
+    Some(text.trim().to_string())
 }
 
 fn asks_for_files(query: &str) -> bool {
@@ -800,6 +907,136 @@ fn live_declaration_hits(
         }
     }
     hits
+}
+
+/// A File row and a live declaration on the same line have the same excerpt.
+/// If the declaration's name occurs on both sides of the excerpt boundary,
+/// keep all live declarations on that line and remove the duplicate File row.
+/// This retains both the symbol names and the source evidence without guessing
+/// whether the visible occurrence was the declaration or a use.
+fn coalesce_ambiguous_file_rows(
+    live: &[Candidate],
+    listed: &mut Vec<Candidate>,
+    file_line: impl Fn(&Candidate) -> Option<String>,
+) {
+    listed.retain(|file| {
+        if file.label != "File" || file.start_line.is_none() {
+            return true;
+        }
+        let Some(line) = file_line(file) else {
+            return true;
+        };
+        !live.iter().any(|declaration| {
+            declaration.file_path == file.file_path
+                && declaration.start_line == file.start_line
+                && excerpt_has_split_occurrences(&line, &declaration.name)
+        })
+    });
+}
+
+/// True when whole occurrences of a name lie on both sides of the excerpt.
+fn excerpt_has_split_occurrences(line: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let identifier = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    let mut visible = false;
+    let mut outside = false;
+    for (at, _) in line.match_indices(name) {
+        if line[..at].chars().next_back().is_some_and(identifier)
+            || line[at + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(identifier)
+        {
+            continue;
+        }
+        if line[..at + name.len()].chars().count() <= EXCERPT_CHARS {
+            visible = true;
+        } else {
+            outside = true;
+        }
+    }
+    visible && outside
+}
+
+/// Drop the declarations read from current sources that `listed` already
+/// shows. An indexed row shows the same declaration when it has the same
+/// file, start line and name; labels and end lines differ between the two
+/// readings, so they are not compared. Each indexed row absorbs at most one
+/// live line, so declarations sharing a name on other lines stay. A File line
+/// of the marker scan shows only the first `EXCERPT_CHARS` characters of the
+/// source line `file_line` gives for it: it absorbs a live declaration starting
+/// on its line only when that excerpt surely shows the declaration (see
+/// `excerpt_shows`). Without a line, it absorbs nothing.
+fn drop_listed_declarations(
+    live: &mut Vec<Candidate>,
+    listed: &[Candidate],
+    file_line: impl Fn(&Candidate) -> Option<String>,
+) {
+    if live.is_empty() {
+        return;
+    }
+    let key = |c: &Candidate| (c.file_path.clone(), c.start_line, c.name.clone());
+    let mut remaining: std::collections::HashMap<_, usize> =
+        live.iter().map(|c| (key(c), 0)).collect();
+    let mut file_lines: std::collections::HashMap<_, Vec<String>> =
+        std::collections::HashMap::new();
+    for candidate in listed {
+        if candidate.label == "File" {
+            let on_a_live_line = candidate.start_line.is_some()
+                && live.iter().any(|c| {
+                    c.file_path == candidate.file_path && c.start_line == candidate.start_line
+                });
+            if let Some(text) = on_a_live_line.then(|| file_line(candidate)).flatten() {
+                file_lines
+                    .entry((candidate.file_path.as_str(), candidate.start_line))
+                    .or_default()
+                    .push(text);
+            }
+        } else if let Some(count) = remaining.get_mut(&key(candidate)) {
+            *count += 1;
+        }
+    }
+    live.retain(|c| {
+        if file_lines
+            .get(&(c.file_path.as_str(), c.start_line))
+            .is_some_and(|lines| lines.iter().any(|line| excerpt_shows(line, &c.name)))
+        {
+            return false;
+        }
+        match remaining.get_mut(&key(c)) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        }
+    });
+}
+
+/// Whether the excerpt of `line` (its first `EXCERPT_CHARS` characters) shows
+/// the declaration of `name` that starts on this line. The declaration is one
+/// of the occurrences of `name` as a whole identifier of the line, but which
+/// one is unknown: a use can come first (`const A = helper; … function
+/// helper`). So every such occurrence must end within the excerpt. An
+/// occurrence inside a longer identifier does not count (`old_name_v2` does
+/// not show `old_name`), nor does a longer identifier the excerpt cuts
+/// (`run_job` cut from `run_jobs` does not show `run_job`).
+fn excerpt_shows(line: &str, name: &str) -> bool {
+    let identifier = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    let mut ends = line
+        .match_indices(name)
+        .filter(|(at, _)| {
+            !line[..*at].chars().next_back().is_some_and(identifier)
+                && !line[at + name.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(identifier)
+        })
+        .map(|(at, _)| line[..at + name.len()].chars().count())
+        .peekable();
+    !name.is_empty() && ends.peek().is_some() && ends.all(|end| end <= EXCERPT_CHARS)
 }
 
 /// Find shell function declarations without interpreting or executing scripts.
@@ -1054,6 +1291,121 @@ mod pagination_tests {
                 .map(|r| r.name.as_str())
                 .collect::<Vec<_>>(),
             vec!["a", "c"]
+        );
+    }
+
+    #[test]
+    fn live_declarations_drop_when_already_listed() {
+        let row = |label: &str, name: &str, line: u32, end: u32| Candidate {
+            node_id: format!("{label}:src/a.ts:{name}"),
+            name: name.to_string(),
+            label: label.to_string(),
+            file_path: "src/a.ts".to_string(),
+            start_line: Some(line),
+            end_line: Some(end),
+            score: 0.0,
+            rank: 0,
+            snippet: None,
+        };
+        // Two `same` declarations on line 1 (minified code), others on lines
+        // 4, 6 and 8. Listed: one indexed `same` on line 1, an indexed `same`
+        // on line 6 with another range, a marker File line on line 4 whose
+        // excerpt shows both declarations of that line.
+        let mut live = vec![
+            row("Source", "same", 1, 1),
+            row("Source", "same", 1, 1),
+            row("Source", "same", 4, 4),
+            row("Source", "other", 4, 4),
+            row("Source", "same", 6, 6),
+            row("Source", "same", 8, 8),
+        ];
+        let listed = vec![
+            row("Function", "same", 1, 3),
+            row("File", "a.ts", 4, 4),
+            row("Method", "same", 6, 9),
+            row("Function", "different", 8, 8),
+        ];
+        drop_listed_declarations(&mut live, &listed, |file| {
+            (file.start_line == Some(4)).then(|| "const same = 1, other = 2;".to_string())
+        });
+        assert_eq!(
+            live.iter()
+                .map(|c| (c.start_line, c.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(Some(1), "same"), (Some(8), "same")]
+        );
+    }
+
+    #[test]
+    fn live_declarations_stay_when_the_file_excerpt_omits_them() {
+        let row = |label: &str, name: &str, line: u32| Candidate {
+            node_id: format!("{label}:src/a.ts:{name}"),
+            name: name.to_string(),
+            label: label.to_string(),
+            file_path: "src/a.ts".to_string(),
+            start_line: Some(line),
+            end_line: Some(line),
+            score: 0.0,
+            rank: 0,
+            snippet: None,
+        };
+        // The excerpt of line 1 ends before `target_feature`; line 2 shows
+        // `old_name` only inside a longer identifier; line 3 has no readable
+        // text; the excerpt of line 4 ends with `run_job`, cut from `run_jobs`;
+        // the excerpt of line 5 shows `helper_fn` used, declared further on;
+        // line 6 shows both the use and the declaration of `w_fn`.
+        let mut live = vec![
+            row("Source", "START_MARKER", 1),
+            row("Source", "target_feature", 1),
+            row("Source", "old_name", 2),
+            row("Source", "$el", 2),
+            row("Source", "unread", 3),
+            row("Source", "TR_MARKER", 4),
+            row("Source", "run_job", 4),
+            row("Source", "helper_fn", 5),
+            row("Source", "w_fn", 6),
+        ];
+        let listed = vec![
+            row("File", "a.ts", 1),
+            row("File", "a.ts", 2),
+            row("File", "a.ts", 3),
+            row("File", "a.ts", 4),
+            row("File", "a.ts", 5),
+            row("File", "a.ts", 6),
+        ];
+        let minified = format!(
+            "export const START_MARKER = \"{}\"; export function target_feature() {{}}",
+            "x".repeat(230)
+        );
+        let cut = format!(
+            "export const TR_MARKER = \"{}\"; export function run_jobs() {{}} {}",
+            "z".repeat(68),
+            "export function run_job() {}"
+        );
+        let used = format!(
+            "export const U_MARKER = helper_fn; const pad = \"{}\"; {}",
+            "z".repeat(100),
+            "export function helper_fn() {}"
+        );
+        drop_listed_declarations(&mut live, &listed, |file| match file.start_line {
+            Some(1) => Some(minified.clone()),
+            Some(2) => Some("let $el = old_name_v2;".to_string()),
+            Some(4) => Some(cut.clone()),
+            Some(5) => Some(used.clone()),
+            Some(6) => Some("const W_MARKER = w_fn; function w_fn() {}".to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            live.iter()
+                .map(|c| (c.start_line, c.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some(1), "target_feature"),
+                (Some(2), "old_name"),
+                (Some(3), "unread"),
+                (Some(4), "run_job"),
+                (Some(5), "helper_fn")
+            ]
         );
     }
 }

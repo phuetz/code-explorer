@@ -207,6 +207,11 @@ enum Commands {
         /// Zero-based result offset (conflicts with --page and --rerank).
         #[arg(long, conflicts_with_all = ["page", "rerank"])]
         offset: Option<usize>,
+        /// Fingerprint printed with the previous page; required when
+        /// --offset > 0. The page is refused when the result list changed
+        /// since; restart at --offset 0.
+        #[arg(long, requires = "offset")]
+        list_id: Option<String>,
         /// One result per line, with a short source excerpt.
         #[arg(long)]
         compact: bool,
@@ -871,6 +876,7 @@ async fn async_main() -> anyhow::Result<()> {
             file_type,
             page,
             offset,
+            list_id,
             compact,
             include_third_party,
             rerank,
@@ -885,6 +891,7 @@ async fn async_main() -> anyhow::Result<()> {
                     file_type: file_type.as_deref(),
                     page,
                     offset,
+                    list_id: list_id.as_deref(),
                     compact,
                     include_third_party,
                     rerank,
