@@ -66,6 +66,627 @@ pub enum RustCallDecision {
     NotAModule,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) enum FactoryReceiver {
+    Typed {
+        ty: String,
+        at: usize,
+    },
+    Free {
+        name: String,
+        at: usize,
+    },
+    Scoped {
+        path: String,
+        name: String,
+        at: usize,
+    },
+    Method {
+        receiver: Box<FactoryReceiver>,
+        name: String,
+    },
+    Try(Box<FactoryReceiver>),
+    Await(Box<FactoryReceiver>),
+    Shadowed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct FactorySignature {
+    supported: bool,
+    different_constructor_output: bool,
+    is_async: bool,
+    file: String,
+    at: usize,
+    output: Option<String>,
+    wrapper: Option<String>,
+    // The value is a reference or smart pointer to `output`.
+    #[serde(default)]
+    indirect: bool,
+    #[serde(default)]
+    foreign_pointee: bool,
+}
+
+/// Pointers whose `Deref` exposes the pointee's methods on the returned value.
+const DEREF_POINTERS: &[&str] = &[
+    "Box",
+    "Arc",
+    "Rc",
+    "Pin",
+    "Cow",
+    "Ref",
+    "RefMut",
+    "MutexGuard",
+    "RwLockReadGuard",
+    "RwLockWriteGuard",
+    "ManuallyDrop",
+];
+
+fn first_type_argument(generic: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    let arguments = generic.child_by_field_name("type_arguments")?;
+    let mut cursor = arguments.walk();
+    let first = arguments
+        .named_children(&mut cursor)
+        .find(|n| n.kind() != "lifetime");
+    first
+}
+
+/// Strip references and `Deref` pointers; report whether any was stripped.
+fn peel_deref_pointers<'a>(
+    mut node: Option<tree_sitter::Node<'a>>,
+    source: &[u8],
+) -> (Option<tree_sitter::Node<'a>>, bool) {
+    let mut peeled = false;
+    while let Some(current) = node {
+        let pointee = match current.kind() {
+            "reference_type" => current.child_by_field_name("type"),
+            "generic_type"
+                if current
+                    .child_by_field_name("type")
+                    .and_then(|t| t.utf8_text(source).ok())
+                    .and_then(|t| t.rsplit("::").next())
+                    .is_some_and(|t| DEREF_POINTERS.contains(&t)) =>
+            {
+                first_type_argument(current)
+            }
+            _ => break,
+        };
+        node = pointee;
+        peeled = true;
+    }
+    (node, peeled)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Projection {
+    awaited: bool,
+    tried: bool,
+}
+
+enum FactoryMiss {
+    // Lack of coverage must not discard an independently resolved call.
+    Unsupported,
+    // A known signature or binding rules out the historical guess.
+    Incompatible,
+    // The value is a reference or smart pointer to the guessed type: the
+    // guess stands, except for methods the pointer itself provides.
+    Pointer,
+}
+
+/// Methods a `Deref` pointer answers itself (inherent, or from std traits it
+/// implements): `Arc::clone` shadows the pointee's `clone`.
+const POINTER_OWN_METHODS: &[&str] = &[
+    "clone",
+    "clone_from",
+    "clone_into",
+    "to_owned",
+    "deref",
+    "deref_mut",
+    "as_ref",
+    "as_mut",
+    "borrow",
+    "borrow_mut",
+    "fmt",
+    "to_string",
+    "eq",
+    "ne",
+    "partial_cmp",
+    "lt",
+    "le",
+    "gt",
+    "ge",
+    "cmp",
+    "max",
+    "min",
+    "clamp",
+    "hash",
+    "into",
+    "try_into",
+    "type_id",
+    "downcast",
+    "set",
+    "get_ref",
+    "get_mut",
+    "into_ref",
+    "as_deref_mut",
+    "map_unchecked",
+    "map_unchecked_mut",
+    "get_unchecked_mut",
+    "to_mut",
+    "into_owned",
+    "is_borrowed",
+    "is_owned",
+];
+
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FactoryFacts {
+    pub receivers: HashMap<usize, FactoryReceiver>,
+    // IDs can collide (e.g. cfg alternatives or sibling inline modules).
+    // Keep an explicit tombstone for duplicate or unsupported declarations.
+    signatures: HashMap<String, Option<FactorySignature>>,
+    types: HashMap<String, Option<TypeDeclaration>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+enum TypeDeclaration {
+    Concrete { derives_clone: bool },
+    Unsupported,
+}
+
+fn insert_unique<T>(map: &mut HashMap<String, Option<T>>, key: String, value: Option<T>) {
+    map.entry(key)
+        .and_modify(|previous| *previous = None)
+        .or_insert(value);
+}
+
+impl FactoryFacts {
+    pub fn merge(&mut self, other: Self, offset: usize) {
+        self.receivers
+            .extend(other.receivers.into_iter().map(|(i, r)| (i + offset, r)));
+        // Each parse result belongs to a different file.
+        self.signatures.extend(other.signatures);
+        self.types.extend(other.types);
+    }
+
+    pub fn record(&mut self, name: tree_sitter::Node, file: &super::structure::FileEntry) {
+        let Some(item) = name.parent() else { return };
+        let Some(parent) = item.parent() else { return };
+        let bytes = file.content.as_bytes();
+        let text = |n: tree_sitter::Node| n.utf8_text(bytes).ok();
+        let Some(name) = text(name) else { return };
+        let root = parent.kind() == "source_file";
+        match item.kind() {
+            "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item" => {
+                let mut attr = item.prev_named_sibling();
+                let mut clone = false;
+                while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
+                    let compact: String = text(a).unwrap_or("").split_whitespace().collect();
+                    clone |= compact
+                        .strip_prefix("#[derive(")
+                        .and_then(|s| s.strip_suffix(")]"))
+                        .is_some_and(|s| {
+                            s.split(',')
+                                .any(|t| t == "Clone" || t == "std::clone::Clone")
+                        });
+                    attr = a.prev_named_sibling();
+                }
+                insert_unique(
+                    &mut self.types,
+                    format!("{}:{name}", file.path),
+                    Some(
+                        if root && matches!(item.kind(), "struct_item" | "enum_item") {
+                            TypeDeclaration::Concrete {
+                                derives_clone: clone,
+                            }
+                        } else {
+                            TypeDeclaration::Unsupported
+                        },
+                    ),
+                );
+            }
+            "function_item" => {
+                let owner = parent.parent().filter(|n| n.kind() == "impl_item");
+                let owner_node = owner.and_then(|n| n.child_by_field_name("type"));
+                let owner_type = owner_node
+                    .map(|n| n.child_by_field_name("type").unwrap_or(n))
+                    .and_then(text);
+                let key = match owner_type {
+                    Some(ty) => format!("Function:{}:{ty}.{name}", file.path),
+                    None => format!("Function:{}:{name}", file.path),
+                };
+                let supported_impl = owner.is_some_and(|n| {
+                    let implemented_trait = n.child_by_field_name("trait").and_then(text);
+                    (implemented_trait.is_none()
+                        || (name == "clone"
+                            && matches!(
+                                implemented_trait,
+                                Some("Clone" | "std::clone::Clone" | "core::clone::Clone")
+                            )))
+                        && owner_node.is_some_and(|ty| ty.kind() == "type_identifier")
+                        && n.parent().is_some_and(|p| p.kind() == "source_file")
+                });
+                // `Arc<Self>`, `Pin<Box<Self>>`, `&'static Self`: the pointee is
+                // reached through `Deref`, so its type still names the value.
+                let (returned, mut indirect) =
+                    peel_deref_pointers(item.child_by_field_name("return_type"), bytes);
+                // Even outside full signature coverage, a constructor returning
+                // another nominal type contradicts the historical Type::new guess.
+                let nominal_output = returned
+                    .map(|n| n.child_by_field_name("type").unwrap_or(n))
+                    .and_then(text);
+                let different_constructor_output = matches!(name, "new" | "default")
+                    && nominal_output.is_some_and(|ty| ty != "Self" && Some(ty) != owner_type);
+                let mut output = returned;
+                let mut wrapper = None;
+                if let Some(generic) = output.filter(|n| !indirect && n.kind() == "generic_type") {
+                    wrapper = generic
+                        .child_by_field_name("type")
+                        .and_then(text)
+                        .map(str::to_owned);
+                    (output, indirect) = peel_deref_pointers(first_type_argument(generic), bytes);
+                }
+                let output = output
+                    .filter(|n| matches!(n.kind(), "type_identifier" | "scoped_type_identifier"))
+                    .and_then(text)
+                    .and_then(|ty| if ty == "Self" { owner_type } else { Some(ty) });
+                // `Box<Other>`, `Option<Arc<Mutex<Self>>>`: whatever wraps it, the
+                // pointee is not the owner, so the `Type::new` guess is wrong.
+                let foreign_pointee = indirect
+                    && matches!(name, "new" | "default")
+                    && output.is_none_or(|ty| Some(ty) != owner_type);
+                // Only an identifier bound in this signature is opaque. Unrelated
+                // generic parameters do not change a concrete return type.
+                let concrete = output.into_iter().chain(wrapper.as_deref()).all(|ty| {
+                    !super::parsing::generic_in_scope(
+                        item,
+                        ty.split("::").next().unwrap_or(ty),
+                        bytes,
+                    )
+                });
+                insert_unique(
+                    &mut self.signatures,
+                    key,
+                    Some(FactorySignature {
+                        supported: root || supported_impl,
+                        different_constructor_output,
+                        is_async: item.named_children(&mut item.walk()).any(|n| {
+                            n.kind() == "function_modifiers"
+                                && n.children(&mut n.walk()).any(|m| m.kind() == "async")
+                        }),
+                        file: file.path.clone(),
+                        at: item.start_byte(),
+                        output: output.filter(|_| concrete).map(str::to_owned),
+                        wrapper,
+                        indirect,
+                        foreign_pointee,
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn nominal(
+        &self,
+        ws: &RustWorkspace,
+        file: &str,
+        ty: &str,
+        at: usize,
+    ) -> Result<String, FactoryMiss> {
+        let facts = ws.facts_of(file).ok_or(FactoryMiss::Unsupported)?;
+        // Symbol IDs do not encode inline module ownership.
+        if scan::enclosing_inline(&facts.inline_mods, at).is_some() {
+            return Err(FactoryMiss::Unsupported);
+        }
+        let ty = if ty == "Self" {
+            let owner = facts
+                .impls
+                .iter()
+                .find(|imp| imp.start <= at && at < imp.end)
+                .ok_or(FactoryMiss::Unsupported)?;
+            if owner.trait_name.is_some() {
+                return Err(FactoryMiss::Unsupported);
+            }
+            &owner.owner_type
+        } else {
+            ty
+        };
+        let mode = call_mode_at(&facts.test_ranges, Some(at));
+        let (name, files) = if let Some((module, name)) = split_type_tail(ty) {
+            let (locs, ambiguous) = ws.resolve_locations(
+                file,
+                &module,
+                Some(&facts.aliases),
+                Some(at),
+                &facts.inline_mods,
+                mode,
+            );
+            if ambiguous || locs.len() > 1 {
+                return Err(FactoryMiss::Incompatible);
+            }
+            let [Loc::File(path)] = locs.as_slice() else {
+                return Err(FactoryMiss::Unsupported);
+            };
+
+            (name, vec![path.clone()])
+        } else {
+            match facts.factory_binding(ty, at) {
+                FactoryBinding::Ambiguous => return Err(FactoryMiss::Incompatible),
+                FactoryBinding::Glob { nested }
+                    if nested || !self.types.contains_key(&format!("{file}:{ty}")) =>
+                {
+                    return Err(FactoryMiss::Unsupported)
+                }
+                FactoryBinding::Imported(_)
+                    if visible_type_imports(
+                        &facts.type_imports,
+                        ty,
+                        Some(at),
+                        &facts.inline_mods,
+                    )
+                    .is_empty() =>
+                {
+                    return Err(FactoryMiss::Unsupported)
+                }
+                _ => {}
+            }
+            ws.files_for_type_expr(file, ty, &facts, Some(at), mode)
+        };
+        let [file] = files.as_slice() else {
+            return Err(FactoryMiss::Unsupported);
+        };
+        let key = format!("{file}:{name}");
+        match self.types.get(&key) {
+            Some(Some(TypeDeclaration::Concrete { .. })) => Ok(key),
+            Some(None) => Err(FactoryMiss::Incompatible),
+            _ => Err(FactoryMiss::Unsupported),
+        }
+    }
+
+    fn result(
+        &self,
+        ws: &RustWorkspace,
+        id: &str,
+        projection: Projection,
+    ) -> Result<String, FactoryMiss> {
+        let sig = self
+            .signatures
+            .get(id)
+            .ok_or(FactoryMiss::Unsupported)?
+            .as_ref()
+            .ok_or(FactoryMiss::Incompatible)?;
+        if sig.is_async != projection.awaited {
+            return Err(FactoryMiss::Incompatible);
+        }
+        if !sig.supported {
+            return Err(if sig.different_constructor_output {
+                FactoryMiss::Incompatible
+            } else {
+                FactoryMiss::Unsupported
+            });
+        }
+        match sig.wrapper.as_deref() {
+            None if !projection.tried => {}
+            Some(w) if projection.tried => {
+                if !matches!(
+                    w,
+                    "Result"
+                        | "Option"
+                        | "std::result::Result"
+                        | "core::result::Result"
+                        | "std::option::Option"
+                        | "core::option::Option"
+                ) {
+                    return Err(FactoryMiss::Incompatible);
+                }
+                let facts = ws.facts_of(&sig.file).ok_or(FactoryMiss::Unsupported)?;
+                let root = w.split("::").next().unwrap_or(w);
+                if self.types.contains_key(&format!("{}:{root}", sig.file)) {
+                    return Err(FactoryMiss::Incompatible);
+                }
+                match facts.factory_binding(root, sig.at) {
+                    FactoryBinding::Local => {}
+                    FactoryBinding::Imported("std::result::Result" | "core::result::Result")
+                        if w == "Result" => {}
+                    FactoryBinding::Imported("std::option::Option" | "core::option::Option")
+                        if w == "Option" => {}
+                    _ => return Err(FactoryMiss::Incompatible),
+                }
+            }
+            _ => return Err(FactoryMiss::Incompatible),
+        }
+        if sig.indirect {
+            // The pointer's own methods (`Arc::clone`, `Pin::set`...) compete
+            // with the pointee's: no new edge. The historical `Type::new`
+            // guess stands unless the pointee is another type (`Box<Other>`).
+            return Err(if sig.foreign_pointee {
+                FactoryMiss::Incompatible
+            } else {
+                FactoryMiss::Pointer
+            });
+        }
+        self.nominal(
+            ws,
+            &sig.file,
+            sig.output.as_ref().ok_or(FactoryMiss::Incompatible)?,
+            sig.at,
+        )
+        // A declared output that we cannot locate does not justify replacing
+        // it with a constructor's syntactic owner.
+        .map_err(|_| FactoryMiss::Incompatible)
+    }
+
+    fn receiver_type(
+        &self,
+        ws: &RustWorkspace,
+        file: &str,
+        content: &str,
+        expr: &FactoryReceiver,
+        projection: Projection,
+        symbols: &SymbolTable,
+    ) -> Result<String, FactoryMiss> {
+        match expr {
+            FactoryReceiver::Typed { ty, at } if !projection.tried && !projection.awaited => {
+                self.nominal(ws, file, ty, *at)
+            }
+            FactoryReceiver::Await(inner) if !projection.awaited => self.receiver_type(
+                ws,
+                file,
+                content,
+                inner,
+                Projection {
+                    awaited: true,
+                    ..projection
+                },
+                symbols,
+            ),
+            FactoryReceiver::Try(inner) if !projection.tried && !projection.awaited => self
+                .receiver_type(
+                    ws,
+                    file,
+                    content,
+                    inner,
+                    Projection {
+                        tried: true,
+                        ..projection
+                    },
+                    symbols,
+                ),
+            FactoryReceiver::Free { name, at } | FactoryReceiver::Scoped { name, at, .. } => {
+                let path = match expr {
+                    FactoryReceiver::Scoped { path, .. } => path.as_str(),
+                    _ => "",
+                };
+                if !path.is_empty() {
+                    match self.nominal(ws, file, path, *at) {
+                        Ok(ty) => {
+                            return self.result(ws, &format!("Function:{ty}.{name}"), projection)
+                        }
+                        Err(FactoryMiss::Incompatible) => return Err(FactoryMiss::Incompatible),
+                        Err(FactoryMiss::Unsupported | FactoryMiss::Pointer) => {}
+                    }
+                }
+                if is_type_like(path.rsplit("::").next().unwrap_or("")) {
+                    // Inline scopes and re-exports may have an exact associated
+                    // call even when we cannot index the receiver as a nominal type.
+                    // Check its signature before allowing a Type::new fallback.
+                    let decision = ws.decide_at(file, content, path, name, symbols, Some(*at));
+                    let decision = if decision == RustCallDecision::NotAModule {
+                        ws.same_file_target(file, content, path, name, Some(*at), symbols)
+                    } else {
+                        Some(decision)
+                    };
+                    if let Some(RustCallDecision::Link { node_id, .. }) = decision {
+                        match self.signatures.get(&node_id) {
+                            Some(None) => return Err(FactoryMiss::Incompatible),
+                            Some(Some(sig)) if sig.is_async || sig.different_constructor_output => {
+                                return self.result(ws, &node_id, projection)
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Err(FactoryMiss::Unsupported);
+                }
+                let facts = ws.facts_for(file, content);
+                if scan::enclosing_inline(&facts.inline_mods, *at).is_some() {
+                    return Err(FactoryMiss::Unsupported);
+                }
+                if path.is_empty()
+                    && matches!(
+                        facts.factory_binding(name, *at),
+                        FactoryBinding::Glob { .. } | FactoryBinding::Ambiguous
+                    )
+                {
+                    return Err(FactoryMiss::Incompatible);
+                }
+                let id = match ws.decide_at(file, content, path, name, symbols, Some(*at)) {
+                    RustCallDecision::Link { node_id, .. } => node_id,
+                    RustCallDecision::NotAModule
+                        if path.is_empty()
+                            && matches!(
+                                facts.factory_binding(name, *at),
+                                FactoryBinding::Local
+                            ) =>
+                    {
+                        format!("Function:{file}:{name}")
+                    }
+                    _ => return Err(FactoryMiss::Incompatible),
+                };
+                self.result(ws, &id, projection)
+            }
+            FactoryReceiver::Method { receiver, name } => {
+                let ty = self
+                    .receiver_type(ws, file, content, receiver, Projection::default(), symbols)
+                    // A method called on the pointer returns something else.
+                    .map_err(|miss| match miss {
+                        FactoryMiss::Pointer => FactoryMiss::Unsupported,
+                        miss => miss,
+                    })?;
+                let id = format!("Function:{ty}.{name}");
+                if name == "clone"
+                    && !projection.tried
+                    && !projection.awaited
+                    && !self.signatures.contains_key(&id)
+                    && matches!(
+                        self.types.get(&ty),
+                        Some(Some(TypeDeclaration::Concrete {
+                            derives_clone: true
+                        }))
+                    )
+                    && !symbols.lookup_global(name).into_iter().flatten().any(|d| {
+                        // An inherent clone may be defined outside the type's file.
+                        d.node_id.rsplit(':').next() == id.rsplit(':').next()
+                    })
+                {
+                    return Ok(ty);
+                }
+                self.result(ws, &id, projection)
+            }
+            FactoryReceiver::Unknown => Err(FactoryMiss::Unsupported),
+            _ => Err(FactoryMiss::Incompatible),
+        }
+    }
+
+    pub fn decide(
+        &self,
+        ws: &RustWorkspace,
+        call: &super::parsing::ExtractedCall,
+        content: &str,
+        receiver: &FactoryReceiver,
+        symbols: &SymbolTable,
+    ) -> Option<RustCallDecision> {
+        let file = &call.file_path;
+        let ty =
+            match self.receiver_type(ws, file, content, receiver, Projection::default(), symbols) {
+                Ok(ty) => ty,
+                Err(FactoryMiss::Unsupported) => return None,
+                Err(FactoryMiss::Incompatible) => return Some(RustCallDecision::Unresolved),
+                Err(FactoryMiss::Pointer) => {
+                    return POINTER_OWN_METHODS
+                        .contains(&call.called_name.as_str())
+                        .then_some(RustCallDecision::Unresolved)
+                }
+            };
+        let id = format!("Function:{ty}.{}", call.called_name);
+        match self.signatures.get(&id) {
+            Some(Some(signature)) if signature.supported => Some(RustCallDecision::Link {
+                node_id: id,
+                reason: "rust-factory-return".into(),
+            }),
+            Some(None) => Some(RustCallDecision::Unresolved),
+            _ => {
+                // Inherent signature coverage is narrower than method resolution
+                // (e.g. trait methods). Keep the latter when both receivers agree.
+                let previous = call
+                    .receiver_type_name
+                    .as_ref()
+                    .and_then(|name| self.nominal(ws, file, name, call.start_byte?).ok());
+                (previous.as_ref() != Some(&ty)).then_some(RustCallDecision::Unresolved)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Package {
     /// Package name with `-` rewritten to `_` (Rust extern crate name).
@@ -107,7 +728,24 @@ struct PubUse {
 }
 
 #[derive(Debug, Clone)]
+struct FactoryImport {
+    local: String,
+    path: String,
+    block: Option<(usize, usize)>,
+    module: Option<usize>,
+}
+
+enum FactoryBinding<'a> {
+    Local,
+    Imported(&'a str),
+    Glob { nested: bool },
+    Ambiguous,
+}
+
+#[derive(Debug, Clone)]
 struct FileFacts {
+    // Includes external imports and globs which have no indexed location.
+    factory_imports: Vec<FactoryImport>,
     aliases: Vec<Alias>,
     type_imports: Vec<TypeImport>,
     function_imports: Vec<TypeImport>,
@@ -116,6 +754,34 @@ struct FileFacts {
     pub_uses: Vec<PubUse>,
     /// Accolades `#[cfg(test)]` de ce fichier. Un octet dedans est un appel de test.
     test_ranges: Vec<(usize, usize)>,
+}
+
+impl FileFacts {
+    fn factory_binding(&self, name: &str, at: usize) -> FactoryBinding<'_> {
+        let mut path = None;
+        let mut glob = None;
+        for import in &self.factory_imports {
+            if (import.local != name && import.local != "*")
+                || scope_score(import.block, import.module, Some(at), &self.inline_mods).is_none()
+            {
+                continue;
+            }
+            if import.local == "*" {
+                glob = Some(glob.unwrap_or(false) || import.block.is_some());
+            } else if path
+                .replace(import.path.as_str())
+                .is_some_and(|p| p != import.path)
+            {
+                return FactoryBinding::Ambiguous;
+            }
+        }
+        match path {
+            Some(p) => FactoryBinding::Imported(p),
+            None => glob.map_or(FactoryBinding::Local, |nested| FactoryBinding::Glob {
+                nested,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -608,6 +1274,7 @@ impl RustWorkspace {
         self.facts_builds.fetch_add(1, Ordering::SeqCst);
         let (mut inline_mods, impls, blocks) = scan::scan_items(content);
         let test_ranges = scan::cfg_test_ranges(content);
+        let mut factory_imports = Vec::new();
         let mut aliases = Vec::new();
         let mut type_imports = Vec::new();
         let mut function_imports = Vec::new();
@@ -629,6 +1296,12 @@ impl RustWorkspace {
                 if local.is_empty() || path.is_empty() {
                     continue;
                 }
+                factory_imports.push(FactoryImport {
+                    local: local.clone(),
+                    path: path.clone(),
+                    block,
+                    module,
+                });
                 let item = last_segment(&path).to_string();
                 if stmt.is_pub {
                     if item == "*" {
@@ -730,6 +1403,7 @@ impl RustWorkspace {
             }
         }
         FileFacts {
+            factory_imports,
             aliases,
             type_imports,
             function_imports,
