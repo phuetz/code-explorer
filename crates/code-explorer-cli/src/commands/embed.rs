@@ -17,6 +17,8 @@ use code_explorer_search::embeddings::{
     generate_embeddings, save_embeddings, EmbeddingConfig, EmbeddingHeader, EmbeddingStore,
 };
 
+use super::model_fetch;
+
 /// Labels we generate embeddings for — same symbols the FTS indexes plus
 /// DocChunk (GraphRAG). We skip File/Folder/raw structural nodes that BM25
 /// name-indexes but that have no meaningful textual content for embedding.
@@ -40,7 +42,8 @@ const EMBED_LABELS: &[NodeLabel] = &[
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
-    model: &str,
+    fetch_model: bool,
+    model: Option<&str>,
     tokenizer: Option<&str>,
     repo: Option<&str>,
     dim: usize,
@@ -48,6 +51,27 @@ pub async fn run(
     max_tokens: usize,
     no_token_type_ids: bool,
 ) -> Result<()> {
+    if fetch_model {
+        return tokio::task::spawn_blocking(model_fetch::fetch_default).await?;
+    }
+
+    let model_path = match model {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let dir = model_fetch::default_model_dir();
+            let model_path = dir.join(model_fetch::MODEL_NAME);
+            if !model_path.is_file()
+                || (tokenizer.is_none() && !dir.join(model_fetch::TOKENIZER_NAME).is_file())
+            {
+                return Err(anyhow!(
+                    "Default MiniLM-L6-v2 model or tokenizer missing in {}. Run 'code-explorer embed --fetch-model'.",
+                    dir.display()
+                ));
+            }
+            model_path
+        }
+    };
+
     let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
     let storage = repo_manager::get_storage_paths(&repo_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
@@ -59,7 +83,6 @@ pub async fn run(
     }
     let graph = code_explorer_db::snapshot::load_snapshot(&snap)?;
 
-    let model_path = PathBuf::from(model);
     if !model_path.exists() {
         return Err(anyhow!("ONNX model not found at {}", model_path.display()));
     }

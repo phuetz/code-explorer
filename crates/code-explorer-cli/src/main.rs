@@ -226,12 +226,17 @@ enum Commands {
     /// Generate embeddings from the current snapshot and save to
     /// .codeexplorer/embeddings.bin for semantic search fusion.
     #[command(
-        after_help = "Examples:\n  code-explorer embed --model ~/.codeexplorer/models/all-MiniLM-L6-v2/model.onnx"
+        after_help = "Examples:\n  code-explorer embed --fetch-model\n  code-explorer embed\n  code-explorer embed --model /path/to/model.onnx\n\n\
+                      CODE_EXPLORER_MODEL_BASE_URL overrides the download base URL for --fetch-model.\n\
+                      The base must serve onnx/model_quantized.onnx and tokenizer.json with the pinned SHA-256 checksums."
     )]
     Embed {
-        /// Path to the ONNX model (.onnx).
+        /// Install the default MiniLM-L6-v2 model and tokenizer, then exit.
+        #[arg(long, conflicts_with = "model")]
+        fetch_model: bool,
+        /// Path to the ONNX model (default: ~/.codeexplorer/models/all-MiniLM-L6-v2/model.onnx).
         #[arg(short, long)]
-        model: String,
+        model: Option<String>,
         /// Path to tokenizer.json (default: next to the .onnx).
         #[arg(short = 't', long)]
         tokenizer: Option<String>,
@@ -889,6 +894,7 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Embed {
+            fetch_model,
             model,
             tokenizer,
             repo,
@@ -898,7 +904,8 @@ async fn async_main() -> anyhow::Result<()> {
             no_token_type_ids,
         } => {
             commands::embed::run(
-                &model,
+                fetch_model,
+                model.as_deref(),
                 tokenizer.as_deref(),
                 repo.as_deref(),
                 dim,
