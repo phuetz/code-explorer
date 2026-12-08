@@ -290,6 +290,10 @@ non suivies sont incluses ; les fichiers ignorés/exclus restent hors périmètr
 comme lors de l'indexation. Un arbre Git sale peut être frais après
 `analyze --incremental`. Les fichiers hors périmètre ne sont pas comptés.
 
+`status` sort avec le code `0` quand il a rendu un état, y compris `NOT INDEXED`,
+et avec le code `1` si une erreur empêche de lire l’état. Le mode texte indique
+la commande à lancer depuis le dossier affiché pour créer un index.
+
 `query` recherche les noms et descriptions des symboles : le nom exact passe
 en tête, les parties d'identifiant permettent `createDraft` → `handleCreateDraft`.
 Ce n'est pas une recherche garantie de sous-chaînes arbitraires ni de texte

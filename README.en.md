@@ -193,6 +193,10 @@ unreadable manifest, or a failed read, gives a stale state with an unknown count
 excluded files stay out of scope, as during indexing. A dirty Git tree can be
 fresh after `analyze --incremental`. Files out of scope are not counted.
 
+`status` exits with code `0` when it reports a state, including `NOT INDEXED`,
+and with code `1` when an error prevents it from reading the status. Text output
+shows how to create an index from the displayed directory.
+
 `query` searches symbol names and descriptions: the exact name comes first, and
 identifier parts allow `createDraft` → `handleCreateDraft`. It is not a
 guaranteed search for arbitrary substrings or literal text. For relations

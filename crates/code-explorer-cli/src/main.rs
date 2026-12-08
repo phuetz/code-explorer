@@ -147,6 +147,9 @@ enum Commands {
         json: bool,
     },
     /// Show index status for the current directory
+    #[command(
+        after_help = "Exit code 0 when a status is reported, including NOT INDEXED. Exit code 1 when an error prevents reading the status."
+    )]
     Status {
         #[command(flatten)]
         storage: StorageArgs,

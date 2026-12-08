@@ -27,8 +27,15 @@ fn revision_matches_index(
 }
 
 pub fn run(repo: Option<&str>, json: bool, index_storage: &IndexStorage) -> anyhow::Result<()> {
-    let cwd = crate::commands::query_cmd::resolve_repo_path_with(repo, index_storage)?;
-    let storage_paths = index_storage.paths(&cwd)?;
+    let start = super::query_cmd::repo_start(repo)?;
+    let mut cwd = index_storage.resolve_repo_root(&start);
+    let mut storage_paths = index_storage.paths(&cwd)?;
+    // A .git marker fences the index lookup even when it is incomplete.
+    // For an unindexed directory, report the requested path in that case.
+    if cwd != start && !storage_paths.has_index() && !git::is_git_repo(&cwd) {
+        cwd = start;
+        storage_paths = index_storage.paths(&cwd)?;
+    }
     let indexed = storage_paths.has_index();
     if indexed {
         let snapshot = code_explorer_db::snapshot::snapshot_path(&storage_paths.storage_path);
@@ -88,7 +95,7 @@ pub fn run(repo: Option<&str>, json: bool, index_storage: &IndexStorage) -> anyh
     if !indexed {
         println!("  Status: NOT INDEXED");
         println!();
-        println!("Run `code-explorer analyze` to index this repository.");
+        println!("No index found here. From the directory shown above, run `code-explorer analyze .` to create one.");
         return Ok(());
     }
 

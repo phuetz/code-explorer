@@ -1621,14 +1621,17 @@ pub fn resolve_repo_path_with(
     repo: Option<&str>,
     storage: &IndexStorage,
 ) -> anyhow::Result<PathBuf> {
-    let start = match repo {
+    Ok(storage.resolve_repo_root(&repo_start(repo)?))
+}
+
+pub(super) fn repo_start(repo: Option<&str>) -> anyhow::Result<PathBuf> {
+    Ok(match repo {
         Some(r) => {
             let p = Path::new(r);
             p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
         }
         None => std::env::current_dir()?,
-    };
-    Ok(storage.resolve_repo_root(&start))
+    })
 }
 
 #[cfg(test)]

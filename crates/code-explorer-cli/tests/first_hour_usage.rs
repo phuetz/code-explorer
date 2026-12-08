@@ -56,3 +56,26 @@ fn multiple_symbol_names_rank_above_source_files() {
         "expected both function declarations in the first two results, got:\n{result}"
     );
 }
+
+#[test]
+fn status_in_a_plain_directory_explains_how_to_index_it() {
+    let work = workspace();
+    fs::create_dir(work.path().join(".git")).unwrap();
+    let dir = work.path().join("hors-git");
+    fs::create_dir(&dir).unwrap();
+    let output = run(work.path(), &dir, &["status"]);
+    let report = stdout(&output);
+    let canonical = dir.canonicalize().unwrap();
+    assert!(
+        report.contains(&format!("Directory: {}", canonical.display()))
+            && report.contains("No index found here")
+            && report.contains("code-explorer analyze ."),
+        "expected the requested directory and an indexing command, got:\n{report}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout(&run(work.path(), &dir, &["status", "--json"]))).unwrap();
+    assert_eq!(json["directory"].as_str(), canonical.to_str());
+    assert_eq!(json["status"], "NOT INDEXED");
+    let help = stdout(&run(work.path(), &dir, &["status", "--help"]));
+    assert!(help.contains("Exit code 0"), "{help}");
+}
