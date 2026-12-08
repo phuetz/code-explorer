@@ -196,11 +196,26 @@ pub async fn run(
     } else {
         fts_to_candidates(&fused)
     };
-    // A source line supplements the graph when it lacks an exact symbol match.
+    let is_exact_symbol = |candidate: &Candidate, name: &str| {
+        candidate.label != "File" && is_exact_name(&candidate.name, name)
+    };
     let has_exact_symbol = candidates
         .iter()
-        .any(|candidate| candidate.label != "File" && is_exact_name(&candidate.name, query));
-    if !has_exact_symbol && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
+        .any(|candidate| is_exact_symbol(candidate, query));
+    let files_requested = asks_for_files(query);
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let names_only = !rerank
+        && !hybrid_mode
+        && !files_requested
+        && terms.len() > 1
+        && terms.iter().all(|term| {
+            candidates
+                .iter()
+                .any(|candidate| is_exact_symbol(candidate, term))
+        });
+    // A source hit can replace graph rows from the same file. Keep the
+    // declarations when the query explicitly names symbols in the graph.
+    if !(has_exact_symbol || names_only) && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
         let source_matches = source_code_hits(&graph, &repo_path, query, file_type, true);
         if !source_matches.is_empty() {
             let source_paths: HashSet<&str> = source_matches
@@ -238,7 +253,7 @@ pub async fn run(
             ))
         });
     }
-    if asks_for_files(query) {
+    if files_requested {
         distinct_files(&mut candidates);
     }
     if candidates.is_empty() {
@@ -263,8 +278,10 @@ pub async fn run(
         })
     };
     candidates.sort_by_key(|candidate| {
+        let exact = is_exact_name(&candidate.name, query)
+            || names_only && terms.iter().any(|term| is_exact_symbol(candidate, term));
         (
-            !is_exact_name(&candidate.name, query),
+            !exact,
             !include_third_party && is_third_party(&candidate.file_path),
         )
     });
