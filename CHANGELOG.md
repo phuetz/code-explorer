@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Le moteur Cypher en mémoire accepte les groupes parenthésés dans `WHERE`, y compris après `NOT` et dans les combinaisons avec `AND` et `OR`. La profondeur des groupes est limitée à 64 niveaux.
 - Pagination opt-in par `offset` pour les recherches MCP `query`, `search_code` et la commande CLI `query`. Les pages suivantes transmettent l'identifiant de liste fourni par la première page ; si les résultats changent, la continuation est refusée et la recherche reprend à zéro. Les doublons entre déclarations et extraits d'une même ligne sont regroupés.
 - La pagination CLI `--page` affiche aussi cet identifiant et exige `--list-id` après la première page ; une liste ou une taille de page modifiée est refusée au lieu de répéter ou d'omettre des résultats.
 - `query --hybrid --page` classe la même réserve de `max(limit + 1, 20)` résultats fusionnés à chaque page : la page 2 n'est plus refusée avec son propre `--list-id`, et la dernière page signale la borne (`--offset 0` parcourt la liste complète). `query --rerank` n'annonce plus de page suivante et refuse `--page 2`, car le modèle réordonne les candidats à chaque appel.

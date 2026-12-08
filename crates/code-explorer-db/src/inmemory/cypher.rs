@@ -4,6 +4,7 @@
 //! - `MATCH (n:Label) RETURN n`
 //! - `MATCH (n:Label) WHERE n.name = 'value' RETURN n`
 //! - `MATCH (n:Label) WHERE n.name CONTAINS 'text' RETURN n`
+//! - Boolean groups in `WHERE`, with `NOT` before `AND` before `OR`
 //! - `MATCH (n)-[:TYPE]->(m) WHERE n.name = 'foo' RETURN m`
 //! - Projected returns: `RETURN n.name, n.filePath`
 //! - Aggregation: `RETURN count(n)`
@@ -296,6 +297,9 @@ fn read_number(chars: &[char], i: &mut usize) -> Result<Token, String> {
 
 // ─── Parser ─────────────────────────────────────────────────────────────
 
+// Every nested group recurses through the expression parser.
+const MAX_WHERE_GROUP_DEPTH: usize = 64;
+
 /// Parse a Cypher-like query string into a `CypherStatement`.
 pub fn parse(input: &str) -> Result<CypherStatement, DbError> {
     let tokens = tokenize(input).map_err(parse_err)?;
@@ -419,7 +423,7 @@ impl CypherParser {
 
         let where_clause = if self.check_ident("WHERE") {
             self.advance();
-            Some(self.parse_where()?)
+            Some(self.parse_where(0)?)
         } else {
             None
         };
@@ -642,18 +646,18 @@ impl CypherParser {
         Ok((var, label))
     }
 
-    fn parse_where(&mut self) -> Result<WhereExpr, DbError> {
-        let expr = self.parse_where_and()?;
+    fn parse_where(&mut self, group_depth: usize) -> Result<WhereExpr, DbError> {
+        let expr = self.parse_where_and(group_depth)?;
         if self.check_ident("OR") {
             self.advance();
-            let right = self.parse_where()?;
+            let right = self.parse_where(group_depth)?;
             Ok(WhereExpr::Or(Box::new(expr), Box::new(right)))
         } else {
             Ok(expr)
         }
     }
 
-    fn parse_where_and(&mut self) -> Result<WhereExpr, DbError> {
+    fn parse_where_and(&mut self, group_depth: usize) -> Result<WhereExpr, DbError> {
         let negated = if self.check_ident("NOT") {
             self.advance();
             true
@@ -661,7 +665,7 @@ impl CypherParser {
             false
         };
 
-        let mut expr = self.parse_where_atom()?;
+        let mut expr = self.parse_where_atom(group_depth)?;
 
         if negated {
             expr = WhereExpr::Not(Box::new(expr));
@@ -669,14 +673,25 @@ impl CypherParser {
 
         if self.check_ident("AND") {
             self.advance();
-            let right = self.parse_where_and()?;
+            let right = self.parse_where_and(group_depth)?;
             Ok(WhereExpr::And(Box::new(expr), Box::new(right)))
         } else {
             Ok(expr)
         }
     }
 
-    fn parse_where_atom(&mut self) -> Result<WhereExpr, DbError> {
+    fn parse_where_atom(&mut self, group_depth: usize) -> Result<WhereExpr, DbError> {
+        if matches!(self.peek(), Token::LParen) {
+            if group_depth >= MAX_WHERE_GROUP_DEPTH {
+                return Err(parse_err(format!(
+                    "WHERE supports up to {MAX_WHERE_GROUP_DEPTH} nested groups"
+                )));
+            }
+            self.advance();
+            let expr = self.parse_where(group_depth + 1)?;
+            self.expect_token(&Token::RParen)?;
+            return Ok(expr);
+        }
         let var = self.expect_ident()?;
         self.expect_token(&Token::Dot)?;
         let field = self.expect_ident()?;
@@ -2193,6 +2208,43 @@ mod tests {
             .collect();
         assert!(names.contains(&"handleLogin"));
         assert!(names.contains(&"validateToken"));
+    }
+
+    #[test]
+    fn where_parentheses_group_boolean_expressions() {
+        let mut graph = KnowledgeGraph::new();
+        for name in ["a", "b", "c"] {
+            graph.add_node(GraphNode {
+                id: format!("Function:exemple.py:{name}"),
+                label: NodeLabel::Function,
+                properties: NodeProperties {
+                    name: name.into(),
+                    file_path: "exemple.py".into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let indexes = GraphIndexes::build(&graph);
+        let fts = super::super::fts::FtsIndex::new();
+        for (predicate, expected) in [
+            ("(n.name = 'a' OR n.name = 'b')", &["a", "b"][..]),
+            ("n.name = 'a' OR n.name = 'b'", &["a", "b"][..]),
+            (
+                "(n.name = 'a' OR n.name = 'b') AND n.name <> 'b'",
+                &["a"][..],
+            ),
+            ("NOT (n.name = 'a' OR (n.name = 'b'))", &["c"][..]),
+        ] {
+            let query =
+                format!("MATCH (n:Function) WHERE {predicate} RETURN n.name ORDER BY n.name");
+            let statement = parse(&query).expect("WHERE must accept grouped boolean expressions");
+            let rows = execute(&statement, &graph, &indexes, &fts).unwrap();
+            let names: Vec<_> = rows
+                .iter()
+                .map(|row| row["n.name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, expected, "{predicate}");
+        }
     }
 
     #[test]
