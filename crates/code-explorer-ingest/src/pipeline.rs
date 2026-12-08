@@ -22,6 +22,8 @@ pub struct PipelineResult {
     pub graph: KnowledgeGraph,
     /// Files actually passed to tree-sitter in this run.
     pub parsed_files: usize,
+    /// VB6, VBA and Fortran parser diagnostics, including cached diagnostics.
+    pub parse_diagnostics: Vec<(String, String)>,
     pub incremental_fallback: Option<String>,
     pub local_enrichments:
         std::collections::BTreeMap<String, phases::local_enrichment::LocalPhaseStats>,
@@ -50,6 +52,8 @@ pub struct PipelineOptions {
     pub include_generated: bool,
     /// If true and a manifest exists, use incremental indexing instead of full.
     pub incremental: bool,
+    /// Cache directory override for indexing a repository in read-only mode.
+    pub storage_path: Option<std::path::PathBuf>,
     /// If Some, run Phase 8 LLM enrichment with the given config.
     pub llm_enrich: Option<phases::llm_enrichment::LlmEnrichmentConfig>,
     /// Index prose files (Markdown, text, reStructuredText).
@@ -132,6 +136,8 @@ pub(crate) fn run_local_pipeline(
 ) -> Result<PipelineResult, crate::IngestError> {
     let pipeline_start = Instant::now();
     let repo_path_str = repo_path.display().to_string();
+    let default_storage = repo_path.join(".codeexplorer");
+    let storage_path = options.storage_path.as_deref().unwrap_or(&default_storage);
     let mut phase_timings: Vec<PhaseTiming> = Vec::new();
 
     // Helper to send progress
@@ -236,11 +242,13 @@ pub(crate) fn run_local_pipeline(
     // Phase 2: Parsing - extract symbols from AST
     send_progress(PipelinePhase::Parsing, 0.0, "Parsing files...");
     let phase_start = Instant::now();
+    let mut java_files = std::collections::HashMap::new();
     let (extracted, parsed_files, incremental_fallback) = phases::parsing::parse_files_cached(
         &mut graph,
         &file_entries,
-        &repo_path.join(".codeexplorer"),
+        storage_path,
         options.incremental && !options.force,
+        &mut java_files,
     )?;
 
     // Phase 2b: Detect component libraries from .csproj project files.
@@ -330,7 +338,7 @@ pub(crate) fn run_local_pipeline(
     // Phase 4: Call resolution
     send_progress(PipelinePhase::Calls, 0.0, "Resolving calls...");
     let phase_start = Instant::now();
-    phases::calls::resolve_calls(
+    phases::calls::resolve_calls_prepared(
         &mut graph,
         &extracted,
         &symbol_table,
@@ -341,6 +349,7 @@ pub(crate) fn run_local_pipeline(
         &module_alias_map,
         &file_entries,
         repo_path,
+        java_files,
     )?;
     // Safety net: re-point any CALLS edge whose source node doesn't exist to its File
     // node (keeps best-effort source attribution, e.g. C/C++, from leaving orphan edges).
@@ -391,7 +400,7 @@ pub(crate) fn run_local_pipeline(
     // neighbors, as well as neighbors stored with the previous artifacts.
     let phase_start = Instant::now();
     let mut local_enrichment = phases::local_enrichment::LocalEnrichment::new(
-        &repo_path.join(".codeexplorer"),
+        storage_path,
         &file_entries,
         options.incremental && !options.force,
     );
@@ -628,6 +637,7 @@ pub(crate) fn run_local_pipeline(
     Ok(PipelineResult {
         graph,
         parsed_files,
+        parse_diagnostics: extracted.legacy.diagnostics,
         incremental_fallback,
         local_enrichments: local_enrichment.counts,
         repo_path: repo_path_str,

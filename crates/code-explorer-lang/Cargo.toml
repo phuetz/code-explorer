@@ -12,6 +12,8 @@ description = "Language providers, tree-sitter queries, and type extractors for 
 [dependencies]
 code-explorer-core.workspace = true
 tree-sitter.workspace = true
+tree-sitter-c-sharp.workspace = true
+streaming-iterator.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

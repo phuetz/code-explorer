@@ -3,6 +3,36 @@
 All notable changes to Code Explorer are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- Pagination opt-in par `offset` pour les recherches MCP `query`, `search_code` et la commande CLI `query`. Les pages suivantes transmettent l'identifiant de liste fourni par la première page ; si les résultats changent, la continuation est refusée et la recherche reprend à zéro. Les doublons entre déclarations et extraits d'une même ligne sont regroupés.
+- La pagination CLI `--page` affiche aussi cet identifiant et exige `--list-id` après la première page ; une liste ou une taille de page modifiée est refusée au lieu de répéter ou d'omettre des résultats.
+- `query --hybrid --page` classe la même réserve de `max(limit + 1, 20)` résultats fusionnés à chaque page : la page 2 n'est plus refusée avec son propre `--list-id`, et la dernière page signale la borne (`--offset 0` parcourt la liste complète). `query --rerank` n'annonce plus de page suivante et refuse `--page 2`, car le modèle réordonne les candidats à chaque appel.
+- Pour `search_code`, la recherche hybride garde d'abord toutes les correspondances textuelles (BM25, nom, puis texte littéral si rien d'autre ne correspond), ajoute ensuite au plus 20 voisins sémantiques marqués `matchType: "semantic"` et indique si elle a réellement été utilisée. En pagination, `total` compte ces seuls résultats et non plus tout l'index de vecteurs.
+
+## [0.2.3] - 2026-11-28
+
+### Interfaces et documentation
+
+- Pages de présentation : navigation vers les fonctionnalités et lien de licence corrigés, contrôle des liens locaux ajouté.
+- `setup` signale sa dépréciation et indique les commandes `mcp-install` pour VS Code et Cursor.
+
+### Analyse et fiabilité
+
+- Rust suit les retours de fabriques vers les variables locales et les appels chaînés, y compris après `?` et `clone()` lorsque le type est établi ; une variable reçue par `Box`, `Arc`, `Rc`, `Pin` ou une référence garde le type pointé, sauf pour les méthodes du pointeur lui-même ; une borne générique n'est plus prise pour un paramètre, et un nom masqué par une fermeture ou un motif reste sans arête.
+- `code-explorer embed --fetch-model` installe MiniLM-L6-v2 ONNX et son tokenizer après vérification SHA-256. `embed` utilise le modèle local par défaut quand il est installé.
+- La résolution Java suit les méthodes de la classe courante, des classes englobantes et des supertypes indexés. Elle couvre aussi les receveurs de type déclaré et les imports explicites, y compris statiques. Les règles de visibilité des méthodes et des types membres s’appliquent dans le contexte de chaque déclaration.
+- Les signatures Java sont comparées après effacement. Le rang des tableaux est lu dans l’arbre syntaxique, y compris les crochets annotés, commentés ou placés après le nom. `int... parts`, `int @Mark ... parts` et `int @Mark [] parts` ont le même type effacé. Une annotation avant `...` conserve l’arité variable et les autres méthodes du fichier restent accessibles. La méthode concrète héritée de la superclasse l’emporte sur une méthode d’interface par défaut de même signature. Un supertype extérieur peut laisser une arête candidate à 0,5. Les surcharges compatibles de plusieurs fichiers et certaines redéfinitions après substitution générique restent sans arête. Les limites figurent dans le README et les résultats d’impact CLI et MCP en signalent l’incomplétude.
+- Sur Spring Petclinic, Gson et Apache Commons Lang 3.14.0, respectivement 13, 894 et 298 arêtes de la 0.2.2 confirmées par javac restent absentes. Sur cinq tours alternés sous Linux, le CPU utilisateur médian de Commons Lang varie de −56,7 % à quatre threads et de −61,8 % à vingt-quatre threads. Sur une classe de 4 000 méthodes, il passe de 0,23 à 0,25 s (+8,7 %).
+- Extraction DOCX : conservation des entités XML dans le texte et les passages colorés.
+- Diagnostic explicite quand le chemin temporaire empêche Chromium de créer sa socket.
+
+### Distribution et sécurité
+
+- Mise à jour des dépendances de lecture XML et de transport TLS ; inventaire et notices associés actualisés.
+- Version du greffon contrôlée, guide inclus dans les archives et chemins de construction complets vérifiés.
+- Réparation des harnais de sécurité et d’export HTML ; synchronisation des compétences vérifiée en CI.
+
 ## [0.2.2] - 2026-11-16
 
 ### Analyse et recherche

@@ -1,0 +1,13 @@
+[package]
+name = "tree-sitter-cobol"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Pinned IBM Enterprise COBOL grammar, with Code Explorer Rust bindings"
+repository = "https://github.com/Spantree/tree-sitter-cobol-enterprise"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

@@ -1294,13 +1294,10 @@ pub(crate) fn load_llm_config_checked() -> Result<Option<LlmConfig>, String> {
         let config_path = std::path::Path::new(candidate)
             .join(".codeexplorer")
             .join("chat-config.json");
-        if config_path.exists() {
-            let content = std::fs::read_to_string(&config_path)
-                .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
-            let content = content.trim_start_matches('\u{feff}');
-            return serde_json::from_str(content)
-                .map(|config| Some(hydrate_api_key_from_env(config)))
-                .map_err(|e| format!("cannot parse {}: {e}", config_path.display()));
+        match code_explorer_core::secret_store::chat_config::read(&config_path) {
+            Ok(config) => return Ok(Some(hydrate_api_key_from_env(config))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot load {}: {e}", config_path.display())),
         }
     }
 

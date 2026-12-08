@@ -198,7 +198,7 @@ pub async fn user_bundle_import(
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         // Reject any path traversal attempt.
         if name.contains("..") || name.starts_with('/') || name.contains('\\') {
             skipped += 1;

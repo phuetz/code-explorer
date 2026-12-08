@@ -61,6 +61,7 @@ pub(super) fn process_razor_extras(
                     raw_import_path: directive.value.clone(),
                     binding_text: None,
                     language: "razor".to_string(),
+                    type_only: false,
                 });
             }
             "inject" => {
@@ -71,6 +72,7 @@ pub(super) fn process_razor_extras(
                         raw_import_path: format!("@inject {}", directive.value),
                         binding_text: None,
                         language: "razor".to_string(),
+                        type_only: false,
                     });
                 }
             }
@@ -80,6 +82,7 @@ pub(super) fn process_razor_extras(
                     raw_import_path: directive.value.clone(),
                     binding_text: None,
                     language: "razor".to_string(),
+                    type_only: false,
                 });
             }
             "inherits" => {
@@ -110,6 +113,7 @@ pub(super) fn process_razor_extras(
                     raw_import_path: directive.value.clone(),
                     binding_text: None,
                     language: "razor".to_string(),
+                    type_only: false,
                 });
             }
             "namespace" => {
@@ -118,6 +122,7 @@ pub(super) fn process_razor_extras(
                     raw_import_path: directive.value.clone(),
                     binding_text: None,
                     language: "razor".to_string(),
+                    type_only: false,
                 });
             }
             _ => {}

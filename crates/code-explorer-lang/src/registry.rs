@@ -23,6 +23,9 @@ pub fn get_provider(lang: SupportedLanguage) -> &'static dyn LanguageProvider {
         SupportedLanguage::Kotlin => &KotlinProvider,
         SupportedLanguage::Swift => &SwiftProvider,
         SupportedLanguage::Razor => &RazorProvider,
+        SupportedLanguage::Vb6 => &legacy::VB6,
+        SupportedLanguage::Fortran => &legacy::FORTRAN,
+        SupportedLanguage::Cobol => &CobolProvider,
     }
 }
 

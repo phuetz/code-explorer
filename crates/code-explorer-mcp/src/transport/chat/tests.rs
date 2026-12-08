@@ -304,8 +304,9 @@ async fn every_published_mcp_tool_is_callable_in_chat_scope() {
             );
             assert_ne!(result["result"]["isError"], true, "{name}: {result}");
         }
-        assert_eq!(tools.len(), if all_tools { 11 } else { 7 });
-        for name in ["find_cycles", "get_complexity", "list_endpoints", "path"] {
+        assert_eq!(tools.len(), if all_tools { 11 } else { 8 });
+        assert!(tools.iter().any(|tool| tool["name"] == "path"));
+        for name in ["find_cycles", "get_complexity", "list_endpoints"] {
             assert_eq!(tools.iter().any(|tool| tool["name"] == name), all_tools);
             if !all_tools {
                 let payload = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
@@ -712,17 +713,29 @@ async fn model_selection_is_allowlisted_and_request_local() {
             StatusCode::BAD_REQUEST
         );
     }
-    assert!(app
+    let response = app
         .clone()
         .oneshot(request(
             "POST",
             "/api/llm-config",
-            r#"{"provider":"alternate","model":"approved"}"#
+            r#"{"provider":"alternate","model":"approved"}"#,
         ))
         .await
-        .unwrap()
-        .status()
-        .is_success());
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let selected: Value = serde_json::from_str(&body(response).await).unwrap();
+    assert_eq!(selected["provider"], "alternate");
+    assert_eq!(selected["model"], "approved");
+    let rejected = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/llm-config",
+            r#"{"provider":"alternate","model":"unapproved"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     let current: Value = serde_json::from_str(
         &body(
             app.oneshot(request("GET", "/api/llm-config", ""))
@@ -735,6 +748,76 @@ async fn model_selection_is_allowlisted_and_request_local() {
     assert_eq!(
         current["provider"], "ollama",
         "one user's selection must not change the server default"
+    );
+    assert_eq!(current["model"], Provider::ollama().model);
+}
+
+#[tokio::test]
+async fn model_selection_does_not_redirect_another_clients_chat() {
+    let (_dir, mut state) = fixture();
+    let (observed_tx, mut observed_rx) = mpsc::unbounded_channel();
+    let provider_app = Router::new().route(
+        "/chat/completions",
+        post(move |Json(payload): Json<Value>| {
+            let observed_tx = observed_tx.clone();
+            async move {
+                observed_tx
+                    .send(payload["model"].as_str().unwrap().to_owned())
+                    .unwrap();
+                ([("content-type", "text/event-stream")], "data: [DONE]\n\n")
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, provider_app).await.unwrap() });
+    let mut primary = Provider::ollama();
+    primary.base_url = url;
+    primary.model = "default-model".into();
+    let mut alternate = primary.clone();
+    alternate.id = "alternate".into();
+    alternate.model = "approved".into();
+    *state.active.lock().await = primary.clone();
+    state.providers = Arc::new(vec![primary, alternate]);
+    let app = router(state);
+
+    // Client B validates a different profile after client A has opened the chat.
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/llm-config",
+            r#"{"provider":"alternate","model":"approved"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for payload in [
+        r#"{"question":"Where is route?"}"#,
+        r#"{"question":"Where is route?","selection":{"provider":"alternate","model":"approved"}}"#,
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("POST", "/api/chat", payload))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        body(response).await;
+    }
+    let first = tokio::time::timeout(Duration::from_secs(2), observed_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(2), observed_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    server.abort();
+    assert_eq!(first, "default-model", "client A must keep its provider");
+    assert_eq!(
+        second, "approved",
+        "client B must use its selected provider"
     );
 }
 

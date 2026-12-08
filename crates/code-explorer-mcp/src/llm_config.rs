@@ -64,38 +64,65 @@ pub fn load_llm_config() -> Option<LlmConfig> {
 /// This is used when editing the local config so a blank API key field in the
 /// UI does not accidentally persist an environment variable value back to disk.
 pub fn load_llm_config_raw() -> Option<LlmConfig> {
-    for p in config_path_candidates() {
-        if p.exists() {
-            if let Ok(raw) = std::fs::read_to_string(&p) {
-                let raw = raw.trim_start_matches('\u{feff}');
-                if let Ok(cfg) = serde_json::from_str::<LlmConfig>(raw) {
-                    return Some(cfg);
-                }
-            }
+    stored_configs().find_map(Result::ok)
+}
+
+// A validated form can repair malformed JSON. An I/O error still stops the write.
+pub(crate) fn load_llm_config_raw_checked() -> io::Result<Option<LlmConfig>> {
+    match stored_configs().next().transpose() {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(None)
         }
+        result => result,
     }
-    None
+}
+
+fn stored_configs() -> impl Iterator<Item = io::Result<LlmConfig>> {
+    config_path_candidates().into_iter().filter_map(|p| {
+        match code_explorer_core::secret_store::chat_config::read(&p) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            result => Some(result),
+        }
+    })
 }
 
 pub fn save_llm_config(config: &LlmConfig) -> io::Result<PathBuf> {
+    save_llm_config_update(config, false)
+}
+
+pub(crate) fn save_llm_config_update(
+    config: &LlmConfig,
+    preserve_key: bool,
+) -> io::Result<PathBuf> {
     let path = default_config_path().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "Impossible de trouver le dossier utilisateur pour ~/.codeexplorer/chat-config.json",
         )
     })?;
-    save_llm_config_at(&path, config)?;
+    write_llm_config(&path, config, preserve_key)?;
     Ok(path)
 }
 
 pub fn save_llm_config_at(path: &Path, config: &LlmConfig) -> io::Result<()> {
-    // The file holds the provider API key in clear text: keep it owner-only.
-    if let Some(parent) = path.parent() {
-        code_explorer_core::secret_store::create_private_dir_all(parent)?;
-    }
+    write_llm_config(path, config, false)
+}
+
+fn write_llm_config(path: &Path, config: &LlmConfig, preserve_key: bool) -> io::Result<()> {
+    use code_explorer_core::secret_store::chat_config;
     let raw = serde_json::to_string_pretty(config)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    code_explorer_core::secret_store::write_private_file(path, format!("{raw}\n").as_bytes())
+    let write = if preserve_key {
+        chat_config::write_preserving_key
+    } else {
+        chat_config::write
+    };
+    write(path, format!("{raw}\n").as_bytes())
 }
 
 fn config_path_candidates() -> Vec<PathBuf> {

@@ -1,6 +1,6 @@
 # Code Explorer
 
-Version 0.2.2 · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
+Version 0.2.3 · [English](README.en.md) · [Guide d’installation](INSTALLATION.md) · [Site français](docs/index.fr.html)
 
 Code Explorer construit une carte locale d’un dépôt : fichiers, symboles, imports,
 appels et héritage. Sa CLI et son serveur MCP permettent de chercher une définition,
@@ -38,10 +38,42 @@ version :
 | Lien d’import fichier → fichier via un espace de noms PSR-4 | PHP |
 | Imports par paquet ou espace de noms (sans lien fichier → fichier) | Kotlin, Go, C#, Swift : l’appel reste résolu |
 
+Pour Java, `impact` peut relier un appel à la classe courante, à une classe englobante ou à un supertype indexé, y compris dans une lambda, une classe anonyme, un record ou un enum. Il reconnaît aussi les appels sur une classe du même paquet ou importée explicitement, sur un paramètre, une variable locale ou un champ de type déclaré, ainsi que les imports statiques explicites. Une méthode privée, une méthode statique d’interface ou une méthode de visibilité de paquet vue depuis un autre paquet ne se transmet pas à la sous-classe. Un import statique explicite de même nom peut alors s’appliquer.
+
+Le résolveur compare les types de paramètres après effacement dans le contexte de chaque déclaration. Pour les tableaux, il lit le type d’élément et le nombre de dimensions dans l’arbre syntaxique. `int... parts`, `int @Mark ... parts`, `int @Mark [] parts`, `int /* commentaire */ [] parts` et `int parts[]` désignent tous un paramètre `int[]`. Une annotation avant les points de suspension conserve l’arité variable. Lorsque la classe de `checkout` hérite de la méthode concrète `Grand.cost` et d’une méthode par défaut `Discount.cost` de même signature, son appel non qualifié `cost(new int[]{3})` relie `checkout` à `Grand.cost`. Un rang de tableau différent ou deux types `Arg` de paquets différents donnent des surcharges distinctes. Face à une méthode de superclasse abstraite et à une méthode par défaut de même signature, le résolveur s’abstient. Il tient aussi compte de la visibilité des types membres hérités pour identifier les paramètres. Si la liste de paramètres d’une méthode reste illisible, le résolveur s’abstient de choisir une déclaration concurrente de ce nom.
+
+Pour un appel non qualifié ou sur `this`, une cible peut rester candidate à la confiance 0,5 quand un supertype extérieur au dépôt pourrait déclarer une autre méthode ou changer le sens d’un type de paramètre. Les cibles de méthode établies par ce résolveur portent la confiance 0,85.
+
+Limites connues pour Java :
+
+- les surcharges d’un même fichier forment un seul nœud : `impact` sur l’une compte les appelants de toutes ; si plusieurs types du fichier déclarent ce nom, le résolveur s’abstient ;
+- le résolveur s’abstient quand plusieurs fichiers restent compatibles avec le nom, l’arité et la forme de l’appel après examen des redéfinitions ;
+- la redéfinition d’une méthode d’une superclasse générique après substitution de son argument de type n’est pas reconnue : avec `class App extends Base<String>`, `total(String)` redéfinit `total(T)` pour javac, mais Code Explorer y voit deux surcharges et l’appel `total("article")` reste sans arête ;
+- aucune arête n’est créée pour un receveur `var`, `new X().m()`, un appel chaîné (`get().m()`), un receveur de type générique, une variable de motif, de `catch` ou de ressource, un paramètre de lambda, un accesseur implicite de record, ni une méthode portant le nom d’une méthode d’`Object` ou d’`Enum` appelée avec des arguments ;
+- un appel qualifié (`Classe.m()`, `champ.m()`, `paramètre.m()`) n’a d’arête que dans une classe de premier niveau, éventuellement dans une de ses lambdas, qui n’implémente aucune interface et dont la superclasse éventuelle est une classe du dépôt sans parent ; il reste sans arête dans une classe imbriquée ou anonyme, un enum, un record, une interface, ou dans un fichier qui contient un import étoile.
+
+Un résultat nul ne garantit donc pas l’absence d’appelants.
+
+Par rapport à la 0.2.2, la résolution Java est plus stricte et des appels que la 0.2.2 reliait restent sans arête. Sur trois dépôts mesurés le 30 novembre 2026, le nombre d’arêtes d’appel passe de 97 à 163 (Spring Petclinic), de 5 231 à 3 924 (Gson) et de 5 079 à 6 914 (Apache Commons Lang 3.14.0) ; parmi les arêtes de la 0.2.2 qui disparaissent, 13, 894 et 298 visaient la méthode que javac appelle réellement. Sur ces trois dépôts, aucune arête de la résolution Java ne pointe vers un autre fichier que celui de la méthode appelée selon javac.
+
+Le banc Linux du 1er décembre 2026 compare cinq indexations complètes par version, en alternant leur ordre et en excluant l’historique Git. Les quatre threads utilisent les mêmes quatre cœurs pour les deux binaires. Les valeurs sont des médianes sur ce poste partagé.
+
+| Charge | Threads | CPU utilisateur 0.2.2 → 0.2.3 | Pic de mémoire résidente 0.2.2 → 0.2.3 |
+|---|---:|---:|---:|
+| Classe de 4 000 méthodes | 4 | 0,23 → 0,25 s (+8,7 %) | 69,7 → 77,0 Mio |
+| Apache Commons Lang 3.14.0 | 4 | 3,19 → 1,38 s (−56,7 %) | 182,6 → 179,7 Mio |
+| Apache Commons Lang 3.14.0 | 24 | 7,51 → 2,87 s (−61,8 %) | 229,6 → 218,9 Mio |
+
+Le binaire Linux examiné lors de la recette exige GLIBC 2.39 ou plus ; le binaire produit par la CI doit être vérifié séparément.
+
 Razor : la page est indexée, mais un appel d’une vue `.cshtml` vers une méthode
 C# n’est pas encore relié. Pour ASP.NET, Code Explorer relève aussi contrôleurs,
-vues, routes, `Web.config` et modèles EDMX. VB6, Fortran et COBOL ne font pas
-partie de cette version.
+vues, routes, `Web.config` et modèles EDMX.
+
+Le [support expérimental du COBOL en format fixe](docs/COBOL_PROTOTYPE.md)
+indexe les programmes, leurs paragraphes, des appels et les liens vers les copybooks.
+Le [support expérimental de VB6, VBA et Fortran](docs/VB6_FORTRAN.md) indexe
+les déclarations et résout les liens dont la portée est établie.
 
 ## Installer la CLI
 
@@ -138,12 +170,14 @@ code-explorer mcp-install --scope project
 ```
 
 Ou configurer son client MCP pour lancer `code-explorer mcp` en stdio. Le catalogue
-par défaut contient `list_repos`, `query`, `context`, `impact`, `cypher`, `search_code`
-et `read_file`. `mcp --all-tools` active les outils d’analyse supplémentaires.
+par défaut contient `list_repos`, `query`, `context`, `impact`, `path`, `cypher`,
+`search_code` et `read_file`. `mcp --all-tools` active les outils d’analyse supplémentaires.
 L’intégration installée appartient au dépôt et doit être relue avant commit.
 Voir [le guide d’intégration](docs/agent-install.md).
 
 ## Ce que l’on peut vérifier
+
+Pour les tests Rust depuis des sources neuves, voir [Tester le projet](docs/testing.md).
 
 - Définitions et relations : `query`, `context`, `impact`, `cypher`.
 - Santé de l’index : `status` et `doctor . --json`.
@@ -173,7 +207,7 @@ Le [banc des appelants Go](docs/bench/ollama-callers.md) fournit un corpus épin
 un oracle et les commandes de comptage. Le [résultat versionné](docs/bench/ollama-callers-results.json)
 compare une seule question sur Ollama :
 
-| Texte compté | 0.2.1 | 0.3.0 | Unité |
+| Texte compté | 0.2.1 historique | 0.3.0 historique | Unité |
 |---|---:|---:|---|
 | Réponse MCP `context` | 2 071 | 3 739 | jetons `o200k_base` |
 | Réponse CLI `context` | 403 | 1 890 | jetons `o200k_base` |
@@ -193,6 +227,20 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
 
 ## Limites connues
 
+- Pour les commentaires indexés, commencer la requête par un marqueur majuscule :
+  `code-explorer query "TODO FIXME authentification"`. Les marqueurs sont combinés
+  par OU ; les autres mots filtrent le texte ou le chemin. `--limit`, `--page` et
+  `--file-type` s’appliquent. Les commentaires ordinaires sans TODO/FIXME/HACK/XXX
+  ne constituent pas un index plein texte ; relancer `analyze` après modification.
+- Pour les pages suivantes de `query`, reprendre le `--list-id` affiché avec
+  `--page` et conserver la même valeur de `--limit`. Si la liste ou la taille de
+  page change, la commande refuse la continuation ; relancer depuis la première
+  page. Le parcours `--offset` accepte une taille de page variable.
+- Avec `--hybrid`, les pages `--page` parcourent les `max(limit + 1, 20)`
+  premiers résultats fusionnés (deux pages avec `--limit 10`) ; la dernière page
+  le signale, et `--offset 0` parcourt la liste complète. `--rerank` n’affiche
+  qu’une page, car le modèle réordonne à chaque appel : augmenter `--limit`
+  (50 au plus) ou relancer sans `--rerank` pour paginer.
 - Les fonctions lexicales sont locales ; `ask`, l’enrichissement et le reranking
   peuvent transmettre des données au fournisseur configuré. Ils sont facultatifs.
 - L’impact est celui des relations indexées. L’expansion des propriétaires est

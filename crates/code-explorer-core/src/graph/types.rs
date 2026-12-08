@@ -456,6 +456,10 @@ pub struct NodeProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<SupportedLanguage>,
 
+    /// SHA-256 of the text used to index this File node and its symbols.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexed_source_hash: Option<String>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_exported: Option<bool>,
     /// Syntactic test attribute or enclosing test module/class.

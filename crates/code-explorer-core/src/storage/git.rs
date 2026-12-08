@@ -118,18 +118,28 @@ pub fn commit_exists(repo_path: &Path, commit: &str) -> bool {
 /// Check tracked and untracked changes, excluding the generated root index.
 /// `None` means Git could not determine the status.
 pub fn has_uncommitted_changes(repo_path: &Path) -> Option<bool> {
-    command(repo_path)
-        .args([
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            "--",
-            ".",
-            ":(exclude).codeexplorer",
-        ])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| !output.stdout.is_empty())
+    has_uncommitted_changes_with_locks(repo_path, true)
+}
+
+pub fn has_uncommitted_changes_with_locks(
+    repo_path: &Path,
+    allow_optional_locks: bool,
+) -> Option<bool> {
+    let mut git = command(repo_path);
+    if !allow_optional_locks {
+        git.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    git.args([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        ".",
+        ":(exclude).codeexplorer",
+    ])
+    .output()
+    .ok()
+    .filter(|output| output.status.success())
+    .map(|output| !output.stdout.is_empty())
 }

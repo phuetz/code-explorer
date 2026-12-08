@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use tracing::{info, warn};
@@ -11,7 +11,9 @@ use tracing::{info, warn};
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::impact::{analyze_impact_with_options, ImpactNode, ImpactOptions};
-use code_explorer_core::storage::repo_manager::{self, registry_entry_id, RegistryEntry};
+use code_explorer_core::storage::repo_manager::{
+    self, registry_entry_id, IndexStorage, RegistryEntry,
+};
 use code_explorer_db::inmemory::cypher::GraphIndexes;
 use code_explorer_db::inmemory::fts::{fts_result_to_json, FtsIndex, FtsResult};
 use code_explorer_db::pool::ConnectionPool;
@@ -19,6 +21,7 @@ use code_explorer_db::query;
 use code_explorer_git::coupling::CouplingError;
 use code_explorer_git::hotspots::HotspotError;
 use code_explorer_git::ownership::OwnershipError;
+use code_explorer_ingest::phases::parsing::context_source;
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::embeddings::{
     generate_embeddings, load_embeddings, search_semantic, EmbeddingConfig,
@@ -37,6 +40,8 @@ pub type RepoIndexes = (
     Arc<FtsIndex>,
 );
 
+const MAX_EDGES_PER_DIRECTION: usize = 1000;
+
 /// Local MCP backend: manages connections and dispatches tool calls.
 pub struct LocalBackend {
     /// HTTP chat mode never follows the global registry or discovers other repos.
@@ -47,6 +52,7 @@ pub struct LocalBackend {
     all_tools: bool,
     pool: ConnectionPool,
     registry: Vec<RegistryEntry>,
+    index_storage: IndexStorage,
     /// Registry file this backend mirrors. Overridable so tests (and embedders)
     /// can point at a sandbox registry without touching process-wide env vars.
     registry_path: PathBuf,
@@ -69,6 +75,31 @@ pub struct LocalBackend {
     /// Sources already compared with each repository's manifest, so repeated
     /// queries on a clean index only stat files instead of re-hashing them.
     verified_sources: HashMap<PathBuf, code_explorer_ingest::freshness::VerifiedSources>,
+    /// Turns a hybrid search query into a vector. Real ONNX inference in
+    /// production; tests substitute a deterministic function.
+    query_embedder: QueryEmbedder,
+}
+
+/// Query-to-vector function used by hybrid `search_code`.
+type QueryEmbedder = fn(&str, &EmbeddingConfig) -> Vec<f32>;
+
+fn embed_query(query: &str, config: &EmbeddingConfig) -> Vec<f32> {
+    generate_embeddings(&[query.to_string()], config)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Semantic neighbours that hybrid `search_code` adds after the lexical
+/// matches. Bounded so that `total` counts candidates, not the vector index.
+const HYBRID_SEMANTIC_NEIGHBORS: usize = 20;
+
+/// Hybrid fusion outcome. `lexical` holds exactly the BM25 hits, reordered by
+/// their combined rank; `neighbors` holds semantic-only hits, best first.
+struct HybridOutcome {
+    lexical: Vec<FtsResult>,
+    neighbors: Vec<FtsResult>,
+    applied: bool,
 }
 
 #[derive(Default)]
@@ -128,6 +159,86 @@ fn clamp_limit(raw: Option<u64>, default: usize, max: usize) -> usize {
     raw.map(|v| v as usize).unwrap_or(default).clamp(1, max)
 }
 
+fn requested_offset(args: &Value, tool: &str) -> Result<Option<usize>> {
+    match args.get("offset") {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| *n <= 1_000_000)
+            .map(|n| Some(n as usize))
+            .ok_or_else(|| McpError::InvalidArguments {
+                tool: tool.into(),
+                reason: "offset must be an integer between 0 and 1000000".into(),
+            }),
+    }
+}
+
+/// Fingerprint of a complete ordered result list. Pages of one walk share it;
+/// a different value means the list changed (sources edited, index rebuilt).
+fn list_fingerprint<I, S>(identities: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for identity in identities {
+        hasher.update(identity.as_ref().as_bytes());
+        hasher.update([0]);
+    }
+    hasher.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Refuse a page whose list no longer matches the `list_id` of the previous
+/// page, so that a walk never repeats or skips results silently. Every page
+/// after the first must carry it: a bare offset cannot detect a changed list.
+fn check_list_id(args: &Value, tool: &str, offset: usize, actual: &str) -> Result<()> {
+    let Some(value) = args.get("list_id") else {
+        if offset == 0 {
+            return Ok(());
+        }
+        return Err(McpError::InvalidArguments {
+            tool: tool.into(),
+            reason: "offset > 0 requires list_id from the previous page's _meta.list_id; start at offset 0".into(),
+        });
+    };
+    let expected = value.as_str().ok_or_else(|| McpError::InvalidArguments {
+        tool: tool.into(),
+        reason: "list_id must be the string returned in _meta.list_id".into(),
+    })?;
+    if expected == actual {
+        return Ok(());
+    }
+    Err(McpError::InvalidArguments {
+        tool: tool.into(),
+        reason: format!(
+            "the result list changed since list_id {expected} (now {actual}); restart at offset 0"
+        ),
+    })
+}
+
+fn add_page_meta(
+    response: &mut Value,
+    total: usize,
+    offset: usize,
+    returned: usize,
+    list_id: &str,
+) {
+    let has_more = offset.saturating_add(returned) < total;
+    let meta = response["_meta"].as_object_mut().expect("metadata object");
+    meta.insert("list_id".into(), json!(list_id));
+    meta.insert("total".into(), json!(total));
+    meta.insert("returned".into(), json!(returned));
+    meta.insert("offset".into(), json!(offset));
+    meta.insert("has_more".into(), json!(has_more));
+    if has_more {
+        meta.insert("next_offset".into(), json!(offset + returned));
+    }
+}
+
 fn normalize_repo_lookup_key(raw: &str) -> String {
     let mut key = raw.trim().replace('\\', "/").to_lowercase();
     if let Some(rest) = key.strip_prefix("//?/unc/") {
@@ -158,12 +269,12 @@ fn index_is_present(entry: &RegistryEntry) -> bool {
 /// Build a registry entry from an index sitting on disk, for a repository the
 /// registry does not know about. Returns `None` unless the path is a directory
 /// carrying a readable `.codeexplorer/meta.json`.
-fn entry_from_disk(raw: &str) -> Option<RegistryEntry> {
+fn entry_from_disk(raw: &str, index_storage: &IndexStorage) -> Option<RegistryEntry> {
     let path = std::path::Path::new(raw).canonicalize().ok()?;
     if !path.is_dir() {
         return None;
     }
-    let storage = repo_manager::get_storage_path(&path);
+    let storage = index_storage.paths(&path).ok()?.storage_path;
     let meta = repo_manager::load_meta(&storage).ok().flatten()?;
     Some(RegistryEntry {
         name: path
@@ -185,6 +296,12 @@ impl LocalBackend {
         Self::with_registry_path(repo_manager::get_global_registry_path())
     }
 
+    pub fn with_index_storage(storage: IndexStorage) -> Self {
+        let mut backend = Self::with_registry_path(storage.registry_path());
+        backend.index_storage = storage;
+        backend
+    }
+
     /// Create a backend bound to an explicit registry file.
     pub fn with_registry_path(registry_path: PathBuf) -> Self {
         Self {
@@ -195,6 +312,7 @@ impl LocalBackend {
             all_tools: false,
             pool: ConnectionPool::new(),
             registry: Vec::new(),
+            index_storage: IndexStorage::default(),
             registry_path,
             registry_fingerprint: None,
             follow_registry_file: false,
@@ -204,6 +322,7 @@ impl LocalBackend {
             fts_cache: HashMap::new(),
             browse_cache: HashMap::new(),
             verified_sources: HashMap::new(),
+            query_embedder: embed_query,
         }
     }
 
@@ -258,7 +377,7 @@ impl LocalBackend {
     }
 
     pub fn for_repo(path: &std::path::Path) -> Result<Self> {
-        let entry = entry_from_disk(&path.to_string_lossy())
+        let entry = entry_from_disk(&path.to_string_lossy(), &IndexStorage::default())
             .filter(index_is_present)
             .ok_or_else(|| {
                 McpError::RepoNotFound(
@@ -553,6 +672,9 @@ impl LocalBackend {
 
     /// Read the registry file and remember its fingerprint.
     fn reload_registry(&mut self) -> Result<()> {
+        self.index_storage
+            .check_registry()
+            .map_err(code_explorer_core::error::CoreError::Io)?;
         self.registry =
             repo_manager::read_registry_from(&self.registry_path).map_err(McpError::Core)?;
         self.registry_fingerprint = FileFingerprint::read(&self.registry_path).ok();
@@ -612,7 +734,8 @@ impl LocalBackend {
                     if let Some(cwd) = &self.current_dir {
                         for path in cwd.ancestors() {
                             if let Some(entry) =
-                                entry_from_disk(&path.to_string_lossy()).filter(index_is_present)
+                                entry_from_disk(&path.to_string_lossy(), &self.index_storage)
+                                    .filter(index_is_present)
                             {
                                 return Ok(entry);
                             }
@@ -620,7 +743,7 @@ impl LocalBackend {
                     }
                 }
                 if self.registry.len() == 1 {
-                    Ok(self.registry[0].clone())
+                    self.checked_entry(&self.registry[0])
                 } else if self.registry.is_empty() {
                     Err(McpError::RepoNotFound(
                         "No repositories indexed. Run `code-explorer analyze <path>` first.".into(),
@@ -637,7 +760,7 @@ impl LocalBackend {
             }
             Some(name_or_path) => {
                 if let Some(entry) = self.lookup_registry(name_or_path)? {
-                    return Ok(entry.clone());
+                    return self.checked_entry(entry);
                 }
                 if self.scoped {
                     return Err(McpError::RepoNotFound(
@@ -649,7 +772,7 @@ impl LocalBackend {
                 // different CODE_EXPLORER_HOME, index copied with the checkout).
                 // The CLI reads such an index without complaining; the MCP
                 // server must not be stricter than the CLI on the same data.
-                if let Some(entry) = entry_from_disk(name_or_path) {
+                if let Some(entry) = entry_from_disk(name_or_path, &self.index_storage) {
                     info!(
                         "LocalBackend: '{}' is not in the registry but has an index on disk; using it",
                         name_or_path
@@ -659,6 +782,18 @@ impl LocalBackend {
                 Err(self.repo_not_found(name_or_path))
             }
         }
+    }
+
+    fn checked_entry(&self, entry: &RegistryEntry) -> Result<RegistryEntry> {
+        let mut entry = entry.clone();
+        if self.index_storage.is_external() {
+            let paths = self
+                .index_storage
+                .paths(Path::new(&entry.path))
+                .map_err(code_explorer_core::error::CoreError::Io)?;
+            entry.storage_path = paths.storage_path.display().to_string();
+        }
+        Ok(entry)
     }
 
     /// Match a repo argument against the in-memory registry.
@@ -733,11 +868,13 @@ impl LocalBackend {
 
         let as_path = std::path::Path::new(name_or_path);
         if as_path.is_dir() {
-            let storage = repo_manager::get_storage_path(as_path);
-            message.push_str(&format!(
-                " The directory exists but has no readable index at '{}'.",
-                storage.join("meta.json").display()
-            ));
+            match self.index_storage.paths(as_path) {
+                Ok(paths) => message.push_str(&format!(
+                    " The directory exists but has no readable index at '{}'.",
+                    paths.meta_path.display()
+                )),
+                Err(error) => message.push_str(&format!(" {error}.")),
+            }
         } else {
             message.push_str(" No such directory on this machine.");
         }
@@ -860,10 +997,16 @@ impl LocalBackend {
                         head,
                     )
             });
-            let dirty = code_explorer_ingest::freshness::indexed_sources_changed_with(
-                path,
-                self.verified_sources.entry(path.to_path_buf()).or_default(),
-            );
+            let verified = self.verified_sources.entry(path.to_path_buf()).or_default();
+            let dirty = if self.index_storage.is_external() {
+                code_explorer_ingest::freshness::indexed_sources_changed_in(
+                    path,
+                    Path::new(&entry.storage_path),
+                    verified,
+                )
+            } else {
+                code_explorer_ingest::freshness::indexed_sources_changed_with(path, verified)
+            };
             let warning = (commit_changed || dirty).then(|| {
                 format!(
                     "index perime (commit {}, HEAD {}{})",
@@ -896,7 +1039,12 @@ impl LocalBackend {
             .registry
             .iter()
             .filter(|e| {
-                let present = index_is_present(e);
+                let present = if self.index_storage.is_external() {
+                    self.checked_entry(e)
+                        .is_ok_and(|entry| index_is_present(&entry))
+                } else {
+                    index_is_present(e)
+                };
                 if !present {
                     stale += 1;
                 }
@@ -975,12 +1123,32 @@ impl LocalBackend {
         };
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
-        let results = fts.search(&graph, query_text, None, limit);
+        let offset = requested_offset(args, "query")?;
+        let all_results = fts.search(
+            &graph,
+            query_text,
+            None,
+            if offset.is_some() {
+                graph.iter_nodes().count()
+            } else {
+                limit
+            },
+        );
+        let total = all_results.len();
+        let list_id = list_fingerprint(all_results.iter().map(|hit| hit.node_id.as_str()));
+        if let Some(offset) = offset {
+            check_list_id(args, "query", offset, &list_id)?;
+        }
+        let results: Vec<_> = if let Some(offset) = offset {
+            all_results.into_iter().skip(offset).take(limit).collect()
+        } else {
+            all_results
+        };
 
         // Opt-out path: flat results, using the same snapshot FTS data as CLI search.
         if !group_by_process {
             let results_json: Vec<Value> = results.iter().map(fts_result_to_json).collect();
-            return Ok(json!({
+            let mut response = json!({
                 "content": [{
                     "type": "text",
                     "text": serde_json::to_string_pretty(&results_json).unwrap_or_else(|_| "[]".to_string())
@@ -989,7 +1157,11 @@ impl LocalBackend {
                     "hint": hints::hint_for("query"),
                     "resultCount": results.len(),
                 }
-            }));
+            });
+            if let Some(offset) = offset {
+                add_page_meta(&mut response, total, offset, results.len(), &list_id);
+            }
+            return Ok(response);
         }
 
         // Group by Process using the snapshot's STEP_IN_PROCESS edges.
@@ -1044,10 +1216,16 @@ impl LocalBackend {
         processes_vec.sort_by(|a, b| {
             let sa = a.get("step_count").and_then(|v| v.as_u64()).unwrap_or(0);
             let sb = b.get("step_count").and_then(|v| v.as_u64()).unwrap_or(0);
-            sb.cmp(&sa)
+            sb.cmp(&sa).then_with(|| {
+                if offset.is_some() {
+                    a["process_id"].as_str().cmp(&b["process_id"].as_str())
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
         });
 
-        Ok(json!({
+        let mut response = json!({
             "content": [{
                 "type": "text",
                 "text": serde_json::to_string_pretty(&json!({
@@ -1061,7 +1239,11 @@ impl LocalBackend {
                 "resultCount": results.len(),
                 "processCount": processes_vec.len(),
             }
-        }))
+        });
+        if let Some(offset) = offset {
+            add_page_meta(&mut response, total, offset, results.len(), &list_id);
+        }
+        Ok(response)
     }
 
     async fn tool_context(&mut self, args: &Value) -> Result<Value> {
@@ -1076,6 +1258,13 @@ impl LocalBackend {
             .get("exclude_tests")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let include_source = match args.get("include_source") {
+            None => false,
+            Some(value) => value.as_bool().ok_or_else(|| McpError::InvalidArguments {
+                tool: "context".into(),
+                reason: "include_source must be a boolean".into(),
+            })?,
+        };
         let is_excluded = |n: &code_explorer_core::graph::types::GraphNode| {
             exclude_tests && code_explorer_core::test_paths::is_test_symbol(&n.properties)
         };
@@ -1089,10 +1278,8 @@ impl LocalBackend {
         // so the query always failed to parse on real data. Implement the
         // 360° lookup directly against the loaded snapshot — same pattern
         // as `tool_impact` below.
-        let snap_path = {
-            let entry = self.resolve_repo(repo_name)?;
-            std::path::Path::new(&entry.storage_path).join("graph.bin")
-        };
+        let entry = self.resolve_repo(repo_name)?;
+        let snap_path = std::path::Path::new(&entry.storage_path).join("graph.bin");
         let query_start = Instant::now();
         let graph = self.load_cached_snapshot(&snap_path)?;
 
@@ -1135,7 +1322,10 @@ impl LocalBackend {
                 continue;
             }
             let rel_type = rel.rel_type.as_str();
-            if rel.source_id == node_id && outgoing_seen.insert((rel_type, rel.target_id.clone())) {
+            if rel.source_id == node_id
+                && outgoing_seen.insert((rel_type, rel.target_id.clone()))
+                && outgoing.len() < MAX_EDGES_PER_DIRECTION
+            {
                 let target_name = graph
                     .get_node(&rel.target_id)
                     .map(|n| n.properties.name.clone())
@@ -1148,7 +1338,10 @@ impl LocalBackend {
                     "reason": rel.reason,
                 }));
             }
-            if rel.target_id == node_id && incoming_seen.insert((rel_type, rel.source_id.clone())) {
+            if rel.target_id == node_id
+                && incoming_seen.insert((rel_type, rel.source_id.clone()))
+                && incoming.len() < MAX_EDGES_PER_DIRECTION
+            {
                 let source_name = graph
                     .get_node(&rel.source_id)
                     .map(|n| n.properties.name.clone())
@@ -1163,28 +1356,28 @@ impl LocalBackend {
             }
         }
 
-        // Cap the payload so we don't flood the LLM context with hub nodes.
-        const MAX_EDGES_PER_DIRECTION: usize = 1000;
-        if outgoing.len() > MAX_EDGES_PER_DIRECTION {
+        let outgoing_total = outgoing_seen.len();
+        let incoming_total = incoming_seen.len();
+        let outgoing_truncated = outgoing_total > outgoing.len();
+        let incoming_truncated = incoming_total > incoming.len();
+        if outgoing_truncated {
             tracing::warn!(
-                total = outgoing.len(),
+                total = outgoing_total,
                 "context: truncating outgoing edges to {}",
                 MAX_EDGES_PER_DIRECTION
             );
-            outgoing.truncate(MAX_EDGES_PER_DIRECTION);
         }
-        if incoming.len() > MAX_EDGES_PER_DIRECTION {
+        if incoming_truncated {
             tracing::warn!(
-                total = incoming.len(),
+                total = incoming_total,
                 "context: truncating incoming edges to {}",
                 MAX_EDGES_PER_DIRECTION
             );
-            incoming.truncate(MAX_EDGES_PER_DIRECTION);
         }
 
         let node = graph.get_node(&node_id).expect("node_id was just resolved");
         let p = &node.properties;
-        let node_json = json!({
+        let mut node_json = json!({
             "id": node.id,
             "label": node.label.as_str(),
             "name": p.name,
@@ -1194,6 +1387,25 @@ impl LocalBackend {
             "livenessStatus":p.liveness_status.as_deref().unwrap_or("unknown"),
             "livenessReason": if exclude_tests { None } else { p.liveness_reason.as_ref() },
         });
+        let details = context_source::for_node(
+            std::path::Path::new(&entry.path),
+            &graph,
+            node,
+            include_source,
+            || self.check_source_access(&entry.path, &p.file_path).is_ok(),
+        );
+        if let Some(signature) = details.signature {
+            node_json["signature"] = json!(signature);
+        }
+        if let Some(source) = details.source {
+            match source {
+                Ok(excerpt) => {
+                    node_json["source"] = json!(excerpt.text);
+                    node_json["source_truncated"] = json!(excerpt.truncated);
+                }
+                Err(reason) => node_json["source_unavailable"] = json!(reason),
+            }
+        }
 
         let mut enrichment = Self::collect_enrichment_for_node(&graph, &node_id);
         if exclude_tests {
@@ -1223,7 +1435,11 @@ impl LocalBackend {
         let results = vec![json!({
             "n": node_json,
             "outgoing": outgoing,
+            "outgoing_total": outgoing_total,
+            "outgoing_truncated": outgoing_truncated,
             "incoming": incoming,
+            "incoming_total": incoming_total,
+            "incoming_truncated": incoming_truncated,
             "dispatchesTo": dispatches_to,
         })];
 
@@ -1384,6 +1600,7 @@ impl LocalBackend {
             all_results.push(json!({
                 "direction": "upstream",
                 "callers": callers,
+                "warning": "Results may be incomplete; 0 is not proof of absence because static analysis can miss relationships.",
             }));
         }
 
@@ -1392,6 +1609,7 @@ impl LocalBackend {
             all_results.push(json!({
                 "direction": "downstream",
                 "callees": callees,
+                "warning": "Results may be incomplete; 0 is not proof of absence because static analysis can miss relationships.",
             }));
         }
 
@@ -1405,6 +1623,7 @@ impl LocalBackend {
             }],
             "_meta": {
                 "hint": hints::hint_for("impact"),
+                "warning": "A zero count is not proof of absence; static analysis can miss relationships.",
                 "target": target,
                 "direction": direction,
                 "maxDepth": max_depth,
@@ -1441,7 +1660,7 @@ impl LocalBackend {
         };
 
         // Parse `git diff --unified=0 HEAD` to get file + line-range hunks.
-        let diff_hunks = collect_git_diff_hunks(&repo_path);
+        let diff_hunks = collect_git_diff_hunks(&repo_path, !self.index_storage.is_external());
         let untracked_files = collect_git_untracked(&repo_path);
         let changed_files: Vec<String> = diff_hunks.iter().map(|(p, _)| p.clone()).collect();
 
@@ -1666,6 +1885,12 @@ impl LocalBackend {
             .get("dry_run")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        if self.index_storage.is_external() && !dry_run {
+            return Err(McpError::InvalidArguments {
+                tool: "rename".into(),
+                reason: "Applying a rename is unavailable with --storage-dir; use dry_run=true to preview edits".into(),
+            });
+        }
 
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let (repo_path, snap_path) = {
@@ -2550,13 +2775,25 @@ impl LocalBackend {
             });
         }
         let repo_name = args["repo"].as_str();
-        let limit = clamp_limit(args["limit"].as_u64(), 8, 20);
+        let page_limit = clamp_limit(args["limit"].as_u64(), 8, 20);
+        let offset = requested_offset(args, "search_code")?;
+        let limit = if offset.is_some() {
+            usize::MAX
+        } else {
+            page_limit
+        };
         // Post-retrieval LLM reranking (opt-in). Requires ~/.codeexplorer/chat-config.json.
         // On config miss or reranker error we silently fall back to BM25 order.
         let rerank = args
             .get("rerank")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        if offset.is_some() && rerank {
+            return Err(McpError::InvalidArguments {
+                tool: "search_code".into(),
+                reason: "offset cannot be combined with nondeterministic reranking".into(),
+            });
+        }
         if self.scoped && rerank {
             return Err(McpError::InvalidArguments {
                 tool: "search_code".into(),
@@ -2576,17 +2813,32 @@ impl LocalBackend {
         let snap_path = code_explorer_db::snapshot::snapshot_path(&storage_path);
         let (graph, indexes, fts) = self.load_cached_indexes(&snap_path)?;
 
-        let pool_size = if rerank || hybrid_mode {
+        let pool_size = if offset.is_some() {
+            graph.iter_nodes().count().max(page_limit)
+        } else if rerank || hybrid_mode {
             limit.max(20)
         } else {
-            limit * 2
+            limit.saturating_mul(2)
         };
         let fts_results = fts.search(&graph, query_str, None, pool_size);
-        // Order matters: hybrid fusion first (so the LLM reranker sees a
-        // pool enriched with semantic matches), then LLM rerank.
-        let fts_results =
-            Self::maybe_hybrid_fuse(hybrid_mode, query_str, &graph, &storage_path, fts_results)
-                .await;
+        // Hybrid mode reorders the lexical hits with their semantic rank and
+        // keeps semantic-only neighbours apart: they are appended after every
+        // lexical match (BM25, name, literal), so they never hide one and never
+        // decide whether the literal fallback runs. The reranker then reorders
+        // the lexical hits only, which keeps its input within `pool_size`.
+        let HybridOutcome {
+            lexical: fts_results,
+            neighbors: semantic_neighbors,
+            applied: hybrid_applied,
+        } = Self::maybe_hybrid_fuse(
+            hybrid_mode,
+            query_str,
+            &graph,
+            &storage_path,
+            fts_results,
+            self.query_embedder,
+        )
+        .await;
         let fts_results = Self::maybe_rerank_fts(rerank, query_str, fts_results).await;
 
         // Also try name-contains fallback
@@ -2607,6 +2859,15 @@ impl LocalBackend {
                     .check_source_access(&entry.path, &node.properties.file_path)
                     .is_err()
                 {
+                    continue;
+                }
+                if offset.is_some() {
+                    results.push(json!({
+                        "nodeId": hit.node_id, "name": node.properties.name,
+                        "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                        "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                        "score": hit.score,
+                    }));
                     continue;
                 }
                 let snippet = Self::read_code_snippet(
@@ -2645,7 +2906,11 @@ impl LocalBackend {
 
         // Name-contains fallback if FTS gave few results
         if results.len() < limit {
-            for node in graph.iter_nodes() {
+            let mut nodes: Vec<_> = graph.iter_nodes().collect();
+            if offset.is_some() {
+                nodes.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+            for node in nodes {
                 if results.len() >= limit {
                     break;
                 }
@@ -2658,6 +2923,15 @@ impl LocalBackend {
                         .check_source_access(&entry.path, &node.properties.file_path)
                         .is_err()
                     {
+                        continue;
+                    }
+                    if offset.is_some() {
+                        results.push(json!({
+                            "nodeId": node.id, "name": node.properties.name,
+                            "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                            "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                            "score": 0.0,
+                        }));
                         continue;
                     }
                     let snippet = Self::read_code_snippet(
@@ -2727,8 +3001,106 @@ impl LocalBackend {
             }
         }
 
+        // Semantic neighbours last, marked so a caller can tell them from
+        // lexical evidence: they need not contain the query text.
+        for hit in &semantic_neighbors {
+            if results.len() >= limit {
+                break;
+            }
+            if !seen.insert(hit.node_id.clone()) {
+                continue;
+            }
+            let Some(node) = graph.get_node(&hit.node_id) else {
+                continue;
+            };
+            if self
+                .check_source_access(&entry.path, &node.properties.file_path)
+                .is_err()
+            {
+                continue;
+            }
+            let mut row = json!({
+                "nodeId": hit.node_id, "name": node.properties.name,
+                "label": format!("{:?}", node.label), "filePath": node.properties.file_path,
+                "startLine": node.properties.start_line, "endLine": node.properties.end_line,
+                "score": hit.score, "matchType": "semantic",
+            });
+            if offset.is_none() {
+                // Paged rows are enriched after the page is selected, below.
+                let (callers, callers_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.incoming, &hit.node_id, 5);
+                let (callees, callees_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &hit.node_id, 5);
+                row["snippet"] = json!(Self::read_code_snippet(
+                    &repo_path,
+                    &node.properties.file_path,
+                    node.properties.start_line,
+                    node.properties
+                        .end_line
+                        .or(node.properties.start_line.map(|s| s + 50)),
+                ));
+                row["callers_total"] = json!(callers_total);
+                row["callers_truncated"] = json!(callers_total > callers.len());
+                row["callers"] = json!(callers);
+                row["callees_total"] = json!(callees_total);
+                row["callees_truncated"] = json!(callees_total > callees.len());
+                row["callees"] = json!(callees);
+                row["enrichment"] = Self::collect_enrichment_for_node(&graph, &hit.node_id);
+            }
+            results.push(row);
+        }
+
+        let total = results.len();
+        // Literal rows come from the current sources: identify each row by
+        // position and matched line so an edit between pages is detected.
+        let list_id = list_fingerprint(results.iter().map(|row| {
+            [
+                "nodeId",
+                "label",
+                "filePath",
+                "startLine",
+                "endLine",
+                "name",
+                "snippet",
+            ]
+            .map(|key| row[key].to_string())
+            .join("\t")
+        }));
+        if let Some(offset) = offset {
+            check_list_id(args, "search_code", offset, &list_id)?;
+            results = results.into_iter().skip(offset).take(page_limit).collect();
+            // Enrich only the selected symbols; literal rows already contain snippets.
+            for row in &mut results {
+                let Some(id) = row["nodeId"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(node) = graph.get_node(&id) else {
+                    continue;
+                };
+                let snippet = Self::read_code_snippet(
+                    &repo_path,
+                    &node.properties.file_path,
+                    node.properties.start_line,
+                    node.properties
+                        .end_line
+                        .or(node.properties.start_line.map(|s| s + 50)),
+                );
+                let (callers, callers_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.incoming, &id, 5);
+                let (callees, callees_total) =
+                    Self::collect_neighbors_with_total(&graph, &indexes.outgoing, &id, 5);
+                row["snippet"] = json!(snippet);
+                row["callers_total"] = json!(callers_total);
+                row["callers_truncated"] = json!(callers_total > callers.len());
+                row["callers"] = json!(callers);
+                row["callees_total"] = json!(callees_total);
+                row["callees_truncated"] = json!(callees_total > callees.len());
+                row["callees"] = json!(callees);
+                row["enrichment"] = Self::collect_enrichment_for_node(&graph, &id);
+            }
+        }
         let duration = start.elapsed();
-        Ok(json!({
+        let mut response = json!({
             "content": [{
                 "type": "text",
                 "text": serde_json::to_string_pretty(&results).unwrap_or_default()
@@ -2738,24 +3110,35 @@ impl LocalBackend {
                 "resultCount": results.len(),
                 "durationMs": duration.as_millis() as u64,
                 "reranked": rerank,
-                "hybrid": hybrid_mode,
+                "hybrid": hybrid_applied,
             }
-        }))
+        });
+        if let Some(offset) = offset {
+            add_page_meta(&mut response, total, offset, results.len(), &list_id);
+        }
+        Ok(response)
     }
 
-    /// Fuse BM25 results with semantic (embedding) top-K via Reciprocal Rank
-    /// Fusion. Silently falls back to the original BM25 order on any failure
-    /// (missing embeddings file, missing meta, inference error). Never drops
-    /// results — the `fused` output is a reordered superset of the input.
+    /// Combine BM25 results with semantic neighbours via Reciprocal Rank Fusion.
+    /// Lexical hits come back complete, reordered by their fused rank; hits found
+    /// only by the semantic side come back separately, best first, capped at
+    /// `HYBRID_SEMANTIC_NEIGHBORS`. Falls back to BM25 order with no neighbours
+    /// on any failure (missing embeddings file, missing meta, inference error).
     async fn maybe_hybrid_fuse(
         hybrid_mode: bool,
         query_str: &str,
         graph: &std::sync::Arc<code_explorer_core::graph::KnowledgeGraph>,
         storage_path: &std::path::Path,
         fts_results: Vec<FtsResult>,
-    ) -> Vec<FtsResult> {
-        if !hybrid_mode || fts_results.len() < 2 {
-            return fts_results;
+        embed: QueryEmbedder,
+    ) -> HybridOutcome {
+        let unfused = |lexical: Vec<FtsResult>| HybridOutcome {
+            lexical,
+            neighbors: Vec::new(),
+            applied: false,
+        };
+        if !hybrid_mode {
+            return unfused(fts_results);
         }
         let emb_path = storage_path.join("embeddings.bin");
         let meta_path = storage_path.join("embeddings.meta.json");
@@ -2764,64 +3147,70 @@ impl LocalBackend {
                 "hybrid=true but embeddings files missing at {} — run 'code-explorer embed' first; using BM25 order",
                 storage_path.display()
             );
-            return fts_results;
+            return unfused(fts_results);
         }
 
         let query_str = query_str.to_string();
         let graph = graph.clone();
-        let emb_path = emb_path.clone();
-        let meta_path = meta_path.clone();
         let fts_clone = fts_results.clone();
 
         // ONNX inference is blocking; run on the blocking pool.
-        let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<FtsResult>> {
-            let cfg: EmbeddingConfig = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
-            let store = load_embeddings(&emb_path)?;
-            if store.header.dimension != cfg.dimension {
-                anyhow::bail!(
-                    "embeddings.bin dim {} differs from meta dim {}",
-                    store.header.dimension,
-                    cfg.dimension
-                );
-            }
-            let q_vecs = generate_embeddings(std::slice::from_ref(&query_str), &cfg);
-            let q_vec = q_vecs
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("generate_embeddings returned no output"))?;
-            if q_vec.iter().all(|&v| v == 0.0) {
-                anyhow::bail!("query embedding is all zeros (model/tokenizer missing?)");
-            }
-            let stored: Vec<(String, Vec<f32>)> = store.entries;
-            let top_k = fts_clone.len();
-            let mut semantic_results = search_semantic(&q_vec, &stored, top_k);
-            for s in &mut semantic_results {
-                if let Some(n) = graph.get_node(&s.node_id) {
-                    s.file_path = n.properties.file_path.clone();
-                    s.name = n.properties.name.clone();
-                    s.label = format!("{:?}", n.label);
-                    s.start_line = n.properties.start_line;
-                    s.end_line = n.properties.end_line;
+        let outcome = tokio::task::spawn_blocking(
+            move || -> anyhow::Result<(Vec<FtsResult>, Vec<FtsResult>)> {
+                let cfg: EmbeddingConfig =
+                    serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+                let store = load_embeddings(&emb_path)?;
+                if store.header.dimension != cfg.dimension {
+                    anyhow::bail!(
+                        "embeddings.bin dim {} differs from meta dim {}",
+                        store.header.dimension,
+                        cfg.dimension
+                    );
                 }
-            }
-            let bm25_wrapped: Vec<BM25SearchResult> = fts_clone
-                .iter()
-                .enumerate()
-                .map(|(i, r)| BM25SearchResult {
-                    file_path: r.file_path.clone(),
-                    score: r.score,
-                    rank: i + 1,
-                    node_id: r.node_id.clone(),
-                    name: r.name.clone(),
-                    label: r.label.clone(),
-                    start_line: r.start_line,
-                    end_line: r.end_line,
-                })
-                .collect();
-            let fused = hybrid::merge_with_rrf(&bm25_wrapped, &semantic_results, top_k);
-            Ok(fused
-                .into_iter()
-                .map(|h| FtsResult {
+                let q_vec = embed(&query_str, &cfg);
+                if q_vec.is_empty() || q_vec.iter().all(|&v| v == 0.0) {
+                    anyhow::bail!(
+                        "query embedding is empty or all zeros (model/tokenizer missing?)"
+                    );
+                }
+                let stored: Vec<(String, Vec<f32>)> = store.entries;
+                // Enough semantic candidates to rescore every lexical hit and
+                // still leave room for the bounded set of new neighbours.
+                let semantic_limit = fts_clone.len().saturating_add(HYBRID_SEMANTIC_NEIGHBORS);
+                let mut semantic_results = search_semantic(&q_vec, &stored, semantic_limit);
+                if semantic_results.is_empty() {
+                    anyhow::bail!("no semantic results are available");
+                }
+                for s in &mut semantic_results {
+                    if let Some(n) = graph.get_node(&s.node_id) {
+                        s.file_path = n.properties.file_path.clone();
+                        s.name = n.properties.name.clone();
+                        s.label = format!("{:?}", n.label);
+                        s.start_line = n.properties.start_line;
+                        s.end_line = n.properties.end_line;
+                    }
+                }
+                let bm25_wrapped: Vec<BM25SearchResult> = fts_clone
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| BM25SearchResult {
+                        file_path: r.file_path.clone(),
+                        score: r.score,
+                        rank: i + 1,
+                        node_id: r.node_id.clone(),
+                        name: r.name.clone(),
+                        label: r.label.clone(),
+                        start_line: r.start_line,
+                        end_line: r.end_line,
+                    })
+                    .collect();
+                let union_limit = bm25_wrapped.len().saturating_add(semantic_results.len());
+                let fused = hybrid::merge_with_rrf(&bm25_wrapped, &semantic_results, union_limit);
+                let (lexical, mut neighbors): (Vec<_>, Vec<_>) = fused
+                    .into_iter()
+                    .partition(|h| h.sources.iter().any(|s| s == "bm25"));
+                neighbors.truncate(HYBRID_SEMANTIC_NEIGHBORS);
+                let to_fts = |h: hybrid::HybridSearchResult| FtsResult {
                     node_id: h.node_id,
                     score: h.score,
                     name: h.name,
@@ -2829,20 +3218,28 @@ impl LocalBackend {
                     label: h.label,
                     start_line: h.start_line,
                     end_line: h.end_line,
-                })
-                .collect())
-        })
+                };
+                Ok((
+                    lexical.into_iter().map(to_fts).collect(),
+                    neighbors.into_iter().map(to_fts).collect(),
+                ))
+            },
+        )
         .await;
 
         match outcome {
-            Ok(Ok(v)) => v,
+            Ok(Ok((lexical, neighbors))) => HybridOutcome {
+                lexical,
+                neighbors,
+                applied: true,
+            },
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "hybrid fuse failed; using BM25 order");
-                fts_results
+                unfused(fts_results)
             }
             Err(e) => {
                 tracing::warn!(error = %e, "hybrid fuse task panicked; using BM25 order");
-                fts_results
+                unfused(fts_results)
             }
         }
     }
@@ -2934,7 +3331,10 @@ impl LocalBackend {
         self.check_source_access(&entry.path, file_path)?;
         // Read file content
         let content = Self::read_code_snippet(&repo_path, file_path, start_line, end_line)
-            .ok_or_else(|| McpError::Internal(format!("Cannot read file: {file_path}")))?;
+            .ok_or_else(|| McpError::InvalidArguments {
+                tool: "read_file".into(),
+                reason: "File is unavailable, sensitive, or outside the selected repository; choose a readable path inside it.".into(),
+            })?;
 
         // Load graph for symbol annotations
         let snap_path = code_explorer_db::snapshot::snapshot_path(&std::path::PathBuf::from(
@@ -3089,7 +3489,9 @@ impl LocalBackend {
         let repo_name = args["repo"].as_str();
 
         // Determine storage path
-        let memory_dir = if scope == "global" {
+        let memory_dir = if scope == "global" && self.index_storage.is_external() {
+            self.registry_path.with_file_name("memory")
+        } else if scope == "global" {
             // Global memory: ~/.codeexplorer/memory/
             let home = std::env::var("USERPROFILE")
                 .or_else(|_| std::env::var("HOME"))
@@ -3102,6 +3504,14 @@ impl LocalBackend {
             let entry = self.resolve_repo(repo_name)?;
             std::path::PathBuf::from(&entry.storage_path).join("memory")
         };
+
+        if self.index_storage.is_external() {
+            self.index_storage
+                .check_registry()
+                .map_err(code_explorer_core::error::CoreError::Io)?;
+            repo_manager::ensure_external_output_not_linked(&memory_dir)
+                .map_err(code_explorer_core::error::CoreError::Io)?;
+        }
 
         std::fs::create_dir_all(&memory_dir)
             .map_err(|e| McpError::Internal(format!("Cannot create memory dir: {e}")))?;
@@ -3710,11 +4120,22 @@ impl LocalBackend {
     // sandboxing (no `..`, no absolute paths, no traversal outside the docs
     // tree) so we can pass LLM-supplied parameters straight through.
 
+    fn external_sfd_root<'a>(&self, entry: &'a RegistryEntry) -> Option<&'a Path> {
+        if self.index_storage.is_external() {
+            // The external bucket also uses `.codeexplorer/docs` below its root.
+            return Path::new(&entry.storage_path).parent();
+        }
+        None
+    }
+
     async fn tool_list_sfd_pages(&self, args: &Value) -> Result<Value> {
         let repo_name = args.get("repo").and_then(|v| v.as_str());
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let listing = code_explorer_rag::sfd::list_pages(repo_path);
+        let listing = match self.external_sfd_root(&entry) {
+            Some(root) => code_explorer_rag::sfd::list_pages_with(root, false),
+            None => code_explorer_rag::sfd::list_pages(repo_path),
+        };
         let summary = if listing.missing {
             format!(
                 "No docs directory at {} — run `code-explorer generate docs` first.",
@@ -3764,13 +4185,14 @@ impl LocalBackend {
             })?;
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let written =
-            code_explorer_rag::sfd::write_draft(repo_path, page, content).map_err(|e| {
-                McpError::InvalidArguments {
-                    tool: "write_sfd_draft".into(),
-                    reason: e.to_string(),
-                }
-            })?;
+        let written = match self.external_sfd_root(&entry) {
+            Some(root) => code_explorer_rag::sfd::write_draft_with(root, page, content, false),
+            None => code_explorer_rag::sfd::write_draft(repo_path, page, content),
+        }
+        .map_err(|e| McpError::InvalidArguments {
+            tool: "write_sfd_draft".into(),
+            reason: e.to_string(),
+        })?;
         let summary = format!(
             "Draft written: {} ({} bytes). Call `validate_sfd` with `path: \"_drafts\"` \
              to lint it before promotion.",
@@ -3791,24 +4213,29 @@ impl LocalBackend {
         let sub_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let entry = self.resolve_repo(repo_name)?;
         let repo_path = std::path::Path::new(&entry.path);
-        let report = code_explorer_rag::sfd::validate_draft(repo_path, sub_path).map_err(|e| {
-            McpError::InvalidArguments {
-                tool: "validate_sfd".into(),
-                reason: e.to_string(),
-            }
+        let mut report = match self.external_sfd_root(&entry) {
+            Some(root) => code_explorer_rag::sfd::validate_draft_with(root, sub_path, false),
+            None => code_explorer_rag::sfd::validate_draft(repo_path, sub_path),
+        }
+        .map_err(|e| McpError::InvalidArguments {
+            tool: "validate_sfd".into(),
+            reason: e.to_string(),
         })?;
-        let status = if report.red_count == 0 && report.yellow_count == 0 {
-            "GREEN — ready to ship"
-        } else if report.red_count == 0 {
-            "YELLOW — ships but has style issues"
+        report.repo = entry.path;
+        let (status, verdict) = if report.total_pages == 0 {
+            ("red", "RED — no Markdown pages found")
+        } else if report.is_blocked() {
+            ("red", "RED — blocked, must fix")
+        } else if report.yellow_count > 0 {
+            ("yellow", "YELLOW — ships but has style issues")
         } else {
-            "RED — blocked, must fix"
+            ("green", "GREEN — ready to ship")
         };
         let mut summary = format!(
             "**Validation: {}**\n\n\
              - {} pages scanned, {} with issues\n\
              - {} RED issues, {} YELLOW issues\n",
-            status,
+            verdict,
             report.total_pages,
             report.pages_with_issues,
             report.red_count,
@@ -3854,11 +4281,7 @@ impl LocalBackend {
             "content": [{ "type": "text", "text": summary }],
             "_meta": {
                 "report": report_json,
-                "status": match (report.red_count, report.yellow_count) {
-                    (0, 0) => "green",
-                    (0, _) => "yellow",
-                    _ => "red",
-                },
+                "status": status,
             }
         }))
     }
@@ -3910,10 +4333,15 @@ impl Default for LocalBackend {
 
 /// Parse `git diff --unified=0 HEAD` into `Vec<(file, Vec<(start_line, end_line)>)>`.
 /// Each range is inclusive and uses the NEW line numbering.
-fn collect_git_diff_hunks(repo_path: &std::path::Path) -> Vec<(String, Vec<(u32, u32)>)> {
-    let output = code_explorer_core::storage::git::command(repo_path)
-        .args(["diff", "--unified=0", "HEAD"])
-        .output();
+fn collect_git_diff_hunks(
+    repo_path: &Path,
+    allow_optional_locks: bool,
+) -> Vec<(String, Vec<(u32, u32)>)> {
+    let mut git = code_explorer_core::storage::git::command(repo_path);
+    if !allow_optional_locks {
+        git.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    let output = git.args(["diff", "--unified=0", "HEAD"]).output();
     let stdout = match output {
         Ok(out) if out.status.success() => out.stdout,
         _ => return Vec::new(),
@@ -4544,6 +4972,340 @@ mod tests {
     use code_explorer_core::graph::types::{GraphNode, GraphRelationship, NodeProperties};
 
     #[tokio::test]
+    async fn search_code_reports_bm25_when_hybrid_embeddings_are_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for n in 0..3 {
+            graph.add_node(test_node(
+                &format!("hybrid{n}"),
+                NodeLabel::Function,
+                "needle",
+                "sample.rs",
+            ));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "no-embeddings".into(),
+            path: temp.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let response = backend
+            .tool_search_code(
+                &json!({"repo": "no-embeddings", "query": "needle", "hybrid": true, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        let rows: Vec<Value> =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.len(), 3, "{response}");
+        assert_eq!(response["_meta"]["hybrid"], false, "{response}");
+    }
+
+    /// Writes real `embeddings.bin` and `embeddings.meta.json` files, as
+    /// `code-explorer embed` does, for the given vectors.
+    fn write_test_embeddings(storage: &std::path::Path, entries: Vec<(String, Vec<f32>)>) {
+        let dimension = entries[0].1.len();
+        code_explorer_search::embeddings::save_embeddings(
+            &storage.join("embeddings.bin"),
+            &code_explorer_search::embeddings::EmbeddingStore {
+                header: code_explorer_search::embeddings::EmbeddingHeader {
+                    model_name: "test-axis".into(),
+                    dimension,
+                    count: entries.len(),
+                    generated_at: "2026-04-24T00:00:00Z".into(),
+                },
+                entries,
+            },
+        )
+        .unwrap();
+        let config = EmbeddingConfig {
+            model_name: "test-axis".into(),
+            dimension,
+            ..Default::default()
+        };
+        std::fs::write(
+            storage.join("embeddings.meta.json"),
+            serde_json::to_string(&config).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// Deterministic query vector: every query points along the first axis.
+    fn axis_query(_: &str, _: &EmbeddingConfig) -> Vec<f32> {
+        vec![1.0, 0.0, 0.0, 0.0]
+    }
+
+    /// Stored vector whose similarity to `axis_query` decreases with `rank`.
+    fn near_axis(rank: usize) -> Vec<f32> {
+        vec![1.0, rank as f32 * 0.05, 0.0, 0.0]
+    }
+
+    fn hybrid_backend(temp: &std::path::Path, storage: &std::path::Path) -> LocalBackend {
+        let mut backend = LocalBackend::new();
+        backend.query_embedder = axis_query;
+        backend.registry.push(RegistryEntry {
+            name: "hybrid".into(),
+            path: temp.display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        backend
+    }
+
+    fn rows_of(response: &Value) -> Vec<Value> {
+        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// Hybrid mode with embeddings present: semantic neighbours always exist,
+    /// so they must not suppress the literal fallback nor come before it.
+    #[tokio::test]
+    async fn hybrid_search_code_keeps_literal_rows_before_semantic_neighbours() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let marker = "Deux réponses sont déjà en cours";
+        std::fs::write(
+            temp.path().join("checks.ts"),
+            format!("export function check() {{\n  throw new Error('{marker}');\n}}\n"),
+        )
+        .unwrap();
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node("file", NodeLabel::File, "checks.ts", "checks.ts"));
+        let mut vectors = vec![("file".to_string(), near_axis(40))];
+        for n in 0..30 {
+            let id = format!("other{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "checks.ts"));
+            vectors.push((id, near_axis(n)));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        write_test_embeddings(&storage, vectors);
+        let mut backend = hybrid_backend(temp.path(), &storage);
+
+        let response = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": marker, "hybrid": true, "limit": 50}),
+            )
+            .await
+            .unwrap();
+        let rows = rows_of(&response);
+        assert_eq!(response["_meta"]["hybrid"], true, "{response}");
+        assert_eq!(rows[0]["matchType"], "literal", "{response}");
+        assert_eq!(rows[0]["filePath"], "checks.ts");
+        assert_eq!(rows[0]["startLine"], 2);
+        assert!(rows[0]["snippet"].as_str().unwrap().contains(marker));
+        // One page holds at most 20 rows: the literal one, then neighbours.
+        assert_eq!(rows.len(), 20, "{response}");
+        assert!(rows[1..].iter().all(|row| row["matchType"] == "semantic"));
+        assert_eq!(rows[1]["nodeId"], "other00", "best neighbour first");
+
+        let paged = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": marker, "hybrid": true, "limit": 50, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            paged["_meta"]["total"],
+            1 + HYBRID_SEMANTIC_NEIGHBORS,
+            "{paged}"
+        );
+        assert_eq!(rows_of(&paged), rows);
+    }
+
+    /// Paged hybrid search: every BM25 hit is kept, name-contains hits stay
+    /// lexical evidence, and `total` counts at most 20 semantic neighbours
+    /// rather than the size of the vector index.
+    #[tokio::test]
+    async fn hybrid_search_code_pages_keep_every_lexical_hit_and_bound_neighbours() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        let mut vectors = Vec::new();
+        for n in 0..53 {
+            let id = format!("needle{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, "needle", "sample.rs"));
+            // Lexical hits are semantically far: the closest vectors belong to
+            // the unrelated nodes, as with a real model on a literal query.
+            vectors.push((id, near_axis(100 + n)));
+        }
+        for n in 0..40 {
+            let id = format!("other{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "sample.rs"));
+            vectors.push((id, near_axis(n)));
+        }
+        let lexical: std::collections::BTreeSet<String> = FtsIndex::build(&graph)
+            .search(&graph, "needle", None, 1000)
+            .into_iter()
+            .map(|hit| hit.node_id)
+            .collect();
+        assert_eq!(lexical.len(), 53);
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        write_test_embeddings(&storage, vectors);
+        let mut backend = hybrid_backend(temp.path(), &storage);
+
+        let mut rows = Vec::new();
+        let mut offset = 0;
+        let mut list_id = Value::Null;
+        loop {
+            let mut args = json!({"repo": "hybrid", "query": "needle", "hybrid": true, "limit": 7, "offset": offset});
+            if offset > 0 {
+                args["list_id"] = list_id.clone();
+            }
+            let page = backend.tool_search_code(&args).await.unwrap();
+            assert_eq!(page["_meta"]["hybrid"], true, "{page}");
+            assert_eq!(
+                page["_meta"]["total"],
+                53 + HYBRID_SEMANTIC_NEIGHBORS,
+                "{page}"
+            );
+            list_id = page["_meta"]["list_id"].clone();
+            rows.extend(rows_of(&page));
+            if !page["_meta"]["has_more"].as_bool().unwrap() {
+                break;
+            }
+            offset = page["_meta"]["next_offset"].as_u64().unwrap() as usize;
+        }
+        let ids: Vec<String> = rows
+            .iter()
+            .map(|row| row["nodeId"].as_str().unwrap().to_string())
+            .collect();
+        let head: std::collections::BTreeSet<String> = ids[..53].iter().cloned().collect();
+        assert_eq!(head, lexical, "every BM25 hit, before any neighbour");
+        assert!(rows[..53].iter().all(|row| row.get("matchType").is_none()));
+        let expected_neighbours: Vec<String> = (0..HYBRID_SEMANTIC_NEIGHBORS)
+            .map(|n| format!("other{n:02}"))
+            .collect();
+        assert_eq!(ids[53..], expected_neighbours[..]);
+        assert!(rows[53..].iter().all(|row| row["matchType"] == "semantic"));
+    }
+
+    /// A name-contains hit (no BM25 token) is lexical evidence too: it comes
+    /// before semantic neighbours even when its vector is the farthest.
+    #[tokio::test]
+    async fn hybrid_search_code_keeps_name_matches_before_semantic_neighbours() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(test_node(
+            "named",
+            NodeLabel::Function,
+            "parseConfigFile",
+            "sample.rs",
+        ));
+        let mut vectors = vec![("named".to_string(), vec![0.0, 1.0, 0.0, 0.0])];
+        for n in 0..25 {
+            let id = format!("other{n:02}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &id, "sample.rs"));
+            vectors.push((id, near_axis(n)));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        write_test_embeddings(&storage, vectors);
+        let mut backend = hybrid_backend(temp.path(), &storage);
+
+        let response = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": "seConfigFi", "hybrid": true, "limit": 50}),
+            )
+            .await
+            .unwrap();
+        let rows = rows_of(&response);
+        assert_eq!(response["_meta"]["hybrid"], true, "{response}");
+        assert_eq!(rows[0]["nodeId"], "named", "{response}");
+        assert!(rows[0].get("matchType").is_none());
+        assert_eq!(rows.len(), 20, "{response}");
+        assert!(rows[1..].iter().all(|row| row["matchType"] == "semantic"));
+        let paged = backend
+            .tool_search_code(
+                &json!({"repo": "hybrid", "query": "seConfigFi", "hybrid": true, "limit": 50, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            paged["_meta"]["total"],
+            1 + HYBRID_SEMANTIC_NEIGHBORS,
+            "{paged}"
+        );
+        assert_eq!(rows_of(&paged), rows);
+    }
+
+    #[tokio::test]
+    async fn offset_pages_cover_all_results_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let mut graph = KnowledgeGraph::new();
+        for n in 0..53 {
+            graph.add_node(test_node(
+                &format!("node{n:02}"),
+                NodeLabel::Function,
+                "needle",
+                "sample.rs",
+            ));
+        }
+        let expected: Vec<_> = FtsIndex::build(&graph)
+            .search(&graph, "needle", None, 100)
+            .into_iter()
+            .map(|hit| hit.node_id)
+            .collect();
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "pages".into(),
+            path: temp.path().display().to_string(),
+            storage_path: storage.display().to_string(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        assert!(backend
+            .tool_search_code(&json!({"query": "needle", "offset": 0, "rerank": true}))
+            .await
+            .is_err());
+        assert!(backend
+            .tool_query(&json!({"repo": "pages", "query": "needle", "offset": -1}))
+            .await
+            .is_err());
+        for tool in ["query", "search_code"] {
+            let mut ids = Vec::new();
+            let mut offset = 0;
+            let mut list_id = Value::Null;
+            loop {
+                let mut args = json!({"repo":"pages", "query":"needle", "limit": 7, "offset": offset, "group_by_process": false});
+                if offset > 0 {
+                    args["list_id"] = list_id.clone();
+                }
+                let result = backend.call_tool(tool, &args).await.unwrap();
+                list_id = result["_meta"]["list_id"].clone();
+                let page: Vec<Value> =
+                    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(result["_meta"]["total"], 53);
+                assert_eq!(result["_meta"]["returned"], page.len());
+                ids.extend(
+                    page.iter()
+                        .map(|row| row["nodeId"].as_str().unwrap().to_string()),
+                );
+                if !result["_meta"]["has_more"].as_bool().unwrap() {
+                    break;
+                }
+                offset = result["_meta"]["next_offset"].as_u64().unwrap() as usize;
+            }
+            assert_eq!(ids, expected);
+            let mut sorted = ids.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(sorted.len(), 53);
+            let past = backend.call_tool(tool, &json!({"repo":"pages", "query":"needle", "offset": 999, "list_id": list_id, "group_by_process": false})).await.unwrap();
+            assert_eq!(past["_meta"]["returned"], 0);
+            assert_eq!(past["_meta"]["has_more"], false);
+        }
+    }
+
+    #[tokio::test]
     async fn query_rejects_blank_text_before_resolving_a_repository() {
         let dir = tempfile::tempdir().unwrap();
         let mut backend = LocalBackend::with_registry_path(dir.path().join("registry.json"));
@@ -4804,12 +5566,128 @@ mod tests {
         let rows: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(rows.as_array().unwrap().len(), 1, "{result}");
+        let paged = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"literal", "query":"adresse non publique refusée", "offset":0}),
+            )
+            .await
+            .unwrap();
+        let paged_rows: Value =
+            serde_json::from_str(paged["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rows, paged_rows);
         assert_eq!(rows[0]["filePath"], "checks.ts");
         assert_eq!(rows[0]["startLine"], 2);
         assert!(rows[0]["snippet"]
             .as_str()
             .unwrap()
             .contains("adresse non publique refusée"));
+    }
+
+    /// `search_code` re-reads sources for literal rows. A source edited between
+    /// two pages must not shift the announced offset silently: the `list_id`
+    /// returned with a page makes the next one refuse a changed list.
+    #[tokio::test]
+    async fn offset_pages_refuse_a_list_changed_since_list_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().join(".codeexplorer");
+        let marker = "Adresse non publique refusée !";
+        let mut graph = KnowledgeGraph::new();
+        for name in ["alpha.ts", "beta.ts", "gamma.ts"] {
+            let tail = if name == "alpha.ts" {
+                String::new()
+            } else {
+                format!("// {marker}\n")
+            };
+            std::fs::write(
+                temp.path().join(name),
+                format!("export const x = 1;\n{tail}"),
+            )
+            .unwrap();
+            graph.add_node(test_node(name, NodeLabel::File, name, name));
+        }
+        code_explorer_db::snapshot::save_snapshot(&graph, &storage.join("graph.bin")).unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "liste".into(),
+            path: temp.path().to_string_lossy().into(),
+            storage_path: storage.to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let page = |result: &Value| {
+            let rows: Vec<Value> =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            rows[0]["filePath"].as_str().unwrap().to_string()
+        };
+        let first = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page(&first), "beta.ts");
+        let list_id = first["_meta"]["list_id"].as_str().unwrap().to_string();
+        let unchanged = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 1, "list_id": list_id}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page(&unchanged), "gamma.ts");
+        assert_eq!(unchanged["_meta"]["list_id"], list_id.as_str());
+        let bare = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 1}),
+            )
+            .await
+            .expect_err("a later page without list_id cannot detect a change");
+        assert!(bare.to_string().contains("requires list_id"), "{bare}");
+
+        let alpha = temp.path().join("alpha.ts");
+        let source = std::fs::read_to_string(&alpha).unwrap() + &format!("// {marker}\n");
+        std::fs::write(&alpha, source).unwrap();
+        let changed = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 1, "list_id": list_id}),
+            )
+            .await
+            .expect_err("a changed list must be refused");
+        assert!(
+            changed.to_string().contains("restart at offset 0"),
+            "{changed}"
+        );
+        let restart = backend
+            .call_tool(
+                "search_code",
+                &json!({"repo":"liste", "query": marker, "limit": 1, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page(&restart), "alpha.ts");
+        assert_ne!(restart["_meta"]["list_id"], list_id.as_str());
+
+        // `query` carries the same contract over the indexed list.
+        let indexed = backend
+            .call_tool(
+                "query",
+                &json!({"repo":"liste", "query":"gamma", "offset": 0, "group_by_process": false}),
+            )
+            .await
+            .unwrap();
+        assert!(indexed["_meta"]["list_id"].is_string(), "{indexed}");
+        assert!(backend
+            .call_tool(
+                "query",
+                &json!({"repo":"liste", "query":"gamma", "offset": 0, "list_id": "autre", "group_by_process": false}),
+            )
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -4875,6 +5753,16 @@ mod tests {
                 .unwrap();
             let rows: Value =
                 serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let paged = backend
+                .call_tool(
+                    "search_code",
+                    &json!({"repo":"regression", "query":query, "offset":0}),
+                )
+                .await
+                .unwrap();
+            let paged_rows: Value =
+                serde_json::from_str(paged["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(rows, paged_rows, "{query}");
             let hit = rows
                 .as_array()
                 .unwrap()
@@ -4933,6 +5821,18 @@ mod tests {
         for tool in ["context", "impact"] {
             let mut args = json!({"repo":"regression", "name":"process_order", "target":"process_order", "direction":"upstream"});
             let plain = backend.call_tool(tool, &args).await.unwrap();
+            if tool == "impact" {
+                assert!(plain["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("0 is not proof of absence"));
+                let empty = backend.call_tool("impact", &json!({"repo":"regression", "target":"leaf", "direction":"downstream", "exclude_tests":true})).await.unwrap();
+                assert_eq!(empty["_meta"]["counts"]["downstream"], 0);
+                assert!(empty["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("0 is not proof of absence"));
+            }
             args["exclude_tests"] = json!(false);
             let explicit = backend.call_tool(tool, &args).await.unwrap();
             assert_eq!(
@@ -5451,6 +6351,364 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn context_signatures_and_opt_in_source_use_indexed_declarations() {
+        let repo = tempfile::tempdir().unwrap();
+        let fixtures = [
+            (
+                "lib.rs",
+                "identity_rs",
+                "pub fn identity_rs<T>(value: T) -> T\nwhere T: Copy",
+                "pub fn identity_rs<T>(value: T) -> T\nwhere T: Copy { value }\n",
+            ),
+            (
+                "app.ts",
+                "Label.format_ts",
+                "format_ts(value: { name: string }): string",
+                "class Label { format_ts(value: { name: string }): string { return value.name; } } \
+                 class Other { format_ts(): string { return 'other'; } }\n",
+            ),
+            (
+                "app.py",
+                "Service.format_py",
+                "async def format_py(value: str = 'a:b') -> str:",
+                "class Service:\n    @staticmethod\n    async def format_py(value: str = 'a:b') -> str:\n        return value.upper()\n",
+            ),
+            (
+                "app.js",
+                "format_js",
+                "export function format_js(value)",
+                "export function format_js(value) { return value.toUpperCase(); }\n",
+            ),
+        ];
+        let files = fixtures.map(|(path, _, _, source)| (path, source));
+        let graph = context_fixture(repo.path(), &files);
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for (_, name, signature, _) in fixtures {
+            let result = backend
+                .call_tool("context", &json!({"name": name}))
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let node = &rows[0]["n"];
+            assert_eq!(node["signature"], signature, "{name}");
+            assert!(node.get("source").is_none(), "{name}");
+            assert!(node.get("source_truncated").is_none(), "{name}");
+
+            let result = backend
+                .call_tool("context", &json!({"name": name, "include_source": true}))
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let node = &rows[0]["n"];
+            assert_eq!(node["signature"], signature, "{name}");
+            let source = node["source"].as_str().unwrap();
+            assert!(source.contains(signature), "{name}: {source}");
+            assert!(!source.ends_with(signature), "{name}: {source}");
+            assert!(!source.contains("class Other"), "{name}: {source}");
+            assert_eq!(node["source_truncated"], false, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn context_caps_source_by_lines_and_utf8_bytes_and_handles_stale_source() {
+        let repo = tempfile::tempdir().unwrap();
+        let line_source = format!("def many_lines():\n{}", "    pass\n".repeat(125));
+        let byte_source = format!("def many_bytes():\n    return 'x{}'\n", "é".repeat(3000));
+        let graph = context_fixture(
+            repo.path(),
+            &[
+                ("many_lines.py", &line_source),
+                ("many_bytes.py", &byte_source),
+            ],
+        );
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for (name, source) in [("many_lines", &line_source), ("many_bytes", &byte_source)] {
+            let result = backend
+                .call_tool("context", &json!({"name": name, "include_source": true}))
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let node = &rows[0]["n"];
+            assert_eq!(node["signature"], format!("def {name}():"));
+            assert_eq!(node["source_truncated"], true);
+            let excerpt = node["source"].as_str().unwrap();
+            assert!(source.starts_with(excerpt));
+            assert!(excerpt.lines().count() <= 120 && excerpt.len() <= 4096);
+            if name == "many_lines" {
+                assert_eq!(excerpt.lines().count(), 120);
+            } else {
+                assert_eq!(excerpt.len(), 4095);
+            }
+        }
+
+        std::fs::write(
+            repo.path().join("many_bytes.py"),
+            "def different():\n    pass\n",
+        )
+        .unwrap();
+        let result = backend
+            .call_tool(
+                "context",
+                &json!({"name": "many_bytes", "include_source": true}),
+            )
+            .await
+            .unwrap();
+        let rows = context_rows(&result);
+        assert_eq!(rows[0]["n"]["signature"], "many_bytes");
+        assert!(rows[0]["n"].get("source").is_none());
+    }
+
+    #[tokio::test]
+    async fn context_caps_crlf_source_without_a_lone_carriage_return() {
+        let repo = tempfile::tempdir().unwrap();
+        let source = format!("def crlf_limit():\r\n{}", "    pass\r\n".repeat(120));
+        let graph = context_fixture(repo.path(), &[("crlf.py", &source)]);
+        let mut backend = context_backend(repo.path(), &graph);
+        let reply = backend
+            .call_tool(
+                "context",
+                &json!({"name": "crlf_limit", "include_source": true}),
+            )
+            .await
+            .unwrap();
+        let rows = context_rows(&reply);
+        let node = &rows[0]["n"];
+        let excerpt = node["source"].as_str().unwrap();
+        assert_eq!(node["source_truncated"], true);
+        assert_eq!(excerpt.lines().count(), 120);
+        assert!(source.starts_with(excerpt));
+        assert!(
+            excerpt.ends_with("    pass"),
+            "last line: {:?}",
+            excerpt.rsplit('\n').next()
+        );
+    }
+
+    #[tokio::test]
+    async fn context_rejects_a_non_boolean_include_source_argument() {
+        let repo = tempfile::tempdir().unwrap();
+        let graph = context_fixture(repo.path(), &[("app.py", "def target():\n    pass\n")]);
+        let mut backend = context_backend(repo.path(), &graph);
+        for invalid in [json!("true"), Value::Null, json!(1), json!([]), json!({})] {
+            let result = backend
+                .call_tool(
+                    "context",
+                    &json!({"name":"target", "include_source": invalid}),
+                )
+                .await;
+            let error = result.expect_err("include_source must be a boolean");
+            assert_eq!(error.error_code(), -32602, "{error}");
+            assert!(error.to_string().contains("include_source"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn context_explains_unavailability_only_when_source_is_requested() {
+        let repo = tempfile::tempdir().unwrap();
+        let graph = context_fixture(repo.path(), &[("app.py", "def target():\n    pass\n")]);
+        let mut backend = context_backend(repo.path(), &graph);
+        std::fs::remove_file(repo.path().join("app.py")).unwrap();
+        for include_source in [false, true] {
+            let reply = backend
+                .call_tool(
+                    "context",
+                    &json!({"name": "target", "include_source": include_source}),
+                )
+                .await
+                .unwrap();
+            let rows = context_rows(&reply);
+            let node = &rows[0]["n"];
+            assert!(node.get("source").is_none(), "{node}");
+            assert!(node.get("source_truncated").is_none(), "{node}");
+            assert_eq!(
+                node["source_unavailable"]
+                    .as_str()
+                    .is_some_and(|reason| !reason.is_empty()),
+                include_source,
+                "{node}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn context_keeps_legacy_signatures_but_requires_verified_excerpts() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut graph = context_fixture(repo.path(), &[("app.py", "def target():\n    pass\n")]);
+        graph
+            .get_node_mut("File:app.py")
+            .unwrap()
+            .properties
+            .indexed_source_hash = None;
+        let mut backend = context_backend(repo.path(), &graph);
+
+        let reply = backend
+            .call_tool(
+                "context",
+                &json!({"name": "target", "include_source": true}),
+            )
+            .await
+            .unwrap();
+        let rows = context_rows(&reply);
+        let node = &rows[0]["n"];
+        assert_eq!(node["signature"], "def target():");
+        assert!(node.get("source").is_none(), "{node}");
+        assert!(
+            node["source_unavailable"]
+                .as_str()
+                .unwrap()
+                .contains("analyze --force"),
+            "{node}"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_refuses_source_for_merged_python_methods() {
+        let repo = tempfile::tempdir().unwrap();
+        let graph = context_fixture(repo.path(), &[(
+            "model.py",
+            "class Alpha:\n    def dup_method(self, a):\n        return a\n\nclass Beta:\n    def dup_method(self, b):\n        return b\n",
+        )]);
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for name in ["Alpha.dup_method", "Beta.dup_method"] {
+            let reply = backend
+                .call_tool("context", &json!({"name": name, "include_source": true}))
+                .await
+                .unwrap();
+            let rows = context_rows(&reply);
+            let node = &rows[0]["n"];
+            assert!(node.get("source").is_none(), "{name}: {node}");
+            assert_eq!(node["signature"], "dup_method", "{node}");
+            assert!(
+                node["source_unavailable"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Several Python classes"),
+                "{node}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn context_totals_count_distinct_filtered_edges_before_limiting_each_direction() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut graph = KnowledgeGraph::new();
+        let hub = "Function:hub.rs:hub";
+        graph.add_node(test_node(hub, NodeLabel::Function, "hub", "hub.rs"));
+        for index in 0..MAX_EDGES_PER_DIRECTION + 2 {
+            let path = if index == MAX_EDGES_PER_DIRECTION + 1 {
+                "tests/peer.rs"
+            } else {
+                "peer.rs"
+            };
+            let name = format!("peer{index}");
+            let id = format!("Function:{path}:{name}");
+            graph.add_node(test_node(&id, NodeLabel::Function, &name, path));
+            graph.add_relationship(test_rel(
+                &format!("out{index}"),
+                hub,
+                &id,
+                RelationshipType::Calls,
+            ));
+            if index != MAX_EDGES_PER_DIRECTION {
+                graph.add_relationship(test_rel(
+                    &format!("in{index}"),
+                    &id,
+                    hub,
+                    RelationshipType::Calls,
+                ));
+            }
+        }
+        graph.add_relationship(test_rel(
+            "duplicate-out",
+            hub,
+            "Function:peer.rs:peer0",
+            RelationshipType::Calls,
+        ));
+        graph.add_relationship(test_rel(
+            "duplicate-in",
+            "Function:peer.rs:peer0",
+            hub,
+            RelationshipType::Calls,
+        ));
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for exclude_tests in [false, true] {
+            let result = backend
+                .call_tool(
+                    "context",
+                    &json!({"name": "hub", "exclude_tests": exclude_tests}),
+                )
+                .await
+                .unwrap();
+            let rows = context_rows(&result);
+            let row = &rows[0];
+            let excluded = usize::from(exclude_tests);
+            assert_eq!(
+                row["outgoing_total"],
+                MAX_EDGES_PER_DIRECTION + 2 - excluded
+            );
+            assert_eq!(
+                row["incoming_total"],
+                MAX_EDGES_PER_DIRECTION + 1 - excluded
+            );
+            assert_eq!(row["outgoing_truncated"], true);
+            assert_eq!(row["incoming_truncated"], !exclude_tests);
+            for direction in ["outgoing", "incoming"] {
+                assert_eq!(
+                    row[direction].as_array().unwrap().len(),
+                    MAX_EDGES_PER_DIRECTION
+                );
+            }
+        }
+    }
+
+    fn context_rows(result: &Value) -> Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn context_fixture(repo: &std::path::Path, files: &[(&str, &str)]) -> KnowledgeGraph {
+        use code_explorer_core::config::languages::SupportedLanguage;
+        use code_explorer_ingest::phases::{parsing, structure};
+
+        let files: Vec<_> = files
+            .iter()
+            .map(|&(path, source)| {
+                std::fs::write(repo.join(path), source).unwrap();
+                structure::FileEntry {
+                    path: path.into(),
+                    content: source.into(),
+                    size: source.len(),
+                    language: SupportedLanguage::from_filename(path),
+                }
+            })
+            .collect();
+        let mut graph = KnowledgeGraph::new();
+        structure::create_structure_nodes(&mut graph, &files);
+        parsing::parse_files(&mut graph, &files, None).unwrap();
+        graph
+    }
+
+    fn context_backend(repo: &std::path::Path, graph: &KnowledgeGraph) -> LocalBackend {
+        let storage = repo.join(".codeexplorer");
+        code_explorer_db::snapshot::save_snapshot(graph, &storage.join("graph.bin")).unwrap();
+        repo_manager::save_meta(
+            &storage,
+            &repo_manager::RepoMeta {
+                repo_path: repo.display().to_string(),
+                last_commit: "fixture".into(),
+                indexed_at: "2026-12-02T00:00:00Z".into(),
+                stats: None,
+                schema_version: None,
+            },
+        )
+        .unwrap();
+        LocalBackend::for_repo(repo).unwrap()
+    }
+
     #[test]
     fn first_hour_default_repo_priorities_and_scope() {
         let dir = sandbox("default-repo");
@@ -5886,6 +7144,29 @@ index 1111111..2222222 100644
                 "{name:?}: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn read_file_outside_repo_gives_actionable_argument_error() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "sample".into(),
+            path: repo.path().to_string_lossy().into(),
+            storage_path: repo.path().join(".codeexplorer").to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        let error = backend
+            .tool_read_file(&json!({"repo":"sample", "path":"../outside"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, McpError::InvalidArguments { .. }));
+        assert!(error
+            .to_string()
+            .contains("outside the selected repository"));
+        assert!(!error.hint().starts_with("Retry"));
     }
 
     #[test]

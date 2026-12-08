@@ -49,8 +49,19 @@ pub fn mark_dead_code_with_policy(graph: &mut KnowledgeGraph, policy: &ThirdPart
                 .entry(rel.target_id.clone())
                 .or_default()
                 .push(format!(
-                    "{}: confidence={:.2}; {}",
-                    rel.id, rel.confidence, rel.reason
+                    "static call ({}) from {}: confidence={:.2}; {}",
+                    rel.rel_type.as_str(),
+                    graph
+                        .get_node(&rel.source_id)
+                        .map(|n| format!(
+                            "{} @ {}:{}",
+                            n.properties.name,
+                            n.properties.file_path,
+                            n.properties.start_line.unwrap_or(1)
+                        ))
+                        .unwrap_or_else(|| "unknown caller".into()),
+                    rel.confidence,
+                    rel.reason
                 ));
         }
     }

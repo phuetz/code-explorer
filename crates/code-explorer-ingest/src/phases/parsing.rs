@@ -15,22 +15,33 @@ use crate::grammar;
 use crate::phases::structure::FileEntry;
 use crate::pipeline::ProgressSender;
 
+pub(crate) mod cobol;
+pub mod context_source;
 mod cpp;
 mod csharp;
+mod fortran;
 mod go;
 mod kotlin;
+pub(crate) mod legacy;
 mod python;
 mod ruby;
 mod rust;
 mod typescript;
+mod vb6;
 
 pub(crate) use cpp::reconcile_out_of_class_methods;
 pub use csharp::detect_csproj_components;
 pub(crate) use go::reconcile_cross_file_methods;
 
+use super::rust_qualified::{FactoryFacts, FactoryReceiver};
+
 /// Data extracted from parsing phase (before resolution).
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExtractedData {
+    #[serde(default, skip_serializing_if = "legacy::LegacyData::is_empty")]
+    pub legacy: legacy::LegacyData,
+    #[serde(default)]
+    pub(crate) rust_factories: FactoryFacts,
     pub imports: Vec<ExtractedImport>,
     pub calls: Vec<ExtractedCall>,
     pub assignments: Vec<ExtractedAssignment>,
@@ -39,7 +50,10 @@ pub struct ExtractedData {
 
 impl ExtractedData {
     fn merge(&mut self, other: ExtractedData) {
+        self.legacy.merge(other.legacy);
         self.imports.extend(other.imports);
+        self.rust_factories
+            .merge(other.rust_factories, self.calls.len());
         self.calls.extend(other.calls);
         self.assignments.extend(other.assignments);
         self.heritage.extend(other.heritage);
@@ -52,6 +66,8 @@ pub struct ExtractedImport {
     pub raw_import_path: String,
     pub binding_text: Option<String>,
     pub language: String,
+    #[serde(default)]
+    pub type_only: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -94,8 +110,10 @@ pub struct ExtractedHeritage {
 }
 
 /// Result of parsing a single file (graph nodes + extracted data).
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct FileParsed {
+    #[serde(skip)]
+    java: Option<Box<(String, super::java_calls::FileSummary)>>,
     nodes: Vec<GraphNode>,
     relationships: Vec<GraphRelationship>,
     extracted: ExtractedData,
@@ -147,6 +165,7 @@ pub(crate) fn parse_files_cached(
     files: &[FileEntry],
     storage: &std::path::Path,
     incremental: bool,
+    java_files: &mut HashMap<String, super::java_calls::FileSummary>,
 ) -> Result<(ExtractedData, usize, Option<String>), crate::IngestError> {
     // Keeping a second copy of every parsed node/call for incremental runs
     // dominates memory on large repositories. Bound the source represented by
@@ -198,6 +217,7 @@ pub(crate) fn parse_files_cached(
                 .collect();
             parsed_files += batch.len();
             for result in batch {
+                java_files.extend(result.java.map(|file| *file));
                 for node in result.nodes {
                     graph.add_node(node);
                 }
@@ -307,6 +327,7 @@ pub(crate) fn parse_files_cached(
     // Keep exactly the same merge order as full parsing, including collisions.
     for file in files {
         if let Some((_, result)) = results.remove(&file.path) {
+            java_files.extend(result.java.map(|file| *file));
             for node in result.nodes {
                 graph.add_node(node);
             }
@@ -321,6 +342,12 @@ pub(crate) fn parse_files_cached(
 
 /// Parse a single file with tree-sitter and extract all symbols.
 fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
+    match lang {
+        SupportedLanguage::Cobol => return cobol::parse(file),
+        SupportedLanguage::Fortran => return fortran::parse(file),
+        SupportedLanguage::Vb6 => return vb6::parse(file),
+        _ => {}
+    }
     let ts_language = grammar::get_language_for_file(lang, &file.path);
     let provider = code_explorer_lang::registry::get_provider(lang);
     let query_str = provider.tree_sitter_queries();
@@ -329,27 +356,46 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     let mut parser = Parser::new();
     if parser.set_language(&ts_language).is_err() {
         warn!("Failed to set language for {}", file.path);
-        return FileParsed {
-            nodes: Vec::new(),
-            relationships: Vec::new(),
-            extracted: ExtractedData::default(),
-        };
+        return FileParsed::default();
     }
 
-    let tree = match parser.parse(&file.content, None) {
+    let parsed = if lang == SupportedLanguage::Java {
+        super::java_calls::parse(&mut parser, &file.content)
+    } else {
+        parser.parse(&file.content, None)
+    };
+    let tree = match parsed {
         Some(t) => t,
         None => {
             warn!("Failed to parse {}", file.path);
-            return FileParsed {
-                nodes: Vec::new(),
-                relationships: Vec::new(),
-                extracted: ExtractedData::default(),
-            };
+            return FileParsed::default();
         }
     };
 
     // Compile query
-    let query = match Query::new(&ts_language, query_str) {
+    static JAVA_QUERY: std::sync::OnceLock<Result<Query, tree_sitter::QueryError>> =
+        std::sync::OnceLock::new();
+    let local_query;
+    let compiled = if lang == SupportedLanguage::Java {
+        JAVA_QUERY.get_or_init(|| {
+            let mut query = Query::new(&ts_language, query_str)?;
+            // The Java scope walk extracts calls and their lexical callers together.
+            if let Some(call) = query.capture_index_for_name("call") {
+                for pattern in 0..query.pattern_count() {
+                    if query.capture_quantifiers(pattern)[call as usize]
+                        != tree_sitter::CaptureQuantifier::Zero
+                    {
+                        query.disable_pattern(pattern);
+                    }
+                }
+            }
+            Ok(query)
+        })
+    } else {
+        local_query = Query::new(&ts_language, query_str);
+        &local_query
+    };
+    let query = match compiled {
         Ok(q) => q,
         Err(e) => {
             warn!(
@@ -358,11 +404,7 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
                 lang.as_str(),
                 e
             );
-            return FileParsed {
-                nodes: Vec::new(),
-                relationships: Vec::new(),
-                extracted: ExtractedData::default(),
-            };
+            return FileParsed::default();
         }
     };
 
@@ -374,10 +416,10 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     let mut relationships: Vec<GraphRelationship> = Vec::new();
     let mut extracted = ExtractedData::default();
 
-    // Build a capture index for fast lookup: capture_name -> index
-    // Execute query
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, tree.root_node(), content_bytes);
+    let mut matches = cursor.matches(query, tree.root_node(), content_bytes);
+    let mut captures: HashMap<&str, (&str, tree_sitter::Node)> = HashMap::new();
+    let mut multi_captures: HashMap<&str, Vec<&str>> = HashMap::new();
 
     while let Some(m) = matches.next() {
         // Collect captures for this match into a map: capture_name -> text.
@@ -386,15 +428,17 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         // `class Foo implements IBar, IBaz` emits multiple
         // `@heritage.implements` captures in a single match — `HashMap::insert`
         // would silently keep only the last one).
-        let mut captures: HashMap<&str, (&str, tree_sitter::Node)> = HashMap::new();
-        let mut multi_captures: HashMap<&str, Vec<&str>> = HashMap::new();
+        captures.clear();
+        multi_captures.clear();
         for capture in m.captures {
             let Some(name) = capture_names.get(capture.index as usize) else {
                 continue;
             };
             if let Ok(text) = capture.node.utf8_text(content_bytes) {
                 captures.insert(name, (text, capture.node));
-                multi_captures.entry(name).or_default().push(text);
+                if name.starts_with("heritage.") {
+                    multi_captures.entry(name).or_default().push(text);
+                }
             }
         }
 
@@ -479,6 +523,12 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     }
 
     FileParsed {
+        java: (lang == SupportedLanguage::Java).then(|| {
+            Box::new((
+                file.path.clone(),
+                super::java_calls::summarize(file, &tree, Some(&mut extracted.calls)),
+            ))
+        }),
         nodes,
         relationships,
         extracted,
@@ -574,6 +624,9 @@ pub(super) fn process_match(
                         }
                     }
                 }
+            }
+            if lang == SupportedLanguage::Rust {
+                extracted.rust_factories.record(*name_node, file);
             }
             create_definition_node(
                 label,
@@ -985,6 +1038,9 @@ fn definition_is_test(
     content: &[u8],
     lang: SupportedLanguage,
 ) -> bool {
+    if !matches!(lang, SupportedLanguage::Rust | SupportedLanguage::CSharp) {
+        return false;
+    }
     loop {
         if lang == SupportedLanguage::Rust {
             if node.kind() == "mod_item"
@@ -1139,22 +1195,15 @@ fn create_definition_node(
     // Check export status using the language provider
     let provider = code_explorer_lang::registry::get_provider(lang);
     // Approximate ancestors check: look at the node's parent chain
-    let parent_type = node
-        .parent()
-        .map(|p| p.kind().to_string())
-        .unwrap_or_default();
-    let grandparent_type = node
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|gp| gp.kind().to_string())
-        .unwrap_or_default();
-
-    let ancestors = [parent_type.as_str(), grandparent_type.as_str()];
+    let parent = node.parent();
+    let ancestors = [
+        parent.map_or("", |n| n.kind()),
+        parent.and_then(|n| n.parent()).map_or("", |n| n.kind()),
+    ];
     let is_exported = !expression && provider.check_export(name, node.kind(), &ancestors);
 
     let start_line = node.start_position().row as u32 + 1;
-    let end_line = node
-        .parent()
+    let end_line = parent
         .map(|p| p.end_position().row as u32 + 1)
         .unwrap_or(start_line);
 
@@ -1164,7 +1213,7 @@ fn create_definition_node(
         NodeLabel::Method | NodeLabel::Function | NodeLabel::Constructor
     ) {
         // Walk up to the definition node (parent of the name node) to get the full body
-        let def_node = node.parent().unwrap_or(*node);
+        let def_node = parent.unwrap_or(*node);
         Some(compute_complexity(def_node, file.content.as_bytes()))
     } else {
         None
@@ -1405,10 +1454,11 @@ fn find_enclosing_class_id(
         // are shared across C#, Java, TS/JS, Kotlin, PHP, Swift — no duplicates needed
     ];
 
+    let is_script = is_script_path(file_path);
     let mut cursor = node.parent();
     while let Some(ancestor) = cursor {
         let kind = ancestor.kind();
-        if is_script_path(file_path) {
+        if is_script {
             if kind == "object" {
                 return None;
             }
@@ -1720,7 +1770,7 @@ fn function_like_has_class_field_parent(node: &tree_sitter::Node) -> bool {
     false
 }
 
-fn find_function_like_name_node<'tree>(
+pub(super) fn find_function_like_name_node<'tree>(
     node: &tree_sitter::Node<'tree>,
 ) -> Option<tree_sitter::Node<'tree>> {
     if let Some(name) = node.child_by_field_name("name") {
@@ -1965,6 +2015,10 @@ fn extract_import(
             raw_import_path: cleaned.to_string(),
             binding_text,
             language: lang.as_str().to_string(),
+            type_only: lang == SupportedLanguage::Python
+                && captures.get("import").is_some_and(|(_, node)| {
+                    python::under_type_checking(*node, file.content.as_bytes())
+                }),
         });
     }
 }
@@ -2039,6 +2093,7 @@ fn extract_call(
                     raw_import_path: normalized,
                     binding_text: None,
                     language: lang.as_str().to_string(),
+                    type_only: false,
                 });
                 return;
             }
@@ -2085,15 +2140,26 @@ fn extract_call(
         .unwrap_or_else(|| file_node_id.to_string());
 
     let start_byte = captures.get("call").map(|(_, node)| node.start_byte());
-    let receiver_type_name = if lang == SupportedLanguage::Rust {
-        captures.get("call").and_then(|(_, node)| {
-            receiver_name.as_deref().and_then(|receiver| {
-                rust_receiver_type_at(*node, receiver, file.content.as_bytes())
-            })
-        })
-    } else {
-        None
-    };
+    let mut receiver_type_name = None;
+    if lang == SupportedLanguage::Rust {
+        if let (Some((_, call)), Some((receiver, object))) =
+            (captures.get("call"), captures.get("call.object"))
+        {
+            let source = file.content.as_bytes();
+            receiver_type_name = rust_receiver_type_at(*call, receiver, source);
+            if call
+                .child_by_field_name("function")
+                .is_some_and(|f| f.kind() == "field_expression")
+            {
+                if let Some(factory) = factory_receiver(*object, source, 0) {
+                    extracted
+                        .rust_factories
+                        .receivers
+                        .insert(extracted.calls.len(), factory);
+                }
+            }
+        }
+    }
 
     extracted.calls.push(ExtractedCall {
         file_path: file.path.clone(),
@@ -2112,6 +2178,96 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
     if receiver == "self" {
         return Some("Self".into());
     }
+    match rust_binding(call, receiver, source)? {
+        RustBinding::Declared(ty) => {
+            let name = rust_type_base(ty.utf8_text(source).ok()?)?;
+            (!generic_in_scope(ty, &name, source)).then_some(name)
+        }
+        RustBinding::Value(value) => rust_constructor_type(value, source),
+        RustBinding::Opaque => None,
+    }
+}
+
+/// True when an enclosing item declares `name` as a type or const parameter.
+/// Bounds and defaults (`<S: Into<Style>>`, `<T = Style>`) only mention a
+/// type: they do not make it generic.
+pub(super) fn generic_in_scope(mut node: tree_sitter::Node, name: &str, source: &[u8]) -> bool {
+    loop {
+        if let Some(params) = node.child_by_field_name("type_parameters") {
+            let mut cursor = params.walk();
+            let declared = params.named_children(&mut cursor).any(|param| {
+                matches!(param.kind(), "type_parameter" | "const_parameter")
+                    && param
+                        .child_by_field_name("name")
+                        .and_then(|n| n.utf8_text(source).ok())
+                        == Some(name)
+            });
+            if declared {
+                return true;
+            }
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+}
+
+/// A field label, constructor path, type annotation or match guard does
+/// not introduce a binding, even when it mentions the receiver by name.
+fn rust_pattern_binds(pattern: tree_sitter::Node, receiver: &str, source: &[u8]) -> bool {
+    match pattern.kind() {
+        "identifier" | "shorthand_field_identifier" => {
+            pattern.utf8_text(source).ok() == Some(receiver)
+        }
+        "scoped_identifier" | "range_pattern" => false,
+        _ => {
+            let ty = pattern.child_by_field_name("type");
+            let guard = pattern.child_by_field_name("condition");
+            let mut cursor = pattern.walk();
+            let found = pattern.named_children(&mut cursor).any(|p| {
+                Some(p) != ty && Some(p) != guard && rust_pattern_binds(p, receiver, source)
+            });
+            found
+        }
+    }
+}
+
+fn let_condition_binds(
+    condition: tree_sitter::Node,
+    receiver: &str,
+    at: usize,
+    source: &[u8],
+) -> bool {
+    match condition.kind() {
+        "let_condition" => {
+            condition.end_byte() <= at
+                && condition
+                    .child_by_field_name("pattern")
+                    .is_some_and(|p| rust_pattern_binds(p, receiver, source))
+        }
+        "let_chain" => {
+            let mut cursor = condition.walk();
+            let found = condition
+                .named_children(&mut cursor)
+                .any(|c| let_condition_binds(c, receiver, at, source));
+            found
+        }
+        _ => false,
+    }
+}
+
+enum RustBinding<'a> {
+    Declared(tree_sitter::Node<'a>),
+    Value(tree_sitter::Node<'a>),
+    Opaque,
+}
+
+fn rust_binding<'a>(
+    call: tree_sitter::Node<'a>,
+    receiver: &str,
+    source: &[u8],
+) -> Option<RustBinding<'a>> {
     if !receiver
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -2136,12 +2292,15 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
                     };
                     if pattern.utf8_text(source).ok()? == receiver {
                         if let Some(ty) = statement.child_by_field_name("type") {
-                            return rust_type_base(ty.utf8_text(source).ok()?);
+                            return Some(RustBinding::Declared(ty));
                         }
                         // An opaque local shadows any older declaration/type.
                         return statement
                             .child_by_field_name("value")
-                            .and_then(|value| rust_constructor_type(value, source));
+                            .map(RustBinding::Value);
+                    }
+                    if rust_pattern_binds(pattern, receiver, source) {
+                        return Some(RustBinding::Opaque);
                     }
                 }
                 let expression = if statement.kind() == "expression_statement" {
@@ -2157,9 +2316,32 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
                 {
                     return expression
                         .child_by_field_name("right")
-                        .and_then(|value| rust_constructor_type(value, source));
+                        .map(RustBinding::Value);
                 }
             }
+        }
+        let pattern = match parent.kind() {
+            "closure_expression" => parent.child_by_field_name("parameters"),
+            "for_expression" if parent.child_by_field_name("body") == Some(current) => {
+                parent.child_by_field_name("pattern")
+            }
+            "match_arm" => parent.child_by_field_name("pattern"),
+            "if_expression" | "while_expression"
+                if parent.child_by_field_name("alternative") != Some(current) =>
+            {
+                // In a let chain a binding is visible only after its own RHS.
+                if parent
+                    .child_by_field_name("condition")
+                    .is_some_and(|c| let_condition_binds(c, receiver, call.start_byte(), source))
+                {
+                    return Some(RustBinding::Opaque);
+                }
+                None
+            }
+            _ => None,
+        };
+        if pattern.is_some_and(|p| rust_pattern_binds(p, receiver, source)) {
+            return Some(RustBinding::Opaque);
         }
         if parent.kind() == "function_item" {
             let params = parent.child_by_field_name("parameters")?;
@@ -2170,10 +2352,7 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
                     .and_then(|n| n.utf8_text(source).ok())
                     == Some(receiver)
                 {
-                    return param
-                        .child_by_field_name("type")
-                        .and_then(|n| n.utf8_text(source).ok())
-                        .and_then(rust_type_base);
+                    return param.child_by_field_name("type").map(RustBinding::Declared);
                 }
             }
             return None;
@@ -2181,6 +2360,81 @@ fn rust_receiver_type_at(call: tree_sitter::Node, receiver: &str, source: &[u8])
         current = parent;
     }
     None
+}
+
+/// Keep the producer expression and its lexical position until all files' signatures are known.
+fn factory_receiver(
+    node: tree_sitter::Node,
+    source: &[u8],
+    depth: usize,
+) -> Option<FactoryReceiver> {
+    if depth >= 12 {
+        return Some(FactoryReceiver::Unknown);
+    }
+    let next = |node| factory_receiver(node, source, depth + 1);
+    match node.kind() {
+        "identifier" => match rust_binding(node, node.utf8_text(source).ok()?, source)? {
+            RustBinding::Declared(_) => None,
+            RustBinding::Value(value) => next(value),
+            RustBinding::Opaque => Some(FactoryReceiver::Shadowed),
+        },
+        "reference_expression" => next(node.child_by_field_name("value")?),
+        "parenthesized_expression" => next(node.named_child(0)?),
+        "await_expression" => Some(FactoryReceiver::Await(Box::new(next(
+            node.named_child(0)?,
+        )?))),
+        "try_expression" => Some(FactoryReceiver::Try(Box::new(next(node.named_child(0)?)?))),
+        "call_expression" => {
+            let mut function = node.child_by_field_name("function")?;
+            if function.kind() == "generic_function" {
+                function = function.child_by_field_name("function")?;
+            }
+            let text = |n: tree_sitter::Node| n.utf8_text(source).ok().map(str::to_owned);
+            let at = node.start_byte();
+            let expr = match function.kind() {
+                "identifier" => {
+                    let name = text(function)?;
+                    if rust_binding(node, &name, source).is_some() {
+                        FactoryReceiver::Shadowed
+                    } else {
+                        FactoryReceiver::Free { name, at }
+                    }
+                }
+                "scoped_identifier" => {
+                    let path = text(function.child_by_field_name("path")?)?;
+                    if generic_in_scope(node, &path, source) {
+                        return Some(FactoryReceiver::Shadowed);
+                    }
+                    FactoryReceiver::Scoped {
+                        path,
+                        name: text(function.child_by_field_name("name")?)?,
+                        at,
+                    }
+                }
+                "field_expression" => {
+                    let object = function.child_by_field_name("value")?;
+                    let name = text(function.child_by_field_name("field")?)?;
+                    let receiver = next(object)
+                        .or_else(|| {
+                            let ty = rust_receiver_type_at(
+                                node,
+                                object.utf8_text(source).ok()?,
+                                source,
+                            )?;
+                            Some(FactoryReceiver::Typed { ty, at })
+                        })
+                        .unwrap_or(FactoryReceiver::Unknown);
+                    FactoryReceiver::Method {
+                        receiver: Box::new(receiver),
+                        name,
+                    }
+                }
+                _ => FactoryReceiver::Unknown,
+            };
+            Some(expr)
+        }
+        _ => None,
+    }
 }
 
 fn rust_type_base(ty: &str) -> Option<String> {
@@ -2406,6 +2660,46 @@ pub fn build_symbol_table(graph: &KnowledgeGraph, table: &mut SymbolTable) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_scope_walk_keeps_the_call_query_order_and_offsets() {
+        let language = SupportedLanguage::Java;
+        let source = "class App { void run() { first().outer(inner().next(), new Box(arg())); new Box<String>(); new a.Box(); new Box() { void nested() { nestedCall(); } }.end(); } }";
+        let file = FileEntry {
+            path: "App.java".into(),
+            content: source.into(),
+            size: source.len(),
+            language: Some(language),
+        };
+        let grammar = grammar::get_language(language);
+        let mut parser = Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let query = Query::new(
+            &grammar,
+            code_explorer_lang::registry::get_provider(language).tree_sitter_queries(),
+        )
+        .unwrap();
+        let site = query.capture_index_for_name("call").unwrap();
+        let name = query.capture_index_for_name("call.name").unwrap();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
+        let mut expected = Vec::new();
+        while let Some(m) = matches.next() {
+            if let Some(call) = m.captures.iter().find(|c| c.index == site) {
+                let id = m.captures.iter().find(|c| c.index == name).unwrap().node;
+                expected.push((call.node.start_byte(), &source[id.byte_range()]));
+            }
+        }
+        let parsed = parse_single_file(&file, language);
+        let actual: Vec<_> = parsed
+            .extracted
+            .calls
+            .iter()
+            .map(|c| (c.start_byte.unwrap(), c.called_name.as_str()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn test_count_parameters_empty() {

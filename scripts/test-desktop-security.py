@@ -36,8 +36,9 @@ else:
     main = 'nexus-brain/src-tauri/src/main.rs'
     text = (ROOT / main).read_text()
     source += 'use regex::Regex; use serde::{Serialize, Deserialize}; use std::collections::HashSet; use std::path::{Path, PathBuf}; use walkdir::WalkDir;\n'
-    source += text[text.index('#[derive(Debug, Serialize, Deserialize, Clone)]'):text.index('fn canonical_vault_root')]
-    for name in ['canonical_vault_root', 'resolve_note_path', 'note_id_from_path', 'link_target_id', 'get_vault_graph', 'read_note', 'save_note']:
+    source += text[text.index('#[derive(Debug, Serialize, Deserialize)]'):text.index('#[tauri::command]')]
+    source += '#[path = "' + (ROOT / 'nexus-brain/src-tauri/src/vault_access.rs').as_posix() + '"] mod vault_access; use vault_access::VaultAccess;\n'
+    for name in ['resolve_note_path', 'note_id_from_path', 'link_target_id', 'get_vault_graph_inner', 'read_note_inner', 'save_note_inner', 'read_bounded_note']:
         source += function(main, name) + '\n'
     for name in ['read_note_content']:
         if 'fn ' + name + '(' in text: source += function(main, name) + '\n'

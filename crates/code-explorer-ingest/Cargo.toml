@@ -34,6 +34,9 @@ magika = { version = "1.1.0", optional = true }
 ort = { workspace = true, optional = true }
 
 # Tree-sitter grammars
+tree-sitter-vb6 = { path = "../../vendor/tree-sitter-vb6" }
+tree-sitter-fortran = { path = "../../vendor/tree-sitter-fortran" }
+tree-sitter-cobol = { path = "../../vendor/tree-sitter-cobol" }
 tree-sitter-javascript.workspace = true
 tree-sitter-typescript.workspace = true
 tree-sitter-python.workspace = true

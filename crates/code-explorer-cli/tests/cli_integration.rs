@@ -2226,7 +2226,11 @@ fn reprise_docx_contains_rendered_mermaid_images() {
     let images: Vec<_> = (0..zip.len())
         .filter_map(|i| {
             let mut file = zip.by_index(i).unwrap();
-            if !file.name().starts_with("word/media/image") {
+            if !file
+                .name()
+                .expect("valid ZIP entry name")
+                .starts_with("word/media/image")
+            {
                 return None;
             }
             let mut bytes = Vec::new();
@@ -2765,6 +2769,99 @@ fn query_pasted_exact_name_precedes_project_partials() {
     }
 }
 
+#[test]
+fn context_shows_signatures_and_optional_bounded_source() {
+    let repo = TestRepo::new("context-source");
+    let fixtures = [
+        (
+            "src/lib.rs",
+            "total_rs",
+            "fn total_rs(value: i32) -> i32",
+            "fn total_rs(value: i32) -> i32 { value + 1 }\n".to_owned(),
+        ),
+        (
+            "src/app.ts",
+            "total_ts",
+            "export const total_ts = (value: number): number =>",
+            "export const total_ts = (value: number): number => value + 1; const other = 2;\n"
+                .to_owned(),
+        ),
+        (
+            "src/component.tsx",
+            "total_component_ts",
+            "export const total_component_ts = memo(forwardRef((value: number): number =>",
+            "export const total_component_ts = memo(forwardRef((value: number): number => value + 1));\n".to_owned(),
+        ),
+        (
+            "src/app.py",
+            "total_py",
+            "def total_py(value: int) -> int:",
+            format!(
+                "def total_py(value: int) -> int:\n{}    return value + 1\n",
+                "    # retained line\n".repeat(125)
+            ),
+        ),
+    ];
+    for (path, _, _, source) in &fixtures {
+        fs::write(repo.path().join(path), source).unwrap();
+    }
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+
+    for (_, name, signature, _) in fixtures {
+        let output = repo.explorer(&["context", name, "--repo", path]);
+        assert_success(&output, "context");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains(&format!("Signature: {signature}\n")),
+            "{text}"
+        );
+        assert!(
+            !text.contains("value + 1") && !text.contains("retained line"),
+            "{text}"
+        );
+
+        let output = repo.explorer(&["context", name, "--repo", path, "--with-source"]);
+        assert_success(&output, "context --with-source");
+        let text = String::from_utf8(output.stdout).unwrap();
+        if name == "total_py" {
+            let source = text.split_once("Source (truncated):\n").unwrap().1;
+            let source = source.split_once("\n\nUsage:").unwrap().0;
+            assert_eq!(source.lines().count(), 120);
+            assert!(!source.contains("return value"));
+        } else {
+            assert!(
+                text.contains("Source:\n") && text.contains("value + 1"),
+                "{text}"
+            );
+            assert!(!text.contains("const other"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn context_shows_react_memo_with_comparator() {
+    let repo = TestRepo::new("context-memo-comparator");
+    let declaration = "export const MemoCompare = React.memo(Inner, areEqual)";
+    fs::write(
+        repo.path().join("src/component.tsx"),
+        format!("function Inner() {{ return null; }}\nfunction areEqual() {{ return true; }}\n{declaration};\n"),
+    ).unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--skip-git"]), "analyze");
+    let output = repo.explorer(&["context", "MemoCompare", "--repo", path, "--with-source"]);
+    assert_success(&output, "context --with-source");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains(&format!("Signature: {declaration}\n")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("Source:\n{declaration}\n")),
+        "{stdout}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn context_with_closed_stdout_exits_silently() {
@@ -2855,6 +2952,983 @@ fn query_lists_indexed_callers_of_a_function() {
         assert!(stdout.contains("beta src/app.js:3"), "{query}: {stdout}");
         assert!(!stdout.contains("src/app.js:1"), "{query}: {stdout}");
     }
+}
+
+/// Offset paging of comments and callers must not print a fictitious page
+/// number, and an offset past the end must say so instead of an empty list.
+#[test]
+fn offset_pages_of_comments_and_callers_end_explicitly() {
+    let repo = TestRepo::new("offset-comments-callers");
+    fs::write(
+        repo.path().join("src/app.js"),
+        "function helper() {}\nfunction alpha() { helper(); }\nfunction beta() { helper(); }\n\
+         // TODO first\n// TODO second\n// TODO third\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let run = |args: &[&str]| {
+        let mut all = vec!["query"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&["--repo", path, "--compact"]);
+        let output = repo.explorer(&all);
+        assert_success(&output, "query");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // Pages after the first carry the list id announced by the first one.
+    let list_id = |query: &str| {
+        run(&[query, "--limit", "1", "--offset", "0"])
+            .split(" --list-id ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(str::to_owned)
+            .unwrap()
+    };
+    let todo_id = list_id("TODO");
+    let callers_id = list_id("callers of helper");
+
+    let middle = run(&[
+        "TODO",
+        "--limit",
+        "1",
+        "--offset",
+        "1",
+        "--list-id",
+        &todo_id,
+    ]);
+    assert!(middle.contains("[TODO] second"), "{middle}");
+    assert!(!middle.contains("page 1"), "{middle}");
+    assert!(middle.contains("page suivante : --offset 2"), "{middle}");
+    let past = run(&[
+        "TODO",
+        "--limit",
+        "1",
+        "--offset",
+        "10",
+        "--list-id",
+        &todo_id,
+    ]);
+    assert!(
+        past.contains("No results for 'TODO' at offset 10."),
+        "{past}"
+    );
+    assert!(!past.contains("page 1"), "{past}");
+
+    let callers = run(&[
+        "callers of helper",
+        "--limit",
+        "1",
+        "--offset",
+        "1",
+        "--list-id",
+        &callers_id,
+    ]);
+    assert!(callers.contains("beta"), "{callers}");
+    let past = run(&[
+        "callers of helper",
+        "--limit",
+        "1",
+        "--offset",
+        "5",
+        "--list-id",
+        &callers_id,
+    ]);
+    assert!(
+        past.contains("No results for 'callers of helper' at offset 5."),
+        "{past}"
+    );
+    assert!(!past.contains("Callers of helper:"), "{past}");
+}
+
+/// Live source lines feed the offset list. When a source changes between two
+/// pages with the index unchanged, the announced continuation must not repeat
+/// or skip a result silently: the list fingerprint makes the next page refuse
+/// and ask to restart at offset 0.
+#[test]
+fn offset_pages_refuse_a_list_changed_between_pages() {
+    let repo = TestRepo::new("offset-list-changed");
+    let marker = "CURSOR_SENTINEL";
+    for symbol in ["alpha", "beta", "gamma"] {
+        let tail = if symbol == "alpha" {
+            String::new()
+        } else {
+            format!("// {marker}\n")
+        };
+        fs::write(
+            repo.path().join(format!("src/{symbol}.ts")),
+            format!("export function {symbol}() {{}}\n{tail}"),
+        )
+        .unwrap();
+    }
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = |extra: &[&str]| {
+        let mut args = vec!["query", marker, "--repo", path, "--limit", "1", "--compact"];
+        args.extend_from_slice(extra);
+        repo.explorer(&args)
+    };
+    let list_id_of = |stdout: &str| {
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("page suivante : --offset 1 --list-id "))
+            .map(str::to_owned)
+    };
+
+    let first = query(&["--offset", "0"]);
+    assert_success(&first, "first page");
+    let first = String::from_utf8(first.stdout).unwrap();
+    assert!(first.contains("src/beta.ts:"), "{first}");
+    let list_id = list_id_of(&first).unwrap_or_else(|| panic!("no list id: {first}"));
+
+    let bare = query(&["--offset", "1"]);
+    assert!(!bare.status.success());
+    assert!(
+        String::from_utf8_lossy(&bare.stderr).contains("exige le --list-id"),
+        "{}",
+        String::from_utf8_lossy(&bare.stderr)
+    );
+
+    let unchanged = query(&["--offset", "1", "--list-id", &list_id]);
+    assert_success(&unchanged, "unchanged list");
+    let unchanged = String::from_utf8(unchanged.stdout).unwrap();
+    assert!(unchanged.contains("src/gamma.ts:"), "{unchanged}");
+
+    let alpha = repo.path().join("src/alpha.ts");
+    let mut source = fs::read_to_string(&alpha).unwrap();
+    source.push_str(&format!("// {marker}\n"));
+    fs::write(&alpha, source).unwrap();
+    let changed = query(&["--offset", "1", "--list-id", &list_id]);
+    let stdout = String::from_utf8_lossy(&changed.stdout);
+    let stderr = String::from_utf8_lossy(&changed.stderr);
+    assert!(!changed.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.contains("reprendre à --offset 0"), "{stderr}");
+    assert!(!stdout.contains("src/"), "{stdout}");
+
+    let restart = query(&["--offset", "0"]);
+    assert_success(&restart, "restart");
+    let restart = String::from_utf8(restart.stdout).unwrap();
+    assert!(restart.contains("src/alpha.ts:"), "{restart}");
+    assert_ne!(list_id_of(&restart), Some(list_id));
+
+    // Indexed comments and callers carry the same contract.
+    fs::write(
+        repo.path().join("src/calls.js"),
+        "function helper() {}\nfunction one() { helper(); }\nfunction two() { helper(); }\n// TODO one\n// TODO two\n",
+    )
+    .unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "reanalyze");
+    for intent in ["TODO", "callers of helper"] {
+        let page = repo.explorer(&[
+            "query", intent, "--repo", path, "--limit", "1", "--offset", "0",
+        ]);
+        assert_success(&page, intent);
+        let page = String::from_utf8(page.stdout).unwrap();
+        let id = page
+            .lines()
+            .find_map(|line| line.strip_prefix("page suivante : --offset 1 --list-id "))
+            .unwrap_or_else(|| panic!("no list id for {intent}: {page}"));
+        let next = repo.explorer(&[
+            "query",
+            intent,
+            "--repo",
+            path,
+            "--limit",
+            "1",
+            "--offset",
+            "1",
+            "--list-id",
+            id,
+        ]);
+        assert_success(&next, intent);
+        let stale = repo.explorer(&[
+            "query",
+            intent,
+            "--repo",
+            path,
+            "--offset",
+            "1",
+            "--list-id",
+            "autre",
+        ]);
+        assert!(!stale.status.success(), "{intent}");
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("reprendre à --offset 0"));
+    }
+    let without_offset = repo.explorer(&["query", marker, "--repo", path, "--list-id", "autre"]);
+    assert!(!without_offset.status.success());
+}
+
+#[test]
+fn default_caller_pages_validate_the_result_list() {
+    let repo = TestRepo::new("default-caller-pages");
+    let source = repo.path().join("src/lib.rs");
+    let original =
+        "pub fn target() {}\npub fn first() { target(); }\npub fn second() { target(); }\n";
+    fs::write(&source, original).unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = "who calls target";
+    let first = repo.explorer(&["query", query, "--repo", path, "--limit", "1", "--compact"]);
+    assert_success(&first, "first caller page");
+    let first = String::from_utf8(first.stdout).unwrap();
+    assert!(first.contains("first"), "{first}");
+    let list_id = first
+        .lines()
+        .find_map(|line| line.strip_prefix("Next page: --page 2 --list-id "))
+        .expect("caller continuation must include its list fingerprint");
+    let second = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert_success(&second, "second caller page");
+    assert!(String::from_utf8_lossy(&second.stdout).contains("second"));
+    let changed_limit = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "2",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(!changed_limit.status.success());
+
+    fs::write(
+        &source,
+        format!("{original}pub fn third() {{ target(); }}\n"),
+    )
+    .unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--force"]), "reindex");
+    let stale = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(
+        !stale.status.success(),
+        "a changed caller list must be refused"
+    );
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("La liste de résultats a changé"));
+}
+
+#[test]
+fn default_query_pages_refuse_a_changed_result_list() {
+    let repo = TestRepo::new("default-pages-changed-list");
+    let alpha = repo.path().join("src/alpha.ts");
+    fs::write(&alpha, "export function alpha() { return 1; }\n").unwrap();
+    for name in ["beta", "gamma"] {
+        fs::write(
+            repo.path().join(format!("src/{name}.ts")),
+            format!("export function {name}() {{ return 1; }}\n// UNIQUE_MARKER_7DEC\n"),
+        )
+        .unwrap();
+    }
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = "UNIQUE_MARKER_7DEC";
+    let first = repo.explorer(&["query", query, "--repo", path, "--limit", "1", "--compact"]);
+    assert_success(&first, "first default page");
+    let first = String::from_utf8(first.stdout).unwrap();
+    assert!(first.contains("src/beta.ts:2"), "{first}");
+    let list_id = first
+        .lines()
+        .find_map(|line| line.strip_prefix("Next page: --page 2 --list-id "))
+        .expect("the advertised continuation must include its list fingerprint");
+
+    let next = |id: Option<&str>| {
+        let mut args = vec![
+            "query",
+            query,
+            "--repo",
+            path,
+            "--limit",
+            "1",
+            "--compact",
+            "--page",
+            "2",
+        ];
+        if let Some(id) = id {
+            args.extend(["--list-id", id]);
+        }
+        repo.explorer(&args)
+    };
+    let unchanged = next(Some(list_id));
+    assert_success(&unchanged, "unchanged second page");
+    assert!(String::from_utf8_lossy(&unchanged.stdout).contains("src/gamma.ts:2"));
+    assert!(
+        !next(None).status.success(),
+        "a continuation needs a fingerprint"
+    );
+    let changed_limit = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "2",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(
+        !changed_limit.status.success(),
+        "changing the page size must not silently skip results"
+    );
+    let offset_first = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--offset",
+        "0",
+    ]);
+    assert_success(&offset_first, "first offset page");
+    let offset_first = String::from_utf8(offset_first.stdout).unwrap();
+    let offset_id = offset_first
+        .lines()
+        .find_map(|line| line.strip_prefix("page suivante : --offset 1 --list-id "))
+        .expect("offset continuation must contain its fingerprint");
+    let offset_next = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "2",
+        "--compact",
+        "--offset",
+        "1",
+        "--list-id",
+        offset_id,
+    ]);
+    assert_success(&offset_next, "offset page with a different limit");
+    assert!(String::from_utf8_lossy(&offset_next.stdout).contains("src/gamma.ts:2"));
+
+    fs::write(
+        &alpha,
+        "export function alpha() { return 1; }\n// UNIQUE_MARKER_7DEC\n",
+    )
+    .unwrap();
+    let stale = next(Some(list_id));
+    assert!(
+        !stale.status.success(),
+        "a changed result list must be refused"
+    );
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("La liste de résultats a changé"));
+    for name in ["alpha", "beta", "gamma"] {
+        fs::write(
+            repo.path().join(format!("src/{name}.ts")),
+            format!("export function {name}() {{ return 1; }}\n"),
+        )
+        .unwrap();
+    }
+    let emptied = next(Some(list_id));
+    assert!(
+        !emptied.status.success(),
+        "an emptied list must also be refused"
+    );
+    assert!(String::from_utf8_lossy(&emptied.stderr).contains("La liste de résultats a changé"));
+}
+
+/// Fixture with more matches for `widget` than the hybrid candidate pool.
+fn write_widget_fixture(repo: &TestRepo, count: usize) {
+    for index in 0..count {
+        fs::write(
+            repo.path().join(format!("src/widget_{index:02}.ts")),
+            format!("export function widget{index:02}() {{ return {index}; }}\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// Rows of a `--compact` result page.
+fn compact_rows(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter(|line| line.contains(" | "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn hybrid_query_pages_continue_with_their_list_id() {
+    // Without embeddings the hybrid path falls back to BM25 and warns; the
+    // candidate pool must still be the same on every page of one walk.
+    let repo = TestRepo::new("hybrid-pages-continue");
+    write_widget_fixture(&repo, 24);
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    for limit in ["10", "5"] {
+        let mut rows = Vec::new();
+        let mut list_id: Option<String> = None;
+        let mut page = 1usize;
+        let last_page = loop {
+            let page_arg = page.to_string();
+            let mut args = vec![
+                "query",
+                "widget",
+                "--repo",
+                path,
+                "--hybrid",
+                "--compact",
+                "--limit",
+                limit,
+                "--page",
+                &page_arg,
+            ];
+            if let Some(id) = list_id.as_deref() {
+                args.extend(["--list-id", id]);
+            }
+            let output = repo.explorer(&args);
+            assert_success(&output, &format!("hybrid page {page} with --limit {limit}"));
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let page_rows = compact_rows(&stdout);
+            assert!(!page_rows.is_empty(), "{stdout}");
+            rows.extend(page_rows);
+            let next = format!("Next page: --page {} --list-id ", page + 1);
+            match stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(next.as_str()))
+            {
+                Some(id) => list_id = Some(id.to_string()),
+                None => break stdout,
+            }
+            page += 1;
+            assert!(page <= 20, "the walk must end");
+        };
+        // The walk covers the whole bounded pool once, then says where it ends.
+        assert_eq!(rows.len(), 20, "--limit {limit}: {rows:#?}");
+        let distinct: std::collections::HashSet<&String> = rows.iter().collect();
+        assert_eq!(distinct.len(), rows.len(), "--limit {limit}: {rows:#?}");
+        assert!(
+            last_page.contains("limitée aux 20 premiers résultats"),
+            "{last_page}"
+        );
+    }
+}
+
+#[test]
+fn rerank_query_does_not_advertise_a_page_it_cannot_continue() {
+    let repo = TestRepo::new("rerank-single-page");
+    write_widget_fixture(&repo, 24);
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    // An empty HOME holds no LLM config: the reranker falls back to the
+    // pre-rerank order without contacting any provider.
+    let home = repo.path().join("empty-home");
+    fs::create_dir_all(&home).unwrap();
+    let run = |extra: &[&str]| {
+        code_explorer()
+            .args([
+                "query",
+                "widget",
+                "--repo",
+                path,
+                "--rerank",
+                "--compact",
+                "--limit",
+                "10",
+            ])
+            .args(extra)
+            .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("HOMEDRIVE")
+            .env_remove("HOMEPATH")
+            .output()
+            .unwrap()
+    };
+
+    let first = run(&[]);
+    assert_success(&first, "rerank first page");
+    let stdout = String::from_utf8(first.stdout).unwrap();
+    assert_eq!(compact_rows(&stdout).len(), 10, "{stdout}");
+    assert!(!stdout.contains("Next page"), "{stdout}");
+    assert!(stdout.contains("--rerank ne pagine pas"), "{stdout}");
+
+    for extra in [
+        &["--page", "2"][..],
+        &["--page", "2", "--list-id", "0000000000000000"][..],
+    ] {
+        let refused = run(extra);
+        assert!(!refused.status.success(), "{extra:?} must be refused");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("--rerank ne pagine pas"), "{stderr}");
+    }
+}
+
+#[test]
+fn default_query_pages_do_not_repeat_an_indexed_declaration() {
+    let repo = TestRepo::new("default-pages-declarations-once");
+    fs::write(
+        repo.path().join("src/app.ts"),
+        "export function AlphaThing(): number { return 1; }\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    let query = "AlphaThing MissingThing";
+    let all = repo.explorer(&["query", query, "--repo", path, "--limit", "10", "--compact"]);
+    assert_success(&all, "default query");
+    let stdout = String::from_utf8(all.stdout).unwrap();
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("src/app.ts:1"))
+            .count(),
+        1,
+        "the indexed declaration and its live source line must not be repeated: {stdout}"
+    );
+
+    let second = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--page",
+        "2",
+    ]);
+    assert!(
+        !second.status.success(),
+        "a continuation needs a fingerprint"
+    );
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("--list-id"),
+        "the refusal must explain how to continue"
+    );
+}
+
+#[test]
+fn default_query_keeps_distinct_declarations_with_the_same_name() {
+    let repo = TestRepo::new("default-pages-distinct-declarations");
+    for file in ["src/app.ts", "src/other.ts"] {
+        fs::write(
+            repo.path().join(file),
+            "export function AlphaThing(): number { return 1; }\n",
+        )
+        .unwrap();
+    }
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let result = repo.explorer(&[
+        "query",
+        "AlphaThing MissingThing",
+        "--repo",
+        path,
+        "--limit",
+        "10",
+        "--compact",
+    ]);
+    assert_success(&result, "default query");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    for file in ["src/app.ts:1", "src/other.ts:1"] {
+        assert_eq!(
+            stdout.lines().filter(|line| line.starts_with(file)).count(),
+            1,
+            "each separate declaration must appear once: {stdout}"
+        );
+    }
+}
+
+/// Declarations read again from the current sources only supplement what the
+/// index lacks. With the index and the sources unchanged, an offset walk must
+/// list each declaration once, whatever label the live line carries, while
+/// distinct declarations sharing a name stay listed.
+#[test]
+fn offset_pages_list_each_declaration_once() {
+    let repo = TestRepo::new("offset-declarations-once");
+    let app = repo.path().join("src/app.ts");
+    fs::write(&app, "export function AlphaThing(): number { return 1; }\n").unwrap();
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "pub struct EtaThing;\nimpl EtaThing {\n    pub fn KappaThing(&self) {}\n}\n\
+         pub struct ThetaThing;\nimpl ThetaThing {\n    pub fn KappaThing(&self) {}\n}\n\
+         pub fn LambdaThing() { let _ = \"Missing_Mu\"; }\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/srv.rs"),
+        "pub fn dispatch() { search_thing_now(); }\npub fn search_thing_now() {}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    // Follow every announced continuation, one result per page.
+    let walk = |query: &str| {
+        let mut rows: Vec<String> = Vec::new();
+        let mut list_id: Option<String> = None;
+        for offset in 0..50usize {
+            let offset_arg = offset.to_string();
+            let mut args = vec![
+                "query",
+                query,
+                "--repo",
+                path,
+                "--limit",
+                "1",
+                "--compact",
+                "--offset",
+                &offset_arg,
+            ];
+            if let Some(id) = list_id.as_deref() {
+                args.extend(["--list-id", id]);
+            }
+            let page = repo.explorer(&args);
+            assert_success(&page, query);
+            let stdout = String::from_utf8(page.stdout).unwrap();
+            rows.extend(
+                stdout
+                    .lines()
+                    .filter(|line| line.starts_with("src/"))
+                    .map(str::to_owned),
+            );
+            let next = format!("page suivante : --offset {} --list-id ", offset + 1);
+            match stdout.lines().find_map(|line| line.strip_prefix(&next)) {
+                Some(id) => list_id = Some(id.to_owned()),
+                None => return rows,
+            }
+        }
+        panic!("walk did not end: {rows:?}");
+    };
+    // `src/app.ts:1-1 [Function  ] AlphaThing | …` → `src/app.ts:1 AlphaThing`:
+    // the label and the end line differ between a live and an indexed line.
+    let declaration = |row: &str| {
+        let (location, rest) = row.split_once(" [").unwrap();
+        let start = location
+            .split_once('-')
+            .map_or(location, |(start, _)| start);
+        let name = rest
+            .split_once("] ")
+            .unwrap()
+            .1
+            .split(" | ")
+            .next()
+            .unwrap();
+        format!("{start} {}", name.trim())
+    };
+    let assert_once = |rows: &[String], expected: &[&str]| {
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            assert!(
+                seen.insert(declaration(row)),
+                "declaration listed twice: {row}\n{rows:#?}"
+            );
+        }
+        for wanted in expected {
+            assert!(seen.contains(*wanted), "missing {wanted}: {rows:#?}");
+        }
+    };
+
+    assert_once(
+        &walk("AlphaThing MissingThing"),
+        &["src/app.ts:1 AlphaThing"],
+    );
+    assert_once(
+        &walk("KappaThing MissingThing"),
+        &["src/lib.rs:3 KappaThing", "src/lib.rs:7 KappaThing"],
+    );
+    // A marker scan replaces the file's indexed symbols with one File line;
+    // the live declaration on that line must not come back next to it.
+    let marker = walk("LambdaThing Missing_Mu");
+    assert_once(&marker, &["src/lib.rs:9 lib.rs"]);
+    assert!(
+        !marker.iter().any(|row| row.contains("[Source")),
+        "{marker:#?}"
+    );
+    // When the File line points elsewhere (a call), the declaration whose
+    // indexed node it replaced stays listed, once.
+    assert_once(
+        &walk("search_thing_now MissingThing"),
+        &["src/srv.rs:1 srv.rs", "src/srv.rs:2 search_thing_now"],
+    );
+
+    // A declaration added after indexing is still found, once.
+    fs::write(
+        &app,
+        "export function AlphaThing(): number { return 1; }\nexport function NewThing(): number { return 2; }\n",
+    )
+    .unwrap();
+    assert_once(
+        &walk("AlphaThing NewThing"),
+        &["src/app.ts:1 AlphaThing", "src/app.ts:2 NewThing"],
+    );
+}
+
+/// A File line of the marker scan shows only the start of its source line.
+/// On a long (minified) line, a declaration that starts past that excerpt is
+/// not shown by the File line: an offset walk must keep a row naming it,
+/// while a declaration the excerpt does show is still listed once.
+#[test]
+fn offset_pages_keep_a_declaration_cut_from_the_file_excerpt() {
+    let repo = TestRepo::new("offset-declaration-cut");
+    fs::write(
+        repo.path().join("src/feature.ts"),
+        format!(
+            "export const START_MARKER = \"{}\"; export function target_feature() {{ return \"MISSING_CONFIG\"; }}\n",
+            "x".repeat(230)
+        ),
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = "target_feature START_MARKER MISSING_CONFIG";
+    let walk = |compact: bool| offset_walk_rows(&repo, query, compact);
+    let names = row_names;
+
+    let compact = walk(true);
+    let file_rows: Vec<&String> = compact
+        .iter()
+        .filter(|row| row.contains("[File      ] feature.ts |"))
+        .collect();
+    assert_eq!(file_rows.len(), 1, "{compact:#?}");
+    // The File line shows the first 120 characters only.
+    assert!(file_rows[0].contains("START_MARKER"), "{compact:#?}");
+    assert!(!file_rows[0].contains("target_feature"), "{compact:#?}");
+    assert_eq!(
+        compact
+            .iter()
+            .filter(|row| names(row, "target_feature"))
+            .count(),
+        1,
+        "no single row names target_feature: {compact:#?}"
+    );
+    assert!(
+        !compact.iter().any(|row| names(row, "START_MARKER")),
+        "START_MARKER is already shown by the File line: {compact:#?}"
+    );
+
+    let normal = walk(false);
+    assert_eq!(
+        normal
+            .iter()
+            .filter(|row| names(row, "target_feature"))
+            .count(),
+        1,
+        "no single row names target_feature: {normal:#?}"
+    );
+}
+
+/// The excerpt of a File line can end inside a longer identifier: here it ends
+/// with `function run_job`, cut from `run_jobs`. The declaration of `run_job`
+/// further on the line is not shown by the File line and keeps its own row.
+#[test]
+fn offset_pages_keep_a_declaration_behind_an_identifier_cut_by_the_excerpt() {
+    let repo = TestRepo::new("offset-declaration-cut-identifier");
+    fs::write(
+        repo.path().join("src/trunc.ts"),
+        format!(
+            "export const TR_MARKER = \"{}\"; export function run_jobs() {{ return 1; }} export function run_job() {{ return \"TR_MISSING\"; }}\n",
+            "z".repeat(68)
+        ),
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = "run_job TR_MARKER TR_MISSING";
+
+    let compact = offset_walk_rows(&repo, query, true);
+    let file_rows: Vec<&String> = compact
+        .iter()
+        .filter(|row| row.contains("[File      ] trunc.ts |"))
+        .collect();
+    assert_eq!(file_rows.len(), 1, "{compact:#?}");
+    // The 120-character excerpt stops inside `run_jobs`.
+    assert!(
+        file_rows[0].ends_with("export function run_job"),
+        "{compact:#?}"
+    );
+    for rows in [compact.clone(), offset_walk_rows(&repo, query, false)] {
+        assert_eq!(
+            rows.iter().filter(|row| row_names(row, "run_job")).count(),
+            1,
+            "no single row names run_job: {rows:#?}"
+        );
+        assert!(
+            !rows.iter().any(|row| row_names(row, "TR_MARKER")),
+            "TR_MARKER is already shown by the File line: {rows:#?}"
+        );
+    }
+}
+
+/// The excerpt of a File line can show a name used before its declaration:
+/// here `helper_fn` is the value of `U_MARKER`, and its declaration starts past
+/// the excerpt. A single Source row retains the named declaration and the same
+/// source evidence, without assuming the visible occurrence declares it.
+#[test]
+fn offset_pages_keep_a_declaration_whose_name_the_excerpt_only_uses() {
+    let repo = TestRepo::new("offset-declaration-after-use");
+    fs::write(
+        repo.path().join("src/usage.ts"),
+        format!(
+            "export const U_MARKER = helper_fn; const pad = \"{}\"; export function helper_fn() {{ return \"U_MISSING\"; }}\n",
+            "z".repeat(100)
+        ),
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = "helper_fn U_MARKER U_MISSING";
+
+    let compact = offset_walk_rows(&repo, query, true);
+    let evidence_rows: Vec<&String> = compact
+        .iter()
+        .filter(|row| row_names(row, "helper_fn") && row.contains("U_MARKER = helper_fn;"))
+        .collect();
+    assert_eq!(evidence_rows.len(), 1, "{compact:#?}");
+    // The excerpt shows the use of `helper_fn`, not its declaration.
+    assert!(
+        evidence_rows[0].contains("U_MARKER = helper_fn;")
+            && !evidence_rows[0].contains("function"),
+        "{compact:#?}"
+    );
+    for rows in [compact.clone(), offset_walk_rows(&repo, query, false)] {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row_names(row, "helper_fn"))
+                .count(),
+            1,
+            "no single row names helper_fn: {rows:#?}"
+        );
+    }
+}
+
+#[test]
+fn offset_pages_coalesce_a_declaration_and_its_file_evidence() {
+    let repo = TestRepo::new("offset-declaration-split-occurrences");
+    fs::write(
+        repo.path().join("src/twice.ts"),
+        format!(
+            "export function twice_fn() {{ return \"TW_MISSING\"; }} const pad = \"{}\"; export const TW_MARKER = twice_fn;\n",
+            "z".repeat(120)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/comment.ts"),
+        format!(
+            "export function comment_fn() {{ return \"CM_MISSING\"; }} const CM_MARKER = 1; // {} comment_fn\n",
+            "z".repeat(120)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/usage.ts"),
+        format!(
+            "export const U_MARKER = helper_fn; const pad = \"{}\"; export function helper_fn() {{ return \"U_MISSING\"; }}\n",
+            "z".repeat(120)
+        ),
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    for (query, name, file) in [
+        ("twice_fn TW_MARKER TW_MISSING", "twice_fn", "twice.ts"),
+        (
+            "comment_fn CM_MARKER CM_MISSING",
+            "comment_fn",
+            "comment.ts",
+        ),
+        ("helper_fn U_MARKER U_MISSING", "helper_fn", "usage.ts"),
+    ] {
+        for compact in [true, false] {
+            let rows = offset_walk_rows(&repo, query, compact);
+            assert_eq!(
+                rows.iter().filter(|row| row_names(row, name)).count(),
+                1,
+                "{rows:#?}"
+            );
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| row.contains("[File") && row.contains(file)),
+                "the file line duplicates the source evidence: {rows:#?}"
+            );
+        }
+    }
+}
+
+/// Follow every continuation an offset walk announces, one result per page,
+/// and keep the result lines (compact rows, or numbered rows and their evidence).
+fn offset_walk_rows(repo: &TestRepo, query: &str, compact: bool) -> Vec<String> {
+    let path = repo.path().to_str().unwrap();
+    let mut rows: Vec<String> = Vec::new();
+    let mut list_id: Option<String> = None;
+    for offset in 0..20usize {
+        let offset_arg = offset.to_string();
+        let mut args = vec![
+            "query",
+            query,
+            "--repo",
+            path,
+            "--limit",
+            "1",
+            "--offset",
+            &offset_arg,
+        ];
+        if compact {
+            args.push("--compact");
+        }
+        if let Some(id) = list_id.as_deref() {
+            args.extend(["--list-id", id]);
+        }
+        let page = repo.explorer(&args);
+        assert_success(&page, query);
+        let stdout = String::from_utf8(page.stdout).unwrap();
+        rows.extend(
+            stdout
+                .lines()
+                .filter(|line| {
+                    line.starts_with("src/")
+                        || line.trim_start().starts_with(&format!("{}. [", offset + 1))
+                        || line.trim_start().starts_with("preuve:")
+                })
+                .map(str::to_owned),
+        );
+        let next = format!("page suivante : --offset {} --list-id ", offset + 1);
+        match stdout.lines().find_map(|line| line.strip_prefix(&next)) {
+            Some(id) => list_id = Some(id.to_owned()),
+            None => return rows,
+        }
+    }
+    panic!("walk did not end: {rows:?}");
+}
+
+/// Whether a result row names `name`; the label column is padded:
+/// `[Source    ] target_feature`.
+fn row_names(row: &str, name: &str) -> bool {
+    row.split_once("] ")
+        .is_some_and(|(_, rest)| rest.split_whitespace().next() == Some(name))
 }
 
 #[test]
@@ -2974,4 +4048,110 @@ fn query_flags_mismatched_module_excerpt_after_source_changes() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("extrait non concordant"), "{stdout}");
     assert!(!stdout.contains("preuve: // inserted line"), "{stdout}");
+}
+
+#[test]
+fn offset_pages_cover_more_than_5000_results_with_vendored_files() {
+    use std::collections::HashSet;
+    let repo = TestRepo::new("offset-vendored");
+    let mut expected = HashSet::new();
+    for file in 0..55 {
+        let count = if file == 54 { 60 } else { 100 };
+        let path = if file == 54 {
+            "aa_gen.js".to_string()
+        } else {
+            format!("m{file:02}.js")
+        };
+        let content: String = (0..count)
+            .map(|n| {
+                let name = format!("needle_{file:02}_{n:03}");
+                expected.insert(name.clone());
+                format!("export function {name}() {{}}\n")
+            })
+            .collect();
+        fs::write(repo.path().join("src").join(path), content).unwrap();
+    }
+    fs::write(
+        repo.path().join(".gitattributes"),
+        "src/aa_gen.js linguist-vendored\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", path, "--skip-git", "--no-docs"]),
+        "analyze",
+    );
+    let mut offset = 0usize;
+    let mut found = HashSet::new();
+    let mut names = HashSet::new();
+    let mut count = 0;
+    let mut list_id: Option<String> = None;
+    loop {
+        let value = offset.to_string();
+        let mut args = vec![
+            "query",
+            "needle",
+            "--repo",
+            path,
+            "--limit",
+            "50",
+            "--offset",
+            &value,
+            "--compact",
+        ];
+        if let Some(id) = &list_id {
+            args.extend_from_slice(&["--list-id", id]);
+        }
+        let output = repo.explorer(&args);
+        assert_success(&output, "query offset");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for row in stdout.lines().filter(|line| line.contains(" | ")) {
+            let identity = row.split(" | ").next().unwrap();
+            assert!(
+                found.insert(identity.to_string()),
+                "duplicate at offset {offset}: {identity}"
+            );
+            let name = identity.split("] ").nth(1).unwrap();
+            assert!(names.insert(name.to_string()), "duplicate symbol {name}");
+            count += 1;
+        }
+        let next = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("page suivante : --offset "));
+        match next {
+            Some(next) => {
+                let (next, id) = next.split_once(" --list-id ").unwrap();
+                let next: usize = next.parse().unwrap();
+                assert!(next > offset && next <= 5460);
+                offset = next;
+                list_id = Some(id.to_string());
+            }
+            None => break,
+        }
+    }
+    // Past the end, with the list id of the walk (required when offset > 0).
+    let empty = repo.explorer(&[
+        "query",
+        "needle",
+        "--repo",
+        path,
+        "--limit",
+        "50",
+        "--offset",
+        "9000",
+        "--list-id",
+        list_id.as_deref().unwrap(),
+        "--compact",
+    ]);
+    assert_success(&empty, "query beyond end");
+    let text = String::from_utf8(empty.stdout).unwrap();
+    assert!(text.contains("No results for 'needle' at offset 9000."));
+    assert!(!text.contains("page 1"));
+    assert_eq!(count, 5460, "pagination ended at offset {offset}");
+    assert_eq!(found.len(), 5460);
+    assert_eq!(names, expected);
+    assert_eq!(
+        found.iter().filter(|row| row.contains("aa_gen.js")).count(),
+        60
+    );
 }

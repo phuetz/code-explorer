@@ -3,6 +3,7 @@ mod closed_pipe;
 mod commands;
 
 use clap::{Parser, Subcommand};
+use commands::utils::StorageArgs;
 
 #[derive(Parser)]
 #[command(
@@ -24,6 +25,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer analyze\n  code-explorer analyze C:\\repos\\MyProject\n  code-explorer analyze --force --verbose\n  code-explorer analyze --llm-enrich"
     )]
     Analyze {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Path to the repository (defaults to current directory)
         #[arg(default_value = ".")]
         path: String,
@@ -85,13 +88,15 @@ enum Commands {
     },
     /// Start MCP server (stdio transport)
     Mcp {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Default repository name or path (otherwise use the launch directory)
         #[arg(long)]
         repo: Option<String>,
         /// Include the three SFD document authoring tools
         #[arg(long)]
         sfd_tools: bool,
-        /// Expose the full MCP catalog instead of the seven essential tools
+        /// Expose the full MCP catalog instead of the eight essential tools
         #[arg(long)]
         all_tools: bool,
     },
@@ -102,6 +107,8 @@ enum Commands {
     Logout,
     /// Start HTTP server for web UI
     Serve {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Port to listen on
         #[arg(short, long, default_value = "3010")]
         port: u16,
@@ -115,7 +122,7 @@ enum Commands {
         /// Include the three SFD document authoring tools in the HTTP MCP API
         #[arg(long)]
         sfd_tools: bool,
-        /// Expose the full MCP catalog instead of the seven essential tools
+        /// Expose the full MCP catalog instead of the eight essential tools
         #[arg(long)]
         all_tools: bool,
     },
@@ -141,6 +148,8 @@ enum Commands {
     },
     /// Show index status for the current directory
     Status {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Repository path (defaults to the current directory)
         path: Option<String>,
         #[arg(short, long, conflicts_with = "path", help = "Repository name or path")]
@@ -179,6 +188,8 @@ enum Commands {
         after_help = "Exact symbol names rank first; identifier parts match camelCase/snake_case names. Call relationships: use context SYMBOL, not query. For literal source text, use the MCP tool search_code (literal fallback over indexed files).\n\nExamples:\n  code-explorer query \"authentication middleware\"\n  code-explorer query \"user service\" --limit 5\n  code-explorer query \"where is RRF fusion\" --rerank"
     )]
     Query {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Natural language query; start with TODO/FIXME/HACK/XXX for indexed comments
         query: String,
         /// Repository name or path
@@ -190,9 +201,19 @@ enum Commands {
         /// Source file extension, for example rs, ts, or cs.
         #[arg(long)]
         file_type: Option<String>,
-        /// One-based result page. Each page contains at most --limit results.
+        /// One-based result page. Pages after the first require --list-id.
+        /// With --hybrid, pages walk the first max(limit+1, 20) fused results;
+        /// --rerank shows page 1 only.
         #[arg(long, default_value = "1")]
         page: usize,
+        /// Zero-based result offset (conflicts with --page and --rerank).
+        #[arg(long, conflicts_with_all = ["page", "rerank"])]
+        offset: Option<usize>,
+        /// Fingerprint from the previous page; required for --page > 1 or
+        /// --offset > 0. With --page, keep --limit unchanged. If results or
+        /// page size changed, restart from the first page.
+        #[arg(long)]
+        list_id: Option<String>,
         /// One result per line, with a short source excerpt.
         #[arg(long)]
         compact: bool,
@@ -200,7 +221,9 @@ enum Commands {
         #[arg(long)]
         include_third_party: bool,
         /// Post-process BM25 top-20 with an LLM reranker. Requires
-        /// ~/.codeexplorer/chat-config.json. Returns only `limit` results.
+        /// ~/.codeexplorer/chat-config.json. Returns only `limit` results, on
+        /// one page: the model reorders anew on each call, so --page 2 is
+        /// refused.
         #[arg(long, default_value = "false")]
         rerank: bool,
         /// Fuse BM25 with semantic (embedding) search via Reciprocal Rank
@@ -212,12 +235,17 @@ enum Commands {
     /// Generate embeddings from the current snapshot and save to
     /// .codeexplorer/embeddings.bin for semantic search fusion.
     #[command(
-        after_help = "Examples:\n  code-explorer embed --model ~/.codeexplorer/models/all-MiniLM-L6-v2/model.onnx"
+        after_help = "Examples:\n  code-explorer embed --fetch-model\n  code-explorer embed\n  code-explorer embed --model /path/to/model.onnx\n\n\
+                      CODE_EXPLORER_MODEL_BASE_URL overrides the download base URL for --fetch-model.\n\
+                      The base must serve onnx/model_quantized.onnx and tokenizer.json with the pinned SHA-256 checksums."
     )]
     Embed {
-        /// Path to the ONNX model (.onnx).
+        /// Install the default MiniLM-L6-v2 model and tokenizer, then exit.
+        #[arg(long, conflicts_with = "model")]
+        fetch_model: bool,
+        /// Path to the ONNX model (default: ~/.codeexplorer/models/all-MiniLM-L6-v2/model.onnx).
         #[arg(short, long)]
-        model: String,
+        model: Option<String>,
         /// Path to tokenizer.json (default: next to the .onnx).
         #[arg(short = 't', long)]
         tokenizer: Option<String>,
@@ -240,9 +268,11 @@ enum Commands {
     },
     /// 360-degree symbol view
     #[command(
-        after_help = "Examples:\n  code-explorer context UserService\n  code-explorer context handleRequest --repo my-project"
+        after_help = "Examples:\n  code-explorer context UserService\n  code-explorer context handleRequest --repo my-project --with-source"
     )]
     Context {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Symbol name to look up
         name: String,
         /// Repository name or path
@@ -251,6 +281,9 @@ enum Commands {
         /// Exclude recognised test files and inline test symbols
         #[arg(long)]
         exclude_tests: bool,
+        /// Include up to 120 lines and 4096 bytes of source
+        #[arg(long)]
+        with_source: bool,
     },
     /// Estimate graph output vs whole-file context (not a measured agent session)
     #[command(
@@ -268,6 +301,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer impact handleRequest --direction both\n  code-explorer impact UserService --direction upstream"
     )]
     Impact {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Symbol name or node ID
         target: String,
         /// Repository name or path
@@ -319,18 +354,43 @@ enum Commands {
         #[arg(short, long)]
         repo: Option<String>,
     },
-    /// Configure MCP for supported editors (VS Code, Cursor, etc.)
+    /// Deprecated: prints how to use mcp-install instead
     Setup,
     /// Install Code Explorer as an MCP server for supported clients
-    #[command(name = "mcp-install")]
+    #[command(
+        name = "mcp-install",
+        after_help = "Exemples\n  code-explorer mcp-install --detect --dry-run --json\n  code-explorer mcp-install --detect\n  code-explorer mcp-install --client gemini --scope project\n\nChaque fichier modifié est sauvegardé avec le suffixe .bak. Une seconde exécution identique conserve les fichiers."
+    )]
     McpInstall {
-        /// Installation scope: "project" (default) or "global"
-        #[arg(long, default_value = "project")]
-        scope: String,
-        /// Client to configure: "claude", "codex", "claude-desktop", "cursor", "vscode", "both", or "all"
-        #[arg(long, default_value = "claude")]
-        client: String,
+        /// Target project or global scope (detection defaults to global, individual clients to project when supported)
+        #[arg(long, value_enum)]
+        scope: Option<commands::mcp_install::Scope>,
+        /// Client: claude, claude-desktop, codex, cursor, vscode, windsurf, gemini, opencode, antigravity, code-buddy, both, all
+        #[arg(long)]
+        client: Option<String>,
+        /// Discover profiles and executables, and configure only detected clients
+        #[arg(long)]
+        detect: bool,
+        /// Preview the files and contents without writing
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit detected clients, target paths and exact file contents as JSON
+        #[arg(long)]
+        json: bool,
+        /// OpenCode config generation (1 or 2). Existing mcp.servers implies 2, otherwise 1
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
+        opencode_major: Option<u8>,
     },
+    /// Gérer l’analyse incrémentale en arrière-plan après un commit Git
+    #[command(
+        after_help = "Le hook existant est chaîné. Les erreurs d’analyse sont consignées dans post-commit.code-explorer/analysis.log sous le répertoire des hooks Git."
+    )]
+    Hook {
+        #[command(subcommand)]
+        action: commands::hook::Action,
+    },
+    /// Suggest a Code Explorer lookup for an agent search event read from stdin
+    HookGuide,
     /// Launch interactive REPL shell for exploring the knowledge graph
     Shell {
         /// Path to the repository (defaults to current directory)
@@ -607,7 +667,7 @@ enum Commands {
     },
     /// Lint generated documentation before delivery (residual TODOs, broken
     /// links, unfilled GNX anchors, missing §4 Algorithmes per project template).
-    /// Exits with code 2 if any RED-severity issue is found.
+    /// Exits with code 2 if no Markdown page is found or any issue is RED.
     #[command(
         after_help = "Examples:\n  code-explorer validate-docs\n  code-explorer validate-docs --repo C:\\repos\\sample-app\n  code-explorer validate-docs --docs-dir C:\\repos\\sample-app\\livrables\\2026-04-26\n  code-explorer validate-docs --json"
     )]
@@ -640,6 +700,11 @@ enum Commands {
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "hook-guide") && args.next().is_none() {
+        commands::hook_guide::run();
+        return Ok(());
+    }
     // Keep Rust's ignored SIGPIPE: the shared handler turns EPIPE into exit 0.
     closed_pipe::install_panic_hook();
 
@@ -678,7 +743,9 @@ async fn async_main() -> anyhow::Result<()> {
     let log_level = match &cli.command {
         Commands::Analyze { verbose, .. } if *verbose => tracing::Level::DEBUG,
         Commands::Analyze { .. } => tracing::Level::WARN,
-        Commands::Mcp { .. } => tracing::Level::WARN, // Quiet for stdio MCP
+        // Keep ONNX runtime's INFO diagnostics out of embedding progress;
+        // warnings and errors remain visible, as they do for stdio MCP.
+        Commands::Mcp { .. } | Commands::Embed { .. } => tracing::Level::WARN,
         _ => tracing::Level::INFO,
     };
 
@@ -691,6 +758,7 @@ async fn async_main() -> anyhow::Result<()> {
 
     match cli.command {
         Commands::Analyze {
+            storage,
             path,
             force,
             embeddings,
@@ -716,6 +784,7 @@ async fn async_main() -> anyhow::Result<()> {
             };
             commands::analyze::run(
                 &path,
+                &storage.resolve()?,
                 force,
                 embeddings,
                 verbose,
@@ -737,10 +806,11 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Mcp {
+            storage,
             repo,
             sfd_tools,
             all_tools,
-        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools).await,
+        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools, storage.resolve()?).await,
         Commands::Login => match auth::login().await {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("login failed: {e}")),
@@ -753,12 +823,23 @@ async fn async_main() -> anyhow::Result<()> {
             Err(e) => Err(anyhow::anyhow!("logout failed: {e}")),
         },
         Commands::Serve {
+            storage,
             port,
             host,
             insecure_no_auth,
             sfd_tools,
             all_tools,
-        } => commands::serve::run(port, &host, insecure_no_auth, sfd_tools, all_tools).await,
+        } => {
+            commands::serve::run(
+                port,
+                &host,
+                insecure_no_auth,
+                sfd_tools,
+                all_tools,
+                storage.resolve()?,
+            )
+            .await
+        }
         Commands::ServeChat {
             repo,
             host,
@@ -767,9 +848,16 @@ async fn async_main() -> anyhow::Result<()> {
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
         Commands::List { json } => commands::list::run(json),
-        Commands::Status { path, repo, json } => {
-            commands::status::run(path.as_deref().or(repo.as_deref()), json)
-        }
+        Commands::Status {
+            storage,
+            path,
+            repo,
+            json,
+        } => commands::status::run(
+            path.as_deref().or(repo.as_deref()),
+            json,
+            &storage.resolve()?,
+        ),
         Commands::Doctor {
             path,
             json,
@@ -787,11 +875,14 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Commands::Clean { force, all } => commands::clean::run(force, all),
         Commands::Query {
+            storage,
             query,
             repo,
             limit,
             file_type,
             page,
+            offset,
+            list_id,
             compact,
             include_third_party,
             rerank,
@@ -800,10 +891,13 @@ async fn async_main() -> anyhow::Result<()> {
             commands::query_cmd::run(
                 &query,
                 repo.as_deref(),
+                &storage.resolve()?,
                 commands::query_cmd::QueryOptions {
                     limit,
                     file_type: file_type.as_deref(),
                     page,
+                    offset,
+                    list_id: list_id.as_deref(),
                     compact,
                     include_third_party,
                     rerank,
@@ -813,6 +907,7 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Embed {
+            fetch_model,
             model,
             tokenizer,
             repo,
@@ -822,7 +917,8 @@ async fn async_main() -> anyhow::Result<()> {
             no_token_type_ids,
         } => {
             commands::embed::run(
-                &model,
+                fetch_model,
+                model.as_deref(),
                 tokenizer.as_deref(),
                 repo.as_deref(),
                 dim,
@@ -833,14 +929,26 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Context {
+            storage,
             name,
             repo,
             exclude_tests,
-        } => commands::context_cmd::run(&name, repo.as_deref(), exclude_tests).await,
+            with_source,
+        } => {
+            commands::context_cmd::run(
+                &name,
+                repo.as_deref(),
+                exclude_tests,
+                with_source,
+                &storage.resolve()?,
+            )
+            .await
+        }
         Commands::Demo { path, symbol } => {
             commands::demo::run(path.as_deref(), symbol.as_deref()).await
         }
         Commands::Impact {
+            storage,
             target,
             repo,
             direction,
@@ -859,6 +967,7 @@ async fn async_main() -> anyhow::Result<()> {
                     exclude_tests,
                 },
                 no_owner_expansion,
+                &storage.resolve()?,
             )
             .await
         }
@@ -874,7 +983,26 @@ async fn async_main() -> anyhow::Result<()> {
             commands::cypher_cmd::run(&query, repo.as_deref()).await
         }
         Commands::Setup => commands::setup::run(),
-        Commands::McpInstall { scope, client } => commands::mcp_install::run(&scope, &client),
+        Commands::McpInstall {
+            scope,
+            client,
+            detect,
+            dry_run,
+            json,
+            opencode_major,
+        } => commands::mcp_install::run(
+            scope,
+            client.as_deref(),
+            detect,
+            dry_run,
+            json,
+            opencode_major,
+        ),
+        Commands::Hook { action } => commands::hook::run(action),
+        Commands::HookGuide => {
+            commands::hook_guide::run();
+            Ok(())
+        }
         Commands::Shell { path } => commands::shell::run(path.as_deref()).await,
         Commands::Generate {
             json,

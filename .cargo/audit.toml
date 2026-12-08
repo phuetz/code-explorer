@@ -1,0 +1,12 @@
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0459 (CVE-2026-119375). Exception du 2026-12-04, à revoir le 2027-01-04.
+    # Dans serve.rs, workdoc_state_db_path choisit le fichier côté processus.
+    # Les routes d'état reçoivent seulement un document JSON ou un identifiant.
+    # L'exception suppose que la base et son journal restent dans un dossier
+    # où seules des identités de confiance peuvent écrire. Le risque subsiste
+    # avec un chemin CODE_EXPLORER_WORKDOC_DB partagé ou si USERPROFILE et HOME
+    # laissent workdoc_state_db_path se replier sur un temp_dir() partagé.
+    # La correction via rusqlite 0.41 exige Rust 1.89. Le projet annonce Rust 1.88.
+    "RUSTSEC-2026-0459",
+]

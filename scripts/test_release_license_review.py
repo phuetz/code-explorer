@@ -28,12 +28,19 @@ def load(name):
 
 
 class LicenseReview(unittest.TestCase):
+    def test_checkout_basename_is_not_a_private_marker(self):
+        paths = load('release-paths')
+        policy = paths.build_paths(root='/workspace/clone', environ={'HOME': '/builder-profile'}, username='builder')
+        self.assertNotIn('clone', policy['markers'])
+        self.assertTrue(any(item['from'] == '/workspace/clone' for item in policy['remaps']))
+
+
     def test_release_draft_uses_nonempty_versioned_notes(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8'))
         publish = next(step for step in workflow['jobs']['build']['steps']
                        if step.get('name') == 'Attach to release')
         notes = ROOT / publish['with']['body_path']
-        self.assertEqual(notes.name, 'NOTES-RELEASE-0.2.2.md')
+        self.assertEqual(notes.name, 'NOTES-RELEASE-0.2.3.md')
         self.assertGreater(len(notes.read_text(encoding='utf-8').strip()), 100)
         self.assertTrue(publish['with']['draft'])
 
@@ -455,7 +462,7 @@ class LicenseReview(unittest.TestCase):
             with patch.object(tarfile.TarFile, 'gettarinfo', local_owner):
                 load('package-release').package(binary, output)
             with tarfile.open(output) as archive:
-                self.assertEqual(set(archive.getnames()), {'code-explorer', 'LICENSE',
+                self.assertEqual(set(archive.getnames()), {'code-explorer', 'README.md', 'LICENSE',
                                  'THIRD-PARTY-NOTICES', 'licenses/inventory.json', 'docs/RELEASE-LICENSES.md'})
                 for member in archive.getmembers():
                     self.assertEqual((member.uid, member.gid, member.uname, member.gname), (0, 0, '', ''))
@@ -463,7 +470,7 @@ class LicenseReview(unittest.TestCase):
                     self.assertNotIn('uname', member.pax_headers)
                     self.assertNotIn('gname', member.pax_headers)
                     self.assertTrue(member.isfile())
-                    expected = binary if member.name == 'code-explorer' else ROOT / member.name
+                    expected = binary if member.name == 'code-explorer' else ROOT / ('README-RELEASE.md' if member.name == 'README.md' else member.name)
                     self.assertEqual(archive.extractfile(member).read(), expected.read_bytes())
 
 

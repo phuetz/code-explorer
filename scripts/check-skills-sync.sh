@@ -22,4 +22,16 @@ if ! diff -q scripts/install-grok-skill.sh crates/code-explorer-cli/scripts/inst
   echo "scripts/install-grok-skill.sh and crates/code-explorer-cli/scripts/install-grok-skill.sh differ" >&2
   exit 1
 fi
+# The Codex copy may differ in frontmatter and in its own sections, but the
+# facts it states (setup status, language count, essential MCP tools) must
+# match the Claude copy.
+facts() {
+  grep -h '^code-explorer setup ' "$1"
+  grep -h '^- Supports [0-9]* languages' "$1"
+  grep -h -A1 '^code-explorer mcp ' "$1"
+}
+if ! diff <(facts skills/code-explorer/SKILL.md) <(facts .codex/skills/code-explorer/SKILL.md) >/dev/null; then
+  echo ".codex/skills/code-explorer/SKILL.md diverge des faits de skills/ (setup, langues, outils MCP)" >&2
+  exit 1
+fi
 echo "skills in sync"

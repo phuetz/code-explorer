@@ -687,6 +687,26 @@ fn toc_field(md_files: &[(String, String, String)]) -> String {
 /// `images` accumulates Mermaid PNGs across all pages — its length is the
 /// global image counter (1-based) and must keep growing across calls so
 /// rIdImg<N> stays unique.
+/// Lines the generators emit only for HTML viewers: a whole-line comment,
+/// a bare `<details …>` / `</details>` tag, or a one-line
+/// `<summary>…</summary>`. A paragraph that merely starts with `<!--` or
+/// `<details` is text and must reach the Word document.
+fn is_viewer_markup(line: &str) -> bool {
+    let bare_tag = |name: &str| {
+        line.strip_prefix('<')
+            .and_then(|rest| rest.strip_prefix(name))
+            .and_then(|rest| rest.strip_suffix('>'))
+            .is_some_and(|attrs| {
+                (attrs.is_empty() || attrs.starts_with(' ')) && !attrs.contains(['<', '>'])
+            })
+    };
+    (line.starts_with("<!--") && line.ends_with("-->"))
+        || bare_tag("details")
+        || line == "</details>"
+        || (line.starts_with("<summary") && line.ends_with("</summary>"))
+        || line == "</summary>"
+}
+
 fn markdown_to_ooxml(
     markdown: &str,
     images: &mut Vec<MermaidImage>,
@@ -806,12 +826,7 @@ fn markdown_to_ooxml(
             continue;
         }
 
-        if trimmed.starts_with("<!--")
-            || trimmed.starts_with("<details")
-            || trimmed.starts_with("</details")
-            || trimmed.starts_with("<summary")
-            || trimmed.starts_with("</summary")
-        {
+        if is_viewer_markup(trimmed) {
             i += 1;
             continue;
         }
@@ -2261,6 +2276,34 @@ mod tests {
         let xml = numbering.xml();
         assert_eq!(xml.matches("<w:num w:numId=").count(), 4);
         assert!(xml.contains("<w:startOverride w:val=\"4\"/>"));
+    }
+    #[test]
+    fn paragraphs_starting_like_html_reach_word_but_viewer_markup_does_not() {
+        let mut numbering = super::Numbering::default();
+        let mut images = Vec::new();
+        let markdown = "<!-- GNX:LEAD -->\n\n\
+            <details id=\"Order\">\n<summary><strong>Order</strong> — <code>a.cs</code></summary>\n\n\
+            Inside the block.\n\n</details>\n\n\
+            <!-- marque le début du code\n\n\
+            <details de la commande : prix net\n\n\
+            <summary des ventes";
+        let (xml, _) = super::markdown_to_ooxml(markdown, &mut images, &mut numbering);
+        for text in [
+            "Inside the block.",
+            "&lt;!-- marque le début du code",
+            "&lt;details de la commande : prix net",
+            "&lt;summary des ventes",
+        ] {
+            assert!(xml.contains(text), "missing {text:?} in {xml}");
+        }
+        for markup in [
+            "GNX:LEAD",
+            "id=&quot;Order",
+            "&lt;/details",
+            "Order&lt;/strong",
+        ] {
+            assert!(!xml.contains(markup), "{markup:?} leaked into {xml}");
+        }
     }
     use std::io::Read;
 

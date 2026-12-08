@@ -1,0 +1,13 @@
+[package]
+name = "tree-sitter-vb6"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/harumiWeb/tree-sitter-vba"
+description = "Pinned vb6 grammar with Code Explorer Rust bindings"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

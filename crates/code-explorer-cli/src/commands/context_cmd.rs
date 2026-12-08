@@ -3,14 +3,21 @@
 use std::collections::HashMap;
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
-use code_explorer_core::storage::repo_manager;
+use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_core::symbol::selection::select_symbol_with_test_filter;
 use code_explorer_core::test_paths::is_test_symbol;
+use code_explorer_ingest::phases::parsing::context_source;
 
-pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow::Result<()> {
-    let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
-    crate::commands::utils::check_and_warn_stale_index(&repo_path);
-    let storage = repo_manager::get_storage_paths(&repo_path);
+pub async fn run(
+    name: &str,
+    repo: Option<&str>,
+    exclude_tests: bool,
+    with_source: bool,
+    index_storage: &IndexStorage,
+) -> anyhow::Result<()> {
+    let repo_path = crate::commands::query_cmd::resolve_repo_path_with(repo, index_storage)?;
+    let storage = index_storage.paths(&repo_path)?;
+    crate::commands::utils::check_and_warn_stale_index(&repo_path, &storage.storage_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
 
     if !snap.exists() {
@@ -30,6 +37,23 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
     println!("File:   {}", node.properties.file_path);
     if let (Some(s), Some(e)) = (node.properties.start_line, node.properties.end_line) {
         println!("Lines:  {}-{}", s, e);
+    }
+    let details = context_source::for_node(&repo_path, &graph, node, with_source, || true);
+    if let Some(signature) = details.signature {
+        println!("Signature: {signature}");
+    }
+    if let Some(source) = details.source {
+        match source {
+            Ok(excerpt) => {
+                let status = if excerpt.truncated {
+                    " (truncated)"
+                } else {
+                    ""
+                };
+                println!("\nSource{status}:\n{}\n", excerpt.text);
+            }
+            Err(reason) => println!("Source unavailable for this symbol. {reason}"),
+        }
     }
     println!(
         "Usage: {} ({})",
@@ -157,9 +181,11 @@ pub async fn run(name: &str, repo: Option<&str>, exclude_tests: bool) -> anyhow:
                 let (confidence, reason) =
                     callee_evidence.get(callee_id).copied().unwrap_or((0.0, ""));
                 println!(
-                    "  -> {} {} [confidence {:.2}; {}]",
+                    "  -> {} {} ({}:{}) [confidence {:.2}; {}]",
                     c.label.as_str(),
                     c.properties.name,
+                    c.properties.file_path,
+                    c.properties.start_line.unwrap_or(0),
                     confidence,
                     reason
                 );

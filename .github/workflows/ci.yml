@@ -22,6 +22,8 @@ jobs:
 
       - name: Publication privacy guard
         run: |
+          bash scripts/test-install-grok-skill.sh
+          bash scripts/check-skills-sync.sh
           python3 scripts/check-versions.py
           python3 scripts/check-publication.py --self-test --network-only
           python3 -m unittest discover -s scripts -p 'test_*publication.py'
@@ -133,7 +135,10 @@ jobs:
 
       - name: cargo audit
         run: cargo audit
-        continue-on-error: true
+
+      - name: cargo audit (Nexus Brain)
+        working-directory: nexus-brain/src-tauri
+        run: cargo audit --no-fetch
 
       - uses: actions/setup-node@v4
         with:

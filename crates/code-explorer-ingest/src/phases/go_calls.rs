@@ -7,6 +7,8 @@ use code_explorer_core::{
 use std::{collections::HashMap, path::Path, sync::Arc};
 use tree_sitter::{Node, Parser};
 
+mod returns;
+
 #[derive(Default)]
 struct GoFile {
     package: String,
@@ -19,6 +21,7 @@ struct GoFile {
 
 pub(super) struct GoIndex {
     files: HashMap<String, GoFile>,
+    returns: returns::GoReturns,
 }
 
 fn dir(path: &str) -> &str {
@@ -41,11 +44,13 @@ impl GoIndex {
             });
         let mut index = Self {
             files: HashMap::new(),
+            returns: returns::GoReturns::default(),
         };
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_go::LANGUAGE.into())
             .expect("Go grammar");
+        let mut trees = Vec::new();
         for file in files.iter().filter(|f| f.path.ends_with(".go")) {
             let Some(tree) = parser.parse(&file.content, None) else {
                 continue;
@@ -188,6 +193,7 @@ impl GoIndex {
                 stack.extend(node.named_children(&mut cursor));
             }
             index.files.insert(file.path.clone(), info);
+            trees.push((file, tree));
         }
         // An import's default name is the declared package name, which can
         // differ from its directory (including semantic-version suffixes).
@@ -209,6 +215,7 @@ impl GoIndex {
                 }
             }
         }
+        index.returns = returns::GoReturns::build(&trees, &index.files);
         index
     }
 
@@ -235,6 +242,28 @@ impl GoIndex {
                 NodeLabel::Function | NodeLabel::Struct | NodeLabel::Interface | NodeLabel::Class
             )
         };
+        let resolve_method_owner = |receiver: &returns::TypeRef| {
+            let Some((package, owner_name)) =
+                self.returns.method_owner(receiver, &call.called_name)
+            else {
+                return Vec::new();
+            };
+            let same_caller_package =
+                self.returns.package_of(&call.file_path) == Some(package.as_str());
+            defs.iter()
+                .filter(|definition| {
+                    definition.symbol_type == NodeLabel::Method
+                        && (same_caller_package || definition.is_exported)
+                        && self.returns.package_of(&definition.file_path) == Some(package.as_str())
+                        && definition
+                            .owner_id
+                            .as_deref()
+                            .and_then(|id| graph.get_node(id))
+                            .is_some_and(|node| node.properties.name == owner_name)
+                })
+                .cloned()
+                .collect()
+        };
         if let Some(receiver) = call.receiver_name.as_deref() {
             let shadowed = file.locals.iter().any(|(start, end, name)| {
                 name == receiver && call.start_byte.is_some_and(|p| *start <= p && p < *end)
@@ -245,7 +274,7 @@ impl GoIndex {
                     && name == receiver
                     && call.start_byte.is_some_and(|p| *start <= p && p < *end)
             }) {
-                let candidates = defs
+                let mut candidates: Vec<_> = defs
                     .iter()
                     .filter(same_package)
                     .filter(|d| {
@@ -257,6 +286,11 @@ impl GoIndex {
                     })
                     .cloned()
                     .collect();
+                if candidates.is_empty() {
+                    if let Some(package) = self.returns.package_of(&call.file_path) {
+                        candidates = resolve_method_owner(&(package.to_owned(), ty.clone()));
+                    }
+                }
                 return (candidates, 0.9, "go-declared-receiver");
             }
             if let Some(package_dir) = file.imports.get(receiver).filter(|_| !shadowed) {
@@ -274,6 +308,13 @@ impl GoIndex {
                     .cloned()
                     .collect();
                 return (candidates, 0.95, "go-qualified-package");
+            }
+            if let Some(receiver_type) = self.returns.receiver_type(call) {
+                return (
+                    resolve_method_owner(&receiver_type),
+                    0.9,
+                    "go-concrete-return-flow",
+                );
             }
             // No concrete receiver type: a unique method name is only a hint.
             // In particular h.Highlight() is not evidence of self recursion.

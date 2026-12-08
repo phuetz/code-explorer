@@ -219,9 +219,6 @@ fn parse_action_method(
         }
     });
 
-    // Extract model type from parameters
-    let model_type = extract_model_type_from_params(line);
-
     // Check for [Authorize]
     let requires_auth = attributes.iter().any(|a| a.starts_with("Authorize"));
 
@@ -243,6 +240,9 @@ fn parse_action_method(
             })
         })
         .flatten();
+    let model_type = parameters
+        .as_deref()
+        .and_then(extract_model_type_from_params);
 
     Some(ActionInfo {
         name: method_name,
@@ -306,11 +306,7 @@ fn extract_http_method(attributes: &[String], _is_api: bool) -> String {
 }
 
 /// Extract model type from method parameters (look for complex types).
-fn extract_model_type_from_params(line: &str) -> Option<String> {
-    let paren_start = line.find('(')?;
-    let paren_end = line.rfind(')')?;
-    let params = line.get(paren_start + 1..paren_end)?;
-
+fn extract_model_type_from_params(params: &str) -> Option<String> {
     for param in params.split(',') {
         let parts: Vec<&str> = param.split_whitespace().collect();
         if parts.len() >= 2 {

@@ -24,6 +24,7 @@ ARGUMENTS = {
     'query': {'query': 'route'},
     'context': {'name': 'route'},
     'impact': {'target': 'route'},
+    'path': {'from': 'route', 'to': 'route'},
     'cypher': {'query': 'MATCH (n:Function) RETURN n.name LIMIT 1'},
     'search_code': {'query': 'route'},
     'read_file': {'path': 'api.py', 'start_line': 1, 'end_line': 2},
@@ -88,7 +89,7 @@ def main():
                 result['published'] = names
                 result['calls'] = {}
                 if set(names) != ESSENTIAL:
-                    failures.append(f'catalogue attendu : 7 outils essentiels ; obtenu : {len(names)}')
+                    failures.append(f'catalogue attendu : {len(ESSENTIAL)} outils essentiels ; obtenu : {len(names)}')
                 for name in names:
                     data = rpc('tools/call', {'name': name, 'arguments': ARGUMENTS.get(name, {})})
                     (output / f'call-{name}.json').write_text(json.dumps(data, indent=2) + '\n')

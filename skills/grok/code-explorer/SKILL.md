@@ -26,7 +26,7 @@ Trigger when a graph lookup helps this task. Do not index an entire tree as a de
 ## MCP
 
 `code-explorer mcp` — stdio.  
-`code-explorer mcp-install --help` clients: `claude`, `codex`, `claude-desktop`, `cursor`, `vscode`, `both`, `all`. **No `grok` client.** Grok loads `~/.grok/skills/code-explorer/SKILL.md` via skill discovery (`grok inspect --json` field `skills`).
+Use `code-explorer mcp-install --help` for supported MCP clients and preview options. Grok loads `~/.grok/skills/code-explorer/SKILL.md` via skill discovery (`grok inspect --json` field `skills`).
 
 ## Do not
 

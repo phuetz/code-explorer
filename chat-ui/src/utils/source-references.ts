@@ -50,11 +50,15 @@ export function linkifySourceReferences(markdown: string): string {
 export function extractSourceReferences(markdown: string): SourceReference[] {
   const references: SourceReference[] = [];
   const seen = new Set<string>();
-  for (const block of markdown.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g)) {
+  for (const block of markdown.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g)) {
     if (block.startsWith('```') || block.startsWith('~~~')) continue;
+    const inlineCode = block.startsWith('`');
+    const text = inlineCode ? block.slice(1, -1) : block;
     SOURCE_REFERENCE_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = SOURCE_REFERENCE_RE.exec(block)) !== null) {
+    while ((match = SOURCE_REFERENCE_RE.exec(text)) !== null) {
+      // An inline code span is a citation only when it contains a standalone path.
+      if (inlineCode && (match.index !== 0 || match[0] !== text)) continue;
       const [, , path, start, end] = match;
       const reference: SourceReference = {
         path: path.replace(/\\/g, '/'),

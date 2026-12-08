@@ -225,7 +225,8 @@ mod tests {
         let resp = handle_request(&req, &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
+        assert!(tools.iter().any(|tool| tool["name"] == "path"));
     }
 
     #[tokio::test]
@@ -234,7 +235,7 @@ mod tests {
         let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         assert!(!tools.iter().any(|t| t["name"] == "write_sfd_draft"));
         let call = handle_request(
             &make_request(
@@ -253,7 +254,7 @@ mod tests {
         let resp = handle_request(&make_request("tools/list", json!({})), &mut backend).await;
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         for name in ["list_sfd_pages", "write_sfd_draft", "validate_sfd"] {
             assert!(tools.iter().any(|t| t["name"] == name));
             let result = backend.call_tool(name, &json!({})).await;
@@ -283,8 +284,8 @@ mod tests {
     #[tokio::test]
     async fn every_profile_dispatches_each_published_tool() {
         for (all_tools, sfd_tools, count) in [
-            (false, false, 7),
-            (false, true, 10),
+            (false, false, 8),
+            (false, true, 11),
             (true, false, 28),
             (true, true, 31),
         ] {

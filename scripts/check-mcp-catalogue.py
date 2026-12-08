@@ -18,8 +18,8 @@ import tempfile
 
 
 PROFILES = {
-    "essential": ([], 7),
-    "essential-sfd": (["--sfd-tools"], 10),
+    "essential": ([], 8),
+    "essential-sfd": (["--sfd-tools"], 11),
     "full": (["--all-tools"], 28),
     "full-sfd": (["--all-tools", "--sfd-tools"], 31),
 }
@@ -44,7 +44,7 @@ ARGUMENTS = {
     "list_env_vars": {},
     "get_endpoint_handler": {"route": "/health", "method": "GET"},
     "list_sfd_pages": {},
-    "write_sfd_draft": {"page": "contrat", "content": "# Contrat MCP\n"},
+    "write_sfd_draft": {"page": "contrat.md", "content": "# Contrat MCP\n"},
     "validate_sfd": {},
 }
 

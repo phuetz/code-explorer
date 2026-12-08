@@ -456,6 +456,8 @@ pub fn create_document_nodes(
                     properties: NodeProperties {
                         name: part.to_string(),
                         file_path: current.clone(),
+                        indexed_source_hash: is_file
+                            .then(|| crate::manifest::compute_hash_from_content(&doc.content)),
                         heuristic_label: is_file.then(|| doc.kind.as_str().to_string()),
                         ..Default::default()
                     },

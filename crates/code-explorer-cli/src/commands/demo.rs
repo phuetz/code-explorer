@@ -41,6 +41,7 @@ pub async fn run(path: Option<&str>, symbol: Option<&str>) -> anyhow::Result<()>
             .ok_or_else(|| anyhow::anyhow!("Repo path is not valid UTF-8"))?;
         crate::commands::analyze::run(
             path_str,
+            &repo_manager::IndexStorage::default(),
             true,
             false,
             false,

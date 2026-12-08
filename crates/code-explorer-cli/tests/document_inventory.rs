@@ -6,6 +6,7 @@ fn analyze(repo: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
         .args(["analyze", ".", "--include-docs", "--skip-git"])
         .current_dir(repo)
+        .env("CODE_EXPLORER_HOME", repo.join(".codeexplorer/test-home"))
         .output()
         .unwrap();
     assert!(

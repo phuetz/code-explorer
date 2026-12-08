@@ -4,6 +4,17 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
+/// Paths relative to a repository that must never be returned by a source preview.
+pub fn is_private_source_path(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str();
+        name.eq_ignore_ascii_case(".git")
+            || name.eq_ignore_ascii_case(".codeexplorer")
+            || crate::llm::is_sensitive_file(Path::new(name))
+            || cfg!(windows) && name.as_encoded_bytes().contains(&b':')
+    })
+}
+
 #[cfg(windows)]
 fn validate_open_file(file: &std::fs::File, root: &Path) -> Result<(), String> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
@@ -33,10 +44,7 @@ fn validate_open_file(file: &std::fs::File, root: &Path) -> Result<(), String> {
     let relative = actual
         .strip_prefix(root)
         .map_err(|_| "Opened file escapes repo")?;
-    if relative.components().any(|c| match c {
-        Component::Normal(n) => crate::llm::is_sensitive_file(Path::new(n)),
-        _ => true,
-    }) {
+    if is_private_source_path(relative) {
         return Err("Sensitive file access refused".into());
     }
     Ok(())
@@ -106,16 +114,7 @@ pub fn read_source(
         requested
     };
     let path = checked_path(&root, requested, false)?;
-    #[cfg(unix)]
-    let file = {
-        let dir = crate::confined_fs::open_directory(&root).map_err(|e| e.to_string())?;
-        crate::confined_fs::open_beneath(&dir, path.strip_prefix(&root).unwrap())
-            .map_err(|e| e.to_string())?
-    };
-    #[cfg(not(unix))]
-    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    validate_open_file(&file, &root)?;
+    let file = open_checked_source(&root, &path)?;
     let cap = max_bytes.unwrap_or(MAX_SOURCE_BYTES).min(MAX_SOURCE_BYTES);
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > cap {
@@ -129,6 +128,24 @@ pub fn read_source(
         return Err("Source exceeds read limit".into());
     }
     Ok((path, content))
+}
+
+/// Open an already checked path inside a canonical root. Retain the handle
+/// so metadata checks and the read operate on the same file.
+pub fn open_checked_source(root: &Path, path: &Path) -> Result<std::fs::File, String> {
+    let relative = path.strip_prefix(root).map_err(|_| "Path escapes repo")?;
+    #[cfg(unix)]
+    {
+        let dir = crate::confined_fs::open_directory(root).map_err(|e| e.to_string())?;
+        crate::confined_fs::open_beneath(&dir, relative).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let file = std::fs::File::open(root.join(relative)).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        validate_open_file(&file, root)?;
+        Ok(file)
+    }
 }
 
 /// Validate a documentary destination without following existing or dangling links.

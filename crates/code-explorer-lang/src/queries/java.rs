@@ -20,7 +20,6 @@ pub const QUERIES: &str = r#"
 
 ; Calls
 (method_invocation name: (identifier) @call.name) @call
-(method_invocation object: (_) name: (identifier) @call.name) @call
 
 ; Constructor calls: new Foo()
 (object_creation_expression type: (type_identifier) @call.name) @call

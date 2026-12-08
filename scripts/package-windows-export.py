@@ -58,6 +58,7 @@ def package(binary, output, runtime_archive=None, extra_licenses=None, path_poli
     extra = policy['extra_legal'](payloads, extra_licenses)
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         add_file(z, binary, 'code-explorer.exe')
+        add_file(z, ROOT / 'README-RELEASE.md', 'README.md')
         for name in legal:
             add_file(z, ROOT / name, name)
         for dll in dlls:

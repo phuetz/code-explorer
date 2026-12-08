@@ -8,6 +8,8 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 source = (root / "crates/code-explorer-desktop/src/commands/html_export.rs").read_text()
 source = source[source.index("fn build_html("):]
+# The extracted file is temporary; preserve the paths used by include_str!.
+source = source.replace('include_str!("../../assets/graph/', 'include_str!("' + (root / "crates/code-explorer-desktop/assets/graph").as_posix() + '/')
 qa = root / '_qa'
 qa.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="ce-html-export-", dir=qa) as tmp:

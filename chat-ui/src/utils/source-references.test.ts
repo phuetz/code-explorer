@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { linkifySourceReferences, parseSourceReferenceHref } from './source-references';
+import {
+  extractSourceReferences,
+  linkifySourceReferences,
+  parseSourceReferenceHref,
+} from './source-references';
 describe('clickable file:line citations', () => {
   it('links plain and inline-code citations without changing code blocks', () => {
     for (const value of ['src/flask/app.py:904-920', '`src/flask/app.py:904-920`']) {
@@ -27,6 +31,14 @@ describe('clickable file:line citations', () => {
     );
     expect(linkifySourceReferences('src/main.cpp:9')).toContain('path=src%2Fmain.cpp&start=9');
     expect(linkifySourceReferences('app.jsonld:12')).toBe('app.jsonld:12');
+  });
+  it('only treats standalone paths inside inline code as citations', () => {
+    const expression = '`render_template("auth/login.html")`';
+    const source = '`src/flask/app.py:18`';
+    expect(extractSourceReferences(`${expression} dans ${source}`)).toEqual([
+      { path: 'src/flask/app.py', startLine: 18, endLine: 18 },
+    ]);
+    expect(linkifySourceReferences(expression)).toBe(expression);
   });
   it('preserves source line ranges for navigation', () => {
     expect(

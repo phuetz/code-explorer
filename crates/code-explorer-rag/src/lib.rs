@@ -31,7 +31,7 @@ pub struct DocChunk {
 ///
 /// Supported formats:
 /// - `.md` — markdown, read as UTF-8
-/// - `.docx` — Office Open XML, extracted via [`docx::docx_to_markdown`]
+/// - `.docx` — Office Open XML, chunked at Word paragraph headings
 ///
 /// Returns `Ok(vec![])` for unsupported extensions (caller can decide to
 /// skip silently).
@@ -49,13 +49,7 @@ pub fn chunk_document(path: &Path) -> Result<Vec<DocChunk>> {
                 .with_context(|| format!("read markdown: {}", path.display()))?;
             chunker::chunk_markdown(&source_path, &content)
         }
-        "docx" => {
-            let md = docx::docx_to_markdown(path)?;
-            if md.trim().is_empty() {
-                return Ok(Vec::new());
-            }
-            chunker::chunk_markdown(&source_path, &md)
-        }
+        "docx" => docx::chunk_docx(path, &source_path),
         _ => {
             tracing::debug!(
                 "chunk_document: skipping unsupported extension {:?} for {}",

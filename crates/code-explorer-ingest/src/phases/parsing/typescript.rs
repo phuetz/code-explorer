@@ -192,6 +192,7 @@ fn collect_promise_all_dynamic_import_bindings(
                     raw_import_path: source,
                     binding_text: Some(binding_text),
                     language: lang.as_str().to_string(),
+                    type_only: false,
                 });
             }
         }
@@ -557,6 +558,7 @@ fn collect_dynamic_import_return_factory_usages(
                     raw_import_path: source,
                     binding_text: Some(binding_text),
                     language: lang.as_str().to_string(),
+                    type_only: false,
                 });
             }
         }
@@ -819,6 +821,7 @@ fn collect_namespace_import_member_bindings(
                     raw_import_path: source,
                     binding_text: Some(binding_text),
                     language: lang.as_str().to_string(),
+                    type_only: false,
                 });
             }
         }
@@ -943,6 +946,7 @@ fn collect_imported_call_result_bindings(
                     raw_import_path: source,
                     binding_text: Some(binding_text),
                     language: lang.as_str().to_string(),
+                    type_only: false,
                 });
             }
         }
@@ -1090,6 +1094,7 @@ fn collect_dynamic_import_factory_usages(
                     raw_import_path: source,
                     binding_text: Some(binding_text),
                     language: lang.as_str().to_string(),
+                    type_only: false,
                 });
             }
         }

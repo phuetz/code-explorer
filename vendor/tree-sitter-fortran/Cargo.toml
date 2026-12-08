@@ -1,0 +1,13 @@
+[package]
+name = "tree-sitter-fortran"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/stadelmanma/tree-sitter-fortran"
+description = "Pinned fortran grammar with Code Explorer Rust bindings"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

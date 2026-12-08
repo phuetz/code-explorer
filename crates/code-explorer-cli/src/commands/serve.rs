@@ -636,7 +636,9 @@ pub async fn run(
     insecure_no_auth: bool,
     sfd_tools: bool,
     all_tools: bool,
+    storage: code_explorer_core::storage::repo_manager::IndexStorage,
 ) -> anyhow::Result<()> {
+    storage.check_registry()?;
     let configured_token = http_auth_token();
     let generated_token = configured_token.is_none() && !insecure_no_auth;
     let auth_token = match resolve_auth_policy(host, configured_token, insecure_no_auth)
@@ -657,7 +659,7 @@ pub async fn run(
         }
     }
 
-    let mut backend = LocalBackend::new()
+    let mut backend = LocalBackend::with_index_storage(storage)
         .with_sfd_tools(sfd_tools)
         .with_all_tools(all_tools);
     if let Err(e) = backend.init() {
@@ -885,27 +887,35 @@ async fn workdoc_extract_handler(
         ));
     }
 
-    let temp_path = write_workdoc_temp_file(&body)
-        .await
-        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
-    let markdown =
-        code_explorer_rag::docx::docx_to_markdown_with_images(&temp_path).map_err(|err| {
-            (
-                StatusCode::BAD_REQUEST,
-                format!("Impossible de lire le document DOCX: {err}"),
-            )
-        });
-    let colored_paragraphs =
-        code_explorer_rag::docx::docx_colored_paragraphs(&temp_path).unwrap_or_default();
-    let _ = tokio::fs::remove_file(&temp_path).await;
-    let markdown = markdown?;
+    let document_bytes = body.len();
+    let (markdown, colored_paragraphs) = tokio::task::spawn_blocking(move || {
+        let temp = WorkdocTempFile::new(&body)
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+        let markdown =
+            code_explorer_rag::docx::docx_to_markdown_with_images(&temp.path).map_err(|err| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    format!("Impossible de lire le document DOCX: {err}"),
+                )
+            })?;
+        let colors =
+            code_explorer_rag::docx::docx_colored_paragraphs(&temp.path).unwrap_or_default();
+        Ok((markdown, colors))
+    })
+    .await
+    .map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Tâche de lecture DOCX interrompue: {err}"),
+        )
+    })??;
 
     let questions = extract_workdoc_questions(&markdown);
     let question_groups = collect_workdoc_question_groups(&questions, &colored_paragraphs);
     Ok(Json(WorkdocExtractResponse {
         document: WorkdocDocumentSummary {
             filename,
-            bytes: body.len(),
+            bytes: document_bytes,
             markdown_chars: markdown.chars().count(),
         },
         questions,
@@ -926,15 +936,12 @@ async fn workdoc_export_docx_handler(
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .unwrap_or("Réponses Code Explorer");
-    let temp_path = workdoc_temp_output_path("docx")
-        .await
-        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
-
     let markdown = payload.markdown;
     let title = title.to_string();
-    let export_path = temp_path.clone();
-    let export_result = tokio::task::spawn_blocking(move || {
-        super::export_docx::export_markdown_as_docx(&markdown, &export_path, &title)
+    let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let temp = WorkdocTempFile::new(&[])?;
+        super::export_docx::export_markdown_as_docx(&markdown, &temp.path, &title)?;
+        Ok(std::fs::read(&temp.path)?)
     })
     .await
     .map_err(|err| {
@@ -948,19 +955,7 @@ async fn workdoc_export_docx_handler(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Impossible de générer le DOCX: {err}"),
         )
-    });
-    if export_result.is_err() {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-    }
-    export_result?;
-
-    let bytes = tokio::fs::read(&temp_path).await.map_err(|err| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DOCX généré mais impossible à relire: {err}"),
-        )
     })?;
-    let _ = tokio::fs::remove_file(&temp_path).await;
 
     Response::builder()
         .status(StatusCode::OK)
@@ -1332,36 +1327,22 @@ fn unix_time_ms() -> u64 {
         .unwrap_or_default()
 }
 
-async fn write_workdoc_temp_file(body: &Bytes) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join("code-explorer-workdocs");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|err| format!("Impossible de créer le dossier temporaire: {err}"))?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-    let path = dir.join(format!("workdoc-{stamp}-{}.docx", uuid::Uuid::new_v4()));
-    tokio::fs::write(&path, body)
-        .await
-        .map_err(|err| format!("Impossible d'écrire le document temporaire: {err}"))?;
-    Ok(path)
+/// Keep the private directory alive until the blocking document operation finishes,
+/// including when the HTTP client cancels its request.
+struct WorkdocTempFile {
+    _directory: code_explorer_output::local_render::WorkDir,
+    path: PathBuf,
 }
 
-async fn workdoc_temp_output_path(extension: &str) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join("code-explorer-workdocs");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|err| format!("Impossible de créer le dossier temporaire: {err}"))?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-    Ok(dir.join(format!(
-        "workdoc-export-{stamp}-{}.{}",
-        uuid::Uuid::new_v4(),
-        extension.trim_start_matches('.')
-    )))
+impl WorkdocTempFile {
+    fn new(contents: &[u8]) -> anyhow::Result<Self> {
+        let directory = code_explorer_output::local_render::WorkDir::new("code-explorer-workdoc")?;
+        let path = directory.write(&format!("{}.docx", uuid::Uuid::new_v4()), contents)?;
+        Ok(Self {
+            _directory: directory,
+            path,
+        })
+    }
 }
 
 pub(crate) fn extract_workdoc_questions(markdown: &str) -> Vec<WorkdocQuestion> {
@@ -2133,6 +2114,41 @@ Contexte technique.
         assert!(json_payload["document"].get("markdownChars").is_some());
 
         std::fs::remove_dir_all(fixture.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workdoc_temporaries_are_private_and_cleaned_on_drop() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let upload = super::WorkdocTempFile::new(b"fixture").unwrap();
+        let export = super::WorkdocTempFile::new(&[]).unwrap();
+        let upload_path = &upload.path;
+        let export_path = &export.path;
+        let upload_dir = upload_path.parent().unwrap().to_owned();
+        let export_dir = export_path.parent().unwrap().to_owned();
+        assert_ne!(
+            upload_dir, export_dir,
+            "each document needs its own directory"
+        );
+        for path in [upload_path, export_path] {
+            assert_eq!(
+                fs::metadata(path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_eq!(fs::read(upload_path).unwrap(), b"fixture");
+        drop((upload, export));
+        assert!(!upload_dir.exists());
+        assert!(!export_dir.exists());
     }
 
     #[tokio::test]

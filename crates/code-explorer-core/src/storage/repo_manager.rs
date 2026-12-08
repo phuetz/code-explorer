@@ -1,6 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, Result};
 
@@ -111,6 +113,187 @@ pub struct StoragePaths {
     pub metrics_path: PathBuf,
 }
 
+impl StoragePaths {
+    fn new(storage_path: PathBuf) -> Self {
+        Self {
+            lbug_path: storage_path.join("lbug"),
+            meta_path: storage_path.join("meta.json"),
+            metrics_path: storage_path.join("metrics.json"),
+            storage_path,
+        }
+    }
+
+    pub fn has_index(&self) -> bool {
+        self.meta_path.is_file() && self.storage_path.join("graph.bin").is_file()
+    }
+}
+
+/// Selects the index and registry layout for a CLI or MCP session.
+#[derive(Clone, Debug, Default)]
+pub struct IndexStorage {
+    external_root: Option<PathBuf>,
+}
+
+impl IndexStorage {
+    pub fn new(external_root: Option<&Path>) -> io::Result<Self> {
+        Ok(Self {
+            external_root: external_root.map(external_directory).transpose()?,
+        })
+    }
+
+    pub fn is_external(&self) -> bool {
+        self.external_root.is_some()
+    }
+
+    pub fn paths(&self, repo_path: &Path) -> io::Result<StoragePaths> {
+        let Some(root) = &self.external_root else {
+            return Ok(get_storage_paths(repo_path));
+        };
+        let repo = repo_path.canonicalize()?;
+        #[cfg(windows)]
+        let identity = normalize_repo_id_path(&repo.to_string_lossy());
+        #[cfg(not(windows))]
+        let identity = repo.as_os_str().as_encoded_bytes();
+        let key = format!("{:x}", Sha256::digest(identity));
+        let bucket = root.join(key);
+        if root.starts_with(&repo) || bucket.starts_with(&repo) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "--storage-dir must place the index and registry outside {}",
+                    repo.display()
+                ),
+            ));
+        }
+        let storage_path = external_directory(&bucket.join(CODE_EXPLORER_DIR))?;
+        Ok(StoragePaths::new(storage_path))
+    }
+
+    pub fn registry_path(&self) -> PathBuf {
+        match &self.external_root {
+            Some(root) => root.join("registry.json"),
+            None => get_global_registry_path(),
+        }
+    }
+
+    pub fn check_registry(&self) -> io::Result<()> {
+        let Some(root) = &self.external_root else {
+            return Ok(());
+        };
+        external_directory(root)?;
+        let path = self.registry_path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if is_link(&meta) || !meta.is_file() => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Refusing to use {}: the registry is a link or not a file",
+                    path.display()
+                ),
+            )),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn resolve_repo_root(&self, start: &Path) -> PathBuf {
+        resolve_repo_root_with(start, |repo| {
+            self.paths(repo).is_ok_and(|paths| paths.has_index())
+        })
+    }
+
+    pub fn register_repo(&self, repo_path: &Path, meta: &RepoMeta) -> Result<()> {
+        let storage = self.paths(repo_path)?;
+        self.check_registry()?;
+        register_repo_at(
+            repo_path,
+            &storage.storage_path,
+            meta,
+            &self.registry_path(),
+        )
+    }
+}
+
+// Validate the existing prefix before canonicalizing it. In particular, do
+// not silently resolve a symlink or a Windows junction supplied as storage.
+fn external_directory(path: &Path) -> io::Result<PathBuf> {
+    let mut normalized = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            _ => normalized.push(component),
+        }
+        if matches!(component, Component::Normal(_)) {
+            check_index_directory(&normalized)?;
+        }
+    }
+    // The full path may not exist on the first run. Canonicalizing its
+    // existing prefix keeps path comparisons consistent on Windows too.
+    for ancestor in normalized.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(prefix) if ancestor == normalized => return Ok(prefix),
+            Ok(prefix) => return Ok(prefix.join(normalized.strip_prefix(ancestor).unwrap())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(normalized)
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT also covers NTFS junctions.
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
+fn check_index_directory(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if is_link(&meta) || !meta.is_dir() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Refusing to use {}: the index directory is a link or not a directory",
+                path.display()
+            ),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Generated outputs in an external index must not lead back into the source tree.
+pub fn ensure_external_output_not_linked(path: &Path) -> io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let linked = is_link(&meta);
+    #[cfg(unix)]
+    let linked = linked || {
+        use std::os::unix::fs::MetadataExt;
+        meta.is_file() && meta.nlink() > 1
+    };
+    if linked {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Refusing to use {}: the index output is a link",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// `.codeexplorer` is created, written and cleaned by path throughout the
 /// tools. A repository can ship it as a link, absolute or relative, to any
 /// directory of the user: every index write and documentation cleanup would
@@ -147,13 +330,7 @@ pub fn ensure_storage_not_linked(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn get_storage_paths(repo_path: &Path) -> StoragePaths {
-    let storage_path = get_storage_path(repo_path);
-    StoragePaths {
-        lbug_path: storage_path.join("lbug"),
-        meta_path: storage_path.join("meta.json"),
-        metrics_path: storage_path.join("metrics.json"),
-        storage_path,
-    }
+    StoragePaths::new(get_storage_path(repo_path))
 }
 
 // ─── Global Registry ─────────────────────────────────────────────────────
@@ -198,9 +375,12 @@ pub fn read_registry_from(path: &Path) -> Result<Vec<RegistryEntry>> {
 /// guarantees against concurrent writers. The temp+rename pattern ensures
 /// any reader either sees the old contents or the complete new contents.
 pub fn write_registry(entries: &[RegistryEntry]) -> Result<()> {
-    let dir = get_global_dir();
-    std::fs::create_dir_all(&dir)?;
-    let final_path = get_global_registry_path();
+    write_registry_at(&get_global_registry_path(), entries)
+}
+
+fn write_registry_at(path: &Path, entries: &[RegistryEntry]) -> Result<()> {
+    let dir = path.parent().expect("registry has a parent directory");
+    std::fs::create_dir_all(dir)?;
     let json = serde_json::to_string_pretty(entries)?;
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
@@ -209,7 +389,7 @@ pub fn write_registry(entries: &[RegistryEntry]) -> Result<()> {
         .unwrap_or(0);
     let tmp_path = dir.join(format!("registry.json.tmp.{pid}.{nanos}"));
     std::fs::write(&tmp_path, json)?;
-    if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
         // Best-effort cleanup of the orphaned temp file so interrupted writes
         // don't leak accumulating `.tmp.*` files in ~/.codeexplorer/ over time
         // (e.g. when the destination is locked on Windows or permission
@@ -223,9 +403,9 @@ pub fn write_registry(entries: &[RegistryEntry]) -> Result<()> {
 /// Acquire an exclusive sentinel-file lock around `op`. Retries briefly so
 /// concurrent indexers serialize on the registry instead of clobbering each
 /// other's writes. Times out after a few seconds and returns an error.
-fn with_registry_lock<T>(op: impl FnOnce() -> Result<T>) -> Result<T> {
-    let dir = get_global_dir();
-    std::fs::create_dir_all(&dir)?;
+fn with_registry_lock<T>(registry: &Path, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    let dir = registry.parent().expect("registry has a parent directory");
+    std::fs::create_dir_all(dir)?;
     let lock_path = dir.join("registry.json.lock");
 
     let max_attempts = 50;
@@ -275,6 +455,15 @@ fn with_registry_lock<T>(op: impl FnOnce() -> Result<T>) -> Result<T> {
 
 /// Register (add or update) a repo in the global registry.
 pub fn register_repo(repo_path: &Path, meta: &RepoMeta) -> Result<()> {
+    IndexStorage::default().register_repo(repo_path, meta)
+}
+
+fn register_repo_at(
+    repo_path: &Path,
+    storage_path: &Path,
+    meta: &RepoMeta,
+    registry: &Path,
+) -> Result<()> {
     let resolved = repo_path
         .canonicalize()
         .unwrap_or_else(|_| repo_path.to_path_buf());
@@ -283,12 +472,10 @@ pub fn register_repo(repo_path: &Path, meta: &RepoMeta) -> Result<()> {
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
         .to_string();
-    let storage_path = get_storage_path(&resolved);
-
     // Hold the lock across the read-modify-write so concurrent indexers
     // serialize instead of last-writer-wins clobbering each other.
-    with_registry_lock(|| {
-        let mut entries = read_registry()?;
+    with_registry_lock(registry, || {
+        let mut entries = read_registry_from(registry)?;
 
         // Find existing entry by path (case-insensitive on Windows)
         let existing = entries.iter().position(|e| paths_equal(&e.path, &resolved));
@@ -308,7 +495,7 @@ pub fn register_repo(repo_path: &Path, meta: &RepoMeta) -> Result<()> {
             entries.push(entry);
         }
 
-        write_registry(&entries)
+        write_registry_at(registry, &entries)
     })
 }
 
@@ -317,17 +504,17 @@ pub fn unregister_repo(repo_path: &Path) -> Result<()> {
     let resolved = repo_path
         .canonicalize()
         .unwrap_or_else(|_| repo_path.to_path_buf());
-    with_registry_lock(|| {
-        let mut entries = read_registry()?;
+    let registry = get_global_registry_path();
+    with_registry_lock(&registry, || {
+        let mut entries = read_registry_from(&registry)?;
         entries.retain(|e| !paths_equal(&e.path, &resolved));
-        write_registry(&entries)
+        write_registry_at(&registry, &entries)
     })
 }
 
 /// Check if a path has a Code Explorer index.
 pub fn has_index(repo_path: &Path) -> bool {
-    let paths = get_storage_paths(repo_path);
-    paths.meta_path.is_file() && paths.storage_path.join("graph.bin").is_file()
+    get_storage_paths(repo_path).has_index()
 }
 
 /// Directory an index command should open for `start`.
@@ -341,6 +528,10 @@ pub fn has_index(repo_path: &Path) -> bool {
 /// spawned: a probe on every ancestor would be the wrong cost, and an empty
 /// `.git` marker is enough to fence a nested checkout.
 pub fn resolve_repo_root(start: &Path) -> PathBuf {
+    resolve_repo_root_with(start, has_index)
+}
+
+fn resolve_repo_root_with(start: &Path, has_index: impl Fn(&Path) -> bool) -> PathBuf {
     let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
     let mut current = start.clone();
     loop {

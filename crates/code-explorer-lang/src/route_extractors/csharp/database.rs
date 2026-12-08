@@ -2,53 +2,71 @@
 
 use std::collections::HashMap;
 
+use once_cell::sync::Lazy;
+use streaming_iterator::StreamingIterator;
+use tree_sitter::{Query, QueryCursor};
+
 use super::helpers::*;
 use super::types::*;
 
+static DB_CONTEXT_CLASSES: Lazy<Query> = Lazy::new(|| {
+    Query::new(
+        &tree_sitter_c_sharp::LANGUAGE.into(),
+        "(class_declaration name: (identifier) @class (base_list) @bases
+            body: (declaration_list) @body)",
+    )
+    .expect("C# class inheritance query")
+});
+
 /// Detect DbContext classes in C# source code.
 pub fn extract_db_contexts(source: &str) -> Vec<DbContextInfo> {
+    if !source.contains("DbContext") && !source.contains("ObjectContext") {
+        return Vec::new();
+    }
+    let Some(tree) = super::parse_csharp(source) else {
+        return Vec::new();
+    };
+
     let mut contexts = Vec::new();
-    let lines: Vec<&str> = source.lines().collect();
-
-    let mut i = 0;
-    while i < lines.len() {
-        if let Some(class_match) = find_class_declaration(&lines, i) {
-            if class_match
-                .base_classes
-                .iter()
-                .any(|b| b == "DbContext" || b == "IdentityDbContext" || b == "ObjectContext")
-            {
-                let mut ctx = DbContextInfo {
-                    class_name: class_match.name.clone(),
-                    connection_string_name: None,
-                    entity_sets: Vec::new(),
-                };
-
-                // Extract DbSet<T> properties
-                if let Some(body_end) = class_match.body_end_line {
-                    for j in class_match.body_start_line..=body_end {
-                        if j < lines.len() {
-                            if let Some(es) = extract_dbset(lines[j]) {
-                                ctx.entity_sets.push(es);
-                            }
-                            // Look for connection string in constructor
-                            if let Some(cs) = extract_connection_string(lines[j]) {
-                                ctx.connection_string_name = Some(cs);
-                            }
-                        }
-                    }
-                }
-
-                contexts.push(ctx);
-            }
-
-            i = class_match
-                .body_end_line
-                .unwrap_or(class_match.body_start_line)
-                + 1;
-        } else {
-            i += 1;
+    let mut cursor = QueryCursor::new();
+    let mut classes = cursor.matches(&DB_CONTEXT_CLASSES, tree.root_node(), source.as_bytes());
+    while let Some(class) = classes.next() {
+        let [name, bases, body] = class.captures else {
+            continue;
+        };
+        let mut bases_cursor = bases.node.walk();
+        let is_context = bases.node.named_children(&mut bases_cursor).any(|base| {
+            // `DbContext(options)` has a `type` field before its arguments.
+            let base_type = base.child_by_field_name("type").unwrap_or(base);
+            let short_name = base_type.child_by_field_name("name").unwrap_or(base_type);
+            let identifier = if short_name.kind() == "generic_name" {
+                short_name.named_child(0).unwrap_or(short_name)
+            } else {
+                short_name
+            };
+            matches!(
+                &source[identifier.byte_range()],
+                "DbContext" | "IdentityDbContext" | "ObjectContext"
+            )
+        });
+        if !is_context {
+            continue;
         }
+
+        let mut context = DbContextInfo {
+            class_name: source[name.node.byte_range()].to_string(),
+            connection_string_name: None,
+            entity_sets: Vec::new(),
+        };
+        for line in source[body.node.byte_range()].lines() {
+            if let Some(set) = extract_dbset(line) {
+                context.entity_sets.push(set);
+            }
+            if let Some(connection) = extract_connection_string(line) {
+                context.connection_string_name = Some(connection);
+            }
+        }
+        contexts.push(context);
     }
 
     contexts
@@ -200,6 +218,24 @@ fn extract_entity_properties(
 mod tests {
     use super::*;
     use crate::route_extractors::csharp::helpers::{extract_connection_string, extract_dbset};
+
+    #[test]
+    fn primary_constructor_db_context_is_detected() {
+        let source = r#"
+public class CatalogContext(
+    DbContextOptions<CatalogContext> options,
+    ILogger<CatalogContext> logger)
+    : Microsoft.EntityFrameworkCore.DbContext(options), IDisposable
+{
+    public DbSet<Product> Products => Set<Product>();
+}
+public class Other(string text) : Service(text) { }
+"#;
+        let contexts = extract_db_contexts(source);
+        assert_eq!(contexts.len(), 1, "{contexts:?}");
+        assert_eq!(contexts[0].class_name, "CatalogContext");
+        assert_eq!(contexts[0].entity_sets[0].entity_type, "Product");
+    }
 
     #[test]
     fn test_extract_db_context() {

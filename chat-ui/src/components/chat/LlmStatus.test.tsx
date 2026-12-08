@@ -37,7 +37,7 @@ const readyState: LlmConfigState = {
     hosts: [
       {
         hostName: 'TAILNET-HOST',
-        dnsName: 'tailnet-host.tail2a752c.ts.net',
+        dnsName: 'tailnet-host.tail-example.ts.net',
         os: 'windows',
         tailscaleIp: '100.64.0.10',
         online: true,
@@ -45,7 +45,7 @@ const readyState: LlmConfigState = {
       },
       {
         hostName: 'workstation-linux',
-        dnsName: 'workstation-linux.tail2a752c.ts.net',
+        dnsName: 'workstation-linux.tail-example.ts.net',
         os: 'linux',
         tailscaleIp: '100.64.0.11',
         online: true,
@@ -144,6 +144,20 @@ describe('LlmStatus', () => {
         reasoningEffort: 'none',
         maxTokens: 4096,
       });
+    });
+  });
+
+  it('sends an explicit empty key only after confirming the edit with Save', async () => {
+    render(<LlmStatus llm={readyState} />);
+    fireEvent.click(screen.getByRole('button', { name: /configuration llm/i }));
+    const clear = screen.getByRole<HTMLInputElement>('checkbox', { name: /effacer la clé enregistrée/i });
+    expect(clear.checked).toBe(false);
+    fireEvent.click(clear);
+    expect(readyState.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /enregistrer/i }));
+    await waitFor(() => {
+      expect(readyState.save).toHaveBeenCalledWith(expect.objectContaining({ apiKey: '' }));
+      expect(clear.checked).toBe(false);
     });
   });
 

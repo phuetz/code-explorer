@@ -22,6 +22,10 @@ fn query_finds_indexed_comments_with_marker_union_and_pagination() {
     );
     assert!(!text.contains("second"));
     assert!(text.contains("Next page: --page 2"));
+    let list_id = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Next page: --page 2 --list-id "))
+        .expect("comment continuation must contain its fingerprint");
     let output = run(&[
         "query",
         "TODO FIXME audituniquemarker",
@@ -29,10 +33,40 @@ fn query_finds_indexed_comments_with_marker_union_and_pagination() {
         "1",
         "--page",
         "2",
+        "--list-id",
+        list_id,
     ]);
+    assert!(output.status.success());
     assert!(String::from_utf8(output.stdout)
         .unwrap()
         .contains("small.py:2 [FIXME] audituniquemarker second"));
+    let changed_limit = run(&[
+        "query",
+        "TODO FIXME audituniquemarker",
+        "--limit",
+        "2",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(!changed_limit.status.success());
+    std::fs::write(root.path().join("small.py"), "# TODO audituniquemarker new\n# TODO audituniquemarker first\n# FIXME audituniquemarker second\n# HACK unrelated\ndef small(): return 1\n").unwrap();
+    assert!(run(&["analyze", ".", "--skip-git", "--force"])
+        .status
+        .success());
+    let stale = run(&[
+        "query",
+        "TODO FIXME audituniquemarker",
+        "--limit",
+        "1",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("La liste de résultats a changé"));
     let output = run(&["query", "TODO audituniquemarker", "--file-type", "rs"]);
     assert!(String::from_utf8(output.stdout)
         .unwrap()

@@ -75,7 +75,7 @@ cargo clippy --workspace
 
 ```
 code-explorer-cli (binary: "code-explorer")
-  ├── code-explorer-mcp        (MCP server: 7 tools by default, 30 with --all-tools --sfd-tools; stdio/HTTP transport, JSON-RPC 2.0)
+  ├── code-explorer-mcp        (MCP server with 8 tools by default and 31 with --all-tools --sfd-tools, JSON-RPC 2.0 over stdio/HTTP)
   ├── code-explorer-search      (Hybrid search: BM25 + optional ONNX semantic + RRF fusion)
   ├── code-explorer-db          (Database adapter: InMemory backend or optional KuzuDB)
   ├── code-explorer-ingest      (7 static phases plus optional enrichment as phase 8, parallel with rayon)
@@ -104,7 +104,7 @@ chat-ui/ (standalone web chat — Vite 8 + React 19 + Tailwind v4)
 
 **Core** (`code-explorer-core`): In-memory knowledge graph with HashMap-based O(1) node/relationship lookup. Defines `NodeLabel` (52 variants), `RelationshipType` (27 variants including `Calls`, `HasMethod`, `HasProperty`, `HasAction`), `SymbolDefinition`, and pipeline types. Node properties include `is_traced`, `is_dead_candidate`, `trace_call_count`. Not thread-safe on its own; wrapped in `Arc<RwLock<>>` when shared.
 
-**Lang** (`code-explorer-lang`): `LanguageProvider` trait with 14 implementations (JS, TS, Python, Java, C, C++, C#, Go, Rust, PHP, Ruby, Kotlin, Swift, Razor). Each provider supplies tree-sitter query strings (`queries/`), import resolvers (`import_resolvers/`), named binding extractors (`named_bindings/`), type extractors, export detection, and call routing. Static dispatch via `registry.rs` (match on language variant, zero-cost).
+**Lang** (`code-explorer-lang`): `LanguageProvider` trait for JS, TS, Python, Java, C, C++, C#, Go, Rust, PHP, Ruby, Kotlin, Swift, Razor and experimental COBOL, VB6/VBA and Fortran. Providers supply tree-sitter queries (`queries/`), import resolvers (`import_resolvers/`), named binding extractors (`named_bindings/`), type extractors, export detection, and call routing. Static dispatch via `registry.rs` (match on language variant, zero-cost).
 
 **Ingest** (`code-explorer-ingest`): Pipeline orchestrator in `pipeline.rs` runs 7 static phases (some with sub-phases) sequentially, followed by optional enrichment as phase 8:
 1. **Structure** — filesystem walk, File/Folder nodes
@@ -121,7 +121,7 @@ Uses rayon for parallel file processing with a 20MB chunk budget and LRU AST cac
 
 **Search** (`code-explorer-search`): Reciprocal Rank Fusion (K=60) merging BM25 lexical results with optional ONNX-based semantic embeddings. Optional LLM reranker (`reranker-llm` feature) post-processes top-K candidates by sending them to an OpenAI-compatible endpoint (reuses `~/.codeexplorer/chat-config.json`). Gracefully degrades without any optional feature.
 
-**MCP** (`code-explorer-mcp`): Implements MCP protocol version 2024-11-05. Thirty tools dispatched in `backend/local.rs`:
+**MCP** (`code-explorer-mcp`): Implements MCP protocol version 2024-11-05. Thirty-one tools dispatched in `backend/local.rs`:
 - **Graph & query**: `list_repos`, `query`, `context`, `impact`, `detect_changes`, `rename`, `cypher`, `search_code`, `read_file`, `find_cycles`, `find_similar_code`
 - **Analytics**: `hotspots`, `coupling`, `ownership`, `coverage`, `diagram`, `report`, `analyze_execution_trace`, `get_complexity`
 - **Codebase introspection**: `list_todos`, `list_endpoints`, `list_db_tables`, `list_env_vars`, `get_endpoint_handler`

@@ -13,8 +13,8 @@ pub async fn run(
         anyhow::anyhow!("Unknown relationship '{rel}'; use CALLS, IMPORTS, HAS_METHOD, …")
     })?;
     let root = super::query_cmd::resolve_repo_path(repo)?;
-    crate::commands::utils::check_and_warn_stale_index(&root);
     let storage = repo_manager::get_storage_paths(&root);
+    crate::commands::utils::check_and_warn_stale_index(&root, &storage.storage_path);
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
     if !snap.exists() {
         anyhow::bail!("No graph snapshot found. Run 'code-explorer analyze' first.");

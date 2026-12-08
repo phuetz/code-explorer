@@ -859,6 +859,35 @@ pub fn resolve_calls(
     file_entries: &[crate::phases::structure::FileEntry],
     repo_path: &std::path::Path,
 ) -> Result<(), IngestError> {
+    resolve_calls_prepared(
+        graph,
+        extracted,
+        symbol_table,
+        import_map,
+        named_import_map,
+        re_export_map,
+        package_map,
+        module_alias_map,
+        file_entries,
+        repo_path,
+        HashMap::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_calls_prepared(
+    graph: &mut KnowledgeGraph,
+    extracted: &ExtractedData,
+    symbol_table: &SymbolTable,
+    import_map: &ImportMap,
+    named_import_map: &NamedImportMap,
+    re_export_map: &ReExportMap,
+    package_map: &PackageMap,
+    module_alias_map: &ModuleAliasMap,
+    file_entries: &[crate::phases::structure::FileEntry],
+    repo_path: &std::path::Path,
+    java_files: HashMap<String, super::java_calls::FileSummary>,
+) -> Result<(), IngestError> {
     let mut ctx = ResolutionContext::new(
         symbol_table,
         import_map,
@@ -868,6 +897,16 @@ pub fn resolve_calls(
         module_alias_map,
     );
 
+    // Resolve individual Java calls against the repository-wide type index.
+    let mut java_calls =
+        super::java_calls::JavaIndex::build(file_entries, java_files).resolve_all(&extracted.calls);
+    let cobol_files: HashSet<&str> = file_entries
+        .iter()
+        .filter(|file| file.language == Some(SupportedLanguage::Cobol))
+        .map(|file| file.path.as_str())
+        .collect();
+    let cobol_index =
+        (!cobol_files.is_empty()).then(|| super::parsing::cobol::ProgramIndex::build(graph));
     let go_index = super::go_calls::GoIndex::build(file_entries, repo_path);
     let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
@@ -892,6 +931,11 @@ pub fn resolve_calls(
     let mut receiver_resolved = 0u32;
 
     let mut edge_count = 0;
+    if !extracted.legacy.is_empty() {
+        let before = graph.relationship_count();
+        super::parsing::legacy::resolve_calls(graph, &extracted.legacy, repo_path);
+        edge_count += graph.relationship_count() - before;
+    }
     let file_set: HashSet<String> = file_entries.iter().map(|f| f.path.clone()).collect();
     let rust_ws = crate::phases::rust_qualified::RustWorkspace::load(repo_path, &file_set);
     let content_by_path: HashMap<&str, &str> = file_entries
@@ -931,9 +975,41 @@ pub fn resolve_calls(
         with_receiver
     );
 
-    for call in &extracted.calls {
+    for (call_index, call) in extracted.calls.iter().enumerate() {
+        if let Some(index) = &cobol_index {
+            if cobol_files.contains(call.file_path.as_str()) {
+                edge_count += usize::from(super::parsing::cobol::resolve_static_call(
+                    graph, call, index,
+                ));
+                continue;
+            }
+        }
         ctx.enable_cache(&call.file_path);
         let evidence = call_site_evidence(call, &content_by_path, &mut line_offsets, graph);
+
+        if call.file_path.ends_with(".java") {
+            use super::java_calls::JavaCall;
+            match std::mem::replace(&mut java_calls[call_index], JavaCall::Unresolved) {
+                JavaCall::Method(id, reason, confidence) => {
+                    let edge_id = format!("calls_{}_{}", call.source_id, id);
+                    if graph.get_node(&id).is_some() && graph.get_relationship(&edge_id).is_none() {
+                        graph.add_relationship(GraphRelationship {
+                            id: edge_id,
+                            source_id: call.source_id.clone(),
+                            target_id: id,
+                            rel_type: RelationshipType::Calls,
+                            confidence,
+                            reason: format!("{reason}:{} @ {evidence}", call.called_name),
+                            step: None,
+                        });
+                        edge_count += 1;
+                    }
+                    continue;
+                }
+                JavaCall::Unresolved => continue,
+                JavaCall::Constructor => {}
+            }
+        }
 
         if call.file_path.ends_with(".go") {
             let (candidates, confidence, reason) = go_index.resolve(call, symbol_table, graph);
@@ -976,7 +1052,16 @@ pub fn resolve_calls(
                 .get(call.file_path.as_str())
                 .copied()
                 .unwrap_or("");
-            let has_declared_receiver_type = call.receiver_type_name.is_some();
+            let factory = extracted
+                .rust_factories
+                .receivers
+                .get(&call_index)
+                .and_then(|receiver| {
+                    extracted
+                        .rust_factories
+                        .decide(&rust_ws, call, content, receiver, symbol_table)
+                });
+            let has_declared_receiver_type = factory.is_some() || call.receiver_type_name.is_some();
             let typed = call.receiver_type_name.as_deref().map(|ty| {
                 rust_ws.decide_receiver_type_at(
                     &call.file_path,
@@ -999,7 +1084,7 @@ pub fn resolve_calls(
             } else {
                 None
             };
-            if let Some(decision) = typed.or(imported) {
+            if let Some(decision) = factory.or(typed).or(imported) {
                 match decision {
                     crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
                         let edge_id = format!("calls_rusttype_{}_{}", call.source_id, node_id);
