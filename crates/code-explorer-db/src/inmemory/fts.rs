@@ -357,6 +357,14 @@ pub fn is_exact_name(name: &str, query: &str) -> bool {
             .eq(query.chars().flat_map(char::to_lowercase))
 }
 
+/// Whether all requested terms are tokens of the symbol name itself.
+pub fn name_contains_terms(name: &str, terms: &[&str]) -> bool {
+    let tokens = tokenize(name);
+    terms
+        .iter()
+        .all(|term| tokens.contains(&normalize_token(trim_symbol(term))))
+}
+
 /// Favor a declared CLI branch when the question names that command and asks
 /// about CLI dispatch. Generic function names can otherwise bury the entry.
 fn entry_intent_weight(

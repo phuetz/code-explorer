@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 - Le moteur Cypher en mémoire accepte les groupes parenthésés dans `WHERE`, y compris après `NOT` et dans les combinaisons avec `AND` et `OR`. La profondeur des groupes est limitée à 64 niveaux.
-- `query` conserve les déclarations au lieu d’un extrait de fichier lorsqu’une requête lexicale énumère plusieurs noms de symboles indexés. Elles passent en tête quand tous les termes ont la forme d’un identifiant (trait de soulignement ou majuscule interne) ; des mots simples comme `load config` gardent le classement habituel, avec `load_config` devant ses homonymes partiels.
+- `query` conserve les déclarations lorsqu’une requête lexicale énumère des noms de symboles indexés. Un symbole déjà classé premier garde son rang quand son nom couvre tous les termes, quelle que soit leur casse. Les noms demandés remontent quand un fichier occupe une des premières places ou quand tous les termes ont la forme d’un identifiant.
 - Hors d’un dépôt Git, `status` ignore les marqueurs `.git` incomplets des dossiers parents pour un dossier non indexé, affiche la commande d’indexation et documente le code de sortie `0` pour `NOT INDEXED`.
 - Si l’écriture des métriques d’index échoue, `analyze` indique le dossier concerné et propose de rétablir les droits d’écriture ou de choisir un stockage externe accessible.
 - Quand la recherche de symboles ne renvoie aucun résultat, `query` oriente vers la recherche littérale de `search_code` (MCP) ou vers `rg -nF`.

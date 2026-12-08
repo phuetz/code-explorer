@@ -8,7 +8,7 @@ use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_core::symbol::selection::find_symbols;
-use code_explorer_db::inmemory::fts::{is_exact_name, FtsIndex, FtsResult};
+use code_explorer_db::inmemory::fts::{is_exact_name, name_contains_terms, FtsIndex, FtsResult};
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::fusion;
 use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
@@ -213,13 +213,6 @@ pub async fn run(
                 .iter()
                 .any(|candidate| is_exact_symbol(candidate, term))
         });
-    // Plain words such as "load config" are also symbol names somewhere in a
-    // large repository: hoisting every homonym would bury `load_config`.
-    let identifiers_only = names_only
-        && terms.iter().all(|term| {
-            let term = term.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-            term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
-        });
     // A source hit can replace graph rows from the same file. Keep the
     // declarations when the query explicitly names symbols in the graph.
     if !(has_exact_symbol || names_only) && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
@@ -287,9 +280,23 @@ pub async fn run(
             third_party.is_third_party(path) || third_party_file(&repo_path, path)
         })
     };
+    // Keep a leading declaration whose name already covers the full query.
+    // A file near the top can take a slot from an explicitly named declaration.
+    let boost_named_symbols = names_only
+        && (candidates
+            .iter()
+            .take(terms.len())
+            .any(|candidate| candidate.label == "File")
+            || terms.iter().all(|term| {
+                let term = term.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+                term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
+            }))
+        && !candidates.first().is_some_and(|candidate| {
+            candidate.label != "File" && name_contains_terms(&candidate.name, &terms)
+        });
     candidates.sort_by_key(|candidate| {
         let exact = is_exact_name(&candidate.name, query)
-            || identifiers_only && terms.iter().any(|term| is_exact_symbol(candidate, term));
+            || boost_named_symbols && terms.iter().any(|term| is_exact_symbol(candidate, term));
         (
             !exact,
             !include_third_party && is_third_party(&candidate.file_path),

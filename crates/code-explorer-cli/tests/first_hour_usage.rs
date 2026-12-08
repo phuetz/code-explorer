@@ -164,3 +164,61 @@ fn plain_words_keep_the_compound_symbol_first() {
         "expected the compound symbol to stay first for two plain words, got:\n{result}"
     );
 }
+
+#[test]
+fn compound_symbols_stay_first_with_capitalized_terms() {
+    for (source, query, name) in [
+        (
+            "def été():\n    return 1\n\ndef forêt():\n    return 2\n\ndef été_forêt():\n    return 3\n",
+            "ÉTÉ FORÊT",
+            "été_forêt",
+        ),
+        (
+            "def load():\n    return 1\n\ndef config():\n    return 2\n\ndef load_config():\n    return 3\n",
+            "LOAD CONFIG",
+            "load_config",
+        ),
+        (
+            "def load():\n    return 1\n\ndef config():\n    return 2\n\ndef load_llm_config():\n    return 3\n",
+            "LOAD CONFIG",
+            "load_llm_config",
+        ),
+        (
+            "def HTTP():\n    return 1\n\ndef URL():\n    return 2\n\ndef http_url():\n    return 3\n",
+            "HTTP URL",
+            "http_url",
+        ),
+    ] {
+        let work = workspace();
+        let dir = indexed_project(work.path(), source);
+        let result = stdout(&run(work.path(), &dir, &["query", query, "--limit", "1"]));
+        assert!(
+            result.contains(&format!("[Function  ] {name} ")),
+            "expected {name} first for {query}, got:\n{result}"
+        );
+    }
+}
+
+#[test]
+fn declared_names_stay_above_a_file_named_for_both() {
+    let work = workspace();
+    let dir = work.path().join("operateurfictif");
+    fs::create_dir(&dir).unwrap();
+    for (name, source) in [
+        ("Config.py", "def Config():\n    return 1\n"),
+        ("Schema.py", "def Schema():\n    return 2\n"),
+        ("Config_Schema.py", "# An empty example.\n"),
+    ] {
+        fs::write(dir.join(name), source).unwrap();
+    }
+    stdout(&run(work.path(), &dir, &["analyze", ".", "--skip-git"]));
+    let result = stdout(&run(
+        work.path(),
+        &dir,
+        &["query", "Config Schema", "--limit", "2"],
+    ));
+    assert!(
+        result.contains("[Function  ] Config ") && result.contains("[Function  ] Schema "),
+        "expected the two named declarations above the file, got:\n{result}"
+    );
+}
