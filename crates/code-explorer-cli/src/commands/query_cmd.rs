@@ -280,7 +280,8 @@ pub async fn run(
             third_party.is_third_party(path) || third_party_file(&repo_path, path)
         })
     };
-    // Keep a leading declaration whose name already covers the full query.
+    // A declaration whose name covers the full query, wherever it ranks, must not
+    // be buried under every partial homonym.
     // A file near the top can take a slot from an explicitly named declaration.
     let boost_named_symbols = names_only
         && (candidates
@@ -291,7 +292,7 @@ pub async fn run(
                 let term = term.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
                 term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
             }))
-        && !candidates.first().is_some_and(|candidate| {
+        && !candidates.iter().any(|candidate| {
             candidate.label != "File" && name_contains_terms(&candidate.name, &terms)
         });
     candidates.sort_by_key(|candidate| {

@@ -222,3 +222,33 @@ fn declared_names_stay_above_a_file_named_for_both() {
         "expected the two named declarations above the file, got:\n{result}"
     );
 }
+
+#[test]
+fn a_compound_symbol_survives_a_file_ranked_first() {
+    let work = workspace();
+    let dir = work.path().join("operateurfictif");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("load_config.py"), "# An empty example.\n").unwrap();
+    for i in 0..3 {
+        fs::write(dir.join(format!("l{i}.py")), "def load():\n    return 1\n").unwrap();
+        fs::write(
+            dir.join(format!("c{i}.py")),
+            "def config():\n    return 2\n",
+        )
+        .unwrap();
+    }
+    let compound = "load_user_profile_config_from_disk_cache";
+    fs::write(
+        dir.join("main.py"),
+        format!("def {compound}():\n    return 3\n"),
+    )
+    .unwrap();
+    stdout(&run(work.path(), &dir, &["analyze", ".", "--skip-git"]));
+    for query in ["load config", "LOAD CONFIG", "LoAd CoNfIg"] {
+        let result = stdout(&run(work.path(), &dir, &["query", query, "--limit", "5"]));
+        assert!(
+            result.contains(compound),
+            "expected the compound symbol in the first five results for {query}, got:\n{result}"
+        );
+    }
+}
