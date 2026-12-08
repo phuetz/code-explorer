@@ -264,6 +264,9 @@ pub async fn run(
         );
         check_list_id(list_id, &empty_list, offset_requested)?;
         println!("No results for '{query}'.");
+        eprintln!(
+            "For literal source text, use the MCP tool search_code (literal fallback over indexed files) or run `rg -nF -- '<text>' .` in the source directory."
+        );
         return Ok(());
     }
 

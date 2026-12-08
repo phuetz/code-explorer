@@ -122,3 +122,27 @@ fn read_only_index_remains_readable_and_analyze_explains_write_failure() {
         "expected the read-only index path and recovery steps, got:\n{error}"
     );
 }
+
+#[test]
+fn empty_symbol_search_points_to_literal_search() {
+    let work = workspace();
+    let dir = indexed_project(
+        work.path(),
+        "# luciole violette du comptoir\ndef ouvrir():\n    return 1\n",
+    );
+    let output = run(
+        work.path(),
+        &dir,
+        &["query", "luciole violette du comptoir"],
+    );
+    let result = stdout(&output);
+    assert_eq!(
+        result.trim(),
+        "No results for 'luciole violette du comptoir'."
+    );
+    let hint = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        hint.contains("search_code"),
+        "expected a literal search hint, got:\n{hint}"
+    );
+}
