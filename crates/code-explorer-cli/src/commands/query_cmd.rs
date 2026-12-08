@@ -186,7 +186,7 @@ pub async fn run(
             candidates.splice(0..0, source_matches);
         }
     }
-    if offset_requested {
+    if !live_matches.is_empty() {
         // If a name appears both inside and beyond the excerpt, we cannot
         // infer which occurrence declares it. Keep the Source row and let it
         // carry the identical File evidence instead of returning both rows.
@@ -195,6 +195,8 @@ pub async fn run(
         });
         // Against the rows actually kept, after the marker scan: a declaration
         // whose indexed node gave way to a File line elsewhere stays listed.
+        // This is also needed for the default --page mode: live source and an
+        // indexed symbol must not show the same declaration twice there.
         // A File line shows the start of this source line as its evidence below.
         drop_listed_declarations(&mut live_matches, &candidates, |row| {
             source_line(&repo_path, &row.file_path, row.start_line)

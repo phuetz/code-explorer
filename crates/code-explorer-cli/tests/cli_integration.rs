@@ -3157,6 +3157,81 @@ fn offset_pages_refuse_a_list_changed_between_pages() {
     assert!(!without_offset.status.success());
 }
 
+#[test]
+fn default_query_pages_do_not_repeat_an_indexed_declaration() {
+    let repo = TestRepo::new("default-pages-declarations-once");
+    fs::write(
+        repo.path().join("src/app.ts"),
+        "export function AlphaThing(): number { return 1; }\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    let query = "AlphaThing MissingThing";
+    let all = repo.explorer(&["query", query, "--repo", path, "--limit", "10", "--compact"]);
+    assert_success(&all, "default query");
+    let stdout = String::from_utf8(all.stdout).unwrap();
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("src/app.ts:1"))
+            .count(),
+        1,
+        "the indexed declaration and its live source line must not be repeated: {stdout}"
+    );
+
+    let second = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--page",
+        "2",
+    ]);
+    assert_success(&second, "second default page");
+    let stdout = String::from_utf8(second.stdout).unwrap();
+    assert!(
+        !stdout.lines().any(|line| line.starts_with("src/app.ts:1")),
+        "the same declaration must not appear on the next page: {stdout}"
+    );
+}
+
+#[test]
+fn default_query_keeps_distinct_declarations_with_the_same_name() {
+    let repo = TestRepo::new("default-pages-distinct-declarations");
+    for file in ["src/app.ts", "src/other.ts"] {
+        fs::write(
+            repo.path().join(file),
+            "export function AlphaThing(): number { return 1; }\n",
+        )
+        .unwrap();
+    }
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let result = repo.explorer(&[
+        "query",
+        "AlphaThing MissingThing",
+        "--repo",
+        path,
+        "--limit",
+        "10",
+        "--compact",
+    ]);
+    assert_success(&result, "default query");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    for file in ["src/app.ts:1", "src/other.ts:1"] {
+        assert_eq!(
+            stdout.lines().filter(|line| line.starts_with(file)).count(),
+            1,
+            "each separate declaration must appear once: {stdout}"
+        );
+    }
+}
+
 /// Declarations read again from the current sources only supplement what the
 /// index lacks. With the index and the sources unchanged, an offset walk must
 /// list each declaration once, whatever label the live line carries, while
