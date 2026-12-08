@@ -229,6 +229,14 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
   OR; the other words filter the text or the path. `--limit`, `--page` and
   `--file-type` apply. Ordinary comments without TODO/FIXME/HACK/XXX do not form
   a full-text index; run `analyze` again after a change.
+- For later pages of `query`, pass the `--list-id` shown with `--page` and keep
+  the same `--limit`. If the list or the page size changed, the command refuses
+  to continue; start again from the first page. The `--offset` walk accepts a
+  varying page size.
+- With `--hybrid`, `--page` walks the first `max(limit + 1, 20)` fused results
+  (two pages with `--limit 10`); the last page says so, and `--offset 0` walks
+  the complete list. `--rerank` shows one page only, because the model reorders
+  on every call: raise `--limit` (50 at most) or run without `--rerank` to page.
 - Lexical features are local; `ask`, enrichment and reranking can send data to
   the configured provider. They are optional.
 - Impact is that of the indexed relations. Owner expansion is explicit

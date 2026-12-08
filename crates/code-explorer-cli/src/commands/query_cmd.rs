@@ -17,6 +17,33 @@ use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
 /// broader pool to reorder, then truncate to `limit` after reranking.
 const RERANK_CANDIDATE_POOL: usize = 20;
 
+/// Why `--rerank` shows one page only; shared by the refusal and the note.
+const RERANK_SINGLE_PAGE: &str = "--rerank ne pagine pas (le modèle réordonne les candidats à chaque appel) : augmenter --limit (50 au plus) ou relancer sans --rerank pour paginer";
+
+/// Size of the ranked list that a page is cut from. It never depends on the
+/// page number: page 2 must rank the same list as page 1, otherwise it
+/// refuses the `--list-id` that page 1 advertised.
+fn candidate_pool(
+    page_size: usize,
+    offset_requested: bool,
+    reordered: bool,
+    node_count: usize,
+) -> usize {
+    if offset_requested {
+        // Rank and filter the same complete pool on every page.
+        node_count
+    } else if reordered {
+        // Fusion and LLM reranking reorder a bounded head of the list; the
+        // `--page` walk stops at its end.
+        (page_size + 1).max(RERANK_CANDIDATE_POOL)
+    } else {
+        // Retrieve enough candidates before demoting third-party files,
+        // otherwise a vendor-heavy top-K can hide every application result.
+        // `page_window` keeps `--page` walks within this bound.
+        5000
+    }
+}
+
 pub struct QueryOptions<'a> {
     pub limit: usize,
     pub file_type: Option<&'a str>,
@@ -52,7 +79,12 @@ pub async fn run(
         );
     }
     let offset_requested = offset.is_some();
-    let (offset, page_size, pool) = page_window(page, limit, offset)?;
+    let (offset, page_size, _) = page_window(page, limit, offset)?;
+    if rerank && page > 1 {
+        // The model reorders the candidates anew on every call: a second
+        // page would not continue the first one.
+        anyhow::bail!("{RERANK_SINGLE_PAGE} ; reprendre à --page 1.");
+    }
     if offset_requested && offset > 0 && list_id.is_none() {
         // A bare offset cannot tell whether the list changed since the
         // previous page; the walk would repeat or skip results silently.
@@ -121,23 +153,12 @@ pub async fn run(
     }
     let fts = FtsIndex::build(&graph);
 
-    // Pull a larger pool when reranking or fusing so there's room to reorder.
-    let mut pool = if rerank || hybrid_mode {
-        pool.max(RERANK_CANDIDATE_POOL)
-    } else {
-        pool
-    };
-    if asks_for_files(query) && !rerank && !hybrid_mode {
-        pool = pool.max(200);
-    }
-    // Retrieve enough candidates before demoting third-party files, otherwise
-    // a vendor-heavy top-K can hide every application result.
-    if offset_requested {
-        // Rank and filter the same complete pool on every page.
-        pool = graph.iter_nodes().count();
-    } else if !rerank && !hybrid_mode {
-        pool = pool.max(5000);
-    }
+    let pool = candidate_pool(
+        page_size,
+        offset_requested,
+        rerank || hybrid_mode,
+        graph.iter_nodes().count(),
+    );
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
     let mut live_matches = if !rerank && !hybrid_mode {
         let mut matches = live_declaration_hits(&graph, &repo_path, query, file_type);
@@ -339,8 +360,20 @@ pub async fn run(
             }
         }
     }
-    if candidates.len() > end && !offset_requested {
+    if candidates.len() > end && !offset_requested && !rerank {
         println!("Next page: --page {} --list-id {walk_id}", page + 1);
+    }
+    if candidates.len() > end && rerank {
+        println!(
+            "{} autres candidats non affichés. {RERANK_SINGLE_PAGE}.",
+            candidates.len() - end
+        );
+    }
+    if hybrid_mode && !rerank && !offset_requested && candidates.len() <= end && fused.len() >= pool
+    {
+        println!(
+            "Recherche hybride limitée aux {pool} premiers résultats fusionnés ; --offset 0 parcourt la liste complète."
+        );
     }
     if !include_third_party {
         let hidden = candidates[end..]
@@ -1221,6 +1254,27 @@ mod pagination_tests {
         assert!(page_window(1, 51, None).is_err());
         assert!(page_window(501, 10, None).is_err());
         assert!(page_window(1, 10, Some(1_000_001)).is_err());
+    }
+
+    #[test]
+    fn every_page_of_a_walk_ranks_the_same_pool() {
+        // The hybrid fusion is cut to this pool (with or without embeddings),
+        // so a pool that grew with the page number changed the list itself.
+        for (limit, nodes) in [(10, 9_000), (5, 9_000), (50, 12)] {
+            let pools: Vec<_> = (1..=4)
+                .map(|page| {
+                    let (_, page_size, _) = page_window(page, limit, None).unwrap();
+                    (
+                        candidate_pool(page_size, false, true, nodes),
+                        candidate_pool(page_size, false, false, nodes),
+                    )
+                })
+                .collect();
+            assert!(pools.windows(2).all(|pair| pair[0] == pair[1]), "{pools:?}");
+            assert_eq!(pools[0], ((limit + 1).max(RERANK_CANDIDATE_POOL), 5000));
+        }
+        assert_eq!(candidate_pool(10, true, true, 9_000), 9_000);
+        assert_eq!(candidate_pool(10, true, false, 9_000), 9_000);
     }
 
     #[test]

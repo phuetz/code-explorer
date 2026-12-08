@@ -202,6 +202,8 @@ enum Commands {
         #[arg(long)]
         file_type: Option<String>,
         /// One-based result page. Pages after the first require --list-id.
+        /// With --hybrid, pages walk the first max(limit+1, 20) fused results;
+        /// --rerank shows page 1 only.
         #[arg(long, default_value = "1")]
         page: usize,
         /// Zero-based result offset (conflicts with --page and --rerank).
@@ -219,7 +221,9 @@ enum Commands {
         #[arg(long)]
         include_third_party: bool,
         /// Post-process BM25 top-20 with an LLM reranker. Requires
-        /// ~/.codeexplorer/chat-config.json. Returns only `limit` results.
+        /// ~/.codeexplorer/chat-config.json. Returns only `limit` results, on
+        /// one page: the model reorders anew on each call, so --page 2 is
+        /// refused.
         #[arg(long, default_value = "false")]
         rerank: bool,
         /// Fuse BM25 with semantic (embedding) search via Reciprocal Rank

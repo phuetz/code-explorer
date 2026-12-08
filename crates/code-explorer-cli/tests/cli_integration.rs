@@ -3355,6 +3355,134 @@ fn default_query_pages_refuse_a_changed_result_list() {
     assert!(String::from_utf8_lossy(&emptied.stderr).contains("La liste de résultats a changé"));
 }
 
+/// Fixture with more matches for `widget` than the hybrid candidate pool.
+fn write_widget_fixture(repo: &TestRepo, count: usize) {
+    for index in 0..count {
+        fs::write(
+            repo.path().join(format!("src/widget_{index:02}.ts")),
+            format!("export function widget{index:02}() {{ return {index}; }}\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// Rows of a `--compact` result page.
+fn compact_rows(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter(|line| line.contains(" | "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn hybrid_query_pages_continue_with_their_list_id() {
+    // Without embeddings the hybrid path falls back to BM25 and warns; the
+    // candidate pool must still be the same on every page of one walk.
+    let repo = TestRepo::new("hybrid-pages-continue");
+    write_widget_fixture(&repo, 24);
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    for limit in ["10", "5"] {
+        let mut rows = Vec::new();
+        let mut list_id: Option<String> = None;
+        let mut page = 1usize;
+        let last_page = loop {
+            let page_arg = page.to_string();
+            let mut args = vec![
+                "query",
+                "widget",
+                "--repo",
+                path,
+                "--hybrid",
+                "--compact",
+                "--limit",
+                limit,
+                "--page",
+                &page_arg,
+            ];
+            if let Some(id) = list_id.as_deref() {
+                args.extend(["--list-id", id]);
+            }
+            let output = repo.explorer(&args);
+            assert_success(&output, &format!("hybrid page {page} with --limit {limit}"));
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let page_rows = compact_rows(&stdout);
+            assert!(!page_rows.is_empty(), "{stdout}");
+            rows.extend(page_rows);
+            let next = format!("Next page: --page {} --list-id ", page + 1);
+            match stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(next.as_str()))
+            {
+                Some(id) => list_id = Some(id.to_string()),
+                None => break stdout,
+            }
+            page += 1;
+            assert!(page <= 20, "the walk must end");
+        };
+        // The walk covers the whole bounded pool once, then says where it ends.
+        assert_eq!(rows.len(), 20, "--limit {limit}: {rows:#?}");
+        let distinct: std::collections::HashSet<&String> = rows.iter().collect();
+        assert_eq!(distinct.len(), rows.len(), "--limit {limit}: {rows:#?}");
+        assert!(
+            last_page.contains("limitée aux 20 premiers résultats"),
+            "{last_page}"
+        );
+    }
+}
+
+#[test]
+fn rerank_query_does_not_advertise_a_page_it_cannot_continue() {
+    let repo = TestRepo::new("rerank-single-page");
+    write_widget_fixture(&repo, 24);
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    // An empty HOME holds no LLM config: the reranker falls back to the
+    // pre-rerank order without contacting any provider.
+    let home = repo.path().join("empty-home");
+    fs::create_dir_all(&home).unwrap();
+    let run = |extra: &[&str]| {
+        code_explorer()
+            .args([
+                "query",
+                "widget",
+                "--repo",
+                path,
+                "--rerank",
+                "--compact",
+                "--limit",
+                "10",
+            ])
+            .args(extra)
+            .env("CODE_EXPLORER_HOME", &repo.explorer_home)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("HOMEDRIVE")
+            .env_remove("HOMEPATH")
+            .output()
+            .unwrap()
+    };
+
+    let first = run(&[]);
+    assert_success(&first, "rerank first page");
+    let stdout = String::from_utf8(first.stdout).unwrap();
+    assert_eq!(compact_rows(&stdout).len(), 10, "{stdout}");
+    assert!(!stdout.contains("Next page"), "{stdout}");
+    assert!(stdout.contains("--rerank ne pagine pas"), "{stdout}");
+
+    for extra in [
+        &["--page", "2"][..],
+        &["--page", "2", "--list-id", "0000000000000000"][..],
+    ] {
+        let refused = run(extra);
+        assert!(!refused.status.success(), "{extra:?} must be refused");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("--rerank ne pagine pas"), "{stderr}");
+    }
+}
+
 #[test]
 fn default_query_pages_do_not_repeat_an_indexed_declaration() {
     let repo = TestRepo::new("default-pages-declarations-once");
