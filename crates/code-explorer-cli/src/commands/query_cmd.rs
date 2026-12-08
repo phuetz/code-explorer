@@ -213,6 +213,13 @@ pub async fn run(
                 .iter()
                 .any(|candidate| is_exact_symbol(candidate, term))
         });
+    // Plain words such as "load config" are also symbol names somewhere in a
+    // large repository: hoisting every homonym would bury `load_config`.
+    let identifiers_only = names_only
+        && terms.iter().all(|term| {
+            let term = term.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
+        });
     // A source hit can replace graph rows from the same file. Keep the
     // declarations when the query explicitly names symbols in the graph.
     if !(has_exact_symbol || names_only) && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
@@ -282,7 +289,7 @@ pub async fn run(
     };
     candidates.sort_by_key(|candidate| {
         let exact = is_exact_name(&candidate.name, query)
-            || names_only && terms.iter().any(|term| is_exact_symbol(candidate, term));
+            || identifiers_only && terms.iter().any(|term| is_exact_symbol(candidate, term));
         (
             !exact,
             !include_third_party && is_third_party(&candidate.file_path),

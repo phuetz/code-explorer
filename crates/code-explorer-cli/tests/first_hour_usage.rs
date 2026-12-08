@@ -146,3 +146,21 @@ fn empty_symbol_search_points_to_literal_search() {
         "expected a literal search hint, got:\n{hint}"
     );
 }
+
+#[test]
+fn plain_words_keep_the_compound_symbol_first() {
+    let work = workspace();
+    let dir = indexed_project(
+        work.path(),
+        "def load():\n    return 1\n\ndef config():\n    return 2\n\ndef load_config():\n    return 3\n",
+    );
+    let result = stdout(&run(
+        work.path(),
+        &dir,
+        &["query", "load config", "--limit", "1"],
+    ));
+    assert!(
+        result.contains("[Function  ] load_config"),
+        "expected the compound symbol to stay first for two plain words, got:\n{result}"
+    );
+}
