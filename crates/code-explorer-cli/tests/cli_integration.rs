@@ -3158,6 +3158,204 @@ fn offset_pages_refuse_a_list_changed_between_pages() {
 }
 
 #[test]
+fn default_caller_pages_validate_the_result_list() {
+    let repo = TestRepo::new("default-caller-pages");
+    let source = repo.path().join("src/lib.rs");
+    let original =
+        "pub fn target() {}\npub fn first() { target(); }\npub fn second() { target(); }\n";
+    fs::write(&source, original).unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = "who calls target";
+    let first = repo.explorer(&["query", query, "--repo", path, "--limit", "1", "--compact"]);
+    assert_success(&first, "first caller page");
+    let first = String::from_utf8(first.stdout).unwrap();
+    assert!(first.contains("first"), "{first}");
+    let list_id = first
+        .lines()
+        .find_map(|line| line.strip_prefix("Next page: --page 2 --list-id "))
+        .expect("caller continuation must include its list fingerprint");
+    let second = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert_success(&second, "second caller page");
+    assert!(String::from_utf8_lossy(&second.stdout).contains("second"));
+    let changed_limit = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "2",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(!changed_limit.status.success());
+
+    fs::write(
+        &source,
+        format!("{original}pub fn third() {{ target(); }}\n"),
+    )
+    .unwrap();
+    assert_success(&repo.explorer(&["analyze", path, "--force"]), "reindex");
+    let stale = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(
+        !stale.status.success(),
+        "a changed caller list must be refused"
+    );
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("La liste de résultats a changé"));
+}
+
+#[test]
+fn default_query_pages_refuse_a_changed_result_list() {
+    let repo = TestRepo::new("default-pages-changed-list");
+    let alpha = repo.path().join("src/alpha.ts");
+    fs::write(&alpha, "export function alpha() { return 1; }\n").unwrap();
+    for name in ["beta", "gamma"] {
+        fs::write(
+            repo.path().join(format!("src/{name}.ts")),
+            format!("export function {name}() {{ return 1; }}\n// UNIQUE_MARKER_7DEC\n"),
+        )
+        .unwrap();
+    }
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = "UNIQUE_MARKER_7DEC";
+    let first = repo.explorer(&["query", query, "--repo", path, "--limit", "1", "--compact"]);
+    assert_success(&first, "first default page");
+    let first = String::from_utf8(first.stdout).unwrap();
+    assert!(first.contains("src/beta.ts:2"), "{first}");
+    let list_id = first
+        .lines()
+        .find_map(|line| line.strip_prefix("Next page: --page 2 --list-id "))
+        .expect("the advertised continuation must include its list fingerprint");
+
+    let next = |id: Option<&str>| {
+        let mut args = vec![
+            "query",
+            query,
+            "--repo",
+            path,
+            "--limit",
+            "1",
+            "--compact",
+            "--page",
+            "2",
+        ];
+        if let Some(id) = id {
+            args.extend(["--list-id", id]);
+        }
+        repo.explorer(&args)
+    };
+    let unchanged = next(Some(list_id));
+    assert_success(&unchanged, "unchanged second page");
+    assert!(String::from_utf8_lossy(&unchanged.stdout).contains("src/gamma.ts:2"));
+    assert!(
+        !next(None).status.success(),
+        "a continuation needs a fingerprint"
+    );
+    let changed_limit = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "2",
+        "--compact",
+        "--page",
+        "2",
+        "--list-id",
+        list_id,
+    ]);
+    assert!(
+        !changed_limit.status.success(),
+        "changing the page size must not silently skip results"
+    );
+    let offset_first = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "1",
+        "--compact",
+        "--offset",
+        "0",
+    ]);
+    assert_success(&offset_first, "first offset page");
+    let offset_first = String::from_utf8(offset_first.stdout).unwrap();
+    let offset_id = offset_first
+        .lines()
+        .find_map(|line| line.strip_prefix("page suivante : --offset 1 --list-id "))
+        .expect("offset continuation must contain its fingerprint");
+    let offset_next = repo.explorer(&[
+        "query",
+        query,
+        "--repo",
+        path,
+        "--limit",
+        "2",
+        "--compact",
+        "--offset",
+        "1",
+        "--list-id",
+        offset_id,
+    ]);
+    assert_success(&offset_next, "offset page with a different limit");
+    assert!(String::from_utf8_lossy(&offset_next.stdout).contains("src/gamma.ts:2"));
+
+    fs::write(
+        &alpha,
+        "export function alpha() { return 1; }\n// UNIQUE_MARKER_7DEC\n",
+    )
+    .unwrap();
+    let stale = next(Some(list_id));
+    assert!(
+        !stale.status.success(),
+        "a changed result list must be refused"
+    );
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("La liste de résultats a changé"));
+    for name in ["alpha", "beta", "gamma"] {
+        fs::write(
+            repo.path().join(format!("src/{name}.ts")),
+            format!("export function {name}() {{ return 1; }}\n"),
+        )
+        .unwrap();
+    }
+    let emptied = next(Some(list_id));
+    assert!(
+        !emptied.status.success(),
+        "an emptied list must also be refused"
+    );
+    assert!(String::from_utf8_lossy(&emptied.stderr).contains("La liste de résultats a changé"));
+}
+
+#[test]
 fn default_query_pages_do_not_repeat_an_indexed_declaration() {
     let repo = TestRepo::new("default-pages-declarations-once");
     fs::write(
@@ -3192,11 +3390,13 @@ fn default_query_pages_do_not_repeat_an_indexed_declaration() {
         "--page",
         "2",
     ]);
-    assert_success(&second, "second default page");
-    let stdout = String::from_utf8(second.stdout).unwrap();
     assert!(
-        !stdout.lines().any(|line| line.starts_with("src/app.ts:1")),
-        "the same declaration must not appear on the next page: {stdout}"
+        !second.status.success(),
+        "a continuation needs a fingerprint"
+    );
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("--list-id"),
+        "the refusal must explain how to continue"
     );
 }
 

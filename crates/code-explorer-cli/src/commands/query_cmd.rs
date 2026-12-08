@@ -60,6 +60,11 @@ pub async fn run(
             "--offset {offset} exige le --list-id affiché par la page précédente (« page suivante : … ») ; commencer par --offset 0."
         );
     }
+    if !offset_requested && page > 1 && list_id.is_none() {
+        anyhow::bail!(
+            "--page {page} exige le --list-id affiché par la page précédente (« Next page: … ») ; reprendre à --page 1."
+        );
+    }
     let repo_path = resolve_repo_path_with(repo, index_storage)?;
     let storage = index_storage.paths(&repo_path)?;
     crate::commands::utils::check_and_warn_stale_index(&repo_path, &storage.storage_path);
@@ -78,16 +83,21 @@ pub async fn run(
         file_type,
         (offset, page_size),
         page,
-        offset_requested.then_some(list_id),
+        offset_requested,
+        list_id,
     )? {
         return Ok(());
     }
     super::utils::warn_if_no_symbols(&graph);
     if let Some(symbol) = callers_intent(query) {
         let callers = indexed_callers(&graph, &symbol, file_type);
-        let caller_list = list_fingerprint(callers.iter().map(|caller| caller.id.as_str()));
-        if offset_requested && !callers.is_empty() {
-            check_list_id(list_id, &caller_list)?;
+        let caller_list = page_list_fingerprint(
+            list_fingerprint(callers.iter().map(|caller| caller.id.as_str())),
+            page_size,
+            offset_requested,
+        );
+        if !callers.is_empty() {
+            check_list_id(list_id, &caller_list, offset_requested)?;
         }
         if offset_requested && !callers.is_empty() && offset >= callers.len() {
             println!("No results for '{query}' at offset {offset}.");
@@ -101,7 +111,8 @@ pub async fn run(
                 (offset, page_size),
                 page,
                 compact,
-                offset_requested.then_some(caller_list.as_str()),
+                offset_requested,
+                &caller_list,
             );
             return Ok(());
         }
@@ -130,15 +141,9 @@ pub async fn run(
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
     let mut live_matches = if !rerank && !hybrid_mode {
         let mut matches = live_declaration_hits(&graph, &repo_path, query, file_type);
-        if offset_requested {
-            matches.sort_by(|a, b| {
-                (&a.file_path, a.start_line, &a.node_id).cmp(&(
-                    &b.file_path,
-                    b.start_line,
-                    &b.node_id,
-                ))
-            });
-        }
+        matches.sort_by(|a, b| {
+            (&a.file_path, a.start_line, &a.node_id).cmp(&(&b.file_path, b.start_line, &b.node_id))
+        });
         matches.extend(shell_declaration_hits(&repo_path, query, file_type));
         matches
     } else {
@@ -175,8 +180,7 @@ pub async fn run(
         .iter()
         .any(|candidate| candidate.label != "File" && is_exact_name(&candidate.name, query));
     if !has_exact_symbol && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
-        let source_matches =
-            source_code_hits(&graph, &repo_path, query, file_type, offset_requested);
+        let source_matches = source_code_hits(&graph, &repo_path, query, file_type, true);
         if !source_matches.is_empty() {
             let source_paths: HashSet<&str> = source_matches
                 .iter()
@@ -217,9 +221,12 @@ pub async fn run(
         distinct_files(&mut candidates);
     }
     if candidates.is_empty() {
-        if offset_requested {
-            check_list_id(list_id, &list_fingerprint(std::iter::empty::<&str>()))?;
-        }
+        let empty_list = page_list_fingerprint(
+            list_fingerprint(std::iter::empty::<&str>()),
+            page_size,
+            offset_requested,
+        );
+        check_list_id(list_id, &empty_list, offset_requested)?;
         println!("No results for '{query}'.");
         return Ok(());
     }
@@ -242,15 +249,17 @@ pub async fn run(
     });
     // Source lines are read live: fingerprint the complete ordered list so a
     // later page can tell whether it still continues the same walk.
-    let walk_id = list_fingerprint(candidates.iter().map(|c| {
-        format!(
-            "{}\t{}\t{}\t{:?}\t{:?}\t{}",
-            c.node_id, c.label, c.file_path, c.start_line, c.end_line, c.name
-        )
-    }));
-    if offset_requested {
-        check_list_id(list_id, &walk_id)?;
-    }
+    let walk_id = page_list_fingerprint(
+        list_fingerprint(candidates.iter().map(|c| {
+            format!(
+                "{}\t{}\t{}\t{:?}\t{:?}\t{}",
+                c.node_id, c.label, c.file_path, c.start_line, c.end_line, c.name
+            )
+        })),
+        page_size,
+        offset_requested,
+    );
+    check_list_id(list_id, &walk_id, offset_requested)?;
     let start = offset.min(candidates.len());
     let end = (start + page_size).min(candidates.len());
     let display = &candidates[start..end];
@@ -331,7 +340,7 @@ pub async fn run(
         }
     }
     if candidates.len() > end && !offset_requested {
-        println!("Next page: --page {}", page + 1);
+        println!("Next page: --page {} --list-id {walk_id}", page + 1);
     }
     if !include_third_party {
         let hidden = candidates[end..]
@@ -359,10 +368,9 @@ fn print_comment_query(
     file_type: Option<&str>,
     (offset, limit): (usize, usize),
     page: usize,
-    // `Some(expected list id)` when an offset was requested.
-    offset_list: Option<Option<&str>>,
+    offset_requested: bool,
+    list_id: Option<&str>,
 ) -> anyhow::Result<bool> {
-    let offset_requested = offset_list.is_some();
     const KINDS: &[&str] = &["TODO", "FIXME", "HACK", "XXX"];
     let words: Vec<&str> = query.split_whitespace().collect();
     if !words.first().is_some_and(|word| KINDS.contains(word)) {
@@ -388,11 +396,19 @@ fn print_comment_query(
                 })
         })
         .collect();
-    matches.sort_by_key(|node| (&node.properties.file_path, node.properties.start_line));
-    let comment_list = list_fingerprint(matches.iter().map(|node| node.id.as_str()));
-    if let Some(expected) = offset_list {
-        check_list_id(expected, &comment_list)?;
-    }
+    matches.sort_by_key(|node| {
+        (
+            &node.properties.file_path,
+            node.properties.start_line,
+            &node.id,
+        )
+    });
+    let comment_list = page_list_fingerprint(
+        list_fingerprint(matches.iter().map(|node| node.id.as_str())),
+        limit,
+        offset_requested,
+    );
+    check_list_id(list_id, &comment_list, offset_requested)?;
     if offset_requested && offset >= matches.len() {
         println!("No results for '{query}' at offset {offset}.");
         return Ok(true);
@@ -433,7 +449,7 @@ fn print_comment_query(
                 offset + limit
             );
         } else {
-            println!("Next page: --page {}", page + 1);
+            println!("Next page: --page {} --list-id {comment_list}", page + 1);
         }
     }
     Ok(true)
@@ -457,12 +473,33 @@ where
         .collect()
 }
 
+/// A page number only identifies an offset together with its page size.
+/// Offset walks already specify the absolute start and can change page size.
+fn page_list_fingerprint(list_id: String, page_size: usize, offset_requested: bool) -> String {
+    if offset_requested {
+        list_id
+    } else {
+        list_fingerprint([list_id, format!("page-size:{page_size}")])
+    }
+}
+
 /// Refuse a page that would not continue the walk announced by `--list-id`.
-fn check_list_id(expected: Option<&str>, actual: &str) -> anyhow::Result<()> {
+fn check_list_id(
+    expected: Option<&str>,
+    actual: &str,
+    offset_requested: bool,
+) -> anyhow::Result<()> {
     match expected {
-        Some(expected) if expected != actual => anyhow::bail!(
-            "La liste de résultats a changé depuis la page précédente (--list-id {expected}, liste actuelle {actual}) : reprendre à --offset 0."
-        ),
+        Some(expected) if expected != actual => {
+            let restart = if offset_requested {
+                "--offset 0"
+            } else {
+                "--page 1"
+            };
+            anyhow::bail!(
+                "La liste de résultats a changé depuis la page précédente ou la taille de page diffère (--list-id {expected}, liste actuelle {actual}) : reprendre à {restart}."
+            )
+        }
         _ => Ok(()),
     }
 }
@@ -533,8 +570,8 @@ fn print_callers(
     window: (usize, usize),
     page: usize,
     compact: bool,
-    // `Some(list id)` when an offset was requested.
-    offset_list: Option<&str>,
+    offset_requested: bool,
+    list_id: &str,
 ) {
     println!("Callers of {symbol}:");
     for (i, caller) in callers.iter().enumerate().skip(window.0).take(window.1) {
@@ -564,13 +601,13 @@ fn print_callers(
         }
     }
     if callers.len() > window.0 + window.1 {
-        if let Some(list_id) = offset_list {
+        if offset_requested {
             println!(
                 "page suivante : --offset {} --list-id {list_id}",
                 window.0 + window.1
             );
         } else {
-            println!("Next page: --page {}", page + 1);
+            println!("Next page: --page {} --list-id {list_id}", page + 1);
         }
     }
 }

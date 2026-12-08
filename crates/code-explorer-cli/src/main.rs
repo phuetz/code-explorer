@@ -201,16 +201,16 @@ enum Commands {
         /// Source file extension, for example rs, ts, or cs.
         #[arg(long)]
         file_type: Option<String>,
-        /// One-based result page. Each page contains at most --limit results.
+        /// One-based result page. Pages after the first require --list-id.
         #[arg(long, default_value = "1")]
         page: usize,
         /// Zero-based result offset (conflicts with --page and --rerank).
         #[arg(long, conflicts_with_all = ["page", "rerank"])]
         offset: Option<usize>,
-        /// Fingerprint printed with the previous page; required when
-        /// --offset > 0. The page is refused when the result list changed
-        /// since; restart at --offset 0.
-        #[arg(long, requires = "offset")]
+        /// Fingerprint from the previous page; required for --page > 1 or
+        /// --offset > 0. With --page, keep --limit unchanged. If results or
+        /// page size changed, restart from the first page.
+        #[arg(long)]
         list_id: Option<String>,
         /// One result per line, with a short source excerpt.
         #[arg(long)]
