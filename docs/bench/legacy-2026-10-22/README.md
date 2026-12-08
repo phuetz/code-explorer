@@ -9,7 +9,7 @@ Trois indexations complètes par projet, index supprimé entre répétitions, ca
 Le corpus PhotoDemon est en VB6, pas en VB.NET. QUADPACK est du Fortran moderne à préprocesseur : les appels sont évalués dans le source générique avant expansion dans les trois précisions. CardDemo comprend batch, CICS, copybooks et SQL DB2. Il ne représente pas tous les dialectes COBOL d'un client.
 
 ```bash
-export HOME=/data/user/DEV/_qa/ce-cobol/home
+export HOME="$PWD/_qa/ce-cobol/home"
 python3 docs/bench/legacy-2026-10-22/run.py \
   --binary /chemin/code-explorer --root _qa/legacy \
   --output /chemin/preuves --phase before
