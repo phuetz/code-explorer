@@ -79,3 +79,46 @@ fn status_in_a_plain_directory_explains_how_to_index_it() {
     let help = stdout(&run(work.path(), &dir, &["status", "--help"]));
     assert!(help.contains("Exit code 0"), "{help}");
 }
+
+#[cfg(unix)]
+#[test]
+fn read_only_index_remains_readable_and_analyze_explains_write_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root can create files even when the directory has no write bits.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let work = workspace();
+    let dir = indexed_project(work.path(), "def ouvrir():\n    return 1\n");
+    let storage = dir.join(".codeexplorer").canonicalize().unwrap();
+    let graph = storage.join("graph.bin");
+    let before = fs::read(&graph).unwrap();
+    let permissions = fs::metadata(&storage).unwrap().permissions();
+    fs::set_permissions(
+        &storage,
+        fs::Permissions::from_mode(permissions.mode() & !0o222),
+    )
+    .unwrap();
+    let analyze = run(
+        work.path(),
+        &dir,
+        &["analyze", ".", "--skip-git", "--force"],
+    );
+    let query = run(work.path(), &dir, &["query", "ouvrir"]);
+    let status = run(work.path(), &dir, &["status"]);
+    let doctor = run(work.path(), &dir, &["doctor", "."]);
+    fs::set_permissions(&storage, permissions).unwrap();
+    assert_eq!(fs::read(graph).unwrap(), before);
+    assert!(stdout(&query).contains("[Function  ] ouvrir"));
+    assert!(stdout(&status).contains("Status: INDEXED"));
+    assert!(stdout(&doctor).contains("Verdict: healthy"));
+    assert_eq!(analyze.status.code(), Some(1), "{analyze:?}");
+    let error = String::from_utf8_lossy(&analyze.stderr);
+    assert!(
+        error.contains(storage.to_str().unwrap())
+            && error.contains("write access")
+            && error.contains("--storage-dir"),
+        "expected the read-only index path and recovery steps, got:\n{error}"
+    );
+}

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use anyhow::Context;
 use indicatif::{ProgressBar, ProgressStyle};
 
 use code_explorer_core::config::exclusions::ExclusionRules;
@@ -307,7 +308,13 @@ pub async fn run(
                     },
                     nodes_per_sec: if secs > 0.0 { nodes as f64 / secs } else { 0.0 },
                 };
-                repo_manager::save_metrics(&storage_paths.storage_path, &metrics)?;
+                let storage = &storage_paths.storage_path;
+                repo_manager::save_metrics(storage, &metrics).with_context(|| {
+                    format!(
+                        "Cannot write index metrics in '{}'. Restore write access or pass --storage-dir with a writable path outside the source directory.",
+                        storage.display()
+                    )
+                })?;
             }
 
             // Save binary snapshot for fast reload (REPL, MCP, CLI queries)
