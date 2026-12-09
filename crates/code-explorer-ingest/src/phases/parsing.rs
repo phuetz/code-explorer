@@ -346,6 +346,15 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         SupportedLanguage::Cobol => return cobol::parse(file),
         SupportedLanguage::Fortran => return fortran::parse(file),
         SupportedLanguage::Vb6 => return vb6::parse(file),
+        SupportedLanguage::Scala | SupportedLanguage::Sql => {
+            let (nodes, relationships) =
+                super::scoped_languages::parse(file, lang, compute_complexity);
+            return FileParsed {
+                nodes,
+                relationships,
+                ..Default::default()
+            };
+        }
         _ => {}
     }
     let ts_language = grammar::get_language_for_file(lang, &file.path);

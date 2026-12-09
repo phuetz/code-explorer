@@ -5,8 +5,7 @@ use crate::provider::LanguageProvider;
 
 /// Get the language provider for a given language.
 ///
-/// Uses static dispatch via match on the 13 language variants.
-/// Returns a reference to a lazily-initialized static provider instance.
+/// Returns a reference to the static provider for the language variant.
 pub fn get_provider(lang: SupportedLanguage) -> &'static dyn LanguageProvider {
     match lang {
         SupportedLanguage::TypeScript => &TypeScriptProvider,
@@ -26,6 +25,9 @@ pub fn get_provider(lang: SupportedLanguage) -> &'static dyn LanguageProvider {
         SupportedLanguage::Vb6 => &legacy::VB6,
         SupportedLanguage::Fortran => &legacy::FORTRAN,
         SupportedLanguage::Cobol => &CobolProvider,
+        SupportedLanguage::Bash => &optional::BASH,
+        SupportedLanguage::Scala => &optional::SCALA,
+        SupportedLanguage::Sql => &optional::SQL,
     }
 }
 

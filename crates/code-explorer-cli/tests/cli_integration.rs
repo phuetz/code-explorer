@@ -3991,6 +3991,37 @@ fn query_finds_explicit_declarations_added_after_indexing() {
 }
 
 #[test]
+fn indexed_shell_function_is_not_duplicated_by_live_fallback() {
+    let repo = TestRepo::new("indexed-shell-no-duplicate");
+    fs::write(
+        repo.path().join("setup.sh"),
+        "multi_sh() {\n  echo ready\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let output = repo.explorer(&["query", "multi_sh", "--repo", path, "--compact"]);
+    assert_success(&output, "query indexed shell function");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let matches: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.contains("[Function") && line.contains("multi_sh"))
+        .collect();
+    assert_eq!(matches.len(), 1, "duplicate shell declaration: {stdout}");
+    assert!(matches[0].contains("setup.sh:1-3"), "{stdout}");
+
+    // A shell script added after indexing still needs the live fallback.
+    fs::write(repo.path().join("late.sh"), "late_shell() { :; }\n").unwrap();
+    let output = repo.explorer(&["query", "late_shell", "--repo", path, "--compact"]);
+    assert_success(&output, "query newly added shell function");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("late.sh:1-1") && stdout.contains("late_shell"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn query_finds_shell_functions_without_executing_script() {
     let repo = TestRepo::new("shell-declarations");
     fs::write(

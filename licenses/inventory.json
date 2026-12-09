@@ -8,8 +8,8 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "bfa685467f884f8f7eb9a07dc148febe9cc3354c5b25699b59a31c6fff0eb5ed",
-    "Cargo.toml": "b77360df3a088cae118b4962beb6a610a0423e29f5fbfd9d7a3ec670ed9bfcf4",
+    "Cargo.lock": "793503e8ea91081948e6c180118dd630c4217b6360db034911c1a7d3eda8f17c",
+    "Cargo.toml": "0ebb51971058ae1fa688e83b31fee2d73fc63cbddaf4ad576b814c8371793c79",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
     "crates/code-explorer-cli/Cargo.toml": "2eb8b2c18c65cf69b2ab9877b51d36173e9ca29fc7a2ff17fe0be9957dacec8d",
@@ -18,7 +18,7 @@
     "crates/code-explorer-desktop/Cargo.toml": "ed68ed80b8f4aa83ee65b912a5937c1044f6f11818e00c48e6e2c53c5495ffda",
     "crates/code-explorer-desktop/ui/package-lock.json": "de352de55e6be3a688e0a0375316acfd2056f6046d13e470596d510aed21b946",
     "crates/code-explorer-git/Cargo.toml": "86bfd9a6a06e524a29d6b7fa5452429b3bb793519d1ea72316e8e154f917e9f8",
-    "crates/code-explorer-ingest/Cargo.toml": "ad5f95d62a64f4894cb9b94fb0f562b244204a219623751fe1007ef75e8195aa",
+    "crates/code-explorer-ingest/Cargo.toml": "031bf658c2fb4e3e1ea75fc30fe23904af571dccd2528a04697cdbf6daae0bd3",
     "crates/code-explorer-lang/Cargo.toml": "b464507bf9665910eafcec5bb2229a311b4f5d78c546429585318efdd6848dfe",
     "crates/code-explorer-mcp/Cargo.toml": "e2f22b45f0a20c6028e50586d9c4d670d6ec6ad8af5cd8f43adedf05adbd6e9e",
     "crates/code-explorer-output/Cargo.toml": "c67645aac17971c23c98b4ebd1c19ee310ebe6b8721c27cb5029f844eb4f03d2",
@@ -53,7 +53,7 @@
     "vendor/tree-sitter-vb6/LICENSE.tree-sitter": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
     "vendor/tree-sitter-vb6/PROVENANCE.md": "9bf419f9d13ba0ea64cf8d8ad59d72b12ef4a773dbc299f3ce880a3d27578869"
   },
-  "notices_sha256": "6d6c5dee9b6825b9136c1d3385db5f3f8f79acc0812429e0c6a3aa0def468a27",
+  "notices_sha256": "b4acd0f9cef9f97d5369c592dd34c2725e79e6937077e147858a090260b36f16",
   "components": [
     {
       "ecosystem": "cargo",
@@ -7766,6 +7766,29 @@
     },
     {
       "ecosystem": "cargo",
+      "name": "tree-sitter-bash",
+      "version": "0.23.3",
+      "license": "MIT",
+      "selected": "MIT",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "source": "https://crates.io/api/v1/crates/tree-sitter-bash/0.23.3/download",
+      "crate_sha256": "329a4d48623ac337d42b1df84e81a1c9dbb2946907c102ca72db158c1964a52e",
+      "source_revision": "487734f87fd87118028a65a4599352fa99c9cde8",
+      "source_dirty": false,
+      "repository": "https://github.com/tree-sitter/tree-sitter-bash",
+      "documents": [
+        {
+          "source": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-bash/487734f87fd87118028a65a4599352fa99c9cde8/LICENSE",
+          "sha256": "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559"
+        }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
       "name": "tree-sitter-c",
       "version": "0.23.4",
       "license": "MIT",
@@ -8039,6 +8062,53 @@
           "sha256": "31d5b6f4243d5c7c6e1c4ebbbb9f6407bd1457a08bcc4f706521710341acba36"
         }
       ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "tree-sitter-scala",
+      "version": "0.23.4",
+      "license": "MIT",
+      "selected": "MIT",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "source": "https://crates.io/api/v1/crates/tree-sitter-scala/0.23.4/download",
+      "crate_sha256": "efde5e68b4736e9eac17bfa296c6f104a26bffab363b365eb898c40a63c15d2f",
+      "source_revision": "d3b9553b47d7ab413a146c4b6498e527265b966e",
+      "source_dirty": false,
+      "repository": "https://github.com/tree-sitter/tree-sitter-scala",
+      "documents": [
+        {
+          "source": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-scala/d3b9553b47d7ab413a146c4b6498e527265b966e/LICENSE",
+          "sha256": "1f95ed26e1f4074074c9c7083e61c0a9e4c3b9f435745044995f3beb4ed28575"
+        }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "tree-sitter-sequel",
+      "version": "0.3.7",
+      "license": "MIT",
+      "selected": "MIT",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "source": "https://crates.io/api/v1/crates/tree-sitter-sequel/0.3.7/download",
+      "crate_sha256": "23b40eae724945161b8a26347740a8db4ad815ee98c8c2d99a122db9dd763f1f",
+      "source_revision": "6eae31e2fce9bf8d9ed51283a570112fcb8c64d0",
+      "source_dirty": true,
+      "repository": "https://github.com/derekstride/tree-sitter-sql.git",
+      "documents": [
+        {
+          "source": "https://raw.githubusercontent.com/derekstride/tree-sitter-sql/6eae31e2fce9bf8d9ed51283a570112fcb8c64d0/LICENSE",
+          "sha256": "3b3e4e4252d5d7d1c18e1257005f23242bf0580ad619204fd093c99b8c56748d"
+        }
+      ],
+      "review_required": "Le paquet amont indique une source Git dirty ; vérifier la correspondance du texte de licence récupéré à sa révision déclarée."
     },
     {
       "ecosystem": "cargo",

@@ -20,6 +20,7 @@ pub mod parsing;
 pub mod process;
 pub(crate) mod python_calls;
 pub mod rust_qualified;
+mod scoped_languages;
 pub mod structure;
 pub mod text_util;
 pub mod todos;
