@@ -1925,11 +1925,11 @@ impl LocalBackend {
             .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
         let target_ids = std::collections::HashSet::from([target_node.id.clone()]);
         let target = target_node.properties.name.as_str();
-        if !code_explorer_core::symbol::is_valid_replacement_name(target) {
+        if let Some(kind) = code_explorer_core::symbol::unsupported_rename_target(target_node) {
             return Err(McpError::InvalidArguments {
                 tool: "rename".into(),
                 reason: format!(
-                    "rename only handles symbols named by a single identifier; '{target}' is a qualified name, an address or a file name"
+                    "'{target}' is {kind}; whole-word replacement cannot rename it safely"
                 ),
             });
         }
@@ -6658,6 +6658,10 @@ mod tests {
                     "CREATE FUNCTION audit.trace() RETURNS integer AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$ LANGUAGE plpgsql;\n",
                 ),
                 ("scripts/deploy.sh", "deploy.prod() {\n  echo deploying\n}\n"),
+                (
+                    "scripts/release.sh",
+                    "deploy-prod() {\n  echo prod\n}\n\nrelease() {\n  deploy-prod\n  deploy.prod\n}\n",
+                ),
             ],
         );
         let mut backend = context_backend(repo.path(), &graph);
@@ -6737,9 +6741,9 @@ mod tests {
         assert!(text.contains("not found"), "{text}");
 
         // `for_repo` serves a scoped backend without `rename`; register the
-        // same index in an unscoped one. A textual rename of an address, a
-        // qualified name or a file name would rewrite `aws_vpc.main.id` into
-        // `vpc2.id`: refuse it.
+        // same index in an unscoped one. A whole-word rename of a Terraform
+        // address or a dotted file name would rewrite `aws_vpc.main.id` into
+        // `vpc2.id`: refuse it. Shell function names keep their rename.
         let mut backend = LocalBackend::new();
         backend.registry.push(RegistryEntry {
             name: "dotted".into(),
@@ -6752,7 +6756,6 @@ mod tests {
         for target in [
             "aws_vpc.main",
             "CodeElement:modules/networking/main.tf:aws_vpc.main",
-            "deploy.prod",
             "variables.tf",
         ] {
             let result = backend
@@ -6764,8 +6767,50 @@ mod tests {
             let error = result.expect_err(target);
             assert_eq!(error.slug(), "INVALID_ARGUMENTS", "{target}: {error}");
             assert!(
-                error.to_string().contains("only handles symbols"),
+                error.to_string().contains("whole-word replacement cannot"),
                 "{target}: {error}"
+            );
+        }
+        for (target, name, definition) in [
+            ("deploy.prod", "deploy.prod", "deploy.prod() {"),
+            (
+                "Function:scripts/deploy.sh:deploy.prod",
+                "deploy.prod",
+                "deploy.prod() {",
+            ),
+            ("deploy-prod", "deploy-prod", "deploy-prod() {"),
+        ] {
+            let reply = backend
+                .call_tool(
+                    "rename",
+                    &json!({"repo": "dotted", "target": target, "new_name": "ship"}),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("rename {target}: {error}"));
+            let text = reply["content"][0]["text"].as_str().unwrap();
+            let preview: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(preview["status"], "success", "rename {target}: {text}");
+            let edits: Vec<&Value> = preview["graph_edits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(preview["text_search_edits"].as_array().unwrap())
+                .collect();
+            assert!(
+                edits
+                    .iter()
+                    .any(|edit| edit["snippet"].as_str() == Some(definition)),
+                "rename {target}: {text}"
+            );
+            assert!(
+                edits.iter().any(|edit| {
+                    edit["file"] == "scripts/release.sh" && edit["snippet"].as_str() == Some(name)
+                }),
+                "rename {target}: {text}"
+            );
+            assert!(
+                edits.iter().all(|edit| edit["old_text"] == name),
+                "rename {target}: {text}"
             );
         }
     }
