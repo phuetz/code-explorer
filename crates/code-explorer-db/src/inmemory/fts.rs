@@ -390,9 +390,19 @@ fn same_word(a: &str, b: &str) -> bool {
     a == b || singular(a, b) || singular(b, a)
 }
 
-/// Candidates read before a lexical ranking pass reorders them: CLI `query`
-/// and MCP `query` rank the same bounded head of the BM25 list.
+/// Candidates read before a lexical ranking pass reorders them, for a query
+/// that cannot list declarations by name (see [`may_list_symbols`]).
 pub const LEXICAL_CANDIDATE_POOL: usize = 5000;
+
+/// Whether `query` may enumerate declarations by their exact names.
+///
+/// Such a query is ranked on every match, not on a bounded head: a named
+/// declaration, or one covering every term, can score below thousands of
+/// rows from a file named after the terms, and the first page must not
+/// depend on whether the caller asked for an offset.
+pub fn may_list_symbols(query: &str) -> bool {
+    query.split_whitespace().nth(1).is_some() && !asks_for_files(query)
+}
 
 /// Whether the question asks for files rather than declarations.
 pub fn asks_for_files(query: &str) -> bool {

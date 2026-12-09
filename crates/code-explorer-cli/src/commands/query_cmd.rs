@@ -9,8 +9,8 @@ use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_core::symbol::selection::find_symbols;
 use code_explorer_db::inmemory::fts::{
-    asks_for_files, is_exact_name, is_listed_symbol, listed_symbol_terms, promote_listed_symbols,
-    FtsIndex, FtsResult, LEXICAL_CANDIDATE_POOL,
+    asks_for_files, is_exact_name, is_listed_symbol, listed_symbol_terms, may_list_symbols,
+    promote_listed_symbols, FtsIndex, FtsResult, LEXICAL_CANDIDATE_POOL,
 };
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::fusion;
@@ -30,10 +30,13 @@ fn candidate_pool(
     page_size: usize,
     offset_requested: bool,
     reordered: bool,
+    lists_names: bool,
     node_count: usize,
 ) -> usize {
-    if offset_requested {
-        // Rank and filter the same complete pool on every page.
+    if offset_requested || lists_names && !reordered {
+        // Rank and filter the same complete pool on every page. Named
+        // declarations may score below thousands of rows: the first page
+        // must not depend on whether `--offset` was given.
         node_count
     } else if reordered {
         // Fusion and LLM reranking reorder a bounded head of the list; the
@@ -160,6 +163,7 @@ pub async fn run(
         page_size,
         offset_requested,
         rerank || hybrid_mode,
+        may_list_symbols(query),
         graph.iter_nodes().count(),
     );
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
@@ -394,8 +398,15 @@ pub async fn run(
             }
         }
     }
+    // `--page` walks stop where `page_window` would refuse the next page.
     if candidates.len() > end && !offset_requested && !rerank {
-        println!("Next page: --page {} --list-id {walk_id}", page + 1);
+        if page_window(page + 1, page_size, None).is_ok() {
+            println!("Next page: --page {} --list-id {walk_id}", page + 1);
+        } else {
+            println!(
+                "Pagination --page limitée aux 5000 premiers résultats ; --offset 0 parcourt la liste complète."
+            );
+        }
     }
     if candidates.len() > end && rerank {
         println!(
@@ -1292,16 +1303,23 @@ mod pagination_tests {
                 .map(|page| {
                     let (_, page_size, _) = page_window(page, limit, None).unwrap();
                     (
-                        candidate_pool(page_size, false, true, nodes),
-                        candidate_pool(page_size, false, false, nodes),
+                        candidate_pool(page_size, false, true, false, nodes),
+                        candidate_pool(page_size, false, false, false, nodes),
                     )
                 })
                 .collect();
             assert!(pools.windows(2).all(|pair| pair[0] == pair[1]), "{pools:?}");
             assert_eq!(pools[0], ((limit + 1).max(RERANK_CANDIDATE_POOL), 5000));
         }
-        assert_eq!(candidate_pool(10, true, true, 9_000), 9_000);
-        assert_eq!(candidate_pool(10, true, false, 9_000), 9_000);
+        assert_eq!(candidate_pool(10, true, true, false, 9_000), 9_000);
+        assert_eq!(candidate_pool(10, true, false, false, 9_000), 9_000);
+        // A query that may list declarations ranks every match, with or
+        // without offset; fusion and reranking keep their bounded head.
+        assert_eq!(candidate_pool(10, false, false, true, 9_000), 9_000);
+        assert_eq!(
+            candidate_pool(10, false, true, true, 9_000),
+            RERANK_CANDIDATE_POOL
+        );
     }
 
     #[test]

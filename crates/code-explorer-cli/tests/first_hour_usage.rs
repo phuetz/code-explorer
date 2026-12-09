@@ -276,8 +276,8 @@ fn cli_rows(output: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Flat MCP `query` rows, as `(label, name, file)`.
-fn mcp_rows(work: &Path, dir: &Path, query: &str, limit: usize) -> Vec<(String, String, String)> {
+/// Results of MCP `query` calls made in one server session, in call order.
+fn mcp_queries(work: &Path, dir: &Path, calls: &[serde_json::Value]) -> Vec<serde_json::Value> {
     use std::io::Write;
     use std::process::Stdio;
     let profile = work.join("home");
@@ -293,30 +293,42 @@ fn mcp_rows(work: &Path, dir: &Path, query: &str, limit: usize) -> Vec<(String, 
         .stderr(Stdio::piped())
         .spawn()
         .expect("launch MCP server");
-    let call = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-        "name": "query",
-        "arguments": {"query": query, "limit": limit, "group_by_process": false}}});
-    let requests = [
+    let mut stdin = child.stdin.take().unwrap();
+    for request in [
         serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2024-11-05", "capabilities": {},
             "clientInfo": {"name": "first-hour", "version": "1"}}}),
         serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        call,
-    ];
-    let mut stdin = child.stdin.take().unwrap();
-    for request in requests {
+    ] {
         writeln!(stdin, "{request}").unwrap();
+    }
+    for (index, arguments) in calls.iter().enumerate() {
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": index + 2, "method": "tools/call",
+            "params": {"name": "query", "arguments": arguments}});
+        writeln!(stdin, "{call}").unwrap();
     }
     drop(stdin);
     let output = stdout(&child.wait_with_output().unwrap());
-    let reply: serde_json::Value = output
+    let replies: Vec<serde_json::Value> = output
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|reply| reply["id"] == 2)
-        .unwrap_or_else(|| panic!("no reply to the query call:\n{output}"));
-    let text = reply["result"]["content"][0]["text"]
+        .collect();
+    (0..calls.len())
+        .map(|index| {
+            let reply = replies
+                .iter()
+                .find(|reply| reply["id"] == index + 2)
+                .unwrap_or_else(|| panic!("no reply to query call {index}:\n{output}"));
+            reply["result"].clone()
+        })
+        .collect()
+}
+
+/// Flat rows of one MCP `query` result, as `(label, name, file)`.
+fn mcp_result_rows(result: &serde_json::Value) -> Vec<(String, String, String)> {
+    let text = result["content"][0]["text"]
         .as_str()
-        .unwrap_or_else(|| panic!("no result text:\n{reply}"));
+        .unwrap_or_else(|| panic!("no result text:\n{result}"));
     let rows: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
     rows.iter()
         .map(|row| {
@@ -324,6 +336,12 @@ fn mcp_rows(work: &Path, dir: &Path, query: &str, limit: usize) -> Vec<(String, 
             (field("label"), field("name"), field("filePath"))
         })
         .collect()
+}
+
+/// Flat MCP `query` rows, as `(label, name, file)`.
+fn mcp_rows(work: &Path, dir: &Path, query: &str, limit: usize) -> Vec<(String, String, String)> {
+    let call = serde_json::json!({"query": query, "limit": limit, "group_by_process": false});
+    mcp_result_rows(&mcp_queries(work, dir, &[call])[0])
 }
 
 /// Files named after both words, one declaration per word, and three homonyms
@@ -511,4 +529,91 @@ fn mcp_query_leaves_vendored_rows_out_of_the_decision() {
         Some("File"),
         "a question about files keeps the files first: {files:?}"
     );
+}
+
+#[test]
+fn the_first_page_ranks_every_match_with_or_without_offset() {
+    // 5,100 rows from a file named after both words outrank the two named
+    // declarations: beyond any bounded pool of candidates, the first page
+    // must still be the same with and without `offset: 0`.
+    let work = workspace();
+    let dir = work.path().join("operateurfictif");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("ConfigKey.py"), "def ConfigKey():\n    return 1\n").unwrap();
+    fs::write(
+        dir.join("SchemaView.py"),
+        "def SchemaView():\n    return 2\n",
+    )
+    .unwrap();
+    let workers: String = (0..5100)
+        .map(|n| format!("def worker_{n:05}():\n    return {n}\n\n"))
+        .collect();
+    fs::write(dir.join("ConfigKey_SchemaView.py"), workers).unwrap();
+    stdout(&run(work.path(), &dir, &["analyze", ".", "--skip-git"]));
+    let query = "ConfigKey SchemaView";
+    let named = [
+        ("Function", "ConfigKey", "ConfigKey.py"),
+        ("Function", "SchemaView", "SchemaView.py"),
+    ]
+    .map(|(label, name, file)| (label.to_string(), name.to_string(), file.to_string()));
+
+    let first = |offset: Option<u64>| {
+        let mut call = serde_json::json!({"query": query, "limit": 5, "group_by_process": false});
+        if let Some(offset) = offset {
+            call["offset"] = offset.into();
+        }
+        call
+    };
+    let results = mcp_queries(work.path(), &dir, &[first(None), first(Some(0))]);
+    let (plain, paged) = (mcp_result_rows(&results[0]), mcp_result_rows(&results[1]));
+    assert_eq!(plain, paged, "MCP first page without and with offset 0");
+    assert_eq!(plain[..2], named, "MCP first page: {plain:?}");
+    let meta = &results[1]["_meta"];
+    assert_eq!(
+        meta["total"],
+        5102 + 3,
+        "every match stays reachable: {meta}"
+    );
+    let mut next = first(Some(5));
+    next["list_id"] = meta["list_id"].clone();
+    let second = mcp_result_rows(&mcp_queries(work.path(), &dir, &[next])[0]);
+    assert_eq!(second.len(), 5, "second MCP page: {second:?}");
+    assert!(second.iter().all(|row| !plain.contains(row)), "{second:?}");
+
+    let cli_plain = stdout(&run(work.path(), &dir, &["query", query, "--limit", "5"]));
+    let cli_paged = stdout(&run(
+        work.path(),
+        &dir,
+        &["query", query, "--limit", "5", "--offset", "0"],
+    ));
+    assert_eq!(
+        cli_rows(&cli_plain),
+        cli_rows(&cli_paged),
+        "CLI:\n{cli_plain}\n{cli_paged}"
+    );
+    assert_eq!(
+        cli_rows(&cli_plain)[..2],
+        named,
+        "CLI first page:\n{cli_plain}"
+    );
+    assert_eq!(cli_rows(&cli_plain), plain, "CLI and MCP first pages");
+    let list_id = cli_plain
+        .lines()
+        .find_map(|line| line.strip_prefix("Next page: --page 2 --list-id "))
+        .unwrap_or_else(|| panic!("no next page:\n{cli_plain}"));
+    let cli_second = stdout(&run(
+        work.path(),
+        &dir,
+        &[
+            "query",
+            query,
+            "--limit",
+            "5",
+            "--page",
+            "2",
+            "--list-id",
+            list_id,
+        ],
+    ));
+    assert_eq!(cli_rows(&cli_second), second, "CLI and MCP second pages");
 }

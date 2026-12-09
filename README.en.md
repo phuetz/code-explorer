@@ -211,7 +211,8 @@ before a file named after both words, unless a project declaration already
 carries every word in its own name (`computeV2Sha256` for `v2 sha256`,
 `render_engines` for `render engine`), the parts of each word appearing
 consecutively and in order, which `computeV256Sha2` does not. Third-party code (`vendor/`…) takes no
-part in that decision. With `group_by_process: false`, the first MCP and CLI
+part in that decision, which is taken on every match: the first page is the
+same with and without `offset`. With `group_by_process: false`, the first MCP and CLI
 results are therefore the same on an up-to-date index. Intended differences: the
 CLI also reads the sources live (declarations not yet indexed, literal markers),
 keeps one row per file when the question asks for files, and relegates

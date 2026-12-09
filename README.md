@@ -309,7 +309,8 @@ passent devant un fichier nommé d'après les deux mots, sauf si une déclaratio
 du projet porte déjà tous les mots dans son nom (`computeV2Sha256` pour
 `v2 sha256`, `render_engines` pour `render engine`) ; les parties d'un mot y
 sont consécutives et dans l'ordre, ce que `computeV256Sha2` ne fait pas. Le code tiers (`vendor/`…)
-n'intervient pas dans cette décision. À `group_by_process: false`, les premiers
+n'intervient pas dans cette décision, prise sur toutes les correspondances : la
+première page est la même avec et sans `offset`. À `group_by_process: false`, les premiers
 résultats MCP et CLI sont donc les mêmes sur un index à jour. Écarts voulus : la
 CLI lit aussi les sources en direct (déclarations pas encore indexées, marqueurs
 littéraux), regroupe les fichiers quand la question demande des fichiers et
