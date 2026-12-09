@@ -359,18 +359,26 @@ pub fn is_exact_name(name: &str, query: &str) -> bool {
 
 /// Whether all requested terms are words of the symbol name itself.
 ///
-/// A term matches a name token, or all its own parts do (`v2` and `sha256`
-/// in `computeV2Sha256`, split into `v`, `2`, `sha`, `256`). A regular
+/// A term matches a name token, or its own pieces follow each other in the
+/// same order in the name (`v2` and `sha256` in `computeV2Sha256`, read as
+/// `compute`, `v`, `2`, `sha`, `256`; not in `computeV256Sha2`). A regular
 /// plural `s` is ignored on either side (`engine` in `render_engines`).
 pub fn name_contains_terms(name: &str, terms: &[&str]) -> bool {
     let tokens = tokenize(name);
-    let has = |word: &str| tokens.iter().any(|token| same_word(token, word));
+    let pieces = ordered_pieces(name);
     terms.iter().all(|term| {
         let term = trim_symbol(term);
-        let parts = tokenize(term);
+        let parts = ordered_pieces(term);
+        let whole = normalize_token(term);
         !parts.is_empty()
-            && (has(&normalize_token(term))
-                || parts.len() > 1 && parts.iter().skip(1).all(|part| has(part)))
+            && (tokens.iter().any(|token| same_word(token, &whole))
+                || parts.len() > 1
+                    && pieces.windows(parts.len()).any(|window| {
+                        window
+                            .iter()
+                            .zip(&parts)
+                            .all(|(piece, part)| same_word(piece, part))
+                    }))
     })
 }
 
@@ -645,28 +653,49 @@ fn tokenize(text: &str) -> Vec<String> {
             if word != identifier {
                 tokens.push(normalize_token(word));
             }
-            let chars: Vec<(usize, char)> = word.char_indices().collect();
-            let mut start = 0;
-            for i in 1..chars.len() {
-                let prev = chars[i - 1].1;
-                let current = chars[i].1;
-                let next = chars.get(i + 1).map(|c| c.1);
-                let boundary = (prev.is_lowercase() && current.is_uppercase())
-                    || (prev.is_uppercase()
-                        && current.is_uppercase()
-                        && next.is_some_and(char::is_lowercase))
-                    || (prev.is_numeric() != current.is_numeric());
-                if boundary {
-                    tokens.push(normalize_token(&word[start..chars[i].0]));
-                    start = chars[i].0;
-                }
-            }
-            if start > 0 {
-                tokens.push(normalize_token(&word[start..]));
+            let pieces = word_pieces(word);
+            if pieces.len() > 1 {
+                tokens.extend(pieces.into_iter().map(normalize_token));
             }
         }
     }
     tokens
+}
+
+/// Pieces of one word, split at case changes and letter/digit boundaries:
+/// `computeV2Sha256` gives `compute`, `V`, `2`, `Sha`, `256`.
+fn word_pieces(word: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = word.char_indices().collect();
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for i in 1..chars.len() {
+        let prev = chars[i - 1].1;
+        let current = chars[i].1;
+        let next = chars.get(i + 1).map(|c| c.1);
+        let boundary = (prev.is_lowercase() && current.is_uppercase())
+            || (prev.is_uppercase()
+                && current.is_uppercase()
+                && next.is_some_and(char::is_lowercase))
+            || (prev.is_numeric() != current.is_numeric());
+        if boundary {
+            pieces.push(&word[start..chars[i].0]);
+            start = chars[i].0;
+        }
+    }
+    if !word.is_empty() {
+        pieces.push(&word[start..]);
+    }
+    pieces
+}
+
+/// The finest pieces of `text`, in order: words split at punctuation, `_`,
+/// `-`, case changes and letter/digit boundaries.
+fn ordered_pieces(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .flat_map(word_pieces)
+        .map(normalize_token)
+        .collect()
 }
 
 /// Filter question scaffolding only for multi-word queries.
@@ -1429,6 +1458,16 @@ mod listed_symbols_regression {
             &["Config", "Schema"]
         ));
         assert!(!name_contains_terms("computeV3Sha256", &["v2", "sha256"]));
+        // The pieces of one term must follow each other, in order.
+        assert!(!name_contains_terms("computeV256Sha2", &["v2", "sha256"]));
+        assert!(!name_contains_terms("computeV256Sha2", &["v2"]));
+        assert!(!name_contains_terms("v_x_2", &["v2"]));
+        assert!(!name_contains_terms("sha_256", &["256sha"]));
+        assert!(name_contains_terms(
+            "parse_v2_sha256_digest",
+            &["v2", "sha256"]
+        ));
+        assert!(name_contains_terms("sha256V2", &["v2", "sha256"]));
         assert!(!name_contains_terms(
             "render_engines",
             &["render", "engineer"]

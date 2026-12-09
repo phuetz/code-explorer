@@ -9,9 +9,17 @@ fn workspace() -> tempfile::TempDir {
         .unwrap()
 }
 
+/// The CLI under test. `CODE_EXPLORER_TEST_BIN` replays these tests on
+/// another build, for instance the binary of an earlier revision.
+fn cli_binary() -> PathBuf {
+    std::env::var_os("CODE_EXPLORER_TEST_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_code-explorer").into())
+}
+
 fn run(work: &Path, dir: &Path, args: &[&str]) -> Output {
     let profile = work.join("home");
-    Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+    Command::new(cli_binary())
         .current_dir(dir)
         .env("HOME", &profile)
         .env("USERPROFILE", &profile)
@@ -273,7 +281,7 @@ fn mcp_rows(work: &Path, dir: &Path, query: &str, limit: usize) -> Vec<(String, 
     use std::io::Write;
     use std::process::Stdio;
     let profile = work.join("home");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+    let mut child = Command::new(cli_binary())
         .current_dir(dir)
         .env("HOME", &profile)
         .env("USERPROFILE", &profile)
@@ -454,4 +462,53 @@ fn mcp_query_ranks_named_declarations_like_the_cli() {
         assert_eq!(cli_top, expected, "{case}: CLI\n{cli}");
         assert_eq!(mcp_top, expected, "{case}: MCP group_by_process=false");
     }
+}
+
+#[test]
+fn crossed_digit_parts_do_not_cover_the_compound() {
+    // `computeV256Sha2` holds `v`, `2`, `sha` and `256`, but neither `v2`
+    // nor `sha256`: the declarations named `v2` keep their place.
+    let work = workspace();
+    let dir = compound_fixture(
+        work.path(),
+        "v2_sha256.py",
+        "computeV256Sha2",
+        [("v2", "v"), ("sha256", "s")],
+    );
+    let result = stdout(&run(
+        work.path(),
+        &dir,
+        &["query", "v2 sha256", "--limit", "5"],
+    ));
+    let rows = cli_rows(&result);
+    assert!(
+        rows.iter()
+            .any(|(label, name, _)| label == "Function" && name == "v2"),
+        "expected a v2 declaration in the first five results, got:\n{result}"
+    );
+    assert!(
+        !rows.iter().any(|(_, name, _)| name == "computeV256Sha2"),
+        "computeV256Sha2 does not name v2 sha256, got:\n{result}"
+    );
+}
+
+#[test]
+fn mcp_query_leaves_vendored_rows_out_of_the_decision() {
+    // Behaviour of `rank_listed_symbols` through the MCP server: a vendored
+    // name covering both words does not keep the files ahead of `Config`
+    // and `Schema`, and a question about files keeps the file order.
+    let work = workspace();
+    let dir = vendored_config_schema(work.path());
+    let named: Vec<_> = mcp_rows(work.path(), &dir, "Config Schema", 5)
+        .into_iter()
+        .take(2)
+        .map(|(label, name, _)| format!("{label} {name}"))
+        .collect();
+    assert_eq!(named, ["Function Config", "Function Schema"]);
+    let files = mcp_rows(work.path(), &dir, "Config Schema files", 5);
+    assert_eq!(
+        files.first().map(|(label, _, _)| label.as_str()),
+        Some("File"),
+        "a question about files keeps the files first: {files:?}"
+    );
 }
