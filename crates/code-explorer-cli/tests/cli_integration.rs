@@ -4027,6 +4027,55 @@ fn hcl_query_shows_verified_declaration_and_refuses_changed_source() {
 }
 
 #[test]
+fn hcl_file_results_do_not_report_stale_excerpts() {
+    let repo = TestRepo::new("hcl-file-query-evidence");
+    fs::write(
+        repo.path().join("variables.tf"),
+        "variable \"region\" {\n  type = string\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("variables.tfvars"),
+        "region = \"europe\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("variables.hcl"),
+        "settings {\n  region = \"europe\"\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    let compact = repo.explorer(&["query", "variables", "--repo", path, "--compact"]);
+    let normal = repo.explorer(&["query", "variables", "--repo", path]);
+    assert_success(&compact, "query compact HCL files");
+    assert_success(&normal, "query normal HCL files");
+    let outputs = [
+        String::from_utf8_lossy(&compact.stdout),
+        String::from_utf8_lossy(&normal.stdout),
+    ];
+    for stdout in &outputs {
+        for filename in ["variables.tf", "variables.tfvars", "variables.hcl"] {
+            assert!(
+                stdout.lines().any(|line| {
+                    line.contains("[File") && line.split_whitespace().any(|part| part == filename)
+                }),
+                "missing File result {filename}:\n{stdout}"
+            );
+        }
+    }
+    assert!(
+        outputs
+            .iter()
+            .all(|stdout| !stdout.contains("extrait non concordant")),
+        "fresh HCL file results must not report stale excerpts:\ncompact:\n{}\nnormal:\n{}",
+        outputs[0],
+        outputs[1]
+    );
+}
+
+#[test]
 fn indexed_shell_function_is_not_duplicated_by_live_fallback() {
     let repo = TestRepo::new("indexed-shell-no-duplicate");
     fs::write(

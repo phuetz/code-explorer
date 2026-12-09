@@ -376,10 +376,11 @@ pub async fn run(
             (Some(s), None) => format!("{}:{}", r.file_path, s),
             _ => r.file_path.clone(),
         };
-        let evidence = if let Some(node) = graph
-            .get_node(&r.node_id)
-            .filter(|node| node.properties.language == Some(SupportedLanguage::Hcl))
-        {
+        let evidence = if let Some(node) = graph.get_node(&r.node_id).filter(|node| {
+            node.properties.language == Some(SupportedLanguage::Hcl)
+                && node.label != NodeLabel::File
+                && node.properties.start_line.is_some()
+        }) {
             // Terraform addresses combine separate labels (e.g. aws_vpc.main),
             // so the address itself is not present verbatim on the source line.
             // Authenticate the displayed bytes against the indexed file hash.
