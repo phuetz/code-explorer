@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- HCL/Terraform est indexé à partir des blocs statiques de premier niveau ; les références ne sont pas résolues. Le runtime tree-sitter passe à 0.25.10 pour charger la grammaire HCL ABI 15.
 - L’indexation prend en charge Bash, Scala et SQL, avec résolution prudente des appels dans chaque fichier ; leurs grammaires peuvent être désactivées par options Cargo.
 - Le moteur Cypher en mémoire accepte les groupes parenthésés dans `WHERE`, y compris après `NOT` et dans les combinaisons avec `AND` et `OR`. La profondeur des groupes est limitée à 64 niveaux.
 - `query` ne perd plus `computeV2Sha256` pour `v2 sha256` ni `render_engines` pour `render engine` : un nom de déclaration couvre un mot par ses parties (lettres et chiffres), consécutives et dans l'ordre (`computeV256Sha2` ne couvre ni `v2` ni `sha256`), ou par un pluriel régulier. Une fonction de `vendor/` dont le nom couvre la requête ne fait plus reléguer `Config` et `Schema` derrière les fichiers du projet : la règle ne regarde que les lignes affichées avant le code tiers.

@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 /// Supported programming languages for code analysis.
-/// Matches the TypeScript `SupportedLanguages` enum exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SupportedLanguage {
@@ -28,6 +27,7 @@ pub enum SupportedLanguage {
     Bash,
     Scala,
     Sql,
+    Hcl,
 }
 
 impl SupportedLanguage {
@@ -54,6 +54,7 @@ impl SupportedLanguage {
             Self::Bash => &[".sh", ".bash"],
             Self::Scala => &[".scala", ".sc"],
             Self::Sql => &[".sql"],
+            Self::Hcl => &[".tf", ".tfvars", ".hcl"],
         }
     }
 
@@ -82,6 +83,7 @@ impl SupportedLanguage {
             ".sh" | ".bash" => Some(Self::Bash),
             ".scala" | ".sc" => Some(Self::Scala),
             ".sql" => Some(Self::Sql),
+            ".tf" | ".tfvars" | ".hcl" => Some(Self::Hcl),
             // Non-code files needed for ASP.NET MVC analysis (EDMX, config)
             ".edmx" | ".config" => Some(Self::CSharp),
             _ => None,
@@ -119,6 +121,7 @@ impl SupportedLanguage {
             Self::Bash => "bash",
             Self::Scala => "scala",
             Self::Sql => "sql",
+            Self::Hcl => "hcl",
         }
     }
 
@@ -145,6 +148,7 @@ impl SupportedLanguage {
             Self::Bash,
             Self::Scala,
             Self::Sql,
+            Self::Hcl,
         ]
     }
 }
@@ -200,6 +204,6 @@ mod tests {
 
     #[test]
     fn test_all_languages_count() {
-        assert_eq!(SupportedLanguage::all().len(), 20);
+        assert_eq!(SupportedLanguage::all().len(), 21);
     }
 }

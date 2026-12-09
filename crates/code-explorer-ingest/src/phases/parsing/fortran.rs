@@ -109,8 +109,7 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
     parser
         .set_language(&grammar::get_language(SupportedLanguage::Fortran))
         .expect("vendored Fortran grammar ABI");
-    parser.set_timeout_micros(2_000_000);
-    let Some(tree) = parser.parse(&source, None) else {
+    let Some(tree) = parse_with_budget(&mut parser, &source, Duration::from_secs(2)) else {
         warn!("Fortran parse timed out: {}", file.path);
         out.extracted
             .legacy

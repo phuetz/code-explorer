@@ -44,6 +44,11 @@ pub fn get_language(lang: SupportedLanguage) -> Language {
         #[cfg(not(feature = "sql"))]
         SupportedLanguage::Sql => tree_sitter_c::LANGUAGE.into(),
 
+        #[cfg(feature = "hcl")]
+        SupportedLanguage::Hcl => tree_sitter_hcl::LANGUAGE.into(),
+        #[cfg(not(feature = "hcl"))]
+        SupportedLanguage::Hcl => tree_sitter_c::LANGUAGE.into(),
+
         // Razor files (.cshtml / .razor) reuse the C# grammar.
         // Razor-specific directives are extracted via regex preprocessing.
         SupportedLanguage::Razor => tree_sitter_c_sharp::LANGUAGE.into(),
@@ -74,6 +79,7 @@ pub fn is_language_available(lang: SupportedLanguage) -> bool {
         SupportedLanguage::Bash => cfg!(feature = "bash"),
         SupportedLanguage::Scala => cfg!(feature = "scala"),
         SupportedLanguage::Sql => cfg!(feature = "sql"),
+        SupportedLanguage::Hcl => cfg!(feature = "hcl"),
         _ => true,
     }
 }

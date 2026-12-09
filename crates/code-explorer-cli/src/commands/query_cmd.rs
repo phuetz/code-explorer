@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
+use code_explorer_core::config::languages::SupportedLanguage;
 use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager::IndexStorage;
@@ -375,13 +376,40 @@ pub async fn run(
             (Some(s), None) => format!("{}:{}", r.file_path, s),
             _ => r.file_path.clone(),
         };
-        let evidence = source_excerpt(&repo_path, &r.file_path, r.start_line).map(|line| {
-            if r.label != "File" && !line.contains(&r.name) {
-                "(extrait non concordant ; index potentiellement perime)".to_string()
-            } else {
-                line
+        let evidence = if let Some(node) = graph
+            .get_node(&r.node_id)
+            .filter(|node| node.properties.language == Some(SupportedLanguage::Hcl))
+        {
+            // Terraform addresses combine separate labels (e.g. aws_vpc.main),
+            // so the address itself is not present verbatim on the source line.
+            // Authenticate the displayed bytes against the indexed file hash.
+            let source = code_explorer_ingest::phases::parsing::context_source::for_node(
+                &repo_path,
+                &graph,
+                node,
+                true,
+                || true,
+            );
+            match source.source {
+                Some(Ok(excerpt)) => excerpt
+                    .text
+                    .lines()
+                    .next()
+                    .map(|line| line.trim().chars().take(EXCERPT_CHARS).collect::<String>()),
+                Some(Err(_)) => {
+                    Some("(extrait non concordant ; index potentiellement perime)".to_string())
+                }
+                None => None,
             }
-        });
+        } else {
+            source_excerpt(&repo_path, &r.file_path, r.start_line).map(|line| {
+                if r.label != "File" && !line.contains(&r.name) {
+                    "(extrait non concordant ; index potentiellement perime)".to_string()
+                } else {
+                    line
+                }
+            })
+        };
         if compact {
             println!(
                 "{} [{:<10}] {} | {}",

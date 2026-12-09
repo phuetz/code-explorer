@@ -124,7 +124,7 @@ colonnes. Une absence de lien ne prouve pas qu'une routine est morte.
 
 ## Licences et reproduction
 
-Runtime tree-sitter 0.24.7 conservé. Les trois parsers C sont générés en ABI 14 par
+Runtime tree-sitter 0.25.10. Les trois parsers C, compatibles avec ce runtime, sont générés en ABI 14 par
 `tree-sitter-cli 0.25.10 generate --abi 14`. Grammaires et scanners amont inchangés :
 
 - [VB6/VBA, MIT, commit 83c5c3c3](https://github.com/harumiWeb/tree-sitter-vba/blob/83c5c3c3c7210468fb6745b585b5fb6532aa2376/LICENSE) ; [provenance locale](../vendor/tree-sitter-vb6/PROVENANCE.md).

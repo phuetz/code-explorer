@@ -24,7 +24,11 @@ code.
 
 ## Supported languages
 
-Fourteen languages are parsed with tree-sitter: Python, JavaScript, TypeScript
+Bash (`.sh`, `.bash`), Scala (`.scala`, `.sc`), SQL (`.sql`) and HCL/Terraform (`.tf`, `.tfvars`, `.hcl`) are indexed by default and have independent Cargo features. Bash, Scala and SQL calls are resolved only within a file. Scala receiver calls are left unresolved; SQL grammar errors and some dialects remain only partially supported.
+
+HCL indexes static top-level blocks, including resources, data sources, modules, variables, outputs and `locals`. Nested blocks are not treated as resources; standalone `.tfvars` assignments are not symbols, and Terraform references are neither evaluated nor linked.
+
+The historical measurement below covers fourteen languages parsed with tree-sitter: Python, JavaScript, TypeScript
 (and TSX), Java, Kotlin, Go, Rust, C, C++, C#, PHP, Ruby, Swift and Razor
 (`.cshtml`, `.razor`). Measured on 22 November 2026 on two-file repositories
 (a function defined in one file and called from the other), with the Linux

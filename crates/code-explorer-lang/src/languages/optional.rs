@@ -43,6 +43,13 @@ pub(crate) static SQL: QueryProvider = QueryProvider {
     "#,
 };
 
+pub(crate) static HCL: QueryProvider = QueryProvider {
+    language: SupportedLanguage::Hcl,
+    queries: r#"
+        (block (identifier) @name) @definition
+    "#,
+};
+
 impl LanguageProvider for QueryProvider {
     fn id(&self) -> SupportedLanguage {
         self.language

@@ -2011,12 +2011,12 @@ Selected: MIT
 Source: https://crates.io/api/v1/crates/tracing-subscriber/0.3.23/download
   TEXT 898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1 — crate:tracing-subscriber@0.3.23/LICENSE
 
-cargo: tree-sitter@0.24.7
+cargo: tree-sitter@0.25.10
 Declared: MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/tree-sitter/0.24.7/download
-  TEXT 6a18c5fac70d7860b57f5b72b4e2c9a1ba6b3d2741eef7ff9767c5379364f10d — crate:tree-sitter@0.24.7/src/unicode/LICENSE
-  TEXT 5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147 — https://raw.githubusercontent.com/tree-sitter/tree-sitter/5e8760bf462ce7b19b3d2396d5b7860f3906a297/LICENSE
+Source: https://crates.io/api/v1/crates/tree-sitter/0.25.10/download
+  TEXT 6a18c5fac70d7860b57f5b72b4e2c9a1ba6b3d2741eef7ff9767c5379364f10d — crate:tree-sitter@0.25.10/src/unicode/LICENSE
+  TEXT 5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147 — https://raw.githubusercontent.com/tree-sitter/tree-sitter/da6fe9beb4f7f67beb75914ca8e0d48ae48d6406/LICENSE
 
 cargo: tree-sitter-bash@0.23.3
 Declared: MIT
@@ -2489,6 +2489,13 @@ Selected: MIT
 Source: vendor/tree-sitter-fortran/PROVENANCE.md
   TEXT c0fc02a86ae2b179c4729694c523bbf42da674e5136ed8e12e3cb2f26556ea9f — vendor/tree-sitter-fortran/LICENSE
   TEXT 5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147 — vendor/tree-sitter-fortran/LICENSE.tree-sitter
+
+vendored: tree-sitter-hcl@1.1.0
+Declared: Apache-2.0
+Selected: Apache-2.0
+Source: vendor/tree-sitter-hcl/PROVENANCE.md
+  TEXT 50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a — vendor/tree-sitter-hcl/LICENSE
+  TEXT 5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147 — vendor/tree-sitter-hcl/LICENSE.tree-sitter
 
 vendored: tree-sitter-vb6@0.1.0
 Declared: MIT

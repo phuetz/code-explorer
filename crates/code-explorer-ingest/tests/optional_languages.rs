@@ -67,6 +67,9 @@ fn feature_switches_control_extension_detection() {
         ),
         ("Main.sc", SupportedLanguage::Scala, cfg!(feature = "scala")),
         ("schema.sql", SupportedLanguage::Sql, cfg!(feature = "sql")),
+        ("main.tf", SupportedLanguage::Hcl, cfg!(feature = "hcl")),
+        ("vars.tfvars", SupportedLanguage::Hcl, cfg!(feature = "hcl")),
+        ("service.hcl", SupportedLanguage::Hcl, cfg!(feature = "hcl")),
     ] {
         assert_eq!(
             detect_language_for_path(Path::new(path), path),
@@ -75,8 +78,91 @@ fn feature_switches_control_extension_detection() {
         );
     }
 
-    for path in ["main.tf", "vars.hcl", "main.dart"] {
+    for path in ["main.dart"] {
         assert_eq!(detect_language_for_path(Path::new(path), path), None);
+    }
+}
+
+#[tokio::test]
+async fn hcl_indexes_top_level_terraform_blocks_without_nested_fakes() {
+    let graph = analyze(
+        "infra.tf",
+        r#"variable "region" { type = string }
+resource "aws_instance" "web" {
+  ami = var.region
+  dynamic "ingress" {
+    for_each = []
+    content { description = "not a top level block" }
+  }
+}
+data "aws_ami" "base" { most_recent = true }
+module "network" { source = "./network" }
+locals { owner = "example" }
+output "address" { value = aws_instance.web.id }
+"#,
+    )
+    .await;
+    if !cfg!(feature = "hcl") {
+        assert_not_indexed(&graph, "infra.tf");
+        return;
+    }
+    assert_symbol(&graph, "var.region", NodeLabel::Variable, "hcl");
+    assert_symbol(&graph, "aws_instance.web", NodeLabel::CodeElement, "hcl");
+    assert_symbol(&graph, "data.aws_ami.base", NodeLabel::CodeElement, "hcl");
+    assert_symbol(&graph, "module.network", NodeLabel::Module, "hcl");
+    assert_symbol(&graph, "local.owner", NodeLabel::Variable, "hcl");
+    assert_symbol(&graph, "output.address", NodeLabel::Variable, "hcl");
+    let resource = graph
+        .iter_nodes()
+        .find(|node| node.properties.name == "aws_instance.web")
+        .unwrap();
+    assert_eq!(
+        (resource.properties.start_line, resource.properties.end_line),
+        (Some(2), Some(8))
+    );
+    assert!(graph.iter_relationships().any(|edge| {
+        edge.rel_type == RelationshipType::Defines && edge.target_id == resource.id
+    }));
+    assert!(graph.iter_nodes().all(|node| {
+        !node.properties.name.contains("ingress") && !node.properties.name.contains("content")
+    }));
+    assert!(graph
+        .iter_relationships()
+        .all(|edge| edge.rel_type != RelationshipType::Calls));
+}
+
+#[tokio::test]
+async fn hcl_does_not_invent_resources_from_templates_or_incomplete_blocks() {
+    let graph = analyze(
+        "infra.tf",
+        r#"locals {
+  script = <<EOT
+resource "fake_type" "fake_name" {}
+EOT
+}
+resource "aws_instance" "real" {
+  dynamic "network_interface" {
+    for_each = []
+    content { device_index = 0 }
+  }
+}
+resource "incomplete" {}
+"#,
+    )
+    .await;
+    if !cfg!(feature = "hcl") {
+        assert_not_indexed(&graph, "infra.tf");
+        return;
+    }
+    assert_symbol(&graph, "local.script", NodeLabel::Variable, "hcl");
+    assert_symbol(&graph, "aws_instance.real", NodeLabel::CodeElement, "hcl");
+    for forbidden in ["fake_type", "fake_name", "network_interface", "incomplete"] {
+        assert!(
+            graph
+                .iter_nodes()
+                .all(|node| !node.properties.name.contains(forbidden)),
+            "spurious HCL declaration: {forbidden}"
+        );
     }
 }
 

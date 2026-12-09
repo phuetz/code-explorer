@@ -28,6 +28,7 @@ pub fn get_provider(lang: SupportedLanguage) -> &'static dyn LanguageProvider {
         SupportedLanguage::Bash => &optional::BASH,
         SupportedLanguage::Scala => &optional::SCALA,
         SupportedLanguage::Sql => &optional::SQL,
+        SupportedLanguage::Hcl => &optional::HCL,
     }
 }
 

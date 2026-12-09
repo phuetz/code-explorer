@@ -21,9 +21,11 @@ pub(super) fn parse(
 ) -> (Vec<GraphNode>, Vec<GraphRelationship>) {
     static SCALA_QUERY: OnceLock<Result<Query, tree_sitter::QueryError>> = OnceLock::new();
     static SQL_QUERY: OnceLock<Result<Query, tree_sitter::QueryError>> = OnceLock::new();
+    static HCL_QUERY: OnceLock<Result<Query, tree_sitter::QueryError>> = OnceLock::new();
     let cache = match language {
         SupportedLanguage::Scala => &SCALA_QUERY,
         SupportedLanguage::Sql => &SQL_QUERY,
+        SupportedLanguage::Hcl => &HCL_QUERY,
         _ => unreachable!(),
     };
     let grammar = grammar::get_language(language);
@@ -52,6 +54,16 @@ pub(super) fn parse(
             (graph.nodes, graph.edges)
         }
         SupportedLanguage::Sql => parse_sql(file, &mut parser, query, complexity),
+        SupportedLanguage::Hcl => {
+            let Some(tree) = parser.parse(&file.content, None) else {
+                return Default::default();
+            };
+            let source = file.content.as_bytes();
+            let mut graph = FileGraph::new(file, language, complexity, source);
+            let matches = file_matches(query, tree.root_node(), source);
+            index_hcl(matches, &mut graph);
+            (graph.nodes, graph.edges)
+        }
         _ => unreachable!(),
     }
 }
@@ -220,6 +232,100 @@ fn subtree(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         stack.extend(children.into_iter().rev());
         Some(node)
     })
+}
+
+/// Index declarations in the file's outermost HCL body. Nested blocks such as
+/// `dynamic` and `content` are configuration inside their owner, not resources.
+fn index_hcl(matches: FileMatches<'_>, graph: &mut FileGraph<'_>) {
+    for matched in matches.definitions {
+        let block = matched.syntax;
+        if block.has_error()
+            || block.named_child(0) != Some(matched.name)
+            || !block.parent().is_some_and(|body| {
+                body.kind() == "body"
+                    && body
+                        .parent()
+                        .is_some_and(|root| root.kind() == "config_file")
+            })
+        {
+            continue;
+        }
+        let Ok(kind) = matched.name.utf8_text(graph.source) else {
+            continue;
+        };
+        let mut cursor = block.walk();
+        let children: Vec<_> = block.named_children(&mut cursor).collect();
+        let mut labels = Vec::new();
+        let mut invalid_label = false;
+        for child in children.iter().skip(1) {
+            if !matches!(child.kind(), "string_lit" | "identifier") {
+                break;
+            }
+            let Ok(raw) = child.utf8_text(graph.source) else {
+                invalid_label = true;
+                break;
+            };
+            let label = if child.kind() == "string_lit" {
+                let Some(label) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+                    invalid_label = true;
+                    break;
+                };
+                label
+            } else {
+                raw
+            };
+            if label.is_empty() || label.contains(['\\', '$', '%']) {
+                invalid_label = true;
+                break;
+            }
+            labels.push(label);
+        }
+        if invalid_label {
+            continue;
+        }
+        if kind == "locals" && labels.is_empty() {
+            if let Some(body) = children.iter().find(|child| child.kind() == "body") {
+                let mut cursor = body.walk();
+                for attribute in body.named_children(&mut cursor) {
+                    if attribute.kind() != "attribute" || attribute.has_error() {
+                        continue;
+                    }
+                    let Some(name) = attribute.named_child(0) else {
+                        continue;
+                    };
+                    if name.kind() != "identifier" {
+                        continue;
+                    }
+                    if let Ok(name) = name.utf8_text(graph.source) {
+                        let address = format!("local.{name}");
+                        graph.define(NodeLabel::Variable, &address, &address, attribute);
+                    }
+                }
+            }
+            continue;
+        }
+        let (label, address) = match (kind, labels.as_slice()) {
+            ("resource", [resource_type, name]) => {
+                (NodeLabel::CodeElement, format!("{resource_type}.{name}"))
+            }
+            ("data", [resource_type, name]) => (
+                NodeLabel::CodeElement,
+                format!("data.{resource_type}.{name}"),
+            ),
+            ("variable", [name]) => (NodeLabel::Variable, format!("var.{name}")),
+            ("output", [name]) => (NodeLabel::Variable, format!("output.{name}")),
+            ("module", [name]) => (NodeLabel::Module, format!("module.{name}")),
+            // Incorrect Terraform declarations must not be reinterpreted as
+            // generic HCL blocks.
+            ("resource" | "data" | "variable" | "output" | "module", _) => continue,
+            (_, _) => {
+                let mut parts = vec![kind];
+                parts.extend(labels);
+                (NodeLabel::CodeElement, parts.join("."))
+            }
+        };
+        graph.define(label, &address, &address, block);
+    }
 }
 
 // ---------------------------------------------------------------------------

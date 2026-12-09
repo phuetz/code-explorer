@@ -3991,6 +3991,42 @@ fn query_finds_explicit_declarations_added_after_indexing() {
 }
 
 #[test]
+fn hcl_query_shows_verified_declaration_and_refuses_changed_source() {
+    let repo = TestRepo::new("hcl-query-evidence");
+    let source = repo.path().join("main.tf");
+    fs::write(
+        &source,
+        "resource \"aws_instance\" \"web\" {\n  ami = \"abc\"\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = || repo.explorer(&["query", "aws_instance.web", "--repo", path, "--compact"]);
+    let first = query();
+    assert_success(&first, "query fresh HCL");
+    let first = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        first.contains("main.tf:1-3 [CodeElement] aws_instance.web"),
+        "{first}"
+    );
+    assert!(
+        first.contains("resource \"aws_instance\" \"web\" {"),
+        "{first}"
+    );
+    assert!(!first.contains("extrait non concordant"), "{first}");
+
+    fs::write(&source, "resource \"aws_instance\" \"changed\" {}\n").unwrap();
+    let stale = query();
+    assert_success(&stale, "query stale HCL");
+    let stale = String::from_utf8_lossy(&stale.stdout);
+    assert!(stale.contains("extrait non concordant"), "{stale}");
+    assert!(
+        !stale.contains("resource \"aws_instance\" \"changed\""),
+        "{stale}"
+    );
+}
+
+#[test]
 fn indexed_shell_function_is_not_duplicated_by_live_fallback() {
     let repo = TestRepo::new("indexed-shell-no-duplicate");
     fs::write(

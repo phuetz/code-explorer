@@ -17,7 +17,10 @@ pub fn detect_language_for_path(_abs_path: &Path, rel_path: &str) -> Option<Supp
     if let Some(language) = SupportedLanguage::from_filename(rel_path) {
         if matches!(
             language,
-            SupportedLanguage::Bash | SupportedLanguage::Scala | SupportedLanguage::Sql
+            SupportedLanguage::Bash
+                | SupportedLanguage::Scala
+                | SupportedLanguage::Sql
+                | SupportedLanguage::Hcl
         ) && !crate::grammar::is_language_available(language)
         {
             return None;

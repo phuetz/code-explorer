@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use streaming_iterator::StreamingIterator;
@@ -34,6 +35,22 @@ pub use csharp::detect_csproj_components;
 pub(crate) use go::reconcile_cross_file_methods;
 
 use super::rust_qualified::{FactoryFacts, FactoryReceiver};
+
+/// Bound grammars that can spend a long time recovering from malformed input.
+fn parse_with_budget(
+    parser: &mut Parser,
+    source: &str,
+    budget: Duration,
+) -> Option<tree_sitter::Tree> {
+    let started = Instant::now();
+    let mut expired = |_state: &tree_sitter::ParseState| started.elapsed() >= budget;
+    let bytes = source.as_bytes();
+    parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(tree_sitter::ParseOptions::new().progress_callback(&mut expired)),
+    )
+}
 
 /// Data extracted from parsing phase (before resolution).
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -346,7 +363,7 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         SupportedLanguage::Cobol => return cobol::parse(file),
         SupportedLanguage::Fortran => return fortran::parse(file),
         SupportedLanguage::Vb6 => return vb6::parse(file),
-        SupportedLanguage::Scala | SupportedLanguage::Sql => {
+        SupportedLanguage::Scala | SupportedLanguage::Sql | SupportedLanguage::Hcl => {
             let (nodes, relationships) =
                 super::scoped_languages::parse(file, lang, compute_complexity);
             return FileParsed {
@@ -2669,6 +2686,20 @@ pub fn build_symbol_table(graph: &KnowledgeGraph, table: &mut SymbolTable) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_budget_cancels_long_input_and_parser_can_be_reset() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar::get_language(SupportedLanguage::Rust))
+            .unwrap();
+        let source = "fn example() { let x = 1; }\n".repeat(10_000);
+        assert!(parse_with_budget(&mut parser, &source, Duration::ZERO).is_none());
+        parser.reset();
+        let tree = parse_with_budget(&mut parser, "fn example() {}", Duration::from_secs(2))
+            .expect("parser should work after reset");
+        assert!(!tree.root_node().has_error());
+    }
 
     #[test]
     fn java_scope_walk_keeps_the_call_query_order_and_offsets() {

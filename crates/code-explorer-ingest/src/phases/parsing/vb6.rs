@@ -18,8 +18,8 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
     parser
         .set_language(&grammar::get_language(SupportedLanguage::Vb6))
         .expect("vendored VB6 grammar ABI");
-    parser.set_timeout_micros(2_000_000);
-    let Some(mut tree) = parser.parse(&file.content, None) else {
+    let Some(mut tree) = parse_with_budget(&mut parser, &file.content, Duration::from_secs(2))
+    else {
         warn!("VB6 parse timed out: {}", file.path);
         return out;
     };
@@ -29,7 +29,7 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
         parser
             .set_language(&tree_sitter_vb6::VBA.into())
             .expect("vendored VBA grammar ABI");
-        if let Some(vba) = parser.parse(&file.content, None) {
+        if let Some(vba) = parse_with_budget(&mut parser, &file.content, Duration::from_secs(2)) {
             if error_count(vba.root_node()) < error_count(tree.root_node()) {
                 tree = vba;
             }
