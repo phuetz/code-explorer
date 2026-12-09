@@ -8,7 +8,7 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "5c80153d924464a2cf5acb4b0a7396c138e9e06699dfc5e04120976ea3c9ed0f",
+    "Cargo.lock": "1f612d41e984dfce1471d2795377bff0f45265d2e50e8a4aad00bbdb9fcda9d3",
     "Cargo.toml": "1a65db94b7f9448b54299d4319c74dd5148095becd8c609e7f7d432d2ed8827d",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
@@ -48,7 +48,7 @@
     "vendor/tree-sitter-fortran/LICENSE": "c0fc02a86ae2b179c4729694c523bbf42da674e5136ed8e12e3cb2f26556ea9f",
     "vendor/tree-sitter-fortran/LICENSE.tree-sitter": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
     "vendor/tree-sitter-fortran/PROVENANCE.md": "63c056487d9ad0feeb708f401b041661a0fe62aa438cd0c0bfbd5db7e470bba9",
-    "vendor/tree-sitter-hcl/Cargo.toml": "bdc9b9d70f70d899daf75b537090394606c65813a5cabb7382c2379a08e74471",
+    "vendor/tree-sitter-hcl/Cargo.toml": "aa07be0053e877d30c092006ff85e291595bc997967f086641c6afb73995c315",
     "vendor/tree-sitter-hcl/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "vendor/tree-sitter-hcl/LICENSE.tree-sitter": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
     "vendor/tree-sitter-hcl/PROVENANCE.md": "6856241350e3dcf8a37e1fcd379359d9b6e4e45b4891125d1aa0a2293517d1ee",

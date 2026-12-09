@@ -6505,6 +6505,7 @@ name = "tree-sitter-hcl"
 version = "1.1.0"
 dependencies = [
  "cc",
+ "tree-sitter",
  "tree-sitter-language",
 ]
 
