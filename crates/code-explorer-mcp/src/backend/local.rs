@@ -15,7 +15,9 @@ use code_explorer_core::storage::repo_manager::{
     self, registry_entry_id, IndexStorage, RegistryEntry,
 };
 use code_explorer_db::inmemory::cypher::GraphIndexes;
-use code_explorer_db::inmemory::fts::{fts_result_to_json, FtsIndex, FtsResult};
+use code_explorer_db::inmemory::fts::{
+    fts_result_to_json, rank_listed_symbols, FtsIndex, FtsResult, LEXICAL_CANDIDATE_POOL,
+};
 use code_explorer_db::pool::ConnectionPool;
 use code_explorer_db::query;
 use code_explorer_git::coupling::CouplingError;
@@ -1124,16 +1126,33 @@ impl LocalBackend {
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
         let offset = requested_offset(args, "query")?;
-        let all_results = fts.search(
+        // Several words may name declarations that rank far below files: read
+        // the same bounded pool as the CLI before ranking them like the CLI.
+        let lists_names = query_text.split_whitespace().nth(1).is_some();
+        let mut all_results = fts.search(
             &graph,
             query_text,
             None,
             if offset.is_some() {
                 graph.iter_nodes().count()
+            } else if lists_names {
+                limit.max(LEXICAL_CANDIDATE_POOL)
             } else {
                 limit
             },
         );
+        if lists_names {
+            let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+                &graph,
+                &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
+            );
+            rank_listed_symbols(&mut all_results, query_text, |path| {
+                third_party.is_third_party(path)
+            });
+        }
+        if offset.is_none() {
+            all_results.truncate(limit);
+        }
         let total = all_results.len();
         let list_id = list_fingerprint(all_results.iter().map(|hit| hit.node_id.as_str()));
         if let Some(offset) = offset {

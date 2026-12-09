@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 - Le moteur Cypher en mémoire accepte les groupes parenthésés dans `WHERE`, y compris après `NOT` et dans les combinaisons avec `AND` et `OR`. La profondeur des groupes est limitée à 64 niveaux.
+- `query` ne perd plus `computeV2Sha256` pour `v2 sha256` ni `render_engines` pour `render engine` : un nom de déclaration couvre un mot par ses parties (lettres et chiffres) ou par un pluriel régulier. Une fonction de `vendor/` dont le nom couvre la requête ne fait plus reléguer `Config` et `Schema` derrière les fichiers du projet : la règle ne regarde que les lignes affichées avant le code tiers.
+- L'outil MCP `query` applique la même règle de noms énumérés que la CLI, sur la même réserve de 5 000 candidats : à `group_by_process: false`, les premiers résultats coïncident sur `Config Schema`. Les écarts restants (sources lues en direct, relégation des tiers, regroupement des fichiers) sont propres à la CLI et documentés dans le README.
 - `query` conserve les déclarations lorsqu’une requête lexicale énumère des noms de symboles indexés. Quand le nom d’une déclaration couvre tous les termes, quelle que soit leur casse, le classement habituel est gardé. Sinon, les noms demandés remontent si un fichier occupe une des premières places ou si tous les termes ont la forme d’un identifiant.
 - Hors d’un dépôt Git, `status` ignore les marqueurs `.git` incomplets des dossiers parents pour un dossier non indexé, affiche la commande d’indexation et documente le code de sortie `0` pour `NOT INDEXED`.
 - Si l’écriture des métriques d’index échoue, `analyze` indique le dossier concerné et propose de rétablir les droits d’écriture ou de choisir un stockage externe accessible.

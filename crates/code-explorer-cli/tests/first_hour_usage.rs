@@ -252,3 +252,206 @@ fn a_compound_symbol_survives_a_file_ranked_first() {
         );
     }
 }
+
+/// Ranked rows of `query`, as `(label, name, file)`.
+fn cli_rows(output: &str) -> Vec<(String, String, String)> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.trim_start().split_once(". [")?;
+            let (label, rest) = rest.split_once(']')?;
+            let mut fields = rest.split_whitespace();
+            let name = fields.next()?;
+            let file = fields.next()?.split(':').next()?;
+            Some((label.trim().into(), name.into(), file.into()))
+        })
+        .collect()
+}
+
+/// Flat MCP `query` rows, as `(label, name, file)`.
+fn mcp_rows(work: &Path, dir: &Path, query: &str, limit: usize) -> Vec<(String, String, String)> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let profile = work.join("home");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
+        .current_dir(dir)
+        .env("HOME", &profile)
+        .env("USERPROFILE", &profile)
+        .env("CODE_EXPLORER_HOME", profile.join(".codeexplorer"))
+        .env_remove("CODE_EXPLORER_STORAGE_DIR")
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("launch MCP server");
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "query",
+        "arguments": {"query": query, "limit": limit, "group_by_process": false}}});
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": {"name": "first-hour", "version": "1"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        call,
+    ];
+    let mut stdin = child.stdin.take().unwrap();
+    for request in requests {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    let output = stdout(&child.wait_with_output().unwrap());
+    let reply: serde_json::Value = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|reply| reply["id"] == 2)
+        .unwrap_or_else(|| panic!("no reply to the query call:\n{output}"));
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no result text:\n{reply}"));
+    let rows: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
+    rows.iter()
+        .map(|row| {
+            let field = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+            (field("label"), field("name"), field("filePath"))
+        })
+        .collect()
+}
+
+/// Files named after both words, one declaration per word, and three homonyms
+/// of each word: the shape used by the 9/12 counter-review.
+fn compound_fixture(work: &Path, file: &str, symbol: &str, words: [(&str, &str); 2]) -> PathBuf {
+    let dir = work.join("operateurfictif");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(file), "# empty\n").unwrap();
+    fs::write(
+        dir.join("main.py"),
+        format!("def {symbol}():\n    return 3\n"),
+    )
+    .unwrap();
+    for i in 0..3 {
+        for (word, prefix) in words {
+            fs::write(
+                dir.join(format!("{prefix}{i}.py")),
+                format!("def {word}():\n    return 1\n"),
+            )
+            .unwrap();
+        }
+    }
+    stdout(&run(work, &dir, &["analyze", ".", "--skip-git"]));
+    dir
+}
+
+#[test]
+fn digit_and_plural_compounds_stay_in_the_first_five() {
+    for (file, query, symbol, words) in [
+        (
+            "v2_sha256.py",
+            "v2 sha256",
+            "computeV2Sha256",
+            [("v2", "v"), ("sha256", "s")],
+        ),
+        (
+            "render_engine.py",
+            "render engine",
+            "render_engines",
+            [("render", "r"), ("engine", "e")],
+        ),
+    ] {
+        let work = workspace();
+        let dir = compound_fixture(work.path(), file, symbol, words);
+        let result = stdout(&run(work.path(), &dir, &["query", query, "--limit", "5"]));
+        assert!(
+            cli_rows(&result)
+                .iter()
+                .any(|(label, name, _)| label == "Function" && name == symbol),
+            "expected {symbol} in the first five results for {query}, got:\n{result}"
+        );
+    }
+}
+
+/// Twelve files named for both words, plus a vendored function whose name
+/// covers both: the vendored row must not decide the first-party ranking.
+fn vendored_config_schema(work: &Path) -> PathBuf {
+    let dir = work.join("operateurfictif");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("Config.py"), "def Config():\n    return 1\n").unwrap();
+    fs::write(dir.join("Schema.py"), "def Schema():\n    return 2\n").unwrap();
+    for i in 0..12 {
+        let name = if i == 0 {
+            "Config_Schema.py".to_string()
+        } else {
+            format!("Config_Schema_{i}.py")
+        };
+        fs::write(dir.join(name), "# fichier de configuration\n").unwrap();
+    }
+    fs::create_dir_all(dir.join("vendor/ajv")).unwrap();
+    fs::write(
+        dir.join("vendor/ajv/config_schema.js"),
+        "function validate_config_schema() { return 1; }\n",
+    )
+    .unwrap();
+    stdout(&run(work, &dir, &["analyze", ".", "--skip-git"]));
+    dir
+}
+
+#[test]
+fn a_vendored_compound_does_not_hide_the_named_declarations() {
+    let work = workspace();
+    let dir = vendored_config_schema(work.path());
+    let result = stdout(&run(
+        work.path(),
+        &dir,
+        &["query", "Config Schema", "--limit", "5"],
+    ));
+    let names: Vec<_> = cli_rows(&result)
+        .into_iter()
+        .take(2)
+        .map(|(label, name, _)| format!("{label} {name}"))
+        .collect();
+    assert_eq!(
+        names,
+        ["Function Config", "Function Schema"],
+        "expected Config then Schema first, got:\n{result}"
+    );
+}
+
+#[test]
+fn mcp_query_ranks_named_declarations_like_the_cli() {
+    let config_schema = |work: &Path| {
+        let dir = work.join("operateurfictif");
+        fs::create_dir(&dir).unwrap();
+        for (name, source) in [
+            ("Config.py", "def Config():\n    return 1\n"),
+            ("Schema.py", "def Schema():\n    return 2\n"),
+            ("Config_Schema.py", "# An empty example.\n"),
+        ] {
+            fs::write(dir.join(name), source).unwrap();
+        }
+        stdout(&run(work, &dir, &["analyze", ".", "--skip-git"]));
+        dir
+    };
+    type Fixture = fn(&Path) -> PathBuf;
+    let fixtures: [(&str, Fixture); 2] = [
+        ("Config Schema", config_schema),
+        ("Config Schema with vendor/", vendored_config_schema),
+    ];
+    for (case, fixture) in fixtures {
+        let work = workspace();
+        let dir = fixture(work.path());
+        let cli = stdout(&run(
+            work.path(),
+            &dir,
+            &["query", "Config Schema", "--limit", "2"],
+        ));
+        let cli_top = cli_rows(&cli);
+        let mcp_top = mcp_rows(work.path(), &dir, "Config Schema", 2);
+        let expected = [
+            ("Function", "Config", "Config.py"),
+            ("Function", "Schema", "Schema.py"),
+        ]
+        .map(|(label, name, file)| (label.to_string(), name.to_string(), file.to_string()));
+        assert_eq!(cli_top, expected, "{case}: CLI\n{cli}");
+        assert_eq!(mcp_top, expected, "{case}: MCP group_by_process=false");
+    }
+}

@@ -357,12 +357,109 @@ pub fn is_exact_name(name: &str, query: &str) -> bool {
             .eq(query.chars().flat_map(char::to_lowercase))
 }
 
-/// Whether all requested terms are tokens of the symbol name itself.
+/// Whether all requested terms are words of the symbol name itself.
+///
+/// A term matches a name token, or all its own parts do (`v2` and `sha256`
+/// in `computeV2Sha256`, split into `v`, `2`, `sha`, `256`). A regular
+/// plural `s` is ignored on either side (`engine` in `render_engines`).
 pub fn name_contains_terms(name: &str, terms: &[&str]) -> bool {
     let tokens = tokenize(name);
-    terms
+    let has = |word: &str| tokens.iter().any(|token| same_word(token, word));
+    terms.iter().all(|term| {
+        let term = trim_symbol(term);
+        let parts = tokenize(term);
+        !parts.is_empty()
+            && (has(&normalize_token(term))
+                || parts.len() > 1 && parts.iter().skip(1).all(|part| has(part)))
+    })
+}
+
+/// Equal words, or the same word with a regular plural `s` on one side.
+fn same_word(a: &str, b: &str) -> bool {
+    let singular = |longer: &str, shorter: &str| {
+        shorter.chars().count() >= 3 && longer.strip_suffix('s') == Some(shorter)
+    };
+    a == b || singular(a, b) || singular(b, a)
+}
+
+/// Candidates read before a lexical ranking pass reorders them: CLI `query`
+/// and MCP `query` rank the same bounded head of the BM25 list.
+pub const LEXICAL_CANDIDATE_POOL: usize = 5000;
+
+/// Whether the question asks for files rather than declarations.
+pub fn asks_for_files(query: &str) -> bool {
+    query
+        .to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .any(|word| matches!(word, "fichier" | "fichiers" | "file" | "files"))
+}
+
+/// Terms of a lexical query that enumerates declarations by their exact names
+/// (`Config Schema`), or `None`. `rows` gives `(label, name)` of each result.
+pub fn listed_symbol_terms<'q>(query: &'q str, rows: &[(&str, &str)]) -> Option<Vec<&'q str>> {
+    let terms: Vec<&str> = query.split_whitespace().collect();
+    (terms.len() > 1
+        && !asks_for_files(query)
+        && terms
+            .iter()
+            .all(|term| rows.iter().any(|row| is_listed_symbol(*row, &[*term]))))
+    .then_some(terms)
+}
+
+/// A declaration, not a file, named exactly like one of `terms`.
+pub fn is_listed_symbol((label, name): (&str, &str), terms: &[&str]) -> bool {
+    label != "File" && terms.iter().any(|term| is_exact_name(name, term))
+}
+
+/// Whether the declarations named by `terms` must rank before the other rows.
+///
+/// `shown` is the list in display order, without the rows that will be
+/// relegated (third-party code): a file near the top can take a slot from a
+/// named declaration, and identifier-shaped terms name declarations. A
+/// declaration whose own name covers every term keeps the usual ranking.
+pub fn promote_listed_symbols(terms: &[&str], shown: &[(&str, &str)]) -> bool {
+    (shown
         .iter()
-        .all(|term| tokens.contains(&normalize_token(trim_symbol(term))))
+        .take(terms.len())
+        .any(|(label, _)| *label == "File")
+        || terms.iter().all(|term| {
+            let term = trim_symbol(term);
+            term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
+        }))
+        && !shown
+            .iter()
+            .any(|(label, name)| *label != "File" && name_contains_terms(name, terms))
+}
+
+/// The query rule of the CLI applied to an index-only result list (MCP).
+///
+/// When the query enumerates declarations, they rank first under the same
+/// conditions as `code-explorer query`. `third_party` rows are left out of the
+/// decision, as the CLI relegates them; their order is not changed here.
+pub fn rank_listed_symbols(
+    results: &mut [FtsResult],
+    query: &str,
+    mut third_party: impl FnMut(&str) -> bool,
+) {
+    let rows: Vec<(&str, &str)> = results
+        .iter()
+        .map(|r| (r.label.as_str(), r.name.as_str()))
+        .collect();
+    let Some(terms) = listed_symbol_terms(query, &rows) else {
+        return;
+    };
+    let shown: Vec<(&str, &str)> = results
+        .iter()
+        .filter(|r| !third_party(&r.file_path))
+        .map(|r| (r.label.as_str(), r.name.as_str()))
+        .collect();
+    if !promote_listed_symbols(&terms, &shown) {
+        return;
+    }
+    results.sort_by_key(|r| {
+        !(is_exact_name(&r.name, query)
+            || is_listed_symbol((r.label.as_str(), r.name.as_str()), &terms))
+    });
 }
 
 /// Favor a declared CLI branch when the question names that command and asks
@@ -1315,5 +1412,77 @@ mod identifier_search_regression {
         for partial in ["HTTPServer", "server.js"] {
             assert!(server.iter().any(|name| name == partial), "{server:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod listed_symbols_regression {
+    use super::*;
+
+    #[test]
+    fn name_terms_cover_digit_parts_and_regular_plurals() {
+        assert!(name_contains_terms("computeV2Sha256", &["v2", "sha256"]));
+        assert!(name_contains_terms("render_engines", &["render", "engine"]));
+        assert!(name_contains_terms("render_engine", &["RENDER", "Engines"]));
+        assert!(name_contains_terms(
+            "validate_config_schema",
+            &["Config", "Schema"]
+        ));
+        assert!(!name_contains_terms("computeV3Sha256", &["v2", "sha256"]));
+        assert!(!name_contains_terms(
+            "render_engines",
+            &["render", "engineer"]
+        ));
+        assert!(!name_contains_terms(
+            "load_config",
+            &["load", "config", "schema"]
+        ));
+    }
+
+    fn row(label: &str, name: &str, file_path: &str) -> FtsResult {
+        FtsResult {
+            node_id: format!("{label}:{file_path}:{name}"),
+            score: 1.0,
+            name: name.into(),
+            file_path: file_path.into(),
+            label: label.into(),
+            start_line: None,
+            end_line: None,
+        }
+    }
+
+    #[test]
+    fn listed_symbols_rank_first_unless_a_first_party_name_covers_them() {
+        let names = |results: &[FtsResult]| -> Vec<String> {
+            results.iter().map(|r| r.name.clone()).collect()
+        };
+        let base = || {
+            vec![
+                row("File", "Config_Schema.py", "Config_Schema.py"),
+                row("File", "Config_Schema_1.py", "Config_Schema_1.py"),
+                row("Function", "Config", "Config.py"),
+                row("Function", "Schema", "Schema.py"),
+                row(
+                    "Function",
+                    "validate_config_schema",
+                    "vendor/ajv/config_schema.js",
+                ),
+            ]
+        };
+        let vendor = |path: &str| path.starts_with("vendor/");
+
+        let mut results = base();
+        rank_listed_symbols(&mut results, "Config Schema", vendor);
+        assert_eq!(names(&results)[..2], ["Config", "Schema"]);
+
+        // Counted as first-party, the vendored name covers both words.
+        let mut results = base();
+        rank_listed_symbols(&mut results, "Config Schema", |_| false);
+        assert_eq!(names(&results), names(&base()));
+
+        // Asking for files keeps the file order.
+        let mut results = base();
+        rank_listed_symbols(&mut results, "Config Schema files", vendor);
+        assert_eq!(names(&results), names(&base()));
     }
 }

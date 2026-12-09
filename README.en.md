@@ -205,6 +205,18 @@ guaranteed search for arbitrary substrings or literal text. For relations
 (case-sensitive) in readable indexed files of at most 1 MiB. It returns file,
 line and excerpt; non-indexed and sensitive files are not scanned.
 
+When several words each name an indexed declaration (`Config Schema`), the CLI
+`query` and the MCP `query` tool apply the same rule: those declarations rank
+before a file named after both words, unless a project declaration already
+carries every word in its own name (`computeV2Sha256` for `v2 sha256`,
+`render_engines` for `render engine`). Third-party code (`vendor/`…) takes no
+part in that decision. With `group_by_process: false`, the first MCP and CLI
+results are therefore the same on an up-to-date index. Intended differences: the
+CLI also reads the sources live (declarations not yet indexed, literal markers),
+keeps one row per file when the question asks for files, and relegates
+third-party code to the end of the list; MCP answers from the loaded index only,
+so that `list_id` pagination stays stable on that index.
+
 The [Go callers bench](docs/bench/ollama-callers.md) provides a pinned corpus,
 an oracle and the counting commands. The [versioned result](docs/bench/ollama-callers-results.json)
 compares a single question on Ollama:

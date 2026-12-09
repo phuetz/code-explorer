@@ -303,6 +303,18 @@ en l'absence de résultat, le texte littéral (sensible à la casse) dans les fi
 indexés lisibles de 1 Mio au plus. Il renvoie fichier, ligne et extrait ; les
 fichiers non indexés et sensibles ne sont pas parcourus.
 
+Quand plusieurs mots nomment chacun une déclaration indexée (`Config Schema`),
+la CLI `query` et l'outil MCP `query` appliquent la même règle : ces déclarations
+passent devant un fichier nommé d'après les deux mots, sauf si une déclaration
+du projet porte déjà tous les mots dans son nom (`computeV2Sha256` pour
+`v2 sha256`, `render_engines` pour `render engine`). Le code tiers (`vendor/`…)
+n'intervient pas dans cette décision. À `group_by_process: false`, les premiers
+résultats MCP et CLI sont donc les mêmes sur un index à jour. Écarts voulus : la
+CLI lit aussi les sources en direct (déclarations pas encore indexées, marqueurs
+littéraux), regroupe les fichiers quand la question demande des fichiers et
+relègue le code tiers en fin de liste ; MCP répond depuis l'index chargé seul,
+pour que la pagination par `list_id` reste stable sur cet index.
+
 Le [banc des appelants Go](docs/bench/ollama-callers.md) fournit un corpus épinglé,
 un oracle et les commandes de comptage. Le [résultat versionné](docs/bench/ollama-callers-results.json)
 compare une seule question sur Ollama :

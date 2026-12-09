@@ -8,7 +8,10 @@ use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_core::symbol::selection::find_symbols;
-use code_explorer_db::inmemory::fts::{is_exact_name, name_contains_terms, FtsIndex, FtsResult};
+use code_explorer_db::inmemory::fts::{
+    asks_for_files, is_exact_name, is_listed_symbol, listed_symbol_terms, promote_listed_symbols,
+    FtsIndex, FtsResult, LEXICAL_CANDIDATE_POOL,
+};
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::fusion;
 use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
@@ -40,7 +43,7 @@ fn candidate_pool(
         // Retrieve enough candidates before demoting third-party files,
         // otherwise a vendor-heavy top-K can hide every application result.
         // `page_window` keeps `--page` walks within this bound.
-        5000
+        LEXICAL_CANDIDATE_POOL
     }
 }
 
@@ -196,23 +199,21 @@ pub async fn run(
     } else {
         fts_to_candidates(&fused)
     };
-    let is_exact_symbol = |candidate: &Candidate, name: &str| {
-        candidate.label != "File" && is_exact_name(&candidate.name, name)
-    };
+    fn row(candidate: &Candidate) -> (&str, &str) {
+        (candidate.label.as_str(), candidate.name.as_str())
+    }
     let has_exact_symbol = candidates
         .iter()
-        .any(|candidate| is_exact_symbol(candidate, query));
+        .any(|candidate| is_listed_symbol(row(candidate), &[query]));
     let files_requested = asks_for_files(query);
-    let terms: Vec<_> = query.split_whitespace().collect();
-    let names_only = !rerank
-        && !hybrid_mode
-        && !files_requested
-        && terms.len() > 1
-        && terms.iter().all(|term| {
-            candidates
-                .iter()
-                .any(|candidate| is_exact_symbol(candidate, term))
-        });
+    // The query enumerates indexed declarations by name (`Config Schema`).
+    let listed_terms = if !rerank && !hybrid_mode {
+        listed_symbol_terms(query, &candidates.iter().map(row).collect::<Vec<_>>())
+    } else {
+        None
+    };
+    let names_only = listed_terms.is_some();
+    let terms = listed_terms.unwrap_or_default();
     // A source hit can replace graph rows from the same file. Keep the
     // declarations when the query explicitly names symbols in the graph.
     if !(has_exact_symbol || names_only) && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
@@ -281,23 +282,21 @@ pub async fn run(
         })
     };
     // A declaration whose name covers the full query, wherever it ranks, must not
-    // be buried under every partial homonym.
-    // A file near the top can take a slot from an explicitly named declaration.
-    let boost_named_symbols = names_only
-        && (candidates
+    // be buried under every partial homonym; a file near the top can take a
+    // slot from an explicitly named declaration. Decide on the rows as they
+    // will be shown: third-party rows are relegated below, so they neither
+    // hold a top slot nor cover the query here.
+    let boost_named_symbols = names_only && {
+        let shown: Vec<_> = candidates
             .iter()
-            .take(terms.len())
-            .any(|candidate| candidate.label == "File")
-            || terms.iter().all(|term| {
-                let term = term.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-                term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
-            }))
-        && !candidates.iter().any(|candidate| {
-            candidate.label != "File" && name_contains_terms(&candidate.name, &terms)
-        });
+            .filter(|candidate| include_third_party || !is_third_party(&candidate.file_path))
+            .map(row)
+            .collect();
+        promote_listed_symbols(&terms, &shown)
+    };
     candidates.sort_by_key(|candidate| {
         let exact = is_exact_name(&candidate.name, query)
-            || boost_named_symbols && terms.iter().any(|term| is_exact_symbol(candidate, term));
+            || boost_named_symbols && is_listed_symbol(row(candidate), &terms);
         (
             !exact,
             !include_third_party && is_third_party(&candidate.file_path),
@@ -808,13 +807,6 @@ fn source_line(repo: &Path, file_path: &str, line: Option<u32>) -> Option<String
     let file = std::fs::File::open(repo.join(relative)).ok()?;
     let text = BufReader::new(file).lines().nth(line)?.ok()?;
     Some(text.trim().to_string())
-}
-
-fn asks_for_files(query: &str) -> bool {
-    query
-        .to_ascii_lowercase()
-        .split(|ch: char| !ch.is_ascii_alphabetic())
-        .any(|word| matches!(word, "fichier" | "fichiers" | "file" | "files"))
 }
 
 fn distinct_files(candidates: &mut Vec<Candidate>) {
