@@ -532,6 +532,78 @@ fn mcp_query_leaves_vendored_rows_out_of_the_decision() {
 }
 
 #[test]
+fn vendored_names_neither_trigger_nor_receive_a_promotion() {
+    let query = "Config Schema";
+    let project = |work: &Path, vendored_schema: bool, project_schema: bool| {
+        let dir = work.join("operateurfictif");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Config.py"), "def Config():\n    return 1\n").unwrap();
+        fs::write(
+            dir.join("Config_Schema.py"),
+            "def worker():\n    return 2\n",
+        )
+        .unwrap();
+        if vendored_schema {
+            fs::create_dir(dir.join("vendor")).unwrap();
+            fs::write(
+                dir.join("vendor/Schema.js"),
+                "function Schema() { return 3; }\n",
+            )
+            .unwrap();
+        }
+        if project_schema {
+            fs::write(dir.join("Schema.py"), "def Schema():\n    return 4\n").unwrap();
+        }
+        stdout(&run(work, &dir, &["analyze", ".", "--skip-git"]));
+        dir
+    };
+    let search = |work: &Path, dir: &Path| {
+        let cli = stdout(&run(work, dir, &["query", query, "--limit", "5"]));
+        [cli_rows(&cli), mcp_rows(work, dir, query, 5)]
+    };
+
+    let without_vendor = workspace();
+    let dir = project(without_vendor.path(), false, false);
+    let [plain_cli, plain_mcp] = search(without_vendor.path(), &dir);
+    assert_eq!(plain_cli, plain_mcp);
+
+    let vendor_only = workspace();
+    let dir = project(vendor_only.path(), true, false);
+    let [vendor_cli, vendor_mcp] = search(vendor_only.path(), &dir);
+    assert_eq!(
+        [
+            vendor_cli.get(..plain_cli.len()),
+            vendor_mcp.get(..plain_mcp.len()),
+        ],
+        [Some(plain_cli.as_slice()), Some(plain_mcp.as_slice())],
+        "the project rows keep their order in CLI and MCP when only vendor defines Schema:\nCLI {vendor_cli:?}\nMCP {vendor_mcp:?}"
+    );
+    let identity = |label: &str, name: &str, file: &str| (label.into(), name.into(), file.into());
+    let third_party = identity("Function", "Schema", "vendor/Schema.js");
+    assert_eq!(vendor_cli.last(), Some(&third_party));
+    assert_eq!(vendor_mcp.last(), Some(&third_party));
+
+    let included = stdout(&run(
+        vendor_only.path(),
+        &dir,
+        &["query", query, "--limit", "5", "--include-third-party"],
+    ));
+    let config = identity("Function", "Config", "Config.py");
+    assert_eq!(cli_rows(&included)[..2], [config.clone(), third_party]);
+
+    let with_project_schema = workspace();
+    let dir = project(with_project_schema.path(), true, true);
+    let expected = [
+        config,
+        identity("Function", "Schema", "Schema.py"),
+        identity("Function", "worker", "Config_Schema.py"),
+    ];
+    let [cli, mcp] = search(with_project_schema.path(), &dir);
+    assert_eq!(cli[..3], expected, "CLI: {cli:?}");
+    assert_eq!(mcp[..3], expected, "MCP: {mcp:?}");
+}
+
+#[test]
 fn the_first_page_ranks_every_match_with_or_without_offset() {
     // 5,100 rows from a file named after both words outrank the two named
     // declarations: beyond any bounded pool of candidates, the first page

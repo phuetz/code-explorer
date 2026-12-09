@@ -159,11 +159,12 @@ pub async fn run(
     }
     let fts = FtsIndex::build(&graph);
 
+    let lists_names = may_list_symbols(query);
     let pool = candidate_pool(
         page_size,
         offset_requested,
         rerank || hybrid_mode,
-        may_list_symbols(query),
+        lists_names,
         graph.iter_nodes().count(),
     );
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
@@ -210,9 +211,25 @@ pub async fn run(
         .iter()
         .any(|candidate| is_listed_symbol(row(candidate), &[query]));
     let files_requested = asks_for_files(query);
+    let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+        &graph,
+        &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
+    );
+    let mut classified = std::collections::HashMap::new();
+    let mut is_relegated = |path: &str| -> bool {
+        !include_third_party
+            && *classified.entry(path.to_string()).or_insert_with(|| {
+                third_party.is_third_party(path) || third_party_file(&repo_path, path)
+            })
+    };
     // The query enumerates indexed declarations by name (`Config Schema`).
-    let listed_terms = if !rerank && !hybrid_mode {
-        listed_symbol_terms(query, &candidates.iter().map(row).collect::<Vec<_>>())
+    let listed_terms = if lists_names && !rerank && !hybrid_mode {
+        let eligible: Vec<_> = candidates
+            .iter()
+            .filter(|candidate| !is_relegated(&candidate.file_path))
+            .map(row)
+            .collect();
+        listed_symbol_terms(query, &eligible)
     } else {
         None
     };
@@ -275,36 +292,24 @@ pub async fn run(
         return Ok(());
     }
 
-    let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
-        &graph,
-        &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
-    );
-    let mut classified = std::collections::HashMap::new();
-    let mut is_third_party = |path: &str| -> bool {
-        *classified.entry(path.to_string()).or_insert_with(|| {
-            third_party.is_third_party(path) || third_party_file(&repo_path, path)
-        })
-    };
     // A declaration whose name covers the full query, wherever it ranks, must not
     // be buried under every partial homonym; a file near the top can take a
     // slot from an explicitly named declaration. Decide on the rows as they
     // will be shown: third-party rows are relegated below, so they neither
     // hold a top slot nor cover the query here.
     let boost_named_symbols = names_only && {
-        let shown: Vec<_> = candidates
+        let eligible: Vec<_> = candidates
             .iter()
-            .filter(|candidate| include_third_party || !is_third_party(&candidate.file_path))
+            .filter(|candidate| !is_relegated(&candidate.file_path))
             .map(row)
             .collect();
-        promote_listed_symbols(&terms, &shown)
+        promote_listed_symbols(&terms, &eligible)
     };
     candidates.sort_by_key(|candidate| {
+        let relegated = is_relegated(&candidate.file_path);
         let exact = is_exact_name(&candidate.name, query)
-            || boost_named_symbols && is_listed_symbol(row(candidate), &terms);
-        (
-            !exact,
-            !include_third_party && is_third_party(&candidate.file_path),
-        )
+            || boost_named_symbols && !relegated && is_listed_symbol(row(candidate), &terms);
+        (!exact, relegated)
     });
     // Source lines are read live: fingerprint the complete ordered list so a
     // later page can tell whether it still continues the same walk.
@@ -423,7 +428,7 @@ pub async fn run(
     if !include_third_party {
         let hidden = candidates[end..]
             .iter()
-            .filter(|c| is_third_party(&c.file_path))
+            .filter(|c| is_relegated(&c.file_path))
             .count();
         if hidden > 0 {
             println!(

@@ -205,19 +205,20 @@ guaranteed search for arbitrary substrings or literal text. For relations
 (case-sensitive) in readable indexed files of at most 1 MiB. It returns file,
 line and excerpt; non-indexed and sensitive files are not scanned.
 
-When several words each name an indexed declaration (`Config Schema`), the CLI
-`query` and the MCP `query` tool apply the same rule: those declarations rank
-before a file named after both words, unless a project declaration already
-carries every word in its own name (`computeV2Sha256` for `v2 sha256`,
-`render_engines` for `render engine`), the parts of each word appearing
-consecutively and in order, which `computeV256Sha2` does not. Third-party code (`vendor/`…) takes no
-part in that decision, which is taken on every match: the first page is the
-same with and without `offset`. With `group_by_process: false`, the first MCP and CLI
-results are therefore the same on an up-to-date index. Intended differences: the
-CLI also reads the sources live (declarations not yet indexed, literal markers),
-keeps one row per file when the question asks for files, and relegates
-third-party code to the end of the list; MCP answers from the loaded index only,
-so that `list_id` pagination stays stable on that index.
+In lexical search, if each term names an indexed project declaration
+(`Config Schema`), the CLI and MCP `query` commands can rank those declarations
+above files. A project declaration whose name covers every term preserves the
+usual ranking. For example, `computeV2Sha256` covers `v2 sha256` because each
+term's parts appear consecutively and in order, and `render_engines` covers the
+singular `render engine`.
+
+By default, only project declarations take part in this promotion. If `Schema`
+exists only in `vendor/`, it remains available at its usual rank. The CLI option
+`--include-third-party` lets third-party code take part. Each interface considers
+all lexical matches for these queries, so its first page is the same with and
+without `offset`. In MCP, `group_by_process: false` returns a flat list from the
+loaded index. The CLI adds live source matches, groups file-search results by
+file, and prioritizes project results with equal name priority.
 
 The [Go callers bench](docs/bench/ollama-callers.md) provides a pinned corpus,
 an oracle and the counting commands. The [versioned result](docs/bench/ollama-callers-results.json)

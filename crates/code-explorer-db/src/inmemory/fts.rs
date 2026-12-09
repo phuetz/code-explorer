@@ -413,14 +413,15 @@ pub fn asks_for_files(query: &str) -> bool {
 }
 
 /// Terms of a lexical query that enumerates declarations by their exact names
-/// (`Config Schema`), or `None`. `rows` gives `(label, name)` of each result.
-pub fn listed_symbol_terms<'q>(query: &'q str, rows: &[(&str, &str)]) -> Option<Vec<&'q str>> {
+/// (`Config Schema`), or `None`. `eligible` gives `(label, name)` of each row
+/// allowed to contribute to the promotion.
+pub fn listed_symbol_terms<'q>(query: &'q str, eligible: &[(&str, &str)]) -> Option<Vec<&'q str>> {
     let terms: Vec<&str> = query.split_whitespace().collect();
     (terms.len() > 1
         && !asks_for_files(query)
         && terms
             .iter()
-            .all(|term| rows.iter().any(|row| is_listed_symbol(*row, &[*term]))))
+            .all(|term| eligible.iter().any(|row| is_listed_symbol(*row, &[*term]))))
     .then_some(terms)
 }
 
@@ -431,12 +432,11 @@ pub fn is_listed_symbol((label, name): (&str, &str), terms: &[&str]) -> bool {
 
 /// Whether the declarations named by `terms` must rank before the other rows.
 ///
-/// `shown` is the list in display order, without the rows that will be
-/// relegated (third-party code): a file near the top can take a slot from a
-/// named declaration, and identifier-shaped terms name declarations. A
-/// declaration whose own name covers every term keeps the usual ranking.
-pub fn promote_listed_symbols(terms: &[&str], shown: &[(&str, &str)]) -> bool {
-    (shown
+/// `eligible` is in result order. A file near the top can take a slot from a
+/// named declaration, and identifier-shaped terms name declarations. An
+/// eligible declaration whose own name covers every term keeps the usual ranking.
+pub fn promote_listed_symbols(terms: &[&str], eligible: &[(&str, &str)]) -> bool {
+    (eligible
         .iter()
         .take(terms.len())
         .any(|(label, _)| *label == "File")
@@ -444,7 +444,7 @@ pub fn promote_listed_symbols(terms: &[&str], shown: &[(&str, &str)]) -> bool {
             let term = trim_symbol(term);
             term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
         }))
-        && !shown
+        && !eligible
             .iter()
             .any(|(label, name)| *label != "File" && name_contains_terms(name, terms))
 }
@@ -452,31 +452,28 @@ pub fn promote_listed_symbols(terms: &[&str], shown: &[(&str, &str)]) -> bool {
 /// The query rule of the CLI applied to an index-only result list (MCP).
 ///
 /// When the query enumerates declarations, they rank first under the same
-/// conditions as `code-explorer query`. `third_party` rows are left out of the
-/// decision, as the CLI relegates them; their order is not changed here.
+/// conditions as `code-explorer query`. Third-party rows keep their lexical
+/// priority and only project rows participate in named-declaration promotion.
 pub fn rank_listed_symbols(
     results: &mut [FtsResult],
     query: &str,
     mut third_party: impl FnMut(&str) -> bool,
 ) {
-    let rows: Vec<(&str, &str)> = results
-        .iter()
-        .map(|r| (r.label.as_str(), r.name.as_str()))
-        .collect();
-    let Some(terms) = listed_symbol_terms(query, &rows) else {
-        return;
-    };
-    let shown: Vec<(&str, &str)> = results
+    let eligible: Vec<_> = results
         .iter()
         .filter(|r| !third_party(&r.file_path))
         .map(|r| (r.label.as_str(), r.name.as_str()))
         .collect();
-    if !promote_listed_symbols(&terms, &shown) {
+    let Some(terms) = listed_symbol_terms(query, &eligible) else {
+        return;
+    };
+    if !promote_listed_symbols(&terms, &eligible) {
         return;
     }
-    results.sort_by_key(|r| {
+    results.sort_by_cached_key(|r| {
         !(is_exact_name(&r.name, query)
-            || is_listed_symbol((r.label.as_str(), r.name.as_str()), &terms))
+            || is_listed_symbol((r.label.as_str(), r.name.as_str()), &terms)
+                && !third_party(&r.file_path))
     });
 }
 

@@ -303,19 +303,22 @@ en l'absence de résultat, le texte littéral (sensible à la casse) dans les fi
 indexés lisibles de 1 Mio au plus. Il renvoie fichier, ligne et extrait ; les
 fichiers non indexés et sensibles ne sont pas parcourus.
 
-Quand plusieurs mots nomment chacun une déclaration indexée (`Config Schema`),
-la CLI `query` et l'outil MCP `query` appliquent la même règle : ces déclarations
-passent devant un fichier nommé d'après les deux mots, sauf si une déclaration
-du projet porte déjà tous les mots dans son nom (`computeV2Sha256` pour
-`v2 sha256`, `render_engines` pour `render engine`) ; les parties d'un mot y
-sont consécutives et dans l'ordre, ce que `computeV256Sha2` ne fait pas. Le code tiers (`vendor/`…)
-n'intervient pas dans cette décision, prise sur toutes les correspondances : la
-première page est la même avec et sans `offset`. À `group_by_process: false`, les premiers
-résultats MCP et CLI sont donc les mêmes sur un index à jour. Écarts voulus : la
-CLI lit aussi les sources en direct (déclarations pas encore indexées, marqueurs
-littéraux), regroupe les fichiers quand la question demande des fichiers et
-relègue le code tiers en fin de liste ; MCP répond depuis l'index chargé seul,
-pour que la pagination par `list_id` reste stable sur cet index.
+En recherche lexicale, si chaque terme nomme une déclaration indexée du projet
+(`Config Schema`), la CLI `query` et l'outil MCP `query` peuvent les remonter
+devant les fichiers. Une déclaration du projet dont le nom couvre tous les
+termes maintient le classement habituel. Ainsi, `computeV2Sha256` couvre
+`v2 sha256` grâce à ses parties consécutives et dans l'ordre, et `render_engines`
+couvre le singulier `render engine`.
+
+Par défaut, cette remontée s'applique aux seules déclarations du projet. Si
+`Schema` existe uniquement dans `vendor/`, il reste consultable à son rang
+habituel. L'option CLI `--include-third-party` admet le code tiers dans la règle.
+La décision porte sur toutes les correspondances lexicales de ces requêtes, ce
+qui donne la même première page avec et sans `offset` dans chaque interface.
+En MCP, `group_by_process: false` renvoie une liste à plat fondée sur l'index
+chargé. La CLI ajoute des correspondances lues dans les sources, regroupe les
+résultats pour une recherche de fichiers et privilégie ceux du projet à
+priorité de nom égale.
 
 Le [banc des appelants Go](docs/bench/ollama-callers.md) fournit un corpus épinglé,
 un oracle et les commandes de comptage. Le [résultat versionné](docs/bench/ollama-callers-results.json)
