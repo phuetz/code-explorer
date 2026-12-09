@@ -6610,6 +6610,125 @@ mod tests {
         }
     }
 
+    /// Names shown by `query` for Terraform, Scala objects, SQL schemas and
+    /// shell functions contain a dot; `context` and `impact` must accept them.
+    #[tokio::test]
+    async fn context_and_impact_accept_dotted_names_shown_by_query() {
+        let repo = tempfile::tempdir().unwrap();
+        for dir in ["modules/networking", "aws", "src", "db", "scripts"] {
+            std::fs::create_dir_all(repo.path().join(dir)).unwrap();
+        }
+        let graph = context_fixture(
+            repo.path(),
+            &[
+                (
+                    "modules/networking/main.tf",
+                    "resource \"aws_vpc\" \"main\" {\n  cidr_block = var.vpc_cidr\n}\n",
+                ),
+                (
+                    "modules/networking/outputs.tf",
+                    "output \"network_vpc_id\" {\n  value = aws_vpc.main.id\n}\n",
+                ),
+                (
+                    "modules/networking/variables.tf",
+                    "variable \"vpc_cidr\" {\n  type = string\n}\n",
+                ),
+                (
+                    "aws/main.tf",
+                    "module \"vpc\" {\n  source = \"../modules/networking\"\n}\n\nlocals {\n  tags = { team = \"infra\" }\n}\n",
+                ),
+                (
+                    "aws/outputs.tf",
+                    "output \"vpc_id\" {\n  value = module.vpc.vpc_id\n}\n",
+                ),
+                (
+                    "src/Jobs.scala",
+                    "object Jobs {\n  def run(): Unit = ()\n}\n",
+                ),
+                (
+                    "db/schema.sql",
+                    "CREATE FUNCTION audit.trace() RETURNS integer AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$ LANGUAGE plpgsql;\n",
+                ),
+                ("scripts/deploy.sh", "deploy.prod() {\n  echo deploying\n}\n"),
+            ],
+        );
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for (input, id, source) in [
+            (
+                "aws_vpc.main",
+                "CodeElement:modules/networking/main.tf:aws_vpc.main",
+                "resource \"aws_vpc\" \"main\" {",
+            ),
+            (
+                "modules/networking/main.tf:aws_vpc.main",
+                "CodeElement:modules/networking/main.tf:aws_vpc.main",
+                "resource \"aws_vpc\" \"main\" {",
+            ),
+            (
+                "var.vpc_cidr",
+                "Variable:modules/networking/variables.tf:var.vpc_cidr",
+                "variable \"vpc_cidr\" {",
+            ),
+            (
+                "module.vpc",
+                "Module:aws/main.tf:module.vpc",
+                "module \"vpc\" {",
+            ),
+            (
+                "output.vpc_id",
+                "Variable:aws/outputs.tf:output.vpc_id",
+                "output \"vpc_id\" {",
+            ),
+            (
+                "local.tags",
+                "Variable:aws/main.tf:local.tags",
+                "tags = { team = \"infra\" }",
+            ),
+            (
+                "Jobs.run",
+                "Method:src/Jobs.scala:Jobs.run",
+                "def run(): Unit = ()",
+            ),
+            (
+                "audit.trace",
+                "Function:db/schema.sql:audit.trace",
+                "CREATE FUNCTION audit.trace()",
+            ),
+            (
+                "deploy.prod",
+                "Function:scripts/deploy.sh:deploy.prod",
+                "deploy.prod() {",
+            ),
+        ] {
+            let reply = backend
+                .call_tool("context", &json!({"name": input, "include_source": true}))
+                .await
+                .unwrap();
+            let text = reply["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("not found"), "context {input}: {text}");
+            let rows = context_rows(&reply);
+            let node = &rows[0]["n"];
+            assert_eq!(node["id"], id, "context {input}: {node}");
+            let excerpt = node["source"].as_str().unwrap_or_default();
+            assert!(excerpt.contains(source), "context {input}: {node}");
+
+            let impact = backend
+                .call_tool("impact", &json!({"target": input, "direction": "both"}))
+                .await;
+            let impact = impact.unwrap_or_else(|error| panic!("impact {input}: {error}"));
+            let text = impact["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("not found"), "impact {input}: {text}");
+        }
+
+        let reply = backend
+            .call_tool("context", &json!({"name": "aws/main.tf:aws_vpc.main"}))
+            .await
+            .unwrap();
+        let text = reply["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("not found"), "{text}");
+    }
+
     #[tokio::test]
     async fn context_totals_count_distinct_filtered_edges_before_limiting_each_direction() {
         let repo = tempfile::tempdir().unwrap();
