@@ -194,6 +194,52 @@ fn rename_ambiguous_homonyms_do_not_modify_files() {
 }
 
 #[test]
+fn rename_refuses_dotted_names_without_writing() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("main.tf"), "resource \"aws_vpc\" \"main\" {}\n").unwrap();
+    std::fs::write(repo.0.join("outputs.tf"), "value = aws_vpc.main.id\n").unwrap();
+    let mut graph = code_explorer_core::graph::KnowledgeGraph::new();
+    for (id, label, name, path) in [
+        (
+            "CodeElement:main.tf:aws_vpc.main",
+            NodeLabel::CodeElement,
+            "aws_vpc.main",
+            "main.tf",
+        ),
+        (
+            "File:outputs.tf",
+            NodeLabel::File,
+            "outputs.tf",
+            "outputs.tf",
+        ),
+    ] {
+        graph.add_node(GraphNode {
+            id: id.into(),
+            label,
+            properties: NodeProperties {
+                name: name.into(),
+                file_path: path.into(),
+                start_line: Some(1),
+                end_line: Some(1),
+                ..Default::default()
+            },
+        });
+    }
+    for target in [
+        "aws_vpc.main",
+        "CodeElement:main.tf:aws_vpc.main",
+        "outputs.tf",
+    ] {
+        let error = rename_in_graph(&graph, &repo.0, target, "vpc2", false).unwrap_err();
+        assert!(error.contains("single identifier"), "{target}: {error}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("outputs.tf")).unwrap(),
+        "value = aws_vpc.main.id\n"
+    );
+}
+
+#[test]
 fn rename_exact_id_uses_resolved_name_and_respects_case() {
     let repo = Repo::new();
     let graph = homonym_graph(&repo);

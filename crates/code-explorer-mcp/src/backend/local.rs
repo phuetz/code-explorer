@@ -1925,6 +1925,14 @@ impl LocalBackend {
             .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
         let target_ids = std::collections::HashSet::from([target_node.id.clone()]);
         let target = target_node.properties.name.as_str();
+        if !code_explorer_core::symbol::is_valid_replacement_name(target) {
+            return Err(McpError::InvalidArguments {
+                tool: "rename".into(),
+                reason: format!(
+                    "rename only handles symbols named by a single identifier; '{target}' is a qualified name, an address or a file name"
+                ),
+            });
+        }
 
         // Collect source node ids of every edge pointing AT the target.
         // We restrict to edges that semantically imply a textual name use.
@@ -6727,6 +6735,39 @@ mod tests {
             .unwrap();
         let text = reply["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("not found"), "{text}");
+
+        // `for_repo` serves a scoped backend without `rename`; register the
+        // same index in an unscoped one. A textual rename of an address, a
+        // qualified name or a file name would rewrite `aws_vpc.main.id` into
+        // `vpc2.id`: refuse it.
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "dotted".into(),
+            path: repo.path().to_string_lossy().into(),
+            storage_path: repo.path().join(".codeexplorer").to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for target in [
+            "aws_vpc.main",
+            "CodeElement:modules/networking/main.tf:aws_vpc.main",
+            "deploy.prod",
+            "variables.tf",
+        ] {
+            let result = backend
+                .call_tool(
+                    "rename",
+                    &json!({"repo": "dotted", "target": target, "new_name": "vpc2"}),
+                )
+                .await;
+            let error = result.expect_err(target);
+            assert_eq!(error.slug(), "INVALID_ARGUMENTS", "{target}: {error}");
+            assert!(
+                error.to_string().contains("only handles symbols"),
+                "{target}: {error}"
+            );
+        }
     }
 
     #[tokio::test]
