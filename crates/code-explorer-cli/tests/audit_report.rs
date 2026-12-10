@@ -1072,13 +1072,19 @@ fn a_file_added_after_indexing_suspends_every_proof() {
         "avertissement dans le rapport"
     );
 
-    // Re-indexed, `Use.cs` is known: `Legacy` is still a candidate (the graph
-    // does not resolve the call across the partial class) but its name is now
-    // cited elsewhere, so the evidence is weak, not strong.
+    // After re-indexing the call across the partial class is resolved, so
+    // `Legacy` is no longer a dead-code candidate at all.
     f.explorer_ok(&["analyze", &f.p(), "--force"]);
     let reindexed = dead_ids(&f);
     assert_eq!(reindexed["index"]["added_total"], 0);
-    assert_eq!(evidence(&reindexed), "weak");
+    assert!(
+        reindexed["dead_code"]["all"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|candidate| candidate["label"] != "Legacy"),
+        "resolved partial call must not leave Legacy as a dead-code candidate"
+    );
 }
 
 #[cfg(unix)]

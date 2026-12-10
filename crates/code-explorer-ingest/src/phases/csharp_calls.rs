@@ -181,6 +181,9 @@ struct TypeScope {
     end: usize,
     namespace: String,
     parameters: Vec<String>,
+    containing_types: Vec<String>,
+    declaration_kind: String,
+    partial: bool,
 }
 
 #[derive(Clone)]
@@ -274,6 +277,7 @@ impl CsharpIndex {
                     _ => "Class",
                 };
                 let mut namespace = Vec::new();
+                let mut containing_types = Vec::new();
                 let mut p = node.parent();
                 while let Some(parent) = p {
                     if matches!(
@@ -284,9 +288,22 @@ impl CsharpIndex {
                             namespace.push(text(n, source));
                         }
                     }
+                    if TYPES.contains(&parent.kind()) {
+                        if let Some(component) = type_component(parent, source) {
+                            containing_types.push(component);
+                        }
+                    }
                     p = parent.parent();
                 }
                 namespace.reverse();
+                containing_types.reverse();
+                let partial = {
+                    let mut cursor = node.walk();
+                    let found = node.named_children(&mut cursor).any(|child| {
+                        child.kind() == "modifier" && text(child, source) == "partial"
+                    });
+                    found
+                };
                 let scope = TypeScope {
                     id: type_id(node, file, source, label).unwrap(),
                     name: name.clone(),
@@ -298,6 +315,9 @@ impl CsharpIndex {
                         namespace.join(".")
                     },
                     parameters: type_parameters(node, source),
+                    containing_types,
+                    declaration_kind: node.kind().to_string(),
+                    partial,
                 };
                 self.types.entry(name).or_default().push(scope.clone());
                 self.scopes.entry(file.to_string()).or_default().push(scope);
@@ -627,11 +647,30 @@ impl CsharpIndex {
         let family = self.family(&target_owner.id);
         let mut candidates = Vec::new();
         for scope_id in family {
+            let mut owners = HashSet::from([scope_id.as_str()]);
+            // Parts share a lexical type only when all identity components match.
+            // Keep overload selection below for the whole partial declaration.
+            if receiver.is_none() && scope_id == target_owner.id && target_owner.partial {
+                if let Some(parts) = self.types.get(&target_owner.name) {
+                    owners.extend(
+                        parts
+                            .iter()
+                            .filter(|part| {
+                                part.partial
+                                    && part.namespace == target_owner.namespace
+                                    && part.containing_types == target_owner.containing_types
+                                    && part.declaration_kind == target_owner.declaration_kind
+                                    && part.parameters.len() == target_owner.parameters.len()
+                            })
+                            .map(|part| part.id.as_str()),
+                    );
+                }
+            }
             candidates = self
                 .members
                 .iter()
                 .filter(|m| {
-                    m.owner == scope_id
+                    owners.contains(m.owner.as_str())
                         && m.name == call.called_name
                         && m.explicit.is_none()
                         && call.arg_count.is_none_or(|n| {
