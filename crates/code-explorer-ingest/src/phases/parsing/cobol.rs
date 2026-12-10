@@ -175,8 +175,7 @@ pub(super) fn parse(file: &FileEntry) -> FileParsed {
         warn!("COBOL grammar unavailable for {}: {error}", file.path);
         return out;
     }
-    parser.set_timeout_micros(2_000_000);
-    let Some(tree) = parser.parse(&file.content, None) else {
+    let Some(tree) = parse_with_budget(&mut parser, &file.content, Duration::from_secs(2)) else {
         warn!("COBOL parse timed out for {}", file.path);
         return out;
     };

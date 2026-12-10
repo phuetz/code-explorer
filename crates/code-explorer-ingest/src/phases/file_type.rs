@@ -15,6 +15,16 @@ pub struct FileTypeDetection {
 
 pub fn detect_language_for_path(_abs_path: &Path, rel_path: &str) -> Option<SupportedLanguage> {
     if let Some(language) = SupportedLanguage::from_filename(rel_path) {
+        if matches!(
+            language,
+            SupportedLanguage::Bash
+                | SupportedLanguage::Scala
+                | SupportedLanguage::Sql
+                | SupportedLanguage::Hcl
+        ) && !crate::grammar::is_language_available(language)
+        {
+            return None;
+        }
         return Some(language);
     }
 

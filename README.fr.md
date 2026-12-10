@@ -24,7 +24,11 @@ non résolues doivent être vérifiés dans le code.
 
 ## Langages pris en charge
 
-Quatorze langages sont analysés par tree-sitter : Python, JavaScript, TypeScript
+Bash (`.sh`, `.bash`), Scala (`.scala`, `.sc`), SQL (`.sql`) et HCL/Terraform (`.tf`, `.tfvars`, `.hcl`) sont indexés par défaut ; leurs options Cargo sont indépendantes. Les appels Bash, Scala et SQL ne sont résolus que dans le même fichier. Scala laisse les appels sur receveur sans cible ; les fonctions SQL que la grammaire ne comprend pas et certains dialectes restent partiellement analysés.
+
+HCL indexe les blocs statiques de premier niveau, notamment ressources, données, modules, variables, sorties et `locals`. Les blocs imbriqués ne deviennent pas des ressources ; les affectations isolées `.tfvars` ne sont pas des symboles et les références Terraform ne sont ni évaluées ni reliées.
+
+La mesure historique ci-dessous porte sur quatorze langages analysés par tree-sitter : Python, JavaScript, TypeScript
 (et TSX), Java, Kotlin, Go, Rust, C, C++, C#, PHP, Ruby, Swift et Razor
 (`.cshtml`, `.razor`). Mesure du 22 novembre 2026 sur des dépôts de deux fichiers
 (une fonction définie dans l’un, appelée depuis l’autre), binaire Linux de cette

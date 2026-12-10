@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 /// Supported programming languages for code analysis.
-/// Matches the TypeScript `SupportedLanguages` enum exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SupportedLanguage {
@@ -25,6 +24,10 @@ pub enum SupportedLanguage {
     Cobol,
     Vb6,
     Fortran,
+    Bash,
+    Scala,
+    Sql,
+    Hcl,
 }
 
 impl SupportedLanguage {
@@ -48,6 +51,10 @@ impl SupportedLanguage {
             Self::Vb6 => &[".bas", ".cls", ".frm", ".ctl"],
             Self::Fortran => &[".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08"],
             Self::Cobol => &[".cbl", ".cob", ".cobol", ".cpy"],
+            Self::Bash => &[".sh", ".bash"],
+            Self::Scala => &[".scala", ".sc"],
+            Self::Sql => &[".sql"],
+            Self::Hcl => &[".tf", ".tfvars", ".hcl"],
         }
     }
 
@@ -73,6 +80,10 @@ impl SupportedLanguage {
             ".cbl" | ".cob" | ".cobol" | ".cpy" => Some(Self::Cobol),
             ".bas" | ".cls" | ".frm" | ".ctl" => Some(Self::Vb6),
             ".f" | ".for" | ".f77" | ".f90" | ".f95" | ".f03" | ".f08" => Some(Self::Fortran),
+            ".sh" | ".bash" => Some(Self::Bash),
+            ".scala" | ".sc" => Some(Self::Scala),
+            ".sql" => Some(Self::Sql),
+            ".tf" | ".tfvars" | ".hcl" => Some(Self::Hcl),
             // Non-code files needed for ASP.NET MVC analysis (EDMX, config)
             ".edmx" | ".config" => Some(Self::CSharp),
             _ => None,
@@ -107,6 +118,10 @@ impl SupportedLanguage {
             Self::Cobol => "cobol",
             Self::Vb6 => "vb6",
             Self::Fortran => "fortran",
+            Self::Bash => "bash",
+            Self::Scala => "scala",
+            Self::Sql => "sql",
+            Self::Hcl => "hcl",
         }
     }
 
@@ -130,6 +145,10 @@ impl SupportedLanguage {
             Self::Cobol,
             Self::Vb6,
             Self::Fortran,
+            Self::Bash,
+            Self::Scala,
+            Self::Sql,
+            Self::Hcl,
         ]
     }
 }
@@ -185,6 +204,6 @@ mod tests {
 
     #[test]
     fn test_all_languages_count() {
-        assert_eq!(SupportedLanguage::all().len(), 17);
+        assert_eq!(SupportedLanguage::all().len(), 21);
     }
 }

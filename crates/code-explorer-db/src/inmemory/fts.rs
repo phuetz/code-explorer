@@ -357,12 +357,124 @@ pub fn is_exact_name(name: &str, query: &str) -> bool {
             .eq(query.chars().flat_map(char::to_lowercase))
 }
 
-/// Whether all requested terms are tokens of the symbol name itself.
+/// Whether all requested terms are words of the symbol name itself.
+///
+/// A term matches a name token, or its own pieces follow each other in the
+/// same order in the name (`v2` and `sha256` in `computeV2Sha256`, read as
+/// `compute`, `v`, `2`, `sha`, `256`; not in `computeV256Sha2`). A regular
+/// plural `s` is ignored on either side (`engine` in `render_engines`).
 pub fn name_contains_terms(name: &str, terms: &[&str]) -> bool {
     let tokens = tokenize(name);
-    terms
+    let pieces = ordered_pieces(name);
+    terms.iter().all(|term| {
+        let term = trim_symbol(term);
+        let parts = ordered_pieces(term);
+        let whole = normalize_token(term);
+        !parts.is_empty()
+            && (tokens.iter().any(|token| same_word(token, &whole))
+                || parts.len() > 1
+                    && pieces.windows(parts.len()).any(|window| {
+                        window
+                            .iter()
+                            .zip(&parts)
+                            .all(|(piece, part)| same_word(piece, part))
+                    }))
+    })
+}
+
+/// Equal words, or the same word with a regular plural `s` on one side.
+fn same_word(a: &str, b: &str) -> bool {
+    let singular = |longer: &str, shorter: &str| {
+        shorter.chars().count() >= 3 && longer.strip_suffix('s') == Some(shorter)
+    };
+    a == b || singular(a, b) || singular(b, a)
+}
+
+/// Candidates read before a lexical ranking pass reorders them, for a query
+/// that cannot list declarations by name (see [`may_list_symbols`]).
+pub const LEXICAL_CANDIDATE_POOL: usize = 5000;
+
+/// Whether `query` may enumerate declarations by their exact names.
+///
+/// Such a query is ranked on every match, not on a bounded head: a named
+/// declaration, or one covering every term, can score below thousands of
+/// rows from a file named after the terms, and the first page must not
+/// depend on whether the caller asked for an offset.
+pub fn may_list_symbols(query: &str) -> bool {
+    query.split_whitespace().nth(1).is_some() && !asks_for_files(query)
+}
+
+/// Whether the question asks for files rather than declarations.
+pub fn asks_for_files(query: &str) -> bool {
+    query
+        .to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .any(|word| matches!(word, "fichier" | "fichiers" | "file" | "files"))
+}
+
+/// Terms of a lexical query that enumerates declarations by their exact names
+/// (`Config Schema`), or `None`. `eligible` gives `(label, name)` of each row
+/// allowed to contribute to the promotion.
+pub fn listed_symbol_terms<'q>(query: &'q str, eligible: &[(&str, &str)]) -> Option<Vec<&'q str>> {
+    let terms: Vec<&str> = query.split_whitespace().collect();
+    (terms.len() > 1
+        && !asks_for_files(query)
+        && terms
+            .iter()
+            .all(|term| eligible.iter().any(|row| is_listed_symbol(*row, &[*term]))))
+    .then_some(terms)
+}
+
+/// A declaration, not a file, named exactly like one of `terms`.
+pub fn is_listed_symbol((label, name): (&str, &str), terms: &[&str]) -> bool {
+    label != "File" && terms.iter().any(|term| is_exact_name(name, term))
+}
+
+/// Whether the declarations named by `terms` must rank before the other rows.
+///
+/// `eligible` is in result order. A file near the top can take a slot from a
+/// named declaration, and identifier-shaped terms name declarations. An
+/// eligible declaration whose own name covers every term keeps the usual ranking.
+pub fn promote_listed_symbols(terms: &[&str], eligible: &[(&str, &str)]) -> bool {
+    (eligible
         .iter()
-        .all(|term| tokens.contains(&normalize_token(trim_symbol(term))))
+        .take(terms.len())
+        .any(|(label, _)| *label == "File")
+        || terms.iter().all(|term| {
+            let term = trim_symbol(term);
+            term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
+        }))
+        && !eligible
+            .iter()
+            .any(|(label, name)| *label != "File" && name_contains_terms(name, terms))
+}
+
+/// The query rule of the CLI applied to an index-only result list (MCP).
+///
+/// When the query enumerates declarations, they rank first under the same
+/// conditions as `code-explorer query`. Third-party rows keep their lexical
+/// priority and only project rows participate in named-declaration promotion.
+pub fn rank_listed_symbols(
+    results: &mut [FtsResult],
+    query: &str,
+    mut third_party: impl FnMut(&str) -> bool,
+) {
+    let eligible: Vec<_> = results
+        .iter()
+        .filter(|r| !third_party(&r.file_path))
+        .map(|r| (r.label.as_str(), r.name.as_str()))
+        .collect();
+    let Some(terms) = listed_symbol_terms(query, &eligible) else {
+        return;
+    };
+    if !promote_listed_symbols(&terms, &eligible) {
+        return;
+    }
+    results.sort_by_cached_key(|r| {
+        !(is_exact_name(&r.name, query)
+            || is_listed_symbol((r.label.as_str(), r.name.as_str()), &terms)
+                && !third_party(&r.file_path))
+    });
 }
 
 /// Favor a declared CLI branch when the question names that command and asks
@@ -548,28 +660,49 @@ fn tokenize(text: &str) -> Vec<String> {
             if word != identifier {
                 tokens.push(normalize_token(word));
             }
-            let chars: Vec<(usize, char)> = word.char_indices().collect();
-            let mut start = 0;
-            for i in 1..chars.len() {
-                let prev = chars[i - 1].1;
-                let current = chars[i].1;
-                let next = chars.get(i + 1).map(|c| c.1);
-                let boundary = (prev.is_lowercase() && current.is_uppercase())
-                    || (prev.is_uppercase()
-                        && current.is_uppercase()
-                        && next.is_some_and(char::is_lowercase))
-                    || (prev.is_numeric() != current.is_numeric());
-                if boundary {
-                    tokens.push(normalize_token(&word[start..chars[i].0]));
-                    start = chars[i].0;
-                }
-            }
-            if start > 0 {
-                tokens.push(normalize_token(&word[start..]));
+            let pieces = word_pieces(word);
+            if pieces.len() > 1 {
+                tokens.extend(pieces.into_iter().map(normalize_token));
             }
         }
     }
     tokens
+}
+
+/// Pieces of one word, split at case changes and letter/digit boundaries:
+/// `computeV2Sha256` gives `compute`, `V`, `2`, `Sha`, `256`.
+fn word_pieces(word: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = word.char_indices().collect();
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for i in 1..chars.len() {
+        let prev = chars[i - 1].1;
+        let current = chars[i].1;
+        let next = chars.get(i + 1).map(|c| c.1);
+        let boundary = (prev.is_lowercase() && current.is_uppercase())
+            || (prev.is_uppercase()
+                && current.is_uppercase()
+                && next.is_some_and(char::is_lowercase))
+            || (prev.is_numeric() != current.is_numeric());
+        if boundary {
+            pieces.push(&word[start..chars[i].0]);
+            start = chars[i].0;
+        }
+    }
+    if !word.is_empty() {
+        pieces.push(&word[start..]);
+    }
+    pieces
+}
+
+/// The finest pieces of `text`, in order: words split at punctuation, `_`,
+/// `-`, case changes and letter/digit boundaries.
+fn ordered_pieces(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .flat_map(word_pieces)
+        .map(normalize_token)
+        .collect()
 }
 
 /// Filter question scaffolding only for multi-word queries.
@@ -1315,5 +1448,87 @@ mod identifier_search_regression {
         for partial in ["HTTPServer", "server.js"] {
             assert!(server.iter().any(|name| name == partial), "{server:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod listed_symbols_regression {
+    use super::*;
+
+    #[test]
+    fn name_terms_cover_digit_parts_and_regular_plurals() {
+        assert!(name_contains_terms("computeV2Sha256", &["v2", "sha256"]));
+        assert!(name_contains_terms("render_engines", &["render", "engine"]));
+        assert!(name_contains_terms("render_engine", &["RENDER", "Engines"]));
+        assert!(name_contains_terms(
+            "validate_config_schema",
+            &["Config", "Schema"]
+        ));
+        assert!(!name_contains_terms("computeV3Sha256", &["v2", "sha256"]));
+        // The pieces of one term must follow each other, in order.
+        assert!(!name_contains_terms("computeV256Sha2", &["v2", "sha256"]));
+        assert!(!name_contains_terms("computeV256Sha2", &["v2"]));
+        assert!(!name_contains_terms("v_x_2", &["v2"]));
+        assert!(!name_contains_terms("sha_256", &["256sha"]));
+        assert!(name_contains_terms(
+            "parse_v2_sha256_digest",
+            &["v2", "sha256"]
+        ));
+        assert!(name_contains_terms("sha256V2", &["v2", "sha256"]));
+        assert!(!name_contains_terms(
+            "render_engines",
+            &["render", "engineer"]
+        ));
+        assert!(!name_contains_terms(
+            "load_config",
+            &["load", "config", "schema"]
+        ));
+    }
+
+    fn row(label: &str, name: &str, file_path: &str) -> FtsResult {
+        FtsResult {
+            node_id: format!("{label}:{file_path}:{name}"),
+            score: 1.0,
+            name: name.into(),
+            file_path: file_path.into(),
+            label: label.into(),
+            start_line: None,
+            end_line: None,
+        }
+    }
+
+    #[test]
+    fn listed_symbols_rank_first_unless_a_first_party_name_covers_them() {
+        let names = |results: &[FtsResult]| -> Vec<String> {
+            results.iter().map(|r| r.name.clone()).collect()
+        };
+        let base = || {
+            vec![
+                row("File", "Config_Schema.py", "Config_Schema.py"),
+                row("File", "Config_Schema_1.py", "Config_Schema_1.py"),
+                row("Function", "Config", "Config.py"),
+                row("Function", "Schema", "Schema.py"),
+                row(
+                    "Function",
+                    "validate_config_schema",
+                    "vendor/ajv/config_schema.js",
+                ),
+            ]
+        };
+        let vendor = |path: &str| path.starts_with("vendor/");
+
+        let mut results = base();
+        rank_listed_symbols(&mut results, "Config Schema", vendor);
+        assert_eq!(names(&results)[..2], ["Config", "Schema"]);
+
+        // Counted as first-party, the vendored name covers both words.
+        let mut results = base();
+        rank_listed_symbols(&mut results, "Config Schema", |_| false);
+        assert_eq!(names(&results), names(&base()));
+
+        // Asking for files keeps the file order.
+        let mut results = base();
+        rank_listed_symbols(&mut results, "Config Schema files", vendor);
+        assert_eq!(names(&results), names(&base()));
     }
 }

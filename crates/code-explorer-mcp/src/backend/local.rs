@@ -15,7 +15,9 @@ use code_explorer_core::storage::repo_manager::{
     self, registry_entry_id, IndexStorage, RegistryEntry,
 };
 use code_explorer_db::inmemory::cypher::GraphIndexes;
-use code_explorer_db::inmemory::fts::{fts_result_to_json, FtsIndex, FtsResult};
+use code_explorer_db::inmemory::fts::{
+    fts_result_to_json, may_list_symbols, rank_listed_symbols, FtsIndex, FtsResult,
+};
 use code_explorer_db::pool::ConnectionPool;
 use code_explorer_db::query;
 use code_explorer_git::coupling::CouplingError;
@@ -1124,16 +1126,32 @@ impl LocalBackend {
 
         let (graph, _indexes, fts) = self.load_cached_indexes(&snap_path)?;
         let offset = requested_offset(args, "query")?;
-        let all_results = fts.search(
+        // Several words may name declarations that rank far below files: rank
+        // every match like the CLI, so that the first page is the same with
+        // and without `offset`.
+        let lists_names = may_list_symbols(query_text);
+        let mut all_results = fts.search(
             &graph,
             query_text,
             None,
-            if offset.is_some() {
+            if offset.is_some() || lists_names {
                 graph.iter_nodes().count()
             } else {
                 limit
             },
         );
+        if lists_names {
+            let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+                &graph,
+                &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
+            );
+            rank_listed_symbols(&mut all_results, query_text, |path| {
+                third_party.is_third_party(path)
+            });
+        }
+        if offset.is_none() {
+            all_results.truncate(limit);
+        }
         let total = all_results.len();
         let list_id = list_fingerprint(all_results.iter().map(|hit| hit.node_id.as_str()));
         if let Some(offset) = offset {
@@ -1907,6 +1925,14 @@ impl LocalBackend {
             .ok_or_else(|| McpError::Internal(format!("Symbol '{target}' not found")))?;
         let target_ids = std::collections::HashSet::from([target_node.id.clone()]);
         let target = target_node.properties.name.as_str();
+        if let Some(kind) = code_explorer_core::symbol::unsupported_rename_target(target_node) {
+            return Err(McpError::InvalidArguments {
+                tool: "rename".into(),
+                reason: format!(
+                    "'{target}' is {kind}; whole-word replacement cannot rename it safely"
+                ),
+            });
+        }
 
         // Collect source node ids of every edge pointing AT the target.
         // We restrict to edges that semantically imply a textual name use.
@@ -6588,6 +6614,203 @@ mod tests {
                     .unwrap()
                     .contains("Several Python classes"),
                 "{node}"
+            );
+        }
+    }
+
+    /// Names shown by `query` for Terraform, Scala objects, SQL schemas and
+    /// shell functions contain a dot; `context` and `impact` must accept them.
+    #[tokio::test]
+    async fn context_and_impact_accept_dotted_names_shown_by_query() {
+        let repo = tempfile::tempdir().unwrap();
+        for dir in ["modules/networking", "aws", "src", "db", "scripts"] {
+            std::fs::create_dir_all(repo.path().join(dir)).unwrap();
+        }
+        let graph = context_fixture(
+            repo.path(),
+            &[
+                (
+                    "modules/networking/main.tf",
+                    "resource \"aws_vpc\" \"main\" {\n  cidr_block = var.vpc_cidr\n}\n",
+                ),
+                (
+                    "modules/networking/outputs.tf",
+                    "output \"network_vpc_id\" {\n  value = aws_vpc.main.id\n}\n",
+                ),
+                (
+                    "modules/networking/variables.tf",
+                    "variable \"vpc_cidr\" {\n  type = string\n}\n",
+                ),
+                (
+                    "aws/main.tf",
+                    "module \"vpc\" {\n  source = \"../modules/networking\"\n}\n\nlocals {\n  tags = { team = \"infra\" }\n}\n",
+                ),
+                (
+                    "aws/outputs.tf",
+                    "output \"vpc_id\" {\n  value = module.vpc.vpc_id\n}\n",
+                ),
+                (
+                    "src/Jobs.scala",
+                    "object Jobs {\n  def run(): Unit = ()\n}\n",
+                ),
+                (
+                    "db/schema.sql",
+                    "CREATE FUNCTION audit.trace() RETURNS integer AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$ LANGUAGE plpgsql;\n",
+                ),
+                ("scripts/deploy.sh", "deploy.prod() {\n  echo deploying\n}\n"),
+                (
+                    "scripts/release.sh",
+                    "deploy-prod() {\n  echo prod\n}\n\nrelease() {\n  deploy-prod\n  deploy.prod\n}\n",
+                ),
+            ],
+        );
+        let mut backend = context_backend(repo.path(), &graph);
+
+        for (input, id, source) in [
+            (
+                "aws_vpc.main",
+                "CodeElement:modules/networking/main.tf:aws_vpc.main",
+                "resource \"aws_vpc\" \"main\" {",
+            ),
+            (
+                "modules/networking/main.tf:aws_vpc.main",
+                "CodeElement:modules/networking/main.tf:aws_vpc.main",
+                "resource \"aws_vpc\" \"main\" {",
+            ),
+            (
+                "var.vpc_cidr",
+                "Variable:modules/networking/variables.tf:var.vpc_cidr",
+                "variable \"vpc_cidr\" {",
+            ),
+            (
+                "module.vpc",
+                "Module:aws/main.tf:module.vpc",
+                "module \"vpc\" {",
+            ),
+            (
+                "output.vpc_id",
+                "Variable:aws/outputs.tf:output.vpc_id",
+                "output \"vpc_id\" {",
+            ),
+            (
+                "local.tags",
+                "Variable:aws/main.tf:local.tags",
+                "tags = { team = \"infra\" }",
+            ),
+            (
+                "Jobs.run",
+                "Method:src/Jobs.scala:Jobs.run",
+                "def run(): Unit = ()",
+            ),
+            (
+                "audit.trace",
+                "Function:db/schema.sql:audit.trace",
+                "CREATE FUNCTION audit.trace()",
+            ),
+            (
+                "deploy.prod",
+                "Function:scripts/deploy.sh:deploy.prod",
+                "deploy.prod() {",
+            ),
+        ] {
+            let reply = backend
+                .call_tool("context", &json!({"name": input, "include_source": true}))
+                .await
+                .unwrap();
+            let text = reply["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("not found"), "context {input}: {text}");
+            let rows = context_rows(&reply);
+            let node = &rows[0]["n"];
+            assert_eq!(node["id"], id, "context {input}: {node}");
+            let excerpt = node["source"].as_str().unwrap_or_default();
+            assert!(excerpt.contains(source), "context {input}: {node}");
+
+            let impact = backend
+                .call_tool("impact", &json!({"target": input, "direction": "both"}))
+                .await;
+            let impact = impact.unwrap_or_else(|error| panic!("impact {input}: {error}"));
+            let text = impact["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("not found"), "impact {input}: {text}");
+        }
+
+        let reply = backend
+            .call_tool("context", &json!({"name": "aws/main.tf:aws_vpc.main"}))
+            .await
+            .unwrap();
+        let text = reply["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("not found"), "{text}");
+
+        // `for_repo` serves a scoped backend without `rename`; register the
+        // same index in an unscoped one. A whole-word rename of a Terraform
+        // address or a dotted file name would rewrite `aws_vpc.main.id` into
+        // `vpc2.id`: refuse it. Shell function names keep their rename.
+        let mut backend = LocalBackend::new();
+        backend.registry.push(RegistryEntry {
+            name: "dotted".into(),
+            path: repo.path().to_string_lossy().into(),
+            storage_path: repo.path().join(".codeexplorer").to_string_lossy().into(),
+            indexed_at: String::new(),
+            last_commit: String::new(),
+            stats: None,
+        });
+        for target in [
+            "aws_vpc.main",
+            "CodeElement:modules/networking/main.tf:aws_vpc.main",
+            "variables.tf",
+        ] {
+            let result = backend
+                .call_tool(
+                    "rename",
+                    &json!({"repo": "dotted", "target": target, "new_name": "vpc2"}),
+                )
+                .await;
+            let error = result.expect_err(target);
+            assert_eq!(error.slug(), "INVALID_ARGUMENTS", "{target}: {error}");
+            assert!(
+                error.to_string().contains("whole-word replacement cannot"),
+                "{target}: {error}"
+            );
+        }
+        for (target, name, definition) in [
+            ("deploy.prod", "deploy.prod", "deploy.prod() {"),
+            (
+                "Function:scripts/deploy.sh:deploy.prod",
+                "deploy.prod",
+                "deploy.prod() {",
+            ),
+            ("deploy-prod", "deploy-prod", "deploy-prod() {"),
+        ] {
+            let reply = backend
+                .call_tool(
+                    "rename",
+                    &json!({"repo": "dotted", "target": target, "new_name": "ship"}),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("rename {target}: {error}"));
+            let text = reply["content"][0]["text"].as_str().unwrap();
+            let preview: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(preview["status"], "success", "rename {target}: {text}");
+            let edits: Vec<&Value> = preview["graph_edits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(preview["text_search_edits"].as_array().unwrap())
+                .collect();
+            assert!(
+                edits
+                    .iter()
+                    .any(|edit| edit["snippet"].as_str() == Some(definition)),
+                "rename {target}: {text}"
+            );
+            assert!(
+                edits.iter().any(|edit| {
+                    edit["file"] == "scripts/release.sh" && edit["snippet"].as_str() == Some(name)
+                }),
+                "rename {target}: {text}"
+            );
+            assert!(
+                edits.iter().all(|edit| edit["old_text"] == name),
+                "rename {target}: {text}"
             );
         }
     }

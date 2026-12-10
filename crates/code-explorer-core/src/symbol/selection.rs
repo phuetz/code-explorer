@@ -6,6 +6,11 @@ use crate::graph::KnowledgeGraph;
 use std::collections::HashMap;
 
 /// Resolve a node ID, a `Type.member`, a `path/file.ext:member`, or a bare name.
+/// A dotted input also matches a node whose displayed name is exactly that
+/// text (`aws_vpc.main`, `var.region`, `deploy.prod`, `main.tf`), alongside
+/// owner members. Only when nothing matches does it fall back to the
+/// owner-qualified name stored in the node ID (`Jobs.run` for a Scala object
+/// member, `audit.trace` for a schema-qualified SQL function).
 /// Names and owners are case sensitive. Ties have a stable order; callers
 /// must use `unique_symbol` before selecting a single target.
 pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a GraphNode> {
@@ -41,19 +46,24 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
         .map(|(owner, name)| (Some(owner), name))
         .unwrap_or((None, qualified));
 
+    let in_file = |node: &GraphNode| {
+        file.is_none_or(|path| {
+            let node_path = node.properties.file_path.replace('\\', "/");
+            node_path == path
+                || (legacy_member.is_none() && node_path.ends_with(&format!("/{path}")))
+        })
+    };
     let mut matches: Vec<_> = graph
         .iter_nodes()
         .filter(|node| {
             if legacy_member.is_some_and(|(label, _)| node.label != label) {
                 return false;
             }
-            if let Some(path) = file {
-                let node_path = node.properties.file_path.replace('\\', "/");
-                if node_path != path
-                    && (legacy_member.is_some() || !node_path.ends_with(&format!("/{path}")))
-                {
-                    return false;
-                }
+            if !in_file(node) {
+                return false;
+            }
+            if owner.is_some() && node.properties.name == qualified {
+                return true;
             }
             if node.properties.name != name {
                 return false;
@@ -80,6 +90,12 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
             })
         })
         .collect();
+    if matches.is_empty() && legacy_member.is_none() && qualified.contains('.') {
+        matches = graph
+            .iter_nodes()
+            .filter(|node| in_file(node) && indexed_qualified_name(node) == Some(qualified))
+            .collect();
+    }
 
     let owners: HashMap<&str, (u8, &str)> = graph
         .iter_relationships()
@@ -212,6 +228,21 @@ fn is_test_path(path: &str) -> bool {
         || path.contains("/__tests__/")
         || path.contains(".test.")
         || path.contains(".spec.")
+}
+
+/// Owner-qualified name stored in a `Label:path:Qualified[@byte]` node ID.
+fn indexed_qualified_name(node: &GraphNode) -> Option<&str> {
+    let rest = node
+        .id
+        .strip_prefix(node.label.as_str())?
+        .strip_prefix(':')?
+        .strip_prefix(node.properties.file_path.as_str())?
+        .strip_prefix(':')?;
+    Some(
+        rest.rsplit_once('@')
+            .filter(|(_, offset)| !offset.is_empty() && offset.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(rest, |(qualified, _)| qualified),
+    )
 }
 
 fn is_identifier(value: &str) -> bool {
@@ -349,5 +380,342 @@ mod tests {
             },
         });
         assert_eq!(find_symbols(&graph, "chapter-000.md")[0].id, "file:chapter");
+    }
+
+    fn add(graph: &mut KnowledgeGraph, label: NodeLabel, path: &str, qualified: &str, name: &str) {
+        graph.add_node(GraphNode {
+            id: format!("{}:{path}:{qualified}", label.as_str()),
+            label,
+            properties: NodeProperties {
+                name: name.into(),
+                file_path: path.into(),
+                ..Default::default()
+            },
+        });
+    }
+
+    fn link(graph: &mut KnowledgeGraph, rel_type: RelationshipType, source: &str, target: &str) {
+        graph.add_relationship(GraphRelationship {
+            id: format!("{source}->{target}"),
+            source_id: source.into(),
+            target_id: target.into(),
+            rel_type,
+            confidence: 1.0,
+            reason: String::new(),
+            step: None,
+        });
+    }
+
+    fn ids(graph: &KnowledgeGraph, input: &str) -> Vec<String> {
+        find_symbols(graph, input)
+            .into_iter()
+            .map(|node| node.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn terraform_addresses_resolve_by_their_displayed_name() {
+        let mut graph = KnowledgeGraph::new();
+        for (label, path, address) in [
+            (
+                NodeLabel::CodeElement,
+                "modules/networking/main.tf",
+                "aws_vpc.main",
+            ),
+            (
+                NodeLabel::Variable,
+                "modules/networking/variables.tf",
+                "var.vpc_cidr",
+            ),
+            (NodeLabel::Module, "aws/main.tf", "module.vpc"),
+            (NodeLabel::Variable, "aws/outputs.tf", "output.vpc_id"),
+            (NodeLabel::Variable, "aws/main.tf", "local.tags"),
+            (NodeLabel::Variable, "aws/main.tf", "local.region"),
+            (
+                NodeLabel::Variable,
+                "modules/networking/main.tf",
+                "local.region",
+            ),
+            (
+                NodeLabel::CodeElement,
+                "aws/main.tf",
+                "data.aws_availability_zones.available",
+            ),
+        ] {
+            add(&mut graph, label, path, address, address);
+        }
+        for address in [
+            "aws_vpc.main",
+            "var.vpc_cidr",
+            "module.vpc",
+            "output.vpc_id",
+            "local.tags",
+            "data.aws_availability_zones.available",
+        ] {
+            let found = find_symbols(&graph, address);
+            assert_eq!(found.len(), 1, "{address}: {:?}", ids(&graph, address));
+            assert_eq!(found[0].properties.name, address);
+        }
+        let vpc = "CodeElement:modules/networking/main.tf:aws_vpc.main";
+        for input in [
+            "modules/networking/main.tf:aws_vpc.main",
+            "networking/main.tf:aws_vpc.main",
+            "modules\\networking\\main.tf:aws_vpc.main",
+            vpc,
+        ] {
+            assert_eq!(ids(&graph, input), [vpc], "{input}");
+        }
+        assert!(find_symbols(&graph, "aws/main.tf:aws_vpc.main").is_empty());
+        assert!(find_symbols(&graph, "AWS_VPC.main").is_empty());
+        assert!(find_symbols(&graph, "main").is_empty());
+
+        // Homonyms in two files stay ambiguous until a file is named.
+        let ambiguity = select_symbol(&graph, "local.region", None).unwrap_err();
+        assert_eq!(ambiguity.candidates.len(), 2);
+        assert_eq!(
+            select_symbol(&graph, "aws/main.tf:local.region", None)
+                .unwrap()
+                .unwrap()
+                .id,
+            "Variable:aws/main.tf:local.region"
+        );
+        assert_eq!(
+            select_symbol(&graph, "local.region", Some("modules/networking/main.tf"))
+                .unwrap()
+                .unwrap()
+                .id,
+            "Variable:modules/networking/main.tf:local.region"
+        );
+    }
+
+    #[test]
+    fn exact_dotted_name_joins_owner_members_without_replacing_them() {
+        let mut graph = KnowledgeGraph::new();
+        add(&mut graph, NodeLabel::Class, "app/var.py", "var", "var");
+        add(
+            &mut graph,
+            NodeLabel::Method,
+            "app/var.py",
+            "var.vpc_cidr",
+            "vpc_cidr",
+        );
+        link(
+            &mut graph,
+            RelationshipType::HasMethod,
+            "Class:app/var.py:var",
+            "Method:app/var.py:var.vpc_cidr",
+        );
+        add(
+            &mut graph,
+            NodeLabel::Variable,
+            "variables.tf",
+            "var.vpc_cidr",
+            "var.vpc_cidr",
+        );
+        add(
+            &mut graph,
+            NodeLabel::File,
+            "scripts/setup.sh",
+            "",
+            "setup.sh",
+        );
+        add(
+            &mut graph,
+            NodeLabel::Function,
+            "scripts/setup.sh",
+            "deploy.prod",
+            "deploy.prod",
+        );
+
+        // The owner member keeps its rank; the exact name is a second candidate.
+        assert_eq!(
+            ids(&graph, "var.vpc_cidr"),
+            [
+                "Method:app/var.py:var.vpc_cidr",
+                "Variable:variables.tf:var.vpc_cidr"
+            ]
+        );
+        assert!(select_symbol(&graph, "var.vpc_cidr", None).is_err());
+        assert_eq!(
+            ids(&graph, "variables.tf:var.vpc_cidr"),
+            ["Variable:variables.tf:var.vpc_cidr"]
+        );
+        assert_eq!(
+            ids(&graph, "app/var.py:var.vpc_cidr"),
+            ["Method:app/var.py:var.vpc_cidr"]
+        );
+        assert_eq!(ids(&graph, "setup.sh"), ["File:scripts/setup.sh:"]);
+        assert_eq!(
+            ids(&graph, "deploy.prod"),
+            ["Function:scripts/setup.sh:deploy.prod"]
+        );
+    }
+
+    #[test]
+    fn owner_members_keep_their_resolution() {
+        let mut graph = KnowledgeGraph::new();
+        add(&mut graph, NodeLabel::Struct, "src/a.rs", "Point", "Point");
+        add(&mut graph, NodeLabel::Property, "src/a.rs", "Point.x", "x");
+        link(
+            &mut graph,
+            RelationshipType::Defines,
+            "Struct:src/a.rs:Point",
+            "Property:src/a.rs:Point.x",
+        );
+        add(&mut graph, NodeLabel::Struct, "src/b.rs", "Size", "Size");
+        add(&mut graph, NodeLabel::Property, "src/b.rs", "Size.x", "x");
+        link(
+            &mut graph,
+            RelationshipType::Defines,
+            "Struct:src/b.rs:Size",
+            "Property:src/b.rs:Size.x",
+        );
+        // A member whose owner is not a type is not reached through `Owner.member`.
+        add(
+            &mut graph,
+            NodeLabel::Namespace,
+            "src/c.rs",
+            "Point",
+            "Point",
+        );
+        add(&mut graph, NodeLabel::Function, "src/c.rs", "x", "x");
+        link(
+            &mut graph,
+            RelationshipType::Defines,
+            "Namespace:src/c.rs:Point",
+            "Function:src/c.rs:x",
+        );
+
+        assert_eq!(ids(&graph, "Point.x"), ["Property:src/a.rs:Point.x"]);
+        assert_eq!(ids(&graph, "Size.x"), ["Property:src/b.rs:Size.x"]);
+        assert_eq!(ids(&graph, "src/b.rs:Size.x"), ["Property:src/b.rs:Size.x"]);
+        assert!(find_symbols(&graph, "src/a.rs:Size.x").is_empty());
+        assert!(find_symbols(&graph, "Missing.x").is_empty());
+        assert_eq!(find_symbols(&graph, "x").len(), 3);
+    }
+
+    #[test]
+    fn indexed_qualified_name_is_a_last_resort_for_dotted_input() {
+        let mut graph = KnowledgeGraph::new();
+        // Scala `object Jobs` with an overloaded `run`, and a `trait Greeter`.
+        add(
+            &mut graph,
+            NodeLabel::Module,
+            "src/Jobs.scala",
+            "Jobs",
+            "Jobs",
+        );
+        for qualified in ["Jobs.run", "Jobs.run@120"] {
+            add(
+                &mut graph,
+                NodeLabel::Method,
+                "src/Jobs.scala",
+                qualified,
+                "run",
+            );
+            link(
+                &mut graph,
+                RelationshipType::HasMethod,
+                "Module:src/Jobs.scala:Jobs",
+                &format!("Method:src/Jobs.scala:{qualified}"),
+            );
+        }
+        add(
+            &mut graph,
+            NodeLabel::Trait,
+            "src/Greeter.scala",
+            "Greeter",
+            "Greeter",
+        );
+        add(
+            &mut graph,
+            NodeLabel::Method,
+            "src/Greeter.scala",
+            "Greeter.greet",
+            "greet",
+        );
+        add(
+            &mut graph,
+            NodeLabel::Method,
+            "src/Outer.scala",
+            "Outer.Inner.tick",
+            "tick",
+        );
+        // SQL functions keep their schema in the ID only.
+        add(
+            &mut graph,
+            NodeLabel::Function,
+            "db/schema.sql",
+            "public.helper",
+            "helper",
+        );
+        add(
+            &mut graph,
+            NodeLabel::Function,
+            "db/schema.sql",
+            "audit.helper",
+            "helper",
+        );
+
+        assert_eq!(
+            ids(&graph, "Jobs.run"),
+            [
+                "Method:src/Jobs.scala:Jobs.run",
+                "Method:src/Jobs.scala:Jobs.run@120"
+            ]
+        );
+        assert_eq!(
+            select_symbol(&graph, "Jobs.run", None)
+                .unwrap_err()
+                .candidates
+                .len(),
+            2
+        );
+        assert_eq!(
+            ids(&graph, "Greeter.greet"),
+            ["Method:src/Greeter.scala:Greeter.greet"]
+        );
+        assert_eq!(
+            ids(&graph, "Outer.Inner.tick"),
+            ["Method:src/Outer.scala:Outer.Inner.tick"]
+        );
+        assert_eq!(
+            ids(&graph, "public.helper"),
+            ["Function:db/schema.sql:public.helper"]
+        );
+        assert_eq!(
+            ids(&graph, "db/schema.sql:audit.helper"),
+            ["Function:db/schema.sql:audit.helper"]
+        );
+        assert!(find_symbols(&graph, "other.sql:audit.helper").is_empty());
+        assert!(find_symbols(&graph, "Inner.tick").is_empty());
+        assert!(find_symbols(&graph, "Jobs.run@120").is_empty());
+        assert_eq!(find_symbols(&graph, "helper").len(), 2);
+
+        // A type member found through its owner wins: the fallback stays unused.
+        add(
+            &mut graph,
+            NodeLabel::Class,
+            "src/JobsClass.scala",
+            "Jobs",
+            "Jobs",
+        );
+        add(
+            &mut graph,
+            NodeLabel::Method,
+            "src/JobsClass.scala",
+            "Jobs.run",
+            "run",
+        );
+        link(
+            &mut graph,
+            RelationshipType::HasMethod,
+            "Class:src/JobsClass.scala:Jobs",
+            "Method:src/JobsClass.scala:Jobs.run",
+        );
+        assert_eq!(
+            ids(&graph, "Jobs.run"),
+            ["Method:src/JobsClass.scala:Jobs.run"]
+        );
     }
 }

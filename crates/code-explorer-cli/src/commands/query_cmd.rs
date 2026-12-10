@@ -4,11 +4,15 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
+use code_explorer_core::config::languages::SupportedLanguage;
 use code_explorer_core::graph::types::{GraphNode, NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
 use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_core::symbol::selection::find_symbols;
-use code_explorer_db::inmemory::fts::{is_exact_name, name_contains_terms, FtsIndex, FtsResult};
+use code_explorer_db::inmemory::fts::{
+    asks_for_files, is_exact_name, is_listed_symbol, listed_symbol_terms, may_list_symbols,
+    promote_listed_symbols, FtsIndex, FtsResult, LEXICAL_CANDIDATE_POOL,
+};
 use code_explorer_search::bm25::BM25SearchResult;
 use code_explorer_search::fusion;
 use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
@@ -27,10 +31,13 @@ fn candidate_pool(
     page_size: usize,
     offset_requested: bool,
     reordered: bool,
+    lists_names: bool,
     node_count: usize,
 ) -> usize {
-    if offset_requested {
-        // Rank and filter the same complete pool on every page.
+    if offset_requested || lists_names && !reordered {
+        // Rank and filter the same complete pool on every page. Named
+        // declarations may score below thousands of rows: the first page
+        // must not depend on whether `--offset` was given.
         node_count
     } else if reordered {
         // Fusion and LLM reranking reorder a bounded head of the list; the
@@ -40,7 +47,7 @@ fn candidate_pool(
         // Retrieve enough candidates before demoting third-party files,
         // otherwise a vendor-heavy top-K can hide every application result.
         // `page_window` keeps `--page` walks within this bound.
-        5000
+        LEXICAL_CANDIDATE_POOL
     }
 }
 
@@ -153,10 +160,12 @@ pub async fn run(
     }
     let fts = FtsIndex::build(&graph);
 
+    let lists_names = may_list_symbols(query);
     let pool = candidate_pool(
         page_size,
         offset_requested,
         rerank || hybrid_mode,
+        lists_names,
         graph.iter_nodes().count(),
     );
     let bm25 = fts.search_with_options(&graph, query, None, file_type, pool, include_third_party);
@@ -196,23 +205,37 @@ pub async fn run(
     } else {
         fts_to_candidates(&fused)
     };
-    let is_exact_symbol = |candidate: &Candidate, name: &str| {
-        candidate.label != "File" && is_exact_name(&candidate.name, name)
-    };
+    fn row(candidate: &Candidate) -> (&str, &str) {
+        (candidate.label.as_str(), candidate.name.as_str())
+    }
     let has_exact_symbol = candidates
         .iter()
-        .any(|candidate| is_exact_symbol(candidate, query));
+        .any(|candidate| is_listed_symbol(row(candidate), &[query]));
     let files_requested = asks_for_files(query);
-    let terms: Vec<_> = query.split_whitespace().collect();
-    let names_only = !rerank
-        && !hybrid_mode
-        && !files_requested
-        && terms.len() > 1
-        && terms.iter().all(|term| {
-            candidates
-                .iter()
-                .any(|candidate| is_exact_symbol(candidate, term))
-        });
+    let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
+        &graph,
+        &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
+    );
+    let mut classified = std::collections::HashMap::new();
+    let mut is_relegated = |path: &str| -> bool {
+        !include_third_party
+            && *classified.entry(path.to_string()).or_insert_with(|| {
+                third_party.is_third_party(path) || third_party_file(&repo_path, path)
+            })
+    };
+    // The query enumerates indexed declarations by name (`Config Schema`).
+    let listed_terms = if lists_names && !rerank && !hybrid_mode {
+        let eligible: Vec<_> = candidates
+            .iter()
+            .filter(|candidate| !is_relegated(&candidate.file_path))
+            .map(row)
+            .collect();
+        listed_symbol_terms(query, &eligible)
+    } else {
+        None
+    };
+    let names_only = listed_terms.is_some();
+    let terms = listed_terms.unwrap_or_default();
     // A source hit can replace graph rows from the same file. Keep the
     // declarations when the query explicitly names symbols in the graph.
     if !(has_exact_symbol || names_only) && (candidates.is_empty() || (!rerank && !hybrid_mode)) {
@@ -270,38 +293,24 @@ pub async fn run(
         return Ok(());
     }
 
-    let third_party = code_explorer_core::config::third_party::ThirdPartyIndex::from_graph(
-        &graph,
-        &code_explorer_core::config::third_party::ThirdPartyPolicy::default(),
-    );
-    let mut classified = std::collections::HashMap::new();
-    let mut is_third_party = |path: &str| -> bool {
-        *classified.entry(path.to_string()).or_insert_with(|| {
-            third_party.is_third_party(path) || third_party_file(&repo_path, path)
-        })
-    };
     // A declaration whose name covers the full query, wherever it ranks, must not
-    // be buried under every partial homonym.
-    // A file near the top can take a slot from an explicitly named declaration.
-    let boost_named_symbols = names_only
-        && (candidates
+    // be buried under every partial homonym; a file near the top can take a
+    // slot from an explicitly named declaration. Decide on the rows as they
+    // will be shown: third-party rows are relegated below, so they neither
+    // hold a top slot nor cover the query here.
+    let boost_named_symbols = names_only && {
+        let eligible: Vec<_> = candidates
             .iter()
-            .take(terms.len())
-            .any(|candidate| candidate.label == "File")
-            || terms.iter().all(|term| {
-                let term = term.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-                term.contains('_') || term.chars().skip(1).any(char::is_uppercase)
-            }))
-        && !candidates.iter().any(|candidate| {
-            candidate.label != "File" && name_contains_terms(&candidate.name, &terms)
-        });
+            .filter(|candidate| !is_relegated(&candidate.file_path))
+            .map(row)
+            .collect();
+        promote_listed_symbols(&terms, &eligible)
+    };
     candidates.sort_by_key(|candidate| {
+        let relegated = is_relegated(&candidate.file_path);
         let exact = is_exact_name(&candidate.name, query)
-            || boost_named_symbols && terms.iter().any(|term| is_exact_symbol(candidate, term));
-        (
-            !exact,
-            !include_third_party && is_third_party(&candidate.file_path),
-        )
+            || boost_named_symbols && !relegated && is_listed_symbol(row(candidate), &terms);
+        (!exact, relegated)
     });
     // Source lines are read live: fingerprint the complete ordered list so a
     // later page can tell whether it still continues the same walk.
@@ -367,13 +376,41 @@ pub async fn run(
             (Some(s), None) => format!("{}:{}", r.file_path, s),
             _ => r.file_path.clone(),
         };
-        let evidence = source_excerpt(&repo_path, &r.file_path, r.start_line).map(|line| {
-            if r.label != "File" && !line.contains(&r.name) {
-                "(extrait non concordant ; index potentiellement perime)".to_string()
-            } else {
-                line
+        let evidence = if let Some(node) = graph.get_node(&r.node_id).filter(|node| {
+            node.properties.language == Some(SupportedLanguage::Hcl)
+                && node.label != NodeLabel::File
+                && node.properties.start_line.is_some()
+        }) {
+            // Terraform addresses combine separate labels (e.g. aws_vpc.main),
+            // so the address itself is not present verbatim on the source line.
+            // Authenticate the displayed bytes against the indexed file hash.
+            let source = code_explorer_ingest::phases::parsing::context_source::for_node(
+                &repo_path,
+                &graph,
+                node,
+                true,
+                || true,
+            );
+            match source.source {
+                Some(Ok(excerpt)) => excerpt
+                    .text
+                    .lines()
+                    .next()
+                    .map(|line| line.trim().chars().take(EXCERPT_CHARS).collect::<String>()),
+                Some(Err(_)) => {
+                    Some("(extrait non concordant ; index potentiellement perime)".to_string())
+                }
+                None => None,
             }
-        });
+        } else {
+            source_excerpt(&repo_path, &r.file_path, r.start_line).map(|line| {
+                if r.label != "File" && !line.contains(&r.name) {
+                    "(extrait non concordant ; index potentiellement perime)".to_string()
+                } else {
+                    line
+                }
+            })
+        };
         if compact {
             println!(
                 "{} [{:<10}] {} | {}",
@@ -395,8 +432,15 @@ pub async fn run(
             }
         }
     }
+    // `--page` walks stop where `page_window` would refuse the next page.
     if candidates.len() > end && !offset_requested && !rerank {
-        println!("Next page: --page {} --list-id {walk_id}", page + 1);
+        if page_window(page + 1, page_size, None).is_ok() {
+            println!("Next page: --page {} --list-id {walk_id}", page + 1);
+        } else {
+            println!(
+                "Pagination --page limitée aux 5000 premiers résultats ; --offset 0 parcourt la liste complète."
+            );
+        }
     }
     if candidates.len() > end && rerank {
         println!(
@@ -413,7 +457,7 @@ pub async fn run(
     if !include_third_party {
         let hidden = candidates[end..]
             .iter()
-            .filter(|c| is_third_party(&c.file_path))
+            .filter(|c| is_relegated(&c.file_path))
             .count();
         if hidden > 0 {
             println!(
@@ -808,13 +852,6 @@ fn source_line(repo: &Path, file_path: &str, line: Option<u32>) -> Option<String
     let file = std::fs::File::open(repo.join(relative)).ok()?;
     let text = BufReader::new(file).lines().nth(line)?.ok()?;
     Some(text.trim().to_string())
-}
-
-fn asks_for_files(query: &str) -> bool {
-    query
-        .to_ascii_lowercase()
-        .split(|ch: char| !ch.is_ascii_alphabetic())
-        .any(|word| matches!(word, "fichier" | "fichiers" | "file" | "files"))
 }
 
 fn distinct_files(candidates: &mut Vec<Candidate>) {
@@ -1300,16 +1337,23 @@ mod pagination_tests {
                 .map(|page| {
                     let (_, page_size, _) = page_window(page, limit, None).unwrap();
                     (
-                        candidate_pool(page_size, false, true, nodes),
-                        candidate_pool(page_size, false, false, nodes),
+                        candidate_pool(page_size, false, true, false, nodes),
+                        candidate_pool(page_size, false, false, false, nodes),
                     )
                 })
                 .collect();
             assert!(pools.windows(2).all(|pair| pair[0] == pair[1]), "{pools:?}");
             assert_eq!(pools[0], ((limit + 1).max(RERANK_CANDIDATE_POOL), 5000));
         }
-        assert_eq!(candidate_pool(10, true, true, 9_000), 9_000);
-        assert_eq!(candidate_pool(10, true, false, 9_000), 9_000);
+        assert_eq!(candidate_pool(10, true, true, false, 9_000), 9_000);
+        assert_eq!(candidate_pool(10, true, false, false, 9_000), 9_000);
+        // A query that may list declarations ranks every match, with or
+        // without offset; fusion and reranking keep their bounded head.
+        assert_eq!(candidate_pool(10, false, false, true, 9_000), 9_000);
+        assert_eq!(
+            candidate_pool(10, false, true, true, 9_000),
+            RERANK_CANDIDATE_POOL
+        );
     }
 
     #[test]

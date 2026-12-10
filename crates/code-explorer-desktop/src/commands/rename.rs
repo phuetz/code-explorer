@@ -56,6 +56,11 @@ fn rename_in_graph(
         .ok_or_else(|| format!("Symbol '{target}' not found in graph"))?;
     let target_ids = HashSet::from([node.id.clone()]);
     let target = node.properties.name.as_str();
+    if let Some(kind) = code_explorer_core::symbol::unsupported_rename_target(node) {
+        return Err(format!(
+            "'{target}' is {kind}; whole-word replacement cannot rename it safely"
+        ));
+    }
     if target == new_name {
         return Err("target and new_name are identical".into());
     }

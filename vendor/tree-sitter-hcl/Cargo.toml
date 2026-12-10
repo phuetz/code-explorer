@@ -1,0 +1,20 @@
+[package]
+name = "tree-sitter-hcl"
+version = "1.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pinned HCL grammar for Code Explorer"
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-hcl"
+build = "bindings/rust/build.rs"
+
+[lib]
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2"
+
+[dev-dependencies]
+tree-sitter = "=0.25.10"

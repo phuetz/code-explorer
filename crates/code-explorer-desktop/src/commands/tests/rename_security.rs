@@ -194,6 +194,95 @@ fn rename_ambiguous_homonyms_do_not_modify_files() {
 }
 
 #[test]
+fn rename_refuses_addresses_and_dotted_files_but_keeps_shell_functions() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("main.tf"), "resource \"aws_vpc\" \"main\" {}\n").unwrap();
+    std::fs::write(repo.0.join("outputs.tf"), "value = aws_vpc.main.id\n").unwrap();
+    let deploy =
+        "deploy.prod() {}\ndeploy-prod() {}\nrelease() {\n  deploy.prod\n  deploy-prod\n}\n";
+    std::fs::write(repo.0.join("deploy.sh"), deploy).unwrap();
+    let mut graph = code_explorer_core::graph::KnowledgeGraph::new();
+    for (id, label, name, path, line) in [
+        (
+            "CodeElement:main.tf:aws_vpc.main",
+            NodeLabel::CodeElement,
+            "aws_vpc.main",
+            "main.tf",
+            1,
+        ),
+        (
+            "File:outputs.tf",
+            NodeLabel::File,
+            "outputs.tf",
+            "outputs.tf",
+            1,
+        ),
+        (
+            "Function:deploy.sh:deploy.prod",
+            NodeLabel::Function,
+            "deploy.prod",
+            "deploy.sh",
+            1,
+        ),
+        (
+            "Function:deploy.sh:deploy-prod",
+            NodeLabel::Function,
+            "deploy-prod",
+            "deploy.sh",
+            2,
+        ),
+    ] {
+        graph.add_node(GraphNode {
+            id: id.into(),
+            label,
+            properties: NodeProperties {
+                name: name.into(),
+                file_path: path.into(),
+                start_line: Some(line),
+                end_line: Some(line),
+                ..Default::default()
+            },
+        });
+    }
+    for target in [
+        "aws_vpc.main",
+        "CodeElement:main.tf:aws_vpc.main",
+        "outputs.tf",
+    ] {
+        let error = rename_in_graph(&graph, &repo.0, target, "vpc2", false).unwrap_err();
+        assert!(
+            error.contains("whole-word replacement cannot"),
+            "{target}: {error}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("outputs.tf")).unwrap(),
+        "value = aws_vpc.main.id\n"
+    );
+    for (target, name, definition, call) in [
+        ("deploy.prod", "deploy.prod", 1, 4),
+        ("Function:deploy.sh:deploy.prod", "deploy.prod", 1, 4),
+        ("deploy-prod", "deploy-prod", 2, 5),
+    ] {
+        let preview = rename_in_graph(&graph, &repo.0, target, "ship", true)
+            .unwrap_or_else(|error| panic!("{target}: {error}"));
+        let mut lines: Vec<u32> = preview
+            .graph_edits
+            .iter()
+            .chain(&preview.text_search_edits)
+            .inspect(|edit| assert_eq!(edit.old_text, name, "{target}"))
+            .map(|edit| edit.line)
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [definition, call], "{target}: {preview:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("deploy.sh")).unwrap(),
+        deploy
+    );
+}
+
+#[test]
 fn rename_exact_id_uses_resolved_name_and_respects_case() {
     let repo = Repo::new();
     let graph = homonym_graph(&repo);

@@ -24,7 +24,11 @@ code.
 
 ## Supported languages
 
-Fourteen languages are parsed with tree-sitter: Python, JavaScript, TypeScript
+Bash (`.sh`, `.bash`), Scala (`.scala`, `.sc`), SQL (`.sql`) and HCL/Terraform (`.tf`, `.tfvars`, `.hcl`) are indexed by default and have independent Cargo features. Bash, Scala and SQL calls are resolved only within a file. Scala receiver calls are left unresolved; SQL grammar errors and some dialects remain only partially supported.
+
+HCL indexes static top-level blocks, including resources, data sources, modules, variables, outputs and `locals`. Nested blocks are not treated as resources; standalone `.tfvars` assignments are not symbols, and Terraform references are neither evaluated nor linked.
+
+The historical measurement below covers fourteen languages parsed with tree-sitter: Python, JavaScript, TypeScript
 (and TSX), Java, Kotlin, Go, Rust, C, C++, C#, PHP, Ruby, Swift and Razor
 (`.cshtml`, `.razor`). Measured on 22 November 2026 on two-file repositories
 (a function defined in one file and called from the other), with the Linux
@@ -204,6 +208,21 @@ guaranteed search for arbitrary substrings or literal text. For relations
 `search_code` searches symbols and then, when nothing is found, literal text
 (case-sensitive) in readable indexed files of at most 1 MiB. It returns file,
 line and excerpt; non-indexed and sensitive files are not scanned.
+
+In lexical search, if each term names an indexed project declaration
+(`Config Schema`), the CLI and MCP `query` commands can rank those declarations
+above files. A project declaration whose name covers every term preserves the
+usual ranking. For example, `computeV2Sha256` covers `v2 sha256` because each
+term's parts appear consecutively and in order, and `render_engines` covers the
+singular `render engine`.
+
+By default, only project declarations take part in this promotion. If `Schema`
+exists only in `vendor/`, it remains available at its usual rank. The CLI option
+`--include-third-party` lets third-party code take part. Each interface considers
+all lexical matches for these queries, so its first page is the same with and
+without `offset`. In MCP, `group_by_process: false` returns a flat list from the
+loaded index. The CLI adds live source matches, groups file-search results by
+file, and prioritizes project results with equal name priority.
 
 The [Go callers bench](docs/bench/ollama-callers.md) provides a pinned corpus,
 an oracle and the counting commands. The [versioned result](docs/bench/ollama-callers-results.json)

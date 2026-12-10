@@ -50,11 +50,19 @@ tree-sitter-php.workspace = true
 tree-sitter-ruby.workspace = true
 tree-sitter-kotlin-ng = { workspace = true, optional = true }
 tree-sitter-swift = { workspace = true, optional = true }
+tree-sitter-bash = { workspace = true, optional = true }
+tree-sitter-scala = { workspace = true, optional = true }
+tree-sitter-sequel = { workspace = true, optional = true }
+tree-sitter-hcl = { workspace = true, optional = true }
 
 [features]
-default = ["kotlin", "swift"]
+default = ["kotlin", "swift", "bash", "scala", "sql", "hcl"]
 kotlin = ["tree-sitter-kotlin-ng"]
 swift = ["tree-sitter-swift"]
+bash = ["dep:tree-sitter-bash"]
+scala = ["dep:tree-sitter-scala"]
+sql = ["dep:tree-sitter-sequel"]
+hcl = ["dep:tree-sitter-hcl"]
 magika-detect = ["magika", "ort"]
 
 [dev-dependencies]

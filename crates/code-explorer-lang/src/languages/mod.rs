@@ -32,3 +32,4 @@ pub mod cobol;
 pub use cobol::CobolProvider;
 
 pub mod legacy;
+pub(crate) mod optional;

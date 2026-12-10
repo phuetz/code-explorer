@@ -3991,6 +3991,331 @@ fn query_finds_explicit_declarations_added_after_indexing() {
 }
 
 #[test]
+fn hcl_query_shows_verified_declaration_and_refuses_changed_source() {
+    let repo = TestRepo::new("hcl-query-evidence");
+    let source = repo.path().join("main.tf");
+    fs::write(
+        &source,
+        "resource \"aws_instance\" \"web\" {\n  ami = \"abc\"\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let query = || repo.explorer(&["query", "aws_instance.web", "--repo", path, "--compact"]);
+    let first = query();
+    assert_success(&first, "query fresh HCL");
+    let first = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        first.contains("main.tf:1-3 [CodeElement] aws_instance.web"),
+        "{first}"
+    );
+    assert!(
+        first.contains("resource \"aws_instance\" \"web\" {"),
+        "{first}"
+    );
+    assert!(!first.contains("extrait non concordant"), "{first}");
+
+    fs::write(&source, "resource \"aws_instance\" \"changed\" {}\n").unwrap();
+    let stale = query();
+    assert_success(&stale, "query stale HCL");
+    let stale = String::from_utf8_lossy(&stale.stdout);
+    assert!(stale.contains("extrait non concordant"), "{stale}");
+    assert!(
+        !stale.contains("resource \"aws_instance\" \"changed\""),
+        "{stale}"
+    );
+}
+
+#[test]
+fn hcl_file_results_do_not_report_stale_excerpts() {
+    let repo = TestRepo::new("hcl-file-query-evidence");
+    fs::write(
+        repo.path().join("variables.tf"),
+        "variable \"region\" {\n  type = string\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("variables.tfvars"),
+        "region = \"europe\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("variables.hcl"),
+        "settings {\n  region = \"europe\"\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    let compact = repo.explorer(&["query", "variables", "--repo", path, "--compact"]);
+    let normal = repo.explorer(&["query", "variables", "--repo", path]);
+    assert_success(&compact, "query compact HCL files");
+    assert_success(&normal, "query normal HCL files");
+    let outputs = [
+        String::from_utf8_lossy(&compact.stdout),
+        String::from_utf8_lossy(&normal.stdout),
+    ];
+    for stdout in &outputs {
+        for filename in ["variables.tf", "variables.tfvars", "variables.hcl"] {
+            assert!(
+                stdout.lines().any(|line| {
+                    line.contains("[File") && line.split_whitespace().any(|part| part == filename)
+                }),
+                "missing File result {filename}:\n{stdout}"
+            );
+        }
+    }
+    assert!(
+        outputs
+            .iter()
+            .all(|stdout| !stdout.contains("extrait non concordant")),
+        "fresh HCL file results must not report stale excerpts:\ncompact:\n{}\nnormal:\n{}",
+        outputs[0],
+        outputs[1]
+    );
+}
+
+/// `query` shows a dotted name; `context` and `impact` must accept that same name.
+fn assert_dotted_names_reach_context_and_impact(
+    repo: &TestRepo,
+    cases: &[(&str, &str, &str, &str)],
+) {
+    let path = repo.path().to_str().unwrap();
+    for &(input, name, file, source) in cases {
+        let context = repo.explorer(&["context", input, "--repo", path, "--with-source"]);
+        assert_success(&context, &format!("context {input}"));
+        let stdout = String::from_utf8_lossy(&context.stdout);
+        assert!(
+            stdout.contains(&format!("Symbol: {name} (")),
+            "{input}: {stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("File:   {file}\n")),
+            "{input}: {stdout}"
+        );
+        assert!(stdout.contains(source), "{input}: {stdout}");
+        let impact = repo.explorer(&["impact", input, "--repo", path]);
+        assert_success(&impact, &format!("impact {input}"));
+        let stdout = String::from_utf8_lossy(&impact.stdout);
+        assert!(
+            stdout.contains(&format!("Impact Analysis for '{name}'")),
+            "{input}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn terraform_addresses_reach_context_and_impact() {
+    let repo = TestRepo::new("hcl-dotted-context");
+    fs::create_dir_all(repo.path().join("modules/networking")).unwrap();
+    fs::create_dir_all(repo.path().join("aws")).unwrap();
+    fs::write(
+        repo.path().join("modules/networking/main.tf"),
+        "resource \"aws_vpc\" \"main\" {\n  cidr_block = var.vpc_cidr\n}\n\nlocals {\n  region = \"eu-west-3\"\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("modules/networking/variables.tf"),
+        "variable \"vpc_cidr\" {\n  type = string\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("aws/main.tf"),
+        "module \"vpc\" {\n  source = \"../modules/networking\"\n}\n\nlocals {\n  tags   = { team = \"infra\" }\n  region = \"eu-west-1\"\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("aws/outputs.tf"),
+        "output \"vpc_id\" {\n  value = module.vpc.vpc_id\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    let vpc = "resource \"aws_vpc\" \"main\" {";
+    assert_dotted_names_reach_context_and_impact(
+        &repo,
+        &[
+            (
+                "aws_vpc.main",
+                "aws_vpc.main",
+                "modules/networking/main.tf",
+                vpc,
+            ),
+            (
+                "modules/networking/main.tf:aws_vpc.main",
+                "aws_vpc.main",
+                "modules/networking/main.tf",
+                vpc,
+            ),
+            (
+                "var.vpc_cidr",
+                "var.vpc_cidr",
+                "modules/networking/variables.tf",
+                "variable \"vpc_cidr\" {",
+            ),
+            (
+                "module.vpc",
+                "module.vpc",
+                "aws/main.tf",
+                "module \"vpc\" {",
+            ),
+            (
+                "output.vpc_id",
+                "output.vpc_id",
+                "aws/outputs.tf",
+                "output \"vpc_id\" {",
+            ),
+            (
+                "local.tags",
+                "local.tags",
+                "aws/main.tf",
+                "tags   = { team = \"infra\" }",
+            ),
+            (
+                "aws/main.tf:local.region",
+                "local.region",
+                "aws/main.tf",
+                "region = \"eu-west-1\"",
+            ),
+        ],
+    );
+
+    // Two files declare `local.region`: the bare address lists both IDs.
+    let ambiguous = repo.explorer(&["context", "local.region", "--repo", path]);
+    assert!(!ambiguous.status.success());
+    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(
+        stderr.contains("Ambiguous symbol 'local.region'")
+            && stderr.contains("Variable:aws/main.tf:local.region")
+            && stderr.contains("Variable:modules/networking/main.tf:local.region"),
+        "{stderr}"
+    );
+    let wrong_file = repo.explorer(&["context", "aws/main.tf:aws_vpc.main", "--repo", path]);
+    assert!(!wrong_file.status.success());
+    assert!(
+        String::from_utf8_lossy(&wrong_file.stderr).contains("not found"),
+        "{}",
+        String::from_utf8_lossy(&wrong_file.stderr)
+    );
+}
+
+#[test]
+fn scala_sql_and_shell_dotted_names_reach_context_and_impact() {
+    let repo = TestRepo::new("dotted-scala-sql-shell");
+    fs::create_dir_all(repo.path().join("db")).unwrap();
+    fs::create_dir_all(repo.path().join("scripts")).unwrap();
+    fs::write(
+        repo.path().join("src/Jobs.scala"),
+        "object Jobs {\n  def run(): Unit = helper()\n  def helper(): Unit = ()\n}\n\ntrait Greeter {\n  def greet(): String = \"hi\"\n}\n\nclass Worker {\n  def work(): Unit = Jobs.run()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("db/schema.sql"),
+        "CREATE SCHEMA audit;\n\nCREATE FUNCTION audit.trace() RETURNS integer AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$ LANGUAGE plpgsql;\n\nCREATE FUNCTION public.helper(x integer) RETURNS integer AS $$\nBEGIN\n  RETURN audit.trace();\nEND;\n$$ LANGUAGE plpgsql;\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("scripts/deploy.sh"),
+        "deploy.prod() {\n  echo deploying\n}\n\nmain() {\n  deploy.prod\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+
+    assert_dotted_names_reach_context_and_impact(
+        &repo,
+        &[
+            (
+                "Jobs.run",
+                "run",
+                "src/Jobs.scala",
+                "def run(): Unit = helper()",
+            ),
+            (
+                "Greeter.greet",
+                "greet",
+                "src/Jobs.scala",
+                "def greet(): String = \"hi\"",
+            ),
+            (
+                "Worker.work",
+                "work",
+                "src/Jobs.scala",
+                "def work(): Unit = Jobs.run()",
+            ),
+            (
+                "audit.trace",
+                "trace",
+                "db/schema.sql",
+                "CREATE FUNCTION audit.trace()",
+            ),
+            (
+                "db/schema.sql:public.helper",
+                "helper",
+                "db/schema.sql",
+                "CREATE FUNCTION public.helper(x integer)",
+            ),
+            (
+                "deploy.prod",
+                "deploy.prod",
+                "scripts/deploy.sh",
+                "deploy.prod() {",
+            ),
+        ],
+    );
+
+    // The SQL caller found through the schema-qualified name is the real one.
+    let impact = repo.explorer(&[
+        "impact",
+        "audit.trace",
+        "--repo",
+        path,
+        "--direction",
+        "upstream",
+    ]);
+    assert_success(&impact, "impact audit.trace");
+    let stdout = String::from_utf8_lossy(&impact.stdout);
+    assert!(
+        stdout.contains("ID: Function:db/schema.sql:audit.trace") && stdout.contains("helper"),
+        "{stdout}"
+    );
+    let missing = repo.explorer(&["context", "other.trace", "--repo", path]);
+    assert!(!missing.status.success());
+}
+
+#[test]
+fn indexed_shell_function_is_not_duplicated_by_live_fallback() {
+    let repo = TestRepo::new("indexed-shell-no-duplicate");
+    fs::write(
+        repo.path().join("setup.sh"),
+        "multi_sh() {\n  echo ready\n}\n",
+    )
+    .unwrap();
+    let path = repo.path().to_str().unwrap();
+    assert_success(&repo.explorer(&["analyze", path]), "analyze");
+    let output = repo.explorer(&["query", "multi_sh", "--repo", path, "--compact"]);
+    assert_success(&output, "query indexed shell function");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let matches: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.contains("[Function") && line.contains("multi_sh"))
+        .collect();
+    assert_eq!(matches.len(), 1, "duplicate shell declaration: {stdout}");
+    assert!(matches[0].contains("setup.sh:1-3"), "{stdout}");
+
+    // A shell script added after indexing still needs the live fallback.
+    fs::write(repo.path().join("late.sh"), "late_shell() { :; }\n").unwrap();
+    let output = repo.explorer(&["query", "late_shell", "--repo", path, "--compact"]);
+    assert_success(&output, "query newly added shell function");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("late.sh:1-1") && stdout.contains("late_shell"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn query_finds_shell_functions_without_executing_script() {
     let repo = TestRepo::new("shell-declarations");
     fs::write(

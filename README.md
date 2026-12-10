@@ -24,7 +24,11 @@ non résolues doivent être vérifiés dans le code.
 
 ## Langages pris en charge
 
-Quatorze langages sont analysés par tree-sitter : Python, JavaScript, TypeScript
+Bash (`.sh`, `.bash`), Scala (`.scala`, `.sc`) et SQL (`.sql`) sont activés par défaut via les options Cargo indépendantes `bash`, `scala` et `sql` de `code-explorer-ingest`. Les appels de ces trois langages ne sont résolus qu’à l’intérieur d’un même fichier. En Scala, les appels avec receveur sont laissés sans cible, et un appel situé dans une classe dont un parent n’est pas défini une seule fois dans le fichier (type de bibliothèque, classe anonyme d’un type externe) reste sans arête. En SQL, chaque instruction est analysée séparément. Une fonction sans clause `RETURNS` (paramètres `OUT`) n’est pas indexée ; les appels d’un corps que la grammaire ne comprend pas, notamment dans les blocs PL/pgSQL `IF`, sont perdus ; un appel hors fonction dans une instruction en erreur est ignoré. Un appel qualifié exige une définition avec le même schéma ; un appel sans schéma ne vise qu’une définition unique sans schéma ou dans `public`, sans lecture de `search_path`. Les procédures, les tables à nom qualifié, le `DELIMITER` de MySQL et les dialectes tels que T-SQL restent hors de la couverture vérifiée. Sur le corpus de régression PL/pgSQL de PostgreSQL 17, 223 des 229 `CREATE FUNCTION` sont indexés.
+
+HCL/Terraform (`.tf`, `.tfvars`, `.hcl`) est activé par défaut via l’option Cargo `hcl`. Les blocs statiques de premier niveau, dont les ressources, sources de données, modules, variables, sorties et valeurs `locals`, sont indexés ; les blocs imbriqués ne deviennent pas des ressources. Les affectations isolées dans les fichiers `.tfvars` ne sont pas encore des symboles. Les références et dépendances Terraform ne sont ni évaluées ni reliées.
+
+La mesure historique ci-dessous porte sur quatorze langages analysés par tree-sitter : Python, JavaScript, TypeScript
 (et TSX), Java, Kotlin, Go, Rust, C, C++, C#, PHP, Ruby, Swift et Razor
 (`.cshtml`, `.razor`). Mesure du 22 novembre 2026 sur des dépôts de deux fichiers
 (une fonction définie dans l’un, appelée depuis l’autre), binaire Linux de cette
@@ -302,6 +306,23 @@ littéral. Pour les relations (`createDossier` → méthode `create`), utiliser
 en l'absence de résultat, le texte littéral (sensible à la casse) dans les fichiers
 indexés lisibles de 1 Mio au plus. Il renvoie fichier, ligne et extrait ; les
 fichiers non indexés et sensibles ne sont pas parcourus.
+
+En recherche lexicale, si chaque terme nomme une déclaration indexée du projet
+(`Config Schema`), la CLI `query` et l'outil MCP `query` peuvent les remonter
+devant les fichiers. Une déclaration du projet dont le nom couvre tous les
+termes maintient le classement habituel. Ainsi, `computeV2Sha256` couvre
+`v2 sha256` grâce à ses parties consécutives et dans l'ordre, et `render_engines`
+couvre le singulier `render engine`.
+
+Par défaut, cette remontée s'applique aux seules déclarations du projet. Si
+`Schema` existe uniquement dans `vendor/`, il reste consultable à son rang
+habituel. L'option CLI `--include-third-party` admet le code tiers dans la règle.
+La décision porte sur toutes les correspondances lexicales de ces requêtes, ce
+qui donne la même première page avec et sans `offset` dans chaque interface.
+En MCP, `group_by_process: false` renvoie une liste à plat fondée sur l'index
+chargé. La CLI ajoute des correspondances lues dans les sources, regroupe les
+résultats pour une recherche de fichiers et privilégie ceux du projet à
+priorité de nom égale.
 
 Le [banc des appelants Go](docs/bench/ollama-callers.md) fournit un corpus épinglé,
 un oracle et les commandes de comptage. Le [résultat versionné](docs/bench/ollama-callers-results.json)

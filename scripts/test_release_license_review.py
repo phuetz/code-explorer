@@ -298,13 +298,24 @@ class LicenseReview(unittest.TestCase):
         component = next(c for c in inventory['components']
                          if c['ecosystem'] == 'cargo' and c['name'] == 'tree-sitter')
         documents = {d['source']: d for d in component['documents']}
-        own = 'https://raw.githubusercontent.com/tree-sitter/tree-sitter/5e8760bf462ce7b19b3d2396d5b7860f3906a297/LICENSE'
+        self.assertEqual(component['version'], '0.25.10')
+        self.assertEqual(component['source_revision'], 'da6fe9beb4f7f67beb75914ca8e0d48ae48d6406')
+        own = 'https://raw.githubusercontent.com/tree-sitter/tree-sitter/da6fe9beb4f7f67beb75914ca8e0d48ae48d6406/LICENSE'
         self.assertIn(own, documents)
-        self.assertIn('crate:tree-sitter@0.24.7/src/unicode/LICENSE', documents)
+        self.assertIn('crate:tree-sitter@0.25.10/src/unicode/LICENSE', documents)
         notices = (ROOT / 'THIRD-PARTY-NOTICES').read_text(encoding='utf-8')
         text = notices.split(f'===== TEXT {documents[own]["sha256"]}\n', 1)[1].split('\n===== TEXT ', 1)[0]
         self.assertIn('Permission is hereby granted, free of charge', text)
         self.assertIn('Max Brunsfeld', text)
+
+    def test_hcl_grammar_keeps_both_apache_and_tree_sitter_notices(self):
+        inventory = json.loads((ROOT / 'licenses/inventory.json').read_text(encoding='utf-8'))
+        component = next(c for c in inventory['components']
+                         if c['ecosystem'] == 'vendored' and c['name'] == 'tree-sitter-hcl')
+        self.assertEqual(component['license'], 'Apache-2.0')
+        sources = {document['source'] for document in component['documents']}
+        self.assertIn('vendor/tree-sitter-hcl/LICENSE', sources)
+        self.assertIn('vendor/tree-sitter-hcl/LICENSE.tree-sitter', sources)
 
     def test_four_omitted_attributions_are_in_the_generated_inventory(self):
         inventory = json.loads((ROOT / 'licenses/inventory.json').read_text(encoding='utf-8'))
