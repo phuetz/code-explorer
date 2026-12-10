@@ -78,14 +78,16 @@ pub fn run(target: &str, path: Option<&str>, depth: usize, json: bool) -> Result
 
     // Seed: include child methods via HasMethod so BFS can follow their Calls edges.
     // For Controllers, also seed from the sibling Class node (which carries HasMethod edges).
-    if matches!(
-        start_node.label,
-        NodeLabel::Class
-            | NodeLabel::Service
-            | NodeLabel::Interface
-            | NodeLabel::Struct
-            | NodeLabel::Controller
-    ) {
+    if depth > 0
+        && matches!(
+            start_node.label,
+            NodeLabel::Class
+                | NodeLabel::Service
+                | NodeLabel::Interface
+                | NodeLabel::Struct
+                | NodeLabel::Controller
+        )
+    {
         // For Controllers, find the sibling Class node (same name, same file)
         let seed_source_ids: Vec<String> = if start_node.label == NodeLabel::Controller {
             let mut ids = vec![start_node.id.clone()];

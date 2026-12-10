@@ -255,7 +255,7 @@ enum Commands {
         /// Repository name or path.
         #[arg(short, long)]
         repo: Option<String>,
-        /// Embedding dimension (default 384 for MiniLM-L6-v2).
+        /// Embedding dimension, from 1 to 65536 (default 384 for MiniLM-L6-v2).
         #[arg(long, default_value = "384")]
         dim: usize,
         /// Batch size for inference.

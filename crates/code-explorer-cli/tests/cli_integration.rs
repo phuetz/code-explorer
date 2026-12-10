@@ -4480,3 +4480,40 @@ fn offset_pages_cover_more_than_5000_results_with_vendored_files() {
         60
     );
 }
+
+#[test]
+fn trace_files_zero_depth_does_not_seed_class_members() {
+    let repo = TestRepo::new("trace-depth-zero");
+    fs::write(
+        repo.path().join("src/hello.ts"),
+        "export class Hello { greet() { return 1; } }\n",
+    )
+    .unwrap();
+    let repo_arg = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo_arg, "--skip-git", "--no-docs"]),
+        "analyze trace fixture",
+    );
+    let trace = |depth: &str| {
+        repo.explorer(&[
+            "trace-files",
+            "Hello",
+            "--path",
+            repo_arg,
+            "--depth",
+            depth,
+            "--json",
+        ])
+    };
+    let zero = trace("0");
+    assert_success(&zero, "trace depth zero");
+    let stdout = String::from_utf8_lossy(&zero.stdout);
+    assert!(stdout.contains("Hello (Class)"));
+    assert!(
+        !stdout.contains("greet (Method)"),
+        "depth 0 must exclude greet (Method); got: {stdout}"
+    );
+    let one = trace("1");
+    assert_success(&one, "trace depth one");
+    assert!(String::from_utf8_lossy(&one.stdout).contains("greet (Method)"));
+}

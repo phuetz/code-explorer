@@ -19,6 +19,10 @@ use code_explorer_search::embeddings::{
 
 use super::model_fetch;
 
+// Generous upper bound for custom embedding models; also prevents a failed
+// model load from allocating an unbounded fallback vector.
+const MAX_EMBEDDING_DIM: usize = 65_536;
+
 /// Labels we generate embeddings for — same symbols the FTS indexes plus
 /// DocChunk (GraphRAG). We skip File/Folder/raw structural nodes that BM25
 /// name-indexes but that have no meaningful textual content for embedding.
@@ -54,6 +58,15 @@ pub async fn run(
     if fetch_model {
         return tokio::task::spawn_blocking(model_fetch::fetch_default).await?;
     }
+    if !(1..=MAX_EMBEDDING_DIM).contains(&dim) {
+        return Err(anyhow!("--dim must be between 1 and {MAX_EMBEDDING_DIM}"));
+    }
+    if batch == 0 {
+        return Err(anyhow!("--batch must be greater than zero"));
+    }
+    let progress_interval = batch
+        .checked_mul(10)
+        .ok_or_else(|| anyhow!("--batch is too large"))?;
 
     let model_path = match model {
         Some(path) => PathBuf::from(path),
@@ -135,7 +148,7 @@ pub async fn run(
     let mut entries: Vec<(String, Vec<f32>)> = Vec::with_capacity(tasks.len());
     let mut offset = 0;
     while offset < tasks.len() {
-        let end = (offset + batch).min(tasks.len());
+        let end = offset.saturating_add(batch).min(tasks.len());
         let texts: Vec<String> = tasks[offset..end].iter().map(|(_, t)| t.clone()).collect();
         let vecs = generate_embeddings(&texts, &cfg);
         if vecs.len() != texts.len() {
@@ -161,7 +174,7 @@ pub async fn run(
             entries.push((tasks[offset + i].0.clone(), v));
         }
         offset = end;
-        if offset % (batch * 10) == 0 || offset == tasks.len() {
+        if offset % progress_interval == 0 || offset == tasks.len() {
             println!(
                 "  {} / {} ({}s elapsed)",
                 offset,
