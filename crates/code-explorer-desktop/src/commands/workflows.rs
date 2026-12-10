@@ -447,7 +447,7 @@ fn interpolate_params(params: &serde_json::Value, runs: &[StepRun]) -> serde_jso
                 let after_open = &rest[pos + 2..];
                 if let Some(end) = after_open.find("}}") {
                     let token = &after_open[..end];
-                    out.push_str(&resolve_token(token.trim(), runs));
+                    out.push_str(&resolve_token(token, runs));
                     rest = &after_open[end + 2..];
                 } else {
                     out.push_str("{{");
@@ -460,7 +460,8 @@ fn interpolate_params(params: &serde_json::Value, runs: &[StepRun]) -> serde_jso
         }
         out
     }
-    fn resolve_token(token: &str, runs: &[StepRun]) -> String {
+    fn resolve_token(original: &str, runs: &[StepRun]) -> String {
+        let token = original.trim();
         // Expected: "step_N.text" or "step_N.json.<path>"
         let mut parts = token.splitn(2, '.');
         let step_part = parts.next().unwrap_or("");
@@ -470,7 +471,7 @@ fn interpolate_params(params: &serde_json::Value, runs: &[StepRun]) -> serde_jso
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         if n == 0 || n > runs.len() {
-            return format!("{{{{{token}}}}}"); // leave unresolved
+            return format!("{{{{{original}}}}}"); // leave unresolved
         }
         let r = &runs[n - 1];
         if rest == "text" || rest.is_empty() {
@@ -504,6 +505,7 @@ fn interpolate_params(params: &serde_json::Value, runs: &[StepRun]) -> serde_jso
                 }
             }
             return match cursor {
+                serde_json::Value::Null => String::new(),
                 serde_json::Value::String(s) => s,
                 other => other.to_string(),
             };
@@ -579,6 +581,63 @@ mod tests {
     #[test]
     fn test_workflow_path_rejects_all_unsafe() {
         assert!(workflow_path("/tmp/x", "@@@@").is_err());
+    }
+
+    fn json_run(value: Option<serde_json::Value>) -> StepRun {
+        StepRun {
+            step_id: "s1".into(),
+            label: "step_1".into(),
+            kind: "cypher".into(),
+            status: "ok".into(),
+            duration_ms: 1,
+            text: "ready".into(),
+            json: value,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn test_interpolation_missing_json_path_is_empty() {
+        let runs = vec![json_run(Some(serde_json::json!({"nested": {}})))];
+        let input = serde_json::json!({"path": "{{step_1.json.nested.absent}}"});
+        assert_eq!(interpolate_params(&input, &runs)["path"], "");
+    }
+
+    #[test]
+    fn test_interpolation_explicit_json_null_is_empty() {
+        let runs = vec![json_run(Some(serde_json::json!({"value": null})))];
+        let input = serde_json::json!({"path": "{{step_1.json.value}}"});
+        assert_eq!(interpolate_params(&input, &runs)["path"], "");
+    }
+
+    #[test]
+    fn test_interpolation_unresolved_preserves_original_spaces() {
+        let input = serde_json::json!({"query": "before {{ step_9.text }} after"});
+        assert_eq!(
+            interpolate_params(&input, &[])["query"],
+            "before {{ step_9.text }} after"
+        );
+    }
+
+    #[test]
+    fn test_interpolation_keeps_explicit_false_zero_and_empty() {
+        let runs = vec![json_run(Some(
+            serde_json::json!({"f": false, "n": 0, "s": ""}),
+        ))];
+        let input = serde_json::json!([
+            "{{step_1.json.f}}",
+            "{{step_1.json.n}}",
+            "{{step_1.json.s}}"
+        ]);
+        assert_eq!(
+            interpolate_params(&input, &runs),
+            serde_json::json!(["false", "0", ""])
+        );
+        let no_json = vec![json_run(None)];
+        assert_eq!(
+            interpolate_params(&serde_json::json!("{{step_1.json.any}}"), &no_json),
+            ""
+        );
     }
 
     #[test]
