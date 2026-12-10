@@ -271,12 +271,10 @@ fn truncate(s: &str, max: usize) -> String {
     if t.len() <= max {
         t.to_string()
     } else {
-        let end = t
-            .char_indices()
-            .take_while(|(i, _)| *i < max)
-            .last()
-            .map(|(i, c)| i + c.len_utf8())
-            .unwrap_or(0);
+        let mut end = max;
+        while !t.is_char_boundary(end) {
+            end -= 1;
+        }
         format!("{}…", &t[..end])
     }
 }
@@ -306,6 +304,28 @@ fn apply(repo: &std::path::Path, edits: &[RenameEdit]) -> std::io::Result<serde_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_rename_utf8_byte_limit_boundaries() {
+        assert_eq!(truncate("abcde", 3), "abc…");
+        assert_eq!(truncate("éz", 0), "…");
+        assert_eq!(truncate("abcdéz", 6), "abcdé…");
+    }
+
+    #[test]
+    fn test_rename_utf8_byte_limit_accent() {
+        assert_eq!(truncate("abcdéz", 5), "abcd…");
+    }
+
+    #[test]
+    fn test_rename_utf8_byte_limit_cjk() {
+        assert_eq!(truncate("abcd世z", 5), "abcd…");
+    }
+
+    #[test]
+    fn test_rename_utf8_byte_limit_emoji() {
+        assert_eq!(truncate("abcd😀z", 5), "abcd…");
+    }
 
     #[test]
     fn test_truncate_short() {

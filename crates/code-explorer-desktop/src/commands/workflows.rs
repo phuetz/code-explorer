@@ -381,12 +381,10 @@ fn run_read_file(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(8000) as usize;
             let text = if content.len() > limit {
-                let boundary = content
-                    .char_indices()
-                    .take_while(|(i, _)| *i < limit)
-                    .last()
-                    .map(|(i, c)| i + c.len_utf8())
-                    .unwrap_or(0);
+                let mut boundary = limit;
+                while !content.is_char_boundary(boundary) {
+                    boundary -= 1;
+                }
                 format!("{}…\n[truncated to {limit} bytes]", &content[..boundary])
             } else {
                 content
@@ -534,6 +532,43 @@ fn interpolate_params(params: &serde_json::Value, runs: &[StepRun]) -> serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_read_file_utf8_byte_limit(content: &str, limit: u64, prefix: &str) {
+        let repo = tempfile::Builder::new()
+            .prefix("workflow-byte-limit-")
+            .disable_cleanup(true)
+            .tempdir()
+            .unwrap();
+        std::fs::write(repo.path().join("source.txt"), content).unwrap();
+        let (text, _, error) = run_read_file(
+            repo.path(),
+            &serde_json::json!({"path": "source.txt", "maxBytes": limit}),
+        );
+        assert_eq!(error, None);
+        assert_eq!(text, format!("{prefix}…\n[truncated to {limit} bytes]"));
+    }
+
+    #[test]
+    fn test_read_file_utf8_byte_limit_boundaries() {
+        assert_read_file_utf8_byte_limit("abcde", 3, "abc");
+        assert_read_file_utf8_byte_limit("éz", 0, "");
+        assert_read_file_utf8_byte_limit("abcdéz", 6, "abcdé");
+    }
+
+    #[test]
+    fn test_read_file_utf8_byte_limit_accent() {
+        assert_read_file_utf8_byte_limit("abcdéz", 5, "abcd");
+    }
+
+    #[test]
+    fn test_read_file_utf8_byte_limit_cjk() {
+        assert_read_file_utf8_byte_limit("abcd世z", 5, "abcd");
+    }
+
+    #[test]
+    fn test_read_file_utf8_byte_limit_emoji() {
+        assert_read_file_utf8_byte_limit("abcd😀z", 5, "abcd");
+    }
 
     #[test]
     fn test_workflow_path_strips_unsafe_chars() {
