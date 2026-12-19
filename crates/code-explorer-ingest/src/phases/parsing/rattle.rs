@@ -94,10 +94,13 @@ pub(super) fn post_parse(
     let file_node_id = generate_id("File", &file.path);
     let content = file.content.as_bytes();
 
-    // Map (1-based start_line, simple_name) and byte offsets to emitted Function nodes.
+    // Map (1-based start_line, simple_name) and simple_name to emitted type/impl nodes.
     let mut fn_by_byte: HashMap<usize, (String, String)> = HashMap::new();
     let mut type_by_line_name: HashMap<(u32, String), (String, String)> = HashMap::new();
+    let mut type_by_name: HashMap<String, (String, String)> = HashMap::new();
+    let mut existing_node_ids: HashSet<String> = HashSet::with_capacity(nodes.len());
     for node in nodes.iter() {
+        existing_node_ids.insert(node.id.clone());
         if let Some(line) = node.properties.start_line {
             if matches!(
                 node.label,
@@ -108,6 +111,14 @@ pub(super) fn post_parse(
                     (node.id.clone(), node.properties.name.clone()),
                 );
             }
+        }
+        if matches!(
+            node.label,
+            NodeLabel::Struct | NodeLabel::Enum | NodeLabel::Trait
+        ) {
+            type_by_name
+                .entry(node.properties.name.clone())
+                .or_insert_with(|| (node.id.clone(), node.properties.name.clone()));
         }
     }
 
@@ -120,15 +131,37 @@ pub(super) fn post_parse(
                     name_node.utf8_text(content),
                     super::rust::function_id(name_node, &file.path, content),
                 ) {
-                    // Only attach to functions actually emitted into `nodes` (bodyless trait
-                    // signatures are not emitted as Function nodes).
-                    if nodes.iter().any(|n| n.id == fn_id) {
+                    if existing_node_ids.contains(&fn_id) {
                         let owner_prefix = fn_owner_prefix(name_node, content);
                         let display = match owner_prefix {
                             Some(owner) => format!("{owner}.{name}"),
                             None => name.to_string(),
                         };
                         fn_by_byte.insert(name_node.start_byte(), (fn_id, display));
+                    } else if node.kind() == "function_signature_item" {
+                        // Bodyless trait method signatures are not emitted as Function nodes
+                        // (matching Rust behavior); attach their contracts to the enclosing Trait.
+                        if let Some(trait_node) = node
+                            .parent()
+                            .filter(|p| p.kind() == "declaration_list")
+                            .and_then(|p| p.parent())
+                            .filter(|p| p.kind() == "trait_item")
+                        {
+                            if let Some(trait_name_node) = trait_node.child_by_field_name("name") {
+                                if let Ok(trait_name) = trait_name_node.utf8_text(content) {
+                                    let trait_line = trait_name_node.start_position().row as u32 + 1;
+                                    let owner = type_by_line_name
+                                        .get(&(trait_line, trait_name.to_string()))
+                                        .or_else(|| type_by_name.get(trait_name));
+                                    if let Some((trait_id, _)) = owner {
+                                        fn_by_byte.insert(
+                                            name_node.start_byte(),
+                                            (trait_id.clone(), format!("{trait_name}.{name}")),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -152,7 +185,8 @@ pub(super) fn post_parse(
                 }
             }
             ContractOwner::Enclosing { byte } => {
-                if let Some((id, name)) = find_enclosing_type(root, byte, content, &type_by_line_name)
+                if let Some((id, name)) =
+                    find_enclosing_type(root, byte, content, &type_by_line_name, &type_by_name)
                 {
                     (Some(id), Some(name), "rattle_ghost")
                 } else {
@@ -250,37 +284,61 @@ fn fn_owner_prefix<'a>(name_node: tree_sitter::Node, content: &'a [u8]) -> Optio
     }
 }
 
+fn unwrap_type_base_name<'a>(
+    mut node: Option<tree_sitter::Node<'a>>,
+    content: &'a [u8],
+) -> Option<(tree_sitter::Node<'a>, &'a str)> {
+    while let Some(current) = node {
+        match current.kind() {
+            "generic_type" => node = current.child_by_field_name("type"),
+            "scoped_type_identifier" => node = current.child_by_field_name("name"),
+            _ => return current.utf8_text(content).ok().map(|name| (current, name)),
+        }
+    }
+    None
+}
+
 fn find_enclosing_type(
     root: tree_sitter::Node,
     byte: usize,
     content: &[u8],
     type_by_line_name: &HashMap<(u32, String), (String, String)>,
+    type_by_name: &HashMap<String, (String, String)>,
 ) -> Option<(String, String)> {
     let mut node = root;
     let mut best: Option<(String, String)> = None;
     loop {
-        if matches!(
-            node.kind(),
-            "struct_item" | "enum_item" | "trait_item" | "impl_item"
-        ) {
-            let name_node = match node.kind() {
-                "impl_item" => node.child_by_field_name("type").map(|ty| {
-                    if ty.kind() == "generic_type" {
-                        ty.child_by_field_name("type").unwrap_or(ty)
-                    } else {
-                        ty
-                    }
-                }),
-                _ => node.child_by_field_name("name"),
-            };
-            if let Some(nn) = name_node {
-                if let Ok(name) = nn.utf8_text(content) {
-                    let line = nn.start_position().row as u32 + 1;
-                    if let Some(hit) = type_by_line_name.get(&(line, name.to_string())) {
-                        best = Some(hit.clone());
+        match node.kind() {
+            "struct_item" | "enum_item" | "trait_item" => {
+                if let Some(nn) = node.child_by_field_name("name") {
+                    if let Ok(name) = nn.utf8_text(content) {
+                        let line = nn.start_position().row as u32 + 1;
+                        if let Some(hit) = type_by_line_name
+                            .get(&(line, name.to_string()))
+                            .or_else(|| type_by_name.get(name))
+                        {
+                            best = Some(hit.clone());
+                        }
                     }
                 }
             }
+            "impl_item" => {
+                let target_hit = unwrap_type_base_name(node.child_by_field_name("type"), content)
+                    .and_then(|(nn, name)| {
+                        let line = nn.start_position().row as u32 + 1;
+                        type_by_line_name
+                            .get(&(line, name.to_string()))
+                            .or_else(|| type_by_name.get(name))
+                    });
+                let trait_hit = || {
+                    unwrap_type_base_name(node.child_by_field_name("trait"), content)
+                        .and_then(|(_, trait_name)| type_by_name.get(trait_name))
+                };
+                if let Some(hit) = target_hit.or_else(trait_hit) {
+                    best = Some(hit.clone());
+                }
+            }
+            _ => {}
         }
         let mut cursor = node.walk();
         let next = node
@@ -483,6 +541,40 @@ impl<'a> Scanner<'a> {
                             }
                             self.pos = end;
                         }
+                        "let" => {
+                            let after = skip_ws_and_comments(self.bytes, end);
+                            if peek_word(self.src, self.bytes, after) == Some("pin") {
+                                let pin_end = after + 3;
+                                let after_pin = skip_ws_and_comments(self.bytes, pin_end);
+                                if after_pin < self.bytes.len()
+                                    && is_ident_start(self.bytes[after_pin])
+                                {
+                                    self.blank_range(after, pin_end);
+                                }
+                            }
+                            self.pos = end;
+                        }
+                        "async" => {
+                            let mut after = skip_ws_and_comments(self.bytes, end);
+                            if peek_word(self.src, self.bytes, after) == Some("move") {
+                                after = skip_ws_and_comments(self.bytes, after + 4);
+                            }
+                            if peek_word(self.src, self.bytes, after) != Some("fn")
+                                && self.at_clause(after)
+                            {
+                                let mut p = after;
+                                let mut consumed = false;
+                                while let Some(next) = self.try_consume_clause(p, None) {
+                                    consumed = true;
+                                    p = skip_ws_and_comments(self.bytes, next);
+                                }
+                                if consumed {
+                                    self.pos = p;
+                                    continue;
+                                }
+                            }
+                            self.pos = end;
+                        }
                         "fn" => {
                             self.pos = end;
                             self.handle_fn_header();
@@ -519,9 +611,11 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Blank `pin` in `&pin mut`, `&pin const`, `&'a pin mut`, `&'a pin const`.
-    fn handle_borrow_pin(&mut self) {
-        let mut p = skip_ws_and_comments(self.bytes, self.pos + 1);
+    /// Blank `pin` in `&pin mut`, `&'a pin mut`, and blank `pin const` in
+    /// `&pin const`, `&'a pin const` (since Rust has no `&const T`) starting
+    /// at `amp_pos`, returning the byte index right after the blanked modifier.
+    fn blank_borrow_pin_at(&mut self, amp_pos: usize) -> Option<usize> {
+        let mut p = skip_ws_and_comments(self.bytes, amp_pos + 1);
         // Optional lifetime `'ident`
         if p < self.bytes.len() && self.bytes[p] == b'\'' {
             let lt_start = p + 1;
@@ -534,14 +628,83 @@ impl<'a> Scanner<'a> {
             if word == "pin" {
                 let pin_end = p + 3;
                 let after = skip_ws_and_comments(self.bytes, pin_end);
-                if matches!(peek_word(self.src, self.bytes, after), Some("mut" | "const")) {
-                    self.blank_range(p, pin_end);
-                    self.pos = after;
-                    return;
+                match peek_word(self.src, self.bytes, after) {
+                    Some("mut") => {
+                        self.blank_range(p, pin_end);
+                        return Some(after);
+                    }
+                    Some("const") => {
+                        let const_end = after + 5;
+                        self.blank_range(p, const_end);
+                        return Some(const_end);
+                    }
+                    _ => {}
                 }
             }
         }
-        self.pos += 1;
+        None
+    }
+
+    /// Blank `pin` in `&pin mut`, `&pin const`, `&'a pin mut`, `&'a pin const`.
+    fn handle_borrow_pin(&mut self) {
+        if let Some(after) = self.blank_borrow_pin_at(self.pos) {
+            self.pos = after;
+        } else {
+            self.pos += 1;
+        }
+    }
+
+    /// Blank `pin` modifiers on function/closure parameters and receivers:
+    /// `&pin mut self`, `&'a pin const self`, `pin self`, `pin mut self`, `pin x: T`.
+    /// Leaves ordinary parameter names (`pin: u8`, `pin,`) untouched.
+    fn sanitize_fn_params(&mut self, start: usize, end: usize) {
+        let mut q = start;
+        let limit = end.min(self.bytes.len());
+        while q < limit {
+            if let Some(next) = skip_comment_or_literal(self.bytes, q) {
+                q = next;
+                continue;
+            }
+            if self.bytes[q] == b'&' {
+                if let Some(after) = self.blank_borrow_pin_at(q) {
+                    q = after;
+                    continue;
+                }
+                q += 1;
+                continue;
+            }
+            if is_ident_start(self.bytes[q]) {
+                let word_end = scan_ident_end(self.bytes, q);
+                if &self.src[q..word_end] == "pin" {
+                    let after = skip_ws_and_comments(self.bytes, word_end);
+                    if after < limit && is_ident_start(self.bytes[after]) {
+                        self.blank_range(q, word_end);
+                    }
+                }
+                q = word_end;
+                continue;
+            }
+            q += 1;
+        }
+    }
+
+    /// Blank `pin` inside `&pin mut T` / `&'a pin const T` within a type range.
+    fn sanitize_borrow_pins_in_range(&mut self, start: usize, end: usize) {
+        let mut q = start;
+        let limit = end.min(self.bytes.len());
+        while q < limit {
+            if let Some(next) = skip_comment_or_literal(self.bytes, q) {
+                q = next;
+                continue;
+            }
+            if self.bytes[q] == b'&' {
+                if let Some(after) = self.blank_borrow_pin_at(q) {
+                    q = after;
+                    continue;
+                }
+            }
+            q += 1;
+        }
     }
 
     /// Check if `pin` inside a struct body is a field modifier (`pin x: T` or `pin T`).
@@ -779,12 +942,14 @@ impl<'a> Scanner<'a> {
         let Some(after_params) = skip_balanced(self.bytes, p, b'(', b')') else {
             return;
         };
+        self.sanitize_fn_params(p + 1, after_params.saturating_sub(1));
         p = skip_ws_and_comments(self.bytes, after_params);
 
         // Optional return type `-> ...`
         if p + 1 < self.bytes.len() && self.bytes[p] == b'-' && self.bytes[p + 1] == b'>' {
-            p = skip_ws_and_comments(self.bytes, p + 2);
-            p = self.skip_type_or_where(p);
+            let ret_start = skip_ws_and_comments(self.bytes, p + 2);
+            p = self.skip_type_or_where(ret_start);
+            self.sanitize_borrow_pins_in_range(ret_start, p);
         }
 
         // Optional `where ...` clause (blank `logic l` and `l >= expr` predicates;
@@ -1011,10 +1176,13 @@ impl<'a> Scanner<'a> {
         p
     }
 
-    /// Best-effort handling of closure contract clauses:
-    /// `|params| -> RetType requires { ... } { body }`.
+    /// Best-effort handling of closure contract clauses, with or without `-> RetType`:
+    /// `|params| -> RetType requires { ... } { body }` and
+    /// `|| requires { ... } ensures { ... } { body }`.
     fn handle_closure_clauses(&mut self) -> bool {
-        let mut p = self.pos + 1;
+        let param_start = self.pos + 1;
+        let mut p = param_start;
+        let mut param_end = None;
         // Require matching `|` on the same logical closure header without hitting `;` or `{`.
         while p < self.bytes.len() {
             if let Some(next) = skip_comment_or_literal(self.bytes, p) {
@@ -1023,6 +1191,7 @@ impl<'a> Scanner<'a> {
             }
             match self.bytes[p] {
                 b'|' => {
+                    param_end = Some(p);
                     p += 1;
                     break;
                 }
@@ -1034,17 +1203,30 @@ impl<'a> Scanner<'a> {
                 _ => p += 1,
             }
         }
-        p = skip_ws_and_comments(self.bytes, p);
-        if p + 1 >= self.bytes.len() || self.bytes[p] != b'-' || self.bytes[p + 1] != b'>' {
+        let Some(param_end) = param_end else {
             return false;
+        };
+        p = skip_ws_and_comments(self.bytes, p);
+        let mut ret_range = None;
+        if p + 1 < self.bytes.len() && self.bytes[p] == b'-' && self.bytes[p + 1] == b'>' {
+            let ret_start = skip_ws_and_comments(self.bytes, p + 2);
+            p = self.skip_type_or_where(ret_start);
+            ret_range = Some((ret_start, p));
         }
-        p = skip_ws_and_comments(self.bytes, p + 2);
-        p = self.skip_type_or_where(p);
         if !self.at_clause(p) {
             return false;
         }
+        let mut consumed = false;
         while let Some(next) = self.try_consume_clause(p, None) {
+            consumed = true;
             p = skip_ws_and_comments(self.bytes, next);
+        }
+        if !consumed {
+            return false;
+        }
+        self.sanitize_fn_params(param_start, param_end);
+        if let Some((ret_start, ret_end)) = ret_range {
+            self.sanitize_borrow_pins_in_range(ret_start, ret_end);
         }
         self.pos = p;
         true
@@ -1687,6 +1869,79 @@ pub fn literal() -> &'static str {
         assert_layout_preserved(src, &prep.sanitized);
         assert_eq!(prep.sanitized, src);
         assert!(prep.contracts.is_empty());
+    }
+
+    #[test]
+    fn handles_pin_params_returns_let_and_untyped_closures_and_async_blocks() {
+        let src = r#"
+pub struct Pause {
+    is_over: bool,
+}
+
+impl Pause {
+    fn poll(&pin mut self, _ctx: &'a pin const u8) -> &pin mut bool {
+        let pin mut local = self.is_over;
+        let _ = local;
+        &pin mut self.is_over
+    }
+
+    fn finish(pin self, pin x: u8, pin mut y: u8) {
+        let _ = (x, y);
+    }
+
+    fn keep(pin: u8) -> u8 {
+        pin
+    }
+}
+
+pub fn with_closures(a: bool, b: bool) -> u8 {
+    let f = ||
+        requires { a ≡ true }
+        ensures { result ≡ 1 }
+        total_if { true }
+    {
+        1
+    };
+    let g = |x: u8|
+        ensures { result ≡ x }
+    {
+        x
+    };
+    let _fut = async move
+        requires { a ≡ true }
+        ensures { result ≡ 2 }
+    {
+        2
+    };
+    if a || b {
+        f() + g(2)
+    } else {
+        0
+    }
+}
+"#;
+        let prep = prepare(src);
+        assert_layout_preserved(src, &prep.sanitized);
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(&prep.sanitized, None).unwrap();
+        assert!(
+            !tree.root_node().has_error(),
+            "unexpected parse error in:\n{}",
+            prep.sanitized
+        );
+        assert!(
+            prep.sanitized.contains("fn keep(pin: u8) -> u8 {\n        pin\n    }"),
+            "parameter named `pin` must remain intact:\n{}",
+            prep.sanitized
+        );
+        assert!(
+            prep.sanitized.contains("if a || b {"),
+            "logical OR `a || b` must remain intact:\n{}",
+            prep.sanitized
+        );
     }
 
     #[test]

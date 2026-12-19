@@ -1673,7 +1673,9 @@ pub(super) fn find_enclosing_method_id(
                         return Some(generate_id(label_str, &format!("{file_path}:{name}")));
                     }
                 }
-                if kind == "function_item" && file_path.ends_with(".rs") {
+                if kind == "function_item"
+                    && SupportedLanguage::from_filename(file_path).is_some_and(is_rust_family)
+                {
                     return rust::function_id(name_node, file_path, content);
                 }
                 let qualified = format!("{}:{}", file_path, method_name);

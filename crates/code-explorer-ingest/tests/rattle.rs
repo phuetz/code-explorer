@@ -319,6 +319,157 @@ pub fn after_broken() -> u8 {
 }
 
 #[tokio::test]
+async fn rattle_impl_method_calls_and_pin_closures_and_no_orphan_annotations() {
+    let files = [(
+        "src/lib.rt",
+        r#"pub trait Score {
+    ghost value: { Self → ℕ };
+    fn score(&self) -> u8
+        ensures { result ≡ value self.now };
+}
+
+pub trait Container {
+    ghost tag: { ℕ };
+}
+
+pub struct Card {
+    rank: u8,
+}
+
+pub struct Boxed<T> {
+    inner: T,
+}
+
+impl Score for Card {
+    ghost value = { λ it. it.rank };
+
+    fn score(&self) -> u8 {
+        self.rank
+    }
+}
+
+impl Score for (u64, u8) {
+    ghost value = { λ it. it.1 };
+
+    fn score(&self) -> u8 {
+        self.1
+    }
+}
+
+impl<T> Container for Boxed<T> {
+    ghost tag = { 1 };
+}
+
+pub struct Counter {
+    n: u8,
+}
+
+fn bump(x: u8) -> u8 {
+    x + 1
+}
+
+impl Counter {
+    pub fn go(&self, x: u8) -> u8 {
+        bump(x)
+    }
+
+    pub fn chain(&self, x: u8) -> u8 {
+        self.go(x)
+    }
+
+    pub fn poll(&pin mut self) -> u8 {
+        self.n
+    }
+
+    pub fn finish(pin self) {}
+}
+
+pub fn run_closure() -> u8 {
+    let c = Counter { n: 1 };
+    let call = |f: u8| f;
+    call({
+        let run = ||
+            requires { true }
+            ensures { result ≡ 2 }
+        {
+            bump(c.n)
+        };
+        run()
+    })
+}
+"#,
+    )];
+
+    let (_dir, graph) = analyze_files("impl-pin-closure-annotations", &files).await;
+
+    let file_id = code_explorer_core::id::generate_id("File", "src/lib.rt");
+    let go_id = code_explorer_core::id::generate_id("Function", "src/lib.rt:Counter.go");
+    let chain_id = code_explorer_core::id::generate_id("Function", "src/lib.rt:Counter.chain");
+    let bump_id = code_explorer_core::id::generate_id("Function", "src/lib.rt:bump");
+
+    // Verify internal impl method CALLS edges originate from the method, never from File.
+    assert!(
+        graph
+            .iter_relationships()
+            .any(|e| e.rel_type == RelationshipType::Calls
+                && e.source_id == go_id
+                && e.target_id == bump_id),
+        "expected CALLS Counter.go -> bump"
+    );
+    assert!(
+        graph
+            .iter_relationships()
+            .any(|e| e.rel_type == RelationshipType::Calls
+                && e.source_id == chain_id
+                && e.target_id == go_id),
+        "expected CALLS Counter.chain -> Counter.go"
+    );
+    assert!(
+        !graph
+            .iter_relationships()
+            .any(|e| e.rel_type == RelationshipType::Calls
+                && e.source_id == file_id
+                && (e.target_id == bump_id || e.target_id == go_id)),
+        "method calls must not be attributed to File node"
+    );
+
+    // Pin receivers parsed cleanly as functions on Counter.
+    assert!(has_symbol(&graph, "poll", NodeLabel::Function, "rattle"));
+    assert!(has_symbol(&graph, "finish", NodeLabel::Function, "rattle"));
+    assert!(has_edge(&graph, RelationshipType::HasMethod, "Counter", "poll"));
+    assert!(has_edge(&graph, RelationshipType::HasMethod, "Counter", "finish"));
+
+    // Call inside untyped closure with clauses resolves to run_closure -> bump.
+    assert!(
+        has_edge(&graph, RelationshipType::Calls, "run_closure", "bump"),
+        "expected CALLS run_closure -> bump inside untyped closure with contracts"
+    );
+
+    // Ghost declarations in `impl Trait for Type` / tuple / generic and bodyless trait method contracts.
+    assert!(has_symbol(&graph, "Card.ghost.value", NodeLabel::Annotation, "rattle"));
+    assert!(has_edge(&graph, RelationshipType::Decorates, "Card.ghost.value", "Card"));
+    assert!(has_symbol(&graph, "Score.ghost.value", NodeLabel::Annotation, "rattle"));
+    assert!(has_edge(&graph, RelationshipType::Decorates, "Score.ghost.value", "Score"));
+    assert!(has_symbol(&graph, "Boxed.ghost.tag", NodeLabel::Annotation, "rattle"));
+    assert!(has_edge(&graph, RelationshipType::Decorates, "Boxed.ghost.tag", "Boxed"));
+    assert!(has_symbol(&graph, "Score.score.ensures", NodeLabel::Annotation, "rattle"));
+    assert!(has_edge(&graph, RelationshipType::Decorates, "Score.score.ensures", "Score"));
+
+    // Zero orphan annotations.
+    let orphans: Vec<_> = graph
+        .iter_nodes()
+        .filter(|n| n.label == NodeLabel::Annotation)
+        .filter(|n| {
+            !graph
+                .iter_relationships()
+                .any(|e| e.rel_type == RelationshipType::Decorates && e.source_id == n.id)
+        })
+        .map(|n| n.properties.name.clone())
+        .collect();
+    assert!(orphans.is_empty(), "unexpected orphan annotations: {orphans:?}");
+}
+
+#[tokio::test]
 async fn rust_behavior_remains_unchanged() {
     let files = [
         (
@@ -333,6 +484,15 @@ pub struct Boxed {
 impl Boxed {
     pub fn new(value: u8) -> Self {
         Self { value }
+    }
+
+    pub fn go(&self, x: u8) -> u8 {
+        add(self.value, x)
+    }
+
+    pub fn chain(x: u8) -> u8 {
+        let item = Boxed::new(x);
+        item.go(1)
     }
 }
 
@@ -355,12 +515,34 @@ pub fn run(a: u8, b: u8) -> u8 {
 
     assert!(has_symbol(&graph, "Boxed", NodeLabel::Struct, "rust"));
     assert!(has_symbol(&graph, "new", NodeLabel::Function, "rust"));
+    assert!(has_symbol(&graph, "go", NodeLabel::Function, "rust"));
+    assert!(has_symbol(&graph, "chain", NodeLabel::Function, "rust"));
     assert!(has_symbol(&graph, "run", NodeLabel::Function, "rust"));
     assert!(has_symbol(&graph, "add", NodeLabel::Function, "rust"));
     assert!(has_edge(&graph, RelationshipType::HasMethod, "Boxed", "new"));
     assert!(has_edge(&graph, RelationshipType::Imports, "lib.rs", "math.rs"));
     assert!(has_edge(&graph, RelationshipType::Calls, "run", "add"));
     assert!(has_edge(&graph, RelationshipType::Calls, "run", "new"));
+    let go_id = code_explorer_core::id::generate_id("Function", "src/lib.rs:Boxed.go");
+    let chain_id = code_explorer_core::id::generate_id("Function", "src/lib.rs:Boxed.chain");
+    let new_id = code_explorer_core::id::generate_id("Function", "src/lib.rs:Boxed.new");
+    let add_id = code_explorer_core::id::generate_id("Function", "src/math.rs:add");
+    assert!(
+        graph
+            .iter_relationships()
+            .any(|e| e.rel_type == RelationshipType::Calls
+                && e.source_id == go_id
+                && e.target_id == add_id),
+        "expected Rust CALLS Boxed.go -> add"
+    );
+    assert!(
+        graph
+            .iter_relationships()
+            .any(|e| e.rel_type == RelationshipType::Calls
+                && e.source_id == chain_id
+                && e.target_id == new_id),
+        "expected Rust CALLS Boxed.chain -> Boxed.new"
+    );
     assert!(
         !graph
             .iter_nodes()

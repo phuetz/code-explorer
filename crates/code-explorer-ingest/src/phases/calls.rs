@@ -1059,7 +1059,9 @@ pub(crate) fn resolve_calls_prepared(
             continue;
         }
 
-        if call.file_path.ends_with(".rs") || call.file_path.ends_with(".rt") {
+        if SupportedLanguage::from_filename(&call.file_path)
+            .is_some_and(|l| matches!(l, SupportedLanguage::Rust | SupportedLanguage::Rattle))
+        {
             let content = rust_family_content(&call.file_path);
             let factory = extracted
                 .rust_factories
@@ -1132,7 +1134,9 @@ pub(crate) fn resolve_calls_prepared(
         // homonym. A bare type name (`S::build`, `Self::new`) is not a module
         // and keeps the historical same-file tier only — not import-scoped,
         // which used to tie `Vec::new()` to another file's `new`.
-        if call.file_path.ends_with(".rs") || call.file_path.ends_with(".rt") {
+        if SupportedLanguage::from_filename(&call.file_path)
+            .is_some_and(|l| matches!(l, SupportedLanguage::Rust | SupportedLanguage::Rattle))
+        {
             if let Some(qualifier) = call.receiver_name.as_deref().filter(|q| !q.is_empty()) {
                 let content = rust_family_content(&call.file_path);
                 match rust_ws.decide_at(
