@@ -942,6 +942,18 @@ pub(crate) fn resolve_calls_prepared(
         .iter()
         .map(|f| (f.path.as_str(), f.content.as_str()))
         .collect();
+    let rattle_sanitized: HashMap<String, String> = file_entries
+        .iter()
+        .filter(|f| f.path.ends_with(".rt"))
+        .map(|f| (f.path.clone(), super::parsing::rattle::sanitize(&f.content)))
+        .collect();
+    let rust_family_content = |path: &str| -> &str {
+        rattle_sanitized
+            .get(path)
+            .map(String::as_str)
+            .or_else(|| content_by_path.get(path).copied())
+            .unwrap_or("")
+    };
     let mut line_offsets: HashMap<String, Vec<usize>> = HashMap::new();
     // File texts stay on disk (`RustWorkspace` reads them once per file).
     // Copying every source into the workspace doubled the analyze heap.
@@ -1047,11 +1059,8 @@ pub(crate) fn resolve_calls_prepared(
             continue;
         }
 
-        if call.file_path.ends_with(".rs") {
-            let content = content_by_path
-                .get(call.file_path.as_str())
-                .copied()
-                .unwrap_or("");
+        if call.file_path.ends_with(".rs") || call.file_path.ends_with(".rt") {
+            let content = rust_family_content(&call.file_path);
             let factory = extracted
                 .rust_factories
                 .receivers
@@ -1123,12 +1132,9 @@ pub(crate) fn resolve_calls_prepared(
         // homonym. A bare type name (`S::build`, `Self::new`) is not a module
         // and keeps the historical same-file tier only — not import-scoped,
         // which used to tie `Vec::new()` to another file's `new`.
-        if call.file_path.ends_with(".rs") {
+        if call.file_path.ends_with(".rs") || call.file_path.ends_with(".rt") {
             if let Some(qualifier) = call.receiver_name.as_deref().filter(|q| !q.is_empty()) {
-                let content = content_by_path
-                    .get(call.file_path.as_str())
-                    .copied()
-                    .unwrap_or("");
+                let content = rust_family_content(&call.file_path);
                 match rust_ws.decide_at(
                     &call.file_path,
                     content,

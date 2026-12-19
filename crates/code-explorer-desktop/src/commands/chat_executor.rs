@@ -1346,6 +1346,7 @@ fn build_research_answer(sources: &[ChatSource], step_summaries: &[String]) -> S
 fn detect_lang_from_path(file_path: &str) -> &str {
     match file_path.rsplit('.').next() {
         Some("rs") => "rust",
+        Some("rt") => "rattle",
         Some("js" | "mjs" | "cjs") => "javascript",
         Some("ts" | "mts" | "cts") => "typescript",
         Some("tsx") => "tsx",

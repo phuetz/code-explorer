@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Prise en charge de Rattle (`.rt`) en réutilisant l’analyseur Rust sans nouvelle dépendance : prétraitement à offsets conservés pour les contrats (`requires`, `ensures`, `ghost`, `total_if`, `panics_only_if`, `canceled`, `always`, `spec`, `for "..."`), déclarations/champs `ghost`, `impl ... as Nom`, `asm fn`, `final fn`, `safe fn`/`safe static`, `pin`, `<level l>`, `logic`, bornes de niveau et `prove! { ... }` ; extraction des contrats en nœuds `Annotation` reliés par `DECORATES`. Les fichiers `.antt` et les expressions AnTT dans les contrats restent hors analyse.
+
 - HCL/Terraform est indexé à partir des blocs statiques de premier niveau ; les références ne sont pas résolues. Le runtime tree-sitter passe à 0.25.10 pour charger la grammaire HCL ABI 15.
 - L’indexation prend en charge Bash, Scala et SQL, avec résolution prudente des appels dans chaque fichier ; leurs grammaires peuvent être désactivées par options Cargo.
 - Le moteur Cypher en mémoire accepte les groupes parenthésés dans `WHERE`, y compris après `NOT` et dans les combinaisons avec `AND` et `OR`. La profondeur des groupes est limitée à 64 niveaux.

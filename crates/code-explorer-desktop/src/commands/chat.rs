@@ -4362,6 +4362,7 @@ fn build_chat_evidence_context(
 fn detect_language(file_path: &str) -> &str {
     match file_path.rsplit('.').next() {
         Some("rs") => "rust",
+        Some("rt") => "rattle",
         Some("js" | "mjs" | "cjs") => "javascript",
         Some("ts" | "mts" | "cts") => "typescript",
         Some("tsx") => "tsx",

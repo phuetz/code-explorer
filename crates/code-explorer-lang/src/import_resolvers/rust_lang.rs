@@ -11,8 +11,18 @@
 use super::types::{ImportResult, ResolveCtx};
 use super::utils;
 
-/// Resolve a Rust `use` path.
+/// Resolve a Rust `use` path (checking `.rs` module files).
 pub fn resolve(raw_path: &str, file_path: &str, ctx: &ResolveCtx<'_>) -> ImportResult {
+    resolve_with_extensions(raw_path, file_path, ctx, &[".rs"])
+}
+
+/// Resolve a Rust-family `use` path, checking each extension in priority order.
+pub fn resolve_with_extensions(
+    raw_path: &str,
+    file_path: &str,
+    ctx: &ResolveCtx<'_>,
+    extensions: &[&str],
+) -> ImportResult {
     let cleaned = utils::normalize_import_path(raw_path);
 
     if cleaned.is_empty() {
@@ -27,13 +37,13 @@ pub fn resolve(raw_path: &str, file_path: &str, ctx: &ResolveCtx<'_>) -> ImportR
     }
 
     match segments[0] {
-        "crate" => resolve_crate_path(&segments[1..], file_path, ctx),
-        "super" => resolve_super_path(&segments, file_path, ctx),
-        "self" => resolve_self_path(&segments[1..], file_path, ctx),
+        "crate" => resolve_crate_path(&segments[1..], file_path, ctx, extensions),
+        "super" => resolve_super_path(&segments, file_path, ctx, extensions),
+        "self" => resolve_self_path(&segments[1..], file_path, ctx, extensions),
         _ => {
             // External crate or ambiguous — try as suffix
             let path = segments.join("/");
-            resolve_rust_module(&path, ctx)
+            resolve_rust_module(&path, ctx, extensions)
         }
     }
 }
@@ -42,7 +52,12 @@ pub fn resolve(raw_path: &str, file_path: &str, ctx: &ResolveCtx<'_>) -> ImportR
 ///
 /// The crate root is inferred from the file path by finding the nearest
 /// `src/` directory or `lib.rs`/`main.rs`.
-fn resolve_crate_path(segments: &[&str], file_path: &str, ctx: &ResolveCtx<'_>) -> ImportResult {
+fn resolve_crate_path(
+    segments: &[&str],
+    file_path: &str,
+    ctx: &ResolveCtx<'_>,
+    extensions: &[&str],
+) -> ImportResult {
     let crate_root = find_crate_root(file_path);
     let module_path = if crate_root.is_empty() {
         segments.join("/")
@@ -50,11 +65,16 @@ fn resolve_crate_path(segments: &[&str], file_path: &str, ctx: &ResolveCtx<'_>) 
         format!("{}/{}", crate_root, segments.join("/"))
     };
 
-    resolve_rust_module(&module_path, ctx)
+    resolve_rust_module(&module_path, ctx, extensions)
 }
 
 /// Resolve `super::` paths by walking up from the current module.
-fn resolve_super_path(segments: &[&str], file_path: &str, ctx: &ResolveCtx<'_>) -> ImportResult {
+fn resolve_super_path(
+    segments: &[&str],
+    file_path: &str,
+    ctx: &ResolveCtx<'_>,
+    extensions: &[&str],
+) -> ImportResult {
     let mut dir = module_dir(file_path);
 
     // Count consecutive `super` segments
@@ -77,11 +97,16 @@ fn resolve_super_path(segments: &[&str], file_path: &str, ctx: &ResolveCtx<'_>) 
         format!("{}/{}", dir, remaining.join("/"))
     };
 
-    resolve_rust_module(&module_path, ctx)
+    resolve_rust_module(&module_path, ctx, extensions)
 }
 
 /// Resolve `self::` paths relative to the current module.
-fn resolve_self_path(segments: &[&str], file_path: &str, ctx: &ResolveCtx<'_>) -> ImportResult {
+fn resolve_self_path(
+    segments: &[&str],
+    file_path: &str,
+    ctx: &ResolveCtx<'_>,
+    extensions: &[&str],
+) -> ImportResult {
     let dir = module_dir(file_path);
     let module_path = if segments.is_empty() {
         dir
@@ -91,15 +116,19 @@ fn resolve_self_path(segments: &[&str], file_path: &str, ctx: &ResolveCtx<'_>) -
         format!("{}/{}", dir, segments.join("/"))
     };
 
-    resolve_rust_module(&module_path, ctx)
+    resolve_rust_module(&module_path, ctx, extensions)
 }
 
-/// Try to resolve a Rust module path, checking both `path.rs` and `path/mod.rs`.
+/// Try to resolve a Rust-family module path across the given extensions.
 ///
 /// Also tries stripping the last segment (it might be a symbol name, not a module).
-fn resolve_rust_module(module_path: &str, ctx: &ResolveCtx<'_>) -> ImportResult {
+fn resolve_rust_module(
+    module_path: &str,
+    ctx: &ResolveCtx<'_>,
+    extensions: &[&str],
+) -> ImportResult {
     // Try as a direct module file
-    for candidate in rust_module_candidates(module_path) {
+    for candidate in rust_module_candidates(module_path, extensions) {
         if let Some(full) = ctx.suffix_index.get(&candidate) {
             return ImportResult::Files(vec![full.to_string()]);
         }
@@ -109,7 +138,7 @@ fn resolve_rust_module(module_path: &str, ctx: &ResolveCtx<'_>) -> ImportResult 
     // Strip it and retry.
     if let Some(pos) = module_path.rfind('/') {
         let parent = &module_path[..pos];
-        for candidate in rust_module_candidates(parent) {
+        for candidate in rust_module_candidates(parent, extensions) {
             if let Some(full) = ctx.suffix_index.get(&candidate) {
                 return ImportResult::Files(vec![full.to_string()]);
             }
@@ -119,13 +148,15 @@ fn resolve_rust_module(module_path: &str, ctx: &ResolveCtx<'_>) -> ImportResult 
     ImportResult::Unresolved
 }
 
-/// Generate candidate file paths for a Rust module path.
-fn rust_module_candidates(module_path: &str) -> Vec<String> {
-    vec![
-        format!("{module_path}.rs"),
-        format!("{module_path}/mod.rs"),
-        format!("{module_path}/lib.rs"),
-    ]
+/// Generate candidate file paths for a Rust-family module path.
+fn rust_module_candidates(module_path: &str, extensions: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(extensions.len() * 3);
+    for ext in extensions {
+        out.push(format!("{module_path}{ext}"));
+        out.push(format!("{module_path}/mod{ext}"));
+        out.push(format!("{module_path}/lib{ext}"));
+    }
+    out
 }
 
 /// Find the crate root (src/ directory) from a file path.
@@ -247,6 +278,45 @@ mod tests {
         match resolve("crate::models::user::User", "src/main.rs", &ctx) {
             ImportResult::Files(f) => assert_eq!(f, vec!["src/models/user.rs"]),
             other => panic!("Expected Files, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_rattle_rt_and_rs_fallback() {
+        let files = vec![
+            "src/lib.rt".to_string(),
+            "src/math.rt".to_string(),
+            "src/models/mod.rt".to_string(),
+            "src/legacy/helper.rs".to_string(),
+        ];
+        let index = SuffixIndex::build(&files, &files);
+        let configs = ImportConfigs::default();
+        let ctx = make_ctx(&files, &index, &configs);
+
+        match resolve_with_extensions("crate::math::add", "src/lib.rt", &ctx, &[".rt", ".rs"]) {
+            ImportResult::Files(f) => assert_eq!(f, vec!["src/math.rt"]),
+            other => panic!("Expected math.rt, got {:?}", other),
+        }
+        match resolve_with_extensions("crate::models", "src/lib.rt", &ctx, &[".rt", ".rs"]) {
+            ImportResult::Files(f) => assert_eq!(f, vec!["src/models/mod.rt"]),
+            other => panic!("Expected models/mod.rt, got {:?}", other),
+        }
+        match resolve_with_extensions("super::math", "src/models/mod.rt", &ctx, &[".rt", ".rs"]) {
+            ImportResult::Files(f) => assert_eq!(f, vec!["src/math.rt"]),
+            other => panic!("Expected math.rt, got {:?}", other),
+        }
+        match resolve_with_extensions("self::math", "src/lib.rt", &ctx, &[".rt", ".rs"]) {
+            ImportResult::Files(f) => assert_eq!(f, vec!["src/math.rt"]),
+            other => panic!("Expected math.rt, got {:?}", other),
+        }
+        match resolve_with_extensions(
+            "crate::legacy::helper::run",
+            "src/lib.rt",
+            &ctx,
+            &[".rt", ".rs"],
+        ) {
+            ImportResult::Files(f) => assert_eq!(f, vec!["src/legacy/helper.rs"]),
+            other => panic!("Expected legacy/helper.rs, got {:?}", other),
         }
     }
 }

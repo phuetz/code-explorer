@@ -14,6 +14,7 @@ pub fn get_provider(lang: SupportedLanguage) -> &'static dyn LanguageProvider {
         SupportedLanguage::Java => &JavaProvider,
         SupportedLanguage::Go => &GoProvider,
         SupportedLanguage::Rust => &RustProvider,
+        SupportedLanguage::Rattle => &RattleProvider,
         SupportedLanguage::C => &CProvider,
         SupportedLanguage::CPlusPlus => &CppProvider,
         SupportedLanguage::CSharp => &CSharpProvider,

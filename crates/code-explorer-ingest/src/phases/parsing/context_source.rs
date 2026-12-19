@@ -44,6 +44,7 @@ pub fn for_node(
             && matches!(
                 lang,
                 SupportedLanguage::Rust
+                    | SupportedLanguage::Rattle
                     | SupportedLanguage::TypeScript
                     | SupportedLanguage::JavaScript
                     | SupportedLanguage::Python
@@ -151,12 +152,14 @@ fn declaration_text<'a>(
             &props.file_path,
         ))
         .ok()?;
-    let tree = parser.parse(text, None)?;
+    let sanitized = (language == SupportedLanguage::Rattle).then(|| super::rattle::sanitize(text));
+    let parse_text = sanitized.as_deref().unwrap_or(text);
+    let tree = parser.parse(parse_text, None)?;
 
     let mut stack = vec![tree.root_node()];
     let mut candidates = Vec::new();
     while let Some(node) = stack.pop() {
-        if let Some((name, callable)) = declaration_at(node, symbol, row, text.as_bytes()) {
+        if let Some((name, callable)) = declaration_at(node, symbol, row, parse_text.as_bytes()) {
             candidates.push((node, name, callable));
         }
         let mut cursor = node.walk();
@@ -172,11 +175,11 @@ fn declaration_text<'a>(
             let mut matching = candidates.into_iter().filter(|(_, name, _)| {
                 name.is_some_and(|name| {
                     let id = match language {
-                        SupportedLanguage::Rust => {
-                            super::rust::function_id(name, &props.file_path, text.as_bytes())
+                        SupportedLanguage::Rust | SupportedLanguage::Rattle => {
+                            super::rust::function_id(name, &props.file_path, parse_text.as_bytes())
                         }
                         SupportedLanguage::TypeScript | SupportedLanguage::JavaScript => {
-                            super::script_method_name(name, &props.name, text.as_bytes()).map(
+                            super::script_method_name(name, &props.name, parse_text.as_bytes()).map(
                                 |qualified| {
                                     generate_id(
                                         symbol.label.as_str(),

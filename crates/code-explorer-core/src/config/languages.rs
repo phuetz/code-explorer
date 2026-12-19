@@ -28,6 +28,7 @@ pub enum SupportedLanguage {
     Scala,
     Sql,
     Hcl,
+    Rattle,
 }
 
 impl SupportedLanguage {
@@ -55,6 +56,7 @@ impl SupportedLanguage {
             Self::Scala => &[".scala", ".sc"],
             Self::Sql => &[".sql"],
             Self::Hcl => &[".tf", ".tfvars", ".hcl"],
+            Self::Rattle => &[".rt"],
         }
     }
 
@@ -84,6 +86,7 @@ impl SupportedLanguage {
             ".scala" | ".sc" => Some(Self::Scala),
             ".sql" => Some(Self::Sql),
             ".tf" | ".tfvars" | ".hcl" => Some(Self::Hcl),
+            ".rt" => Some(Self::Rattle),
             // Non-code files needed for ASP.NET MVC analysis (EDMX, config)
             ".edmx" | ".config" => Some(Self::CSharp),
             _ => None,
@@ -122,6 +125,7 @@ impl SupportedLanguage {
             Self::Scala => "scala",
             Self::Sql => "sql",
             Self::Hcl => "hcl",
+            Self::Rattle => "rattle",
         }
     }
 
@@ -149,6 +153,7 @@ impl SupportedLanguage {
             Self::Scala,
             Self::Sql,
             Self::Hcl,
+            Self::Rattle,
         ]
     }
 }
@@ -177,6 +182,11 @@ mod tests {
             SupportedLanguage::from_extension(".rs"),
             Some(SupportedLanguage::Rust)
         );
+        assert_eq!(
+            SupportedLanguage::from_extension(".rt"),
+            Some(SupportedLanguage::Rattle)
+        );
+        assert_eq!(SupportedLanguage::from_extension(".antt"), None);
         assert_eq!(SupportedLanguage::from_extension(".unknown"), None);
     }
 
@@ -189,6 +199,10 @@ mod tests {
         assert_eq!(
             SupportedLanguage::from_filename("App.tsx"),
             Some(SupportedLanguage::TypeScript)
+        );
+        assert_eq!(
+            SupportedLanguage::from_filename("src/lib.rt"),
+            Some(SupportedLanguage::Rattle)
         );
         assert_eq!(SupportedLanguage::from_filename("README.md"), None);
     }
@@ -204,6 +218,6 @@ mod tests {
 
     #[test]
     fn test_all_languages_count() {
-        assert_eq!(SupportedLanguage::all().len(), 21);
+        assert_eq!(SupportedLanguage::all().len(), 22);
     }
 }

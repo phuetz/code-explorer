@@ -405,6 +405,7 @@ fn language_name(raw: &str) -> String {
         "ruby" => "Ruby",
         "go" => "Go",
         "rust" => "Rust",
+        "rattle" => "Rattle",
         "razor" => "Razor",
         "c" => "C",
         other => other,

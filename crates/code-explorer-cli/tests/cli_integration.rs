@@ -4517,3 +4517,104 @@ fn trace_files_zero_depth_does_not_seed_class_members() {
     assert_success(&one, "trace depth one");
     assert!(String::from_utf8_lossy(&one.stdout).contains("greet (Method)"));
 }
+
+#[test]
+fn rattle_analyze_query_context_and_impact_end_to_end() {
+    let repo = TestRepo::new("rattle-e2e");
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::create_dir_all(repo.path().join("specs")).unwrap();
+    fs::write(
+        repo.path().join("src/lib.rt"),
+        r#"ghost { from Rattle.demo.specs use Spec };
+
+pub mod math;
+use crate::math::add_bounded;
+
+pub fn caller(a: u8, b: u8) -> u8
+    requires fits { a + b < 100 }
+    ensures exact { result ≡ a + b }
+{
+    add_bounded(a, b)
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/math.rt"),
+        r#"pub fn add_bounded(x: u8, y: u8) -> u8
+    requires { x + y < 255 }
+    ensures { result ≡ x + y }
+{
+    x + y
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("specs/Lib.antt"),
+        "mod specs where\npub def antt_only_symbol : ℕ = 1\n",
+    )
+    .unwrap();
+
+    let repo_arg = repo.path().to_str().unwrap();
+    assert_success(
+        &repo.explorer(&["analyze", repo_arg, "--skip-git", "--no-docs"]),
+        "analyze rattle fixture",
+    );
+
+    // Query finds Rattle function and contract annotation, not .antt spec symbol.
+    let query_fn = repo.explorer(&["query", "add_bounded", "--repo", repo_arg]);
+    assert_success(&query_fn, "query add_bounded");
+    let query_fn_out = String::from_utf8_lossy(&query_fn.stdout);
+    assert!(
+        query_fn_out.contains("add_bounded") && query_fn_out.contains("src/math.rt"),
+        "{query_fn_out}"
+    );
+
+    let query_contract = repo.explorer(&["query", "caller.requires.fits", "--repo", repo_arg]);
+    assert_success(&query_contract, "query caller.requires.fits");
+    let query_contract_out = String::from_utf8_lossy(&query_contract.stdout);
+    assert!(
+        query_contract_out.contains("caller.requires.fits"),
+        "{query_contract_out}"
+    );
+
+    let query_antt = repo.explorer(&["query", "antt_only_symbol", "--repo", repo_arg]);
+    assert_success(&query_antt, "query antt_only_symbol");
+    let query_antt_out = String::from_utf8_lossy(&query_antt.stdout);
+    assert!(
+        !query_antt_out.contains("[Function") && !query_antt_out.contains("[Method"),
+        ".antt should not be indexed as code symbols: {query_antt_out}"
+    );
+
+    // Context --with-source returns original .rt source including contract clauses.
+    let ctx = repo.explorer(&[
+        "context",
+        "caller",
+        "--repo",
+        repo_arg,
+        "--with-source",
+    ]);
+    assert_success(&ctx, "context caller --with-source");
+    let ctx_out = String::from_utf8_lossy(&ctx.stdout);
+    assert!(
+        ctx_out.contains("requires fits") && ctx_out.contains("result ≡ a + b"),
+        "expected original Rattle contracts in context --with-source output:\n{ctx_out}"
+    );
+
+    // Impact upstream resolves cross-file caller in src/lib.rt.
+    let impact = repo.explorer(&[
+        "impact",
+        "add_bounded",
+        "--repo",
+        repo_arg,
+        "--direction",
+        "upstream",
+    ]);
+    assert_success(&impact, "impact add_bounded");
+    let impact_out = String::from_utf8_lossy(&impact.stdout);
+    assert!(
+        impact_out.contains("caller") && impact_out.contains("src/lib.rt"),
+        "expected upstream caller in src/lib.rt:\n{impact_out}"
+    );
+}

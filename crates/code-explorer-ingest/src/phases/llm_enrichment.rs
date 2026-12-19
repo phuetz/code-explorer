@@ -417,6 +417,8 @@ fn detect_language(file_path: &str) -> &'static str {
         "python"
     } else if lower.ends_with(".rs") {
         "rust"
+    } else if lower.ends_with(".rt") {
+        "rattle"
     } else if lower.ends_with(".java") {
         "java"
     } else if lower.ends_with(".go") {

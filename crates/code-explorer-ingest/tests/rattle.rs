@@ -1,0 +1,497 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use code_explorer_core::config::languages::SupportedLanguage;
+use code_explorer_core::graph::{KnowledgeGraph, NodeLabel, RelationshipType};
+use code_explorer_ingest::phases::file_type::detect_language_for_path;
+use code_explorer_ingest::phases::parsing::rattle;
+use code_explorer_ingest::pipeline::{run_pipeline, PipelineOptions};
+
+static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn make_fixture_dir(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("ce-rattle-{name}-{}-{seq}", std::process::id()));
+    for (rel, content) in files {
+        let full = root.join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(full, content).unwrap();
+    }
+    root
+}
+
+async fn analyze_files(name: &str, files: &[(&str, &str)]) -> (PathBuf, KnowledgeGraph) {
+    let dir = make_fixture_dir(name, files);
+    let result = run_pipeline(
+        &dir,
+        None,
+        PipelineOptions {
+            skip_git: true,
+            include_docs: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    (dir, result.graph)
+}
+
+fn has_symbol(graph: &KnowledgeGraph, name: &str, label: NodeLabel, lang: &str) -> bool {
+    graph.iter_nodes().any(|n| {
+        n.label == label
+            && n.properties.name == name
+            && n.properties
+                .language
+                .is_some_and(|l| l.as_str() == lang)
+    })
+}
+
+fn has_edge(graph: &KnowledgeGraph, rel: RelationshipType, from_name: &str, to_name: &str) -> bool {
+    graph.iter_relationships().any(|e| {
+        e.rel_type == rel
+            && graph
+                .get_node(&e.source_id)
+                .is_some_and(|s| s.properties.name == from_name)
+            && graph
+                .get_node(&e.target_id)
+                .is_some_and(|t| t.properties.name == to_name)
+    })
+}
+
+#[test]
+fn detects_rt_as_rattle_and_keeps_rs_and_antt_distinct() {
+    assert_eq!(
+        detect_language_for_path(Path::new("src/lib.rt"), "src/lib.rt"),
+        Some(SupportedLanguage::Rattle)
+    );
+    assert_eq!(
+        detect_language_for_path(Path::new("src/LIB.RT"), "src/LIB.RT"),
+        Some(SupportedLanguage::Rattle)
+    );
+    assert_eq!(
+        detect_language_for_path(Path::new("src/lib.rs"), "src/lib.rs"),
+        Some(SupportedLanguage::Rust)
+    );
+    assert_eq!(
+        detect_language_for_path(Path::new("specs/Lib.antt"), "specs/Lib.antt"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn rattle_indexes_symbols_contracts_imports_and_calls() {
+    let files = [
+        (
+            "src/lib.rt",
+            r#"ghost { from Rattle.demo.specs use Spec };
+
+pub mod math;
+pub mod models;
+
+use crate::math::add_bounded;
+use crate::models::even::Even;
+
+pub trait Score {
+    ghost value: { Self → ℕ };
+    fn score(&self) -> u8
+        ensures { result ≡ value self.now };
+}
+
+pub enum State {
+    Empty,
+    Ready(u8),
+}
+
+pub type Amount = u8;
+pub const LIMIT: u8 = 100;
+
+pub fn run(a: u8, b: u8) -> u8
+    requires small { a + b < 100 }
+    ensures bounded { result ≡ a + b }
+{
+    let even = Even::new();
+    let base = add_bounded(a, b);
+    let _ = prove! { base + even.score() < 256 };
+    base
+}
+"#,
+        ),
+        (
+            "src/math.rt",
+            r#"pub fn add_bounded(x: u8, y: u8) -> u8
+    requires fits { x + y < 255 }
+    ensures exact { result ≡ x + y }
+    total_if { true }
+    panics_only_if { ⊥ }
+{
+    helper_id(x) + y
+}
+
+fn helper_id(v: u8) -> u8 {
+    v
+}
+"#,
+        ),
+        (
+            "src/models/mod.rt",
+            "pub mod even;\n",
+        ),
+        (
+            "src/models/even.rt",
+            r#"use super::super::Score;
+
+pub struct Even {
+    pin n: u8,
+    ghost is_even: { n % 2 ≡ 0 },
+}
+
+impl Even {
+    pub fn new() -> Even
+        ensures { result.n ≡ 0 }
+    {
+        Even { n: 0 }
+    }
+}
+
+impl Score for Even as EvenScore {
+    ghost value = { λ it. it.n };
+
+    fn score(&self) -> u8
+        ensures { result ≡ self.n }
+    {
+        let _r: &pin mut u8 = &pin mut self.n;
+        self.n
+    }
+}
+"#,
+        ),
+        (
+            "specs/Lib.antt",
+            "mod specs where\npub def helper_in_antt : ℕ = 42\n",
+        ),
+    ];
+
+    let (_dir, graph) = analyze_files("full-crate", &files).await;
+
+    // Core symbols extracted with Rattle language tag.
+    for (name, label) in [
+        ("math", NodeLabel::Module),
+        ("models", NodeLabel::Module),
+        ("Score", NodeLabel::Trait),
+        ("State", NodeLabel::Enum),
+        ("Amount", NodeLabel::TypeAlias),
+        ("LIMIT", NodeLabel::Const),
+        ("run", NodeLabel::Function),
+        ("add_bounded", NodeLabel::Function),
+        ("helper_id", NodeLabel::Function),
+        ("Even", NodeLabel::Struct),
+        ("new", NodeLabel::Function),
+        ("score", NodeLabel::Function),
+    ] {
+        assert!(
+            has_symbol(&graph, name, label, "rattle"),
+            "missing rattle {label:?} '{name}'"
+        );
+    }
+
+    // `.antt` spec file must NOT be indexed as Rattle.
+    assert!(
+        !graph
+            .iter_nodes()
+            .any(|n| n.properties.name == "helper_in_antt"),
+        ".antt spec file should not be indexed as code symbols"
+    );
+
+    // Contract and ghost annotations exist and DECORATE their owning symbols.
+    assert!(
+        has_symbol(&graph, "run.requires.small", NodeLabel::Annotation, "rattle"),
+        "missing run.requires.small annotation"
+    );
+    assert!(
+        has_symbol(&graph, "run.ensures.bounded", NodeLabel::Annotation, "rattle"),
+        "missing run.ensures.bounded annotation"
+    );
+    assert!(
+        has_edge(
+            &graph,
+            RelationshipType::Decorates,
+            "run.requires.small",
+            "run"
+        ),
+        "missing DECORATES edge run.requires.small -> run"
+    );
+    assert!(
+        has_symbol(&graph, "Even.ghost.is_even", NodeLabel::Annotation, "rattle"),
+        "missing Even.ghost.is_even annotation"
+    );
+    assert!(
+        has_edge(
+            &graph,
+            RelationshipType::Decorates,
+            "Even.ghost.is_even",
+            "Even"
+        ),
+        "missing DECORATES edge Even.ghost.is_even -> Even"
+    );
+
+    // `impl` method nesting (`HasMethod`).
+    assert!(
+        has_edge(&graph, RelationshipType::HasMethod, "Even", "new"),
+        "missing HasMethod Even -> new"
+    );
+    assert!(
+        has_edge(&graph, RelationshipType::HasMethod, "Even", "score"),
+        "missing HasMethod Even -> score"
+    );
+
+    // Cross-file imports (`.rt` -> `.rt`).
+    assert!(
+        has_edge(&graph, RelationshipType::Imports, "lib.rt", "math.rt"),
+        "missing Imports edge lib.rt -> math.rt"
+    );
+    assert!(
+        has_edge(&graph, RelationshipType::Imports, "lib.rt", "even.rt"),
+        "missing Imports edge lib.rt -> even.rt"
+    );
+
+    // Calls within file and across files.
+    assert!(
+        has_edge(&graph, RelationshipType::Calls, "add_bounded", "helper_id"),
+        "missing Calls edge add_bounded -> helper_id"
+    );
+    assert!(
+        has_edge(&graph, RelationshipType::Calls, "run", "add_bounded"),
+        "missing Calls edge run -> add_bounded"
+    );
+    assert!(
+        has_edge(&graph, RelationshipType::Calls, "run", "new"),
+        "missing Calls edge run -> Even::new"
+    );
+}
+
+#[tokio::test]
+async fn rattle_contract_expressions_do_not_create_spurious_calls_and_malformed_clause_does_not_panic() {
+    let files = [(
+        "src/lib.rt",
+        r#"pub fn helper_id(x: u8) -> u8 {
+    x
+}
+
+// Contract mentions helper_id(...) and prove! calls helper_id(...), neither
+// should produce a runtime Calls edge from caller -> helper_id.
+pub fn caller(x: u8) -> u8
+    requires { helper_id(x) < 10 }
+    ensures { result ≡ helper_id(x) }
+{
+    prove! { helper_id(x) < 10 };
+    x
+}
+
+// Intentionally unclosed contract clause: ingestion must not panic and must
+// still index subsequent well-formed functions.
+pub fn unclosed(x: u8) -> u8
+    requires { x < 10
+{
+    x
+}
+
+pub fn after_broken() -> u8 {
+    1
+}
+"#,
+    )];
+
+    let (_dir, graph) = analyze_files("edge-cases", &files).await;
+
+    assert!(has_symbol(&graph, "helper_id", NodeLabel::Function, "rattle"));
+    assert!(has_symbol(&graph, "caller", NodeLabel::Function, "rattle"));
+    assert!(
+        !has_edge(&graph, RelationshipType::Calls, "caller", "helper_id"),
+        "AnTT contract / prove! mentions must not emit spurious Calls edges"
+    );
+    assert!(
+        has_symbol(&graph, "after_broken", NodeLabel::Function, "rattle"),
+        "expected parser recovery to keep indexing symbols after malformed clause"
+    );
+}
+
+#[tokio::test]
+async fn rust_behavior_remains_unchanged() {
+    let files = [
+        (
+            "src/lib.rs",
+            r#"pub mod math;
+use crate::math::add;
+
+pub struct Boxed {
+    pub value: u8,
+}
+
+impl Boxed {
+    pub fn new(value: u8) -> Self {
+        Self { value }
+    }
+}
+
+pub fn run(a: u8, b: u8) -> u8 {
+    let item = Boxed::new(a);
+    add(item.value, b)
+}
+"#,
+        ),
+        (
+            "src/math.rs",
+            r#"pub fn add(x: u8, y: u8) -> u8 {
+    x + y
+}
+"#,
+        ),
+    ];
+
+    let (_dir, graph) = analyze_files("rust-non-regression", &files).await;
+
+    assert!(has_symbol(&graph, "Boxed", NodeLabel::Struct, "rust"));
+    assert!(has_symbol(&graph, "new", NodeLabel::Function, "rust"));
+    assert!(has_symbol(&graph, "run", NodeLabel::Function, "rust"));
+    assert!(has_symbol(&graph, "add", NodeLabel::Function, "rust"));
+    assert!(has_edge(&graph, RelationshipType::HasMethod, "Boxed", "new"));
+    assert!(has_edge(&graph, RelationshipType::Imports, "lib.rs", "math.rs"));
+    assert!(has_edge(&graph, RelationshipType::Calls, "run", "add"));
+    assert!(has_edge(&graph, RelationshipType::Calls, "run", "new"));
+    assert!(
+        !graph
+            .iter_nodes()
+            .any(|n| n.label == NodeLabel::Annotation),
+        "plain Rust files must not gain Rattle contract annotations"
+    );
+}
+
+fn count_syntax_errors(node: tree_sitter::Node) -> (usize, usize) {
+    let mut errors = 0usize;
+    let mut missing = 0usize;
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.is_missing() {
+            missing += 1;
+        } else if n.kind() == "ERROR" {
+            errors += 1;
+        }
+        let mut cursor = n.walk();
+        for child in n.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    (errors, missing)
+}
+
+fn collect_rt_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rt_files(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("rt") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// Run with:
+/// `RATTLE_CORPUS_DIR=/path/to/rattle-corpus cargo test -p code-explorer-ingest --test rattle measure_real_rattle_corpus -- --ignored --nocapture`
+#[test]
+#[ignore = "requires downloaded Rattle .rt corpus via RATTLE_CORPUS_DIR"]
+fn measure_real_rattle_corpus() {
+    let corpus = std::env::var("RATTLE_CORPUS_DIR").expect("RATTLE_CORPUS_DIR not set");
+    let root = PathBuf::from(corpus);
+    let mut files = Vec::new();
+    collect_rt_files(&root, &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "no .rt files found in {}", root.display());
+
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .unwrap();
+
+    let mut raw_clean = 0usize;
+    let mut raw_errors = 0usize;
+    let mut raw_missing = 0usize;
+    let mut san_clean = 0usize;
+    let mut san_errors = 0usize;
+    let mut san_missing = 0usize;
+    let mut total_contracts = 0usize;
+    let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+    let mut still_failing: Vec<(String, usize, usize, String)> = Vec::new();
+
+    for path in &files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let src = std::fs::read_to_string(path).unwrap();
+
+        let raw_tree = parser.parse(&src, None).unwrap();
+        let (re, rm) = count_syntax_errors(raw_tree.root_node());
+        raw_errors += re;
+        raw_missing += rm;
+        if !raw_tree.root_node().has_error() {
+            raw_clean += 1;
+        }
+
+        let prep = rattle::prepare(&src);
+        assert_eq!(prep.sanitized.len(), src.len(), "byte length mismatch in {rel}");
+        total_contracts += prep.contracts.len();
+        for c in &prep.contracts {
+            *by_kind.entry(c.kind.clone()).or_default() += 1;
+        }
+
+        let san_tree = parser.parse(&prep.sanitized, None).unwrap();
+        let (se, sm) = count_syntax_errors(san_tree.root_node());
+        san_errors += se;
+        san_missing += sm;
+        if !san_tree.root_node().has_error() {
+            san_clean += 1;
+        } else {
+            // Capture the first ERROR snippet for diagnosis.
+            let mut first = String::new();
+            let mut stack = vec![san_tree.root_node()];
+            while let Some(n) = stack.pop() {
+                if n.kind() == "ERROR" || n.is_missing() {
+                    let row = n.start_position().row + 1;
+                    let line = src.lines().nth(row.saturating_sub(1)).unwrap_or("").trim();
+                    first = format!("L{row}: {}", &line.chars().take(100).collect::<String>());
+                    break;
+                }
+                let mut c = n.walk();
+                let kids: Vec<_> = n.children(&mut c).collect();
+                for ch in kids.into_iter().rev() {
+                    stack.push(ch);
+                }
+            }
+            still_failing.push((rel, se, sm, first));
+        }
+    }
+
+    println!("=== Rattle Real Corpus Measurement ===");
+    println!("Files: {}", files.len());
+    println!(
+        "RAW tree-sitter-rust:       {raw_clean}/{} clean | ERROR={raw_errors} | MISSING={raw_missing}",
+        files.len()
+    );
+    println!(
+        "SANITIZED tree-sitter-rust: {san_clean}/{} clean | ERROR={san_errors} | MISSING={san_missing}",
+        files.len()
+    );
+    println!("Extracted contracts/ghosts: {total_contracts} {by_kind:?}");
+    if !still_failing.is_empty() {
+        println!("Still failing files ({}):", still_failing.len());
+        for (rel, se, sm, first) in &still_failing {
+            println!("  {rel} (ERROR={se}, MISSING={sm}) -> {first}");
+        }
+    }
+}

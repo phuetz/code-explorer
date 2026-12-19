@@ -1258,16 +1258,22 @@ impl RustWorkspace {
     }
 
     fn content_of(&self, file: &str) -> Option<String> {
-        if let Some(content) = self.contents.borrow().get(file) {
-            return Some(content.clone());
-        }
-        let repo = self.repo.as_ref()?;
-        let path = if file.is_empty() {
-            repo.join("Cargo.toml")
+        let raw = if let Some(content) = self.contents.borrow().get(file) {
+            content.clone()
         } else {
-            repo.join(file)
+            let repo = self.repo.as_ref()?;
+            let path = if file.is_empty() {
+                repo.join("Cargo.toml")
+            } else {
+                repo.join(file)
+            };
+            fs::read_to_string(path).ok()?
         };
-        fs::read_to_string(path).ok()
+        if file.ends_with(".rt") {
+            Some(crate::phases::parsing::rattle::sanitize(&raw))
+        } else {
+            Some(raw)
+        }
     }
 
     fn build_facts(&self, from_file: &str, content: &str) -> FileFacts {
@@ -1680,6 +1686,18 @@ impl RustWorkspace {
 
     fn crate_keyword_roots(&self, from_file: &str) -> Vec<String> {
         let Some(pkg) = self.owner(from_file) else {
+            // Rattle crates use BUILD.bazel rather than Cargo.toml; infer the
+            // nearest `src/lib.rt` or `src/main.rt` only for `.rt` files so
+            // Rust resolution without Cargo.toml stays unchanged.
+            if from_file.ends_with(".rt") {
+                if let Some(pos) = from_file.rfind("/src/") {
+                    let src = &from_file[..pos + 4];
+                    return self.existing(&[format!("{src}/lib.rt"), format!("{src}/main.rt")]);
+                } else if from_file.starts_with("src/") {
+                    return self.existing(&["src/lib.rt".to_string(), "src/main.rt".to_string()]);
+                }
+                return self.existing(&["lib.rt".to_string(), "main.rt".to_string()]);
+            }
             return Vec::new();
         };
         if pkg.target_roots.iter().any(|root| root == from_file) {
@@ -1712,8 +1730,8 @@ impl RustWorkspace {
         let rel = from_file
             .strip_prefix(&format!("{}/", pkg.src))
             .unwrap_or("");
-        if rel == "main.rs" {
-            return self.existing(&[format!("{}/main.rs", pkg.src)]);
+        if rel == "main.rs" || rel == "main.rt" {
+            return self.existing(&[format!("{}/main.rs", pkg.src), format!("{}/main.rt", pkg.src)]);
         }
         if let Some(rest) = rel.strip_prefix("bin/") {
             let name = rest.split('/').next().unwrap_or("");
@@ -1723,14 +1741,29 @@ impl RustWorkspace {
             return self.existing(&[
                 format!("{}/bin/{name}.rs", pkg.src),
                 format!("{}/bin/{name}/main.rs", pkg.src),
+                format!("{}/bin/{name}.rt", pkg.src),
+                format!("{}/bin/{name}/main.rt", pkg.src),
             ]);
         }
-        let lib = format!("{}/lib.rs", pkg.src);
-        let main = format!("{}/main.rs", pkg.src);
-        if self.files.contains(&lib) {
-            vec![lib]
-        } else if self.files.contains(&main) {
-            vec![main]
+        let lib_rs = format!("{}/lib.rs", pkg.src);
+        let main_rs = format!("{}/main.rs", pkg.src);
+        let lib_rt = format!("{}/lib.rt", pkg.src);
+        let main_rt = format!("{}/main.rt", pkg.src);
+        if from_file.ends_with(".rt") {
+            if self.files.contains(&lib_rt) {
+                return vec![lib_rt];
+            } else if self.files.contains(&main_rt) {
+                return vec![main_rt];
+            }
+        }
+        if self.files.contains(&lib_rs) {
+            vec![lib_rs]
+        } else if self.files.contains(&main_rs) {
+            vec![main_rs]
+        } else if self.files.contains(&lib_rt) {
+            vec![lib_rt]
+        } else if self.files.contains(&main_rt) {
+            vec![main_rt]
         } else {
             Vec::new()
         }
@@ -1749,15 +1782,13 @@ impl RustWorkspace {
     }
 
     fn lib_root(&self, pkg: &Package) -> Option<String> {
-        let lib = format!("{}/lib.rs", pkg.src);
-        let main = format!("{}/main.rs", pkg.src);
-        if self.files.contains(&lib) {
-            Some(lib)
-        } else if self.files.contains(&main) {
-            Some(main)
-        } else {
-            None
+        for name in ["lib.rs", "main.rs", "lib.rt", "main.rt"] {
+            let path = format!("{}/{name}", pkg.src);
+            if self.files.contains(&path) {
+                return Some(path);
+            }
         }
+        None
     }
 
     fn owner(&self, file: &str) -> Option<&Package> {
@@ -1771,28 +1802,58 @@ impl RustWorkspace {
         if is_crate_root_file(file) || self.is_declared_root(file) {
             return Vec::new();
         }
-        if file.ends_with("/mod.rs") || file == "mod.rs" {
+        if is_mod_file(file) {
             let dir = parent_dir(file);
-            return self.dir_as_module(&parent_dir(&dir));
+            return self.dir_as_module(&parent_dir(&dir), file.ends_with(".rt"));
         }
-        self.dir_as_module(&parent_dir(file))
+        self.dir_as_module(&parent_dir(file), file.ends_with(".rt"))
     }
 
-    fn dir_as_module(&self, dir: &str) -> Vec<String> {
+    fn dir_as_module(&self, dir: &str, prefer_rattle: bool) -> Vec<String> {
         if dir.is_empty() {
-            return self.existing(&["lib.rs".to_string(), "main.rs".to_string()]);
+            let candidates = if prefer_rattle {
+                vec![
+                    "lib.rt".to_string(),
+                    "main.rt".to_string(),
+                    "lib.rs".to_string(),
+                    "main.rs".to_string(),
+                ]
+            } else {
+                vec!["lib.rs".to_string(), "main.rs".to_string()]
+            };
+            return self.existing(&candidates);
         }
         if dir == "src" || dir.ends_with("/src") {
-            return self.existing(&[format!("{dir}/lib.rs"), format!("{dir}/main.rs")]);
+            let candidates = if prefer_rattle {
+                vec![
+                    format!("{dir}/lib.rt"),
+                    format!("{dir}/main.rt"),
+                    format!("{dir}/lib.rs"),
+                    format!("{dir}/main.rs"),
+                ]
+            } else {
+                vec![format!("{dir}/lib.rs"), format!("{dir}/main.rs")]
+            };
+            return self.existing(&candidates);
         }
         let name = dir.rsplit('/').next().unwrap_or(dir);
         let parent = parent_dir(dir);
-        let rs = if parent.is_empty() {
-            format!("{name}.rs")
+        let stem = if parent.is_empty() {
+            name.to_string()
         } else {
-            format!("{parent}/{name}.rs")
+            format!("{parent}/{name}")
         };
-        self.existing(&[rs, format!("{dir}/mod.rs")])
+        let candidates = if prefer_rattle {
+            vec![
+                format!("{stem}.rt"),
+                format!("{dir}/mod.rt"),
+                format!("{stem}.rs"),
+                format!("{dir}/mod.rs"),
+            ]
+        } else {
+            vec![format!("{stem}.rs"), format!("{dir}/mod.rs")]
+        };
+        self.existing(&candidates)
     }
 
     fn mod_decls_of(&self, module_file: &str) -> Option<Vec<ModDecl>> {
@@ -1869,22 +1930,31 @@ impl RustWorkspace {
     }
 
     fn default_children(&self, module_file: &str, name: &str) -> Vec<String> {
+        let prefer_rattle = module_file.ends_with(".rt");
         let base = if is_dir_module(module_file) || self.is_declared_root(module_file) {
             parent_dir(module_file)
         } else {
-            module_file.trim_end_matches(".rs").to_string()
+            module_file
+                .trim_end_matches(".rs")
+                .trim_end_matches(".rt")
+                .to_string()
         };
-        let rs = if base.is_empty() {
-            format!("{name}.rs")
+        let stem = if base.is_empty() {
+            name.to_string()
         } else {
-            format!("{base}/{name}.rs")
+            format!("{base}/{name}")
         };
-        let mod_rs = if base.is_empty() {
-            format!("{name}/mod.rs")
+        let candidates = if prefer_rattle {
+            vec![
+                format!("{stem}.rt"),
+                format!("{stem}/mod.rt"),
+                format!("{stem}.rs"),
+                format!("{stem}/mod.rs"),
+            ]
         } else {
-            format!("{base}/{name}/mod.rs")
+            vec![format!("{stem}.rs"), format!("{stem}/mod.rs")]
         };
-        self.existing(&[rs, mod_rs])
+        self.existing(&candidates)
     }
 
     fn is_declared_root(&self, file: &str) -> bool {
@@ -2352,17 +2422,26 @@ fn unique_extend(current: &[String], mut next_of: impl FnMut(&str) -> Vec<String
     out
 }
 
-fn is_dir_module(file: &str) -> bool {
+fn is_mod_file(file: &str) -> bool {
     file.ends_with("/mod.rs")
-        || file.ends_with("/lib.rs")
-        || file.ends_with("/main.rs")
         || file == "mod.rs"
-        || file == "lib.rs"
-        || file == "main.rs"
+        || file.ends_with("/mod.rt")
+        || file == "mod.rt"
+}
+
+fn is_dir_module(file: &str) -> bool {
+    is_mod_file(file) || is_crate_root_file(file)
 }
 
 fn is_crate_root_file(file: &str) -> bool {
-    file.ends_with("/lib.rs") || file.ends_with("/main.rs") || file == "lib.rs" || file == "main.rs"
+    file.ends_with("/lib.rs")
+        || file.ends_with("/main.rs")
+        || file == "lib.rs"
+        || file == "main.rs"
+        || file.ends_with("/lib.rt")
+        || file.ends_with("/main.rt")
+        || file == "lib.rt"
+        || file == "main.rt"
 }
 
 fn parent_dir(path: &str) -> String {

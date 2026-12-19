@@ -29,7 +29,9 @@ pub fn find_symbols<'a>(graph: &'a KnowledgeGraph, input: &str) -> Vec<&'a Graph
             ("Method", SupportedLanguage::JavaScript | SupportedLanguage::TypeScript) => {
                 NodeLabel::Method
             }
-            ("Function", SupportedLanguage::Rust) => NodeLabel::Function,
+            ("Function", SupportedLanguage::Rust | SupportedLanguage::Rattle) => {
+                NodeLabel::Function
+            }
             _ => return None,
         };
         Some((label, rest))

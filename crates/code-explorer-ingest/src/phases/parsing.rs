@@ -25,6 +25,7 @@ mod go;
 mod kotlin;
 pub(crate) mod legacy;
 mod python;
+pub mod rattle;
 mod ruby;
 mod rust;
 mod typescript;
@@ -357,6 +358,12 @@ pub(crate) fn parse_files_cached(
     Ok((extracted, parsed_files, fallback))
 }
 
+/// True for Rust and languages sharing its tree-sitter grammar and extraction path.
+#[inline]
+fn is_rust_family(lang: SupportedLanguage) -> bool {
+    matches!(lang, SupportedLanguage::Rust | SupportedLanguage::Rattle)
+}
+
 /// Parse a single file with tree-sitter and extract all symbols.
 fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     match lang {
@@ -374,6 +381,14 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         }
         _ => {}
     }
+    let rattle_prepared = (lang == SupportedLanguage::Rattle).then(|| rattle::prepare(&file.content));
+    let sanitized_entry = rattle_prepared.as_ref().map(|prepared| FileEntry {
+        path: file.path.clone(),
+        content: prepared.sanitized.clone(),
+        language: file.language,
+        size: file.size,
+    });
+    let file = sanitized_entry.as_ref().unwrap_or(file);
     let ts_language = grammar::get_language_for_file(lang, &file.path);
     let provider = code_explorer_lang::registry::get_provider(lang);
     let query_str = provider.tree_sitter_queries();
@@ -511,8 +526,11 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     // Nest `impl`/`trait` methods under their owning type (HasMethod). The
     // generic nesting path can't: Rust methods are `Function`-labeled and an
     // `impl_item` has no `name` field. See `rust::post_parse`.
-    if lang == SupportedLanguage::Rust {
+    if is_rust_family(lang) {
         rust::post_parse(tree.root_node(), file, &nodes, &mut relationships);
+    }
+    if let Some(prepared) = &rattle_prepared {
+        rattle::post_parse(file, prepared, tree.root_node(), &mut nodes, &mut relationships);
     }
 
     // ── Python-specific post-processing ────────────────────────────────
@@ -651,7 +669,7 @@ pub(super) fn process_match(
                     }
                 }
             }
-            if lang == SupportedLanguage::Rust {
+            if is_rust_family(lang) {
                 extracted.rust_factories.record(*name_node, file);
             }
             create_definition_node(
@@ -1064,11 +1082,14 @@ fn definition_is_test(
     content: &[u8],
     lang: SupportedLanguage,
 ) -> bool {
-    if !matches!(lang, SupportedLanguage::Rust | SupportedLanguage::CSharp) {
+    if !matches!(
+        lang,
+        SupportedLanguage::Rust | SupportedLanguage::Rattle | SupportedLanguage::CSharp
+    ) {
         return false;
     }
     loop {
-        if lang == SupportedLanguage::Rust {
+        if is_rust_family(lang) {
             if node.kind() == "mod_item"
                 && node
                     .child_by_field_name("name")
@@ -1199,7 +1220,7 @@ fn create_definition_node(
             label.as_str(),
         )
         .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
-    } else if lang == SupportedLanguage::Rust && label == NodeLabel::Function {
+    } else if is_rust_family(lang) && label == NodeLabel::Function {
         rust::function_id(*node, &file.path, content)
             .unwrap_or_else(|| generate_id(label.as_str(), &qualified_name))
     } else {
@@ -2167,7 +2188,7 @@ fn extract_call(
 
     let start_byte = captures.get("call").map(|(_, node)| node.start_byte());
     let mut receiver_type_name = None;
-    if lang == SupportedLanguage::Rust {
+    if is_rust_family(lang) {
         if let (Some((_, call)), Some((receiver, object))) =
             (captures.get("call"), captures.get("call.object"))
         {

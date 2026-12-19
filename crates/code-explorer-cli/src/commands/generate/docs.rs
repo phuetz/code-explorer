@@ -2433,6 +2433,7 @@ fn display_language_name(lang: &str) -> &str {
         "javascript" => "JavaScript",
         "typescript" => "TypeScript",
         "rust" => "Rust",
+        "rattle" => "Rattle",
         "csharp" => "C#",
         "python" => "Python",
         "java" => "Java",

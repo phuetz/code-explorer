@@ -15,7 +15,7 @@ pub fn get_language(lang: SupportedLanguage) -> Language {
         SupportedLanguage::CPlusPlus => tree_sitter_cpp::LANGUAGE.into(),
         SupportedLanguage::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
         SupportedLanguage::Go => tree_sitter_go::LANGUAGE.into(),
-        SupportedLanguage::Rust => tree_sitter_rust::LANGUAGE.into(),
+        SupportedLanguage::Rust | SupportedLanguage::Rattle => tree_sitter_rust::LANGUAGE.into(),
         SupportedLanguage::Php => tree_sitter_php::LANGUAGE_PHP.into(),
         SupportedLanguage::Ruby => tree_sitter_ruby::LANGUAGE.into(),
 
@@ -108,6 +108,7 @@ mod tests {
         assert!(is_language_available(SupportedLanguage::Python));
         assert!(is_language_available(SupportedLanguage::Java));
         assert!(is_language_available(SupportedLanguage::Rust));
+        assert!(is_language_available(SupportedLanguage::Rattle));
 
         #[cfg(feature = "kotlin")]
         assert!(is_language_available(SupportedLanguage::Kotlin));

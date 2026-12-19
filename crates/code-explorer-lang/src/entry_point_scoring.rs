@@ -139,7 +139,7 @@ pub fn score_name_for_language(name: &str, language: SupportedLanguage) -> Optio
     let lang_score = match language {
         SupportedLanguage::Python => score_python_name(name),
         SupportedLanguage::Go => score_go_name(name),
-        SupportedLanguage::Rust => score_rust_name(name),
+        SupportedLanguage::Rust | SupportedLanguage::Rattle => score_rust_name(name),
         SupportedLanguage::Java | SupportedLanguage::Kotlin => score_jvm_name(name),
         SupportedLanguage::Ruby => score_ruby_name(name),
         SupportedLanguage::Php => score_php_name(name),

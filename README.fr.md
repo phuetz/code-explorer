@@ -28,6 +28,8 @@ Bash (`.sh`, `.bash`), Scala (`.scala`, `.sc`), SQL (`.sql`) et HCL/Terraform (`
 
 HCL indexe les blocs statiques de premier niveau, notamment ressources, données, modules, variables, sorties et `locals`. Les blocs imbriqués ne deviennent pas des ressources ; les affectations isolées `.tfvars` ne sont pas des symboles et les références Terraform ne sont ni évaluées ni reliées.
 
+Rattle (`.rt`) réutilise l’analyseur Rust sans nouvelle dépendance, avec un module dédié qui conserve les décalages d’octets et numéros de lignes et extrait les contrats (`requires`, `ensures`, `ghost`, `total_if`, `panics_only_if`, `canceled`, `always`, `spec`, `for "..."`) et déclarations `ghost` comme nœuds `Annotation` reliés par `DECORATES`. Les fichiers `.antt` ne sont pas indexés et les expressions AnTT à l’intérieur des contrats ou de `prove! { ... }` ne sont ni analysées ni reliées comme appels de code. Les fichiers `.rs` restent traités comme Rust. Mesure sur 58 fichiers `.rt` du dépôt officiel Rattle (dont 4 liens symboliques Git bruts) : 54/54 fichiers source réels sans erreur syntaxique après prétraitement (contre 10/58 bruts), 1 134 contrats et `ghost` extraits.
+
 La mesure historique ci-dessous porte sur quatorze langages analysés par tree-sitter : Python, JavaScript, TypeScript
 (et TSX), Java, Kotlin, Go, Rust, C, C++, C#, PHP, Ruby, Swift et Razor
 (`.cshtml`, `.razor`). Mesure du 22 novembre 2026 sur des dépôts de deux fichiers
