@@ -1731,7 +1731,10 @@ impl RustWorkspace {
             .strip_prefix(&format!("{}/", pkg.src))
             .unwrap_or("");
         if rel == "main.rs" || rel == "main.rt" {
-            return self.existing(&[format!("{}/main.rs", pkg.src), format!("{}/main.rt", pkg.src)]);
+            return self.existing(&[
+                format!("{}/main.rs", pkg.src),
+                format!("{}/main.rt", pkg.src),
+            ]);
         }
         if let Some(rest) = rel.strip_prefix("bin/") {
             let name = rest.split('/').next().unwrap_or("");
@@ -2423,10 +2426,7 @@ fn unique_extend(current: &[String], mut next_of: impl FnMut(&str) -> Vec<String
 }
 
 fn is_mod_file(file: &str) -> bool {
-    file.ends_with("/mod.rs")
-        || file == "mod.rs"
-        || file.ends_with("/mod.rt")
-        || file == "mod.rt"
+    file.ends_with("/mod.rs") || file == "mod.rs" || file.ends_with("/mod.rt") || file == "mod.rt"
 }
 
 fn is_dir_module(file: &str) -> bool {

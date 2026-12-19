@@ -381,7 +381,8 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         }
         _ => {}
     }
-    let rattle_prepared = (lang == SupportedLanguage::Rattle).then(|| rattle::prepare(&file.content));
+    let rattle_prepared =
+        (lang == SupportedLanguage::Rattle).then(|| rattle::prepare(&file.content));
     let sanitized_entry = rattle_prepared.as_ref().map(|prepared| FileEntry {
         path: file.path.clone(),
         content: prepared.sanitized.clone(),
@@ -530,7 +531,13 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         rust::post_parse(tree.root_node(), file, &nodes, &mut relationships);
     }
     if let Some(prepared) = &rattle_prepared {
-        rattle::post_parse(file, prepared, tree.root_node(), &mut nodes, &mut relationships);
+        rattle::post_parse(
+            file,
+            prepared,
+            tree.root_node(),
+            &mut nodes,
+            &mut relationships,
+        );
     }
 
     // ── Python-specific post-processing ────────────────────────────────

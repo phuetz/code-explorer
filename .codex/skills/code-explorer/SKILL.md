@@ -205,7 +205,7 @@ The knowledge graph contains 50+ node types:
 ## Tips
 
 - The `.codeexplorer/` directory in the repo root holds the serialized graph (`graph.bin`), `meta.json`, and `metrics.json` (index timing/throughput).
-- Supports 21 languages: JS, TS, Python, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Razor, Bash, Scala, SQL, and HCL/Terraform, plus experimental fixed-format COBOL, VB6/VBA, and Fortran.
+- Supports 22 languages: JS, TS, Python, Java, C, C++, C#, Go, Rust, Rattle, Ruby, PHP, Kotlin, Swift, Razor, Bash, Scala, SQL, and HCL/Terraform, plus experimental fixed-format COBOL, VB6/VBA, and Fortran.
 - Skips `obj/`, `bin/`, `node_modules/`, `packages/` during analysis.
 - Use `--skip-git` for non-git folders; `hotspots`/`coupling`/`ownership` return empty there (expected).
 - All `--json` flags output machine-readable JSON.

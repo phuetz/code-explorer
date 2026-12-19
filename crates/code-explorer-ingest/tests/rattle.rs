@@ -43,9 +43,7 @@ fn has_symbol(graph: &KnowledgeGraph, name: &str, label: NodeLabel, lang: &str) 
     graph.iter_nodes().any(|n| {
         n.label == label
             && n.properties.name == name
-            && n.properties
-                .language
-                .is_some_and(|l| l.as_str() == lang)
+            && n.properties.language.is_some_and(|l| l.as_str() == lang)
     })
 }
 
@@ -135,10 +133,7 @@ fn helper_id(v: u8) -> u8 {
 }
 "#,
         ),
-        (
-            "src/models/mod.rt",
-            "pub mod even;\n",
-        ),
+        ("src/models/mod.rt", "pub mod even;\n"),
         (
             "src/models/even.rt",
             r#"use super::super::Score;
@@ -207,11 +202,21 @@ impl Score for Even as EvenScore {
 
     // Contract and ghost annotations exist and DECORATE their owning symbols.
     assert!(
-        has_symbol(&graph, "run.requires.small", NodeLabel::Annotation, "rattle"),
+        has_symbol(
+            &graph,
+            "run.requires.small",
+            NodeLabel::Annotation,
+            "rattle"
+        ),
         "missing run.requires.small annotation"
     );
     assert!(
-        has_symbol(&graph, "run.ensures.bounded", NodeLabel::Annotation, "rattle"),
+        has_symbol(
+            &graph,
+            "run.ensures.bounded",
+            NodeLabel::Annotation,
+            "rattle"
+        ),
         "missing run.ensures.bounded annotation"
     );
     assert!(
@@ -224,7 +229,12 @@ impl Score for Even as EvenScore {
         "missing DECORATES edge run.requires.small -> run"
     );
     assert!(
-        has_symbol(&graph, "Even.ghost.is_even", NodeLabel::Annotation, "rattle"),
+        has_symbol(
+            &graph,
+            "Even.ghost.is_even",
+            NodeLabel::Annotation,
+            "rattle"
+        ),
         "missing Even.ghost.is_even annotation"
     );
     assert!(
@@ -273,7 +283,8 @@ impl Score for Even as EvenScore {
 }
 
 #[tokio::test]
-async fn rattle_contract_expressions_do_not_create_spurious_calls_and_malformed_clause_does_not_panic() {
+async fn rattle_contract_expressions_do_not_create_spurious_calls_and_malformed_clause_does_not_panic(
+) {
     let files = [(
         "src/lib.rt",
         r#"pub fn helper_id(x: u8) -> u8 {
@@ -306,7 +317,12 @@ pub fn after_broken() -> u8 {
 
     let (_dir, graph) = analyze_files("edge-cases", &files).await;
 
-    assert!(has_symbol(&graph, "helper_id", NodeLabel::Function, "rattle"));
+    assert!(has_symbol(
+        &graph,
+        "helper_id",
+        NodeLabel::Function,
+        "rattle"
+    ));
     assert!(has_symbol(&graph, "caller", NodeLabel::Function, "rattle"));
     assert!(
         !has_edge(&graph, RelationshipType::Calls, "caller", "helper_id"),
@@ -436,8 +452,18 @@ pub fn run_closure() -> u8 {
     // Pin receivers parsed cleanly as functions on Counter.
     assert!(has_symbol(&graph, "poll", NodeLabel::Function, "rattle"));
     assert!(has_symbol(&graph, "finish", NodeLabel::Function, "rattle"));
-    assert!(has_edge(&graph, RelationshipType::HasMethod, "Counter", "poll"));
-    assert!(has_edge(&graph, RelationshipType::HasMethod, "Counter", "finish"));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::HasMethod,
+        "Counter",
+        "poll"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::HasMethod,
+        "Counter",
+        "finish"
+    ));
 
     // Call inside untyped closure with clauses resolves to run_closure -> bump.
     assert!(
@@ -446,14 +472,54 @@ pub fn run_closure() -> u8 {
     );
 
     // Ghost declarations in `impl Trait for Type` / tuple / generic and bodyless trait method contracts.
-    assert!(has_symbol(&graph, "Card.ghost.value", NodeLabel::Annotation, "rattle"));
-    assert!(has_edge(&graph, RelationshipType::Decorates, "Card.ghost.value", "Card"));
-    assert!(has_symbol(&graph, "Score.ghost.value", NodeLabel::Annotation, "rattle"));
-    assert!(has_edge(&graph, RelationshipType::Decorates, "Score.ghost.value", "Score"));
-    assert!(has_symbol(&graph, "Boxed.ghost.tag", NodeLabel::Annotation, "rattle"));
-    assert!(has_edge(&graph, RelationshipType::Decorates, "Boxed.ghost.tag", "Boxed"));
-    assert!(has_symbol(&graph, "Score.score.ensures", NodeLabel::Annotation, "rattle"));
-    assert!(has_edge(&graph, RelationshipType::Decorates, "Score.score.ensures", "Score"));
+    assert!(has_symbol(
+        &graph,
+        "Card.ghost.value",
+        NodeLabel::Annotation,
+        "rattle"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Decorates,
+        "Card.ghost.value",
+        "Card"
+    ));
+    assert!(has_symbol(
+        &graph,
+        "Score.ghost.value",
+        NodeLabel::Annotation,
+        "rattle"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Decorates,
+        "Score.ghost.value",
+        "Score"
+    ));
+    assert!(has_symbol(
+        &graph,
+        "Boxed.ghost.tag",
+        NodeLabel::Annotation,
+        "rattle"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Decorates,
+        "Boxed.ghost.tag",
+        "Boxed"
+    ));
+    assert!(has_symbol(
+        &graph,
+        "Score.score.ensures",
+        NodeLabel::Annotation,
+        "rattle"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Decorates,
+        "Score.score.ensures",
+        "Score"
+    ));
 
     // Zero orphan annotations.
     let orphans: Vec<_> = graph
@@ -466,7 +532,10 @@ pub fn run_closure() -> u8 {
         })
         .map(|n| n.properties.name.clone())
         .collect();
-    assert!(orphans.is_empty(), "unexpected orphan annotations: {orphans:?}");
+    assert!(
+        orphans.is_empty(),
+        "unexpected orphan annotations: {orphans:?}"
+    );
 }
 
 #[tokio::test]
@@ -519,8 +588,18 @@ pub fn run(a: u8, b: u8) -> u8 {
     assert!(has_symbol(&graph, "chain", NodeLabel::Function, "rust"));
     assert!(has_symbol(&graph, "run", NodeLabel::Function, "rust"));
     assert!(has_symbol(&graph, "add", NodeLabel::Function, "rust"));
-    assert!(has_edge(&graph, RelationshipType::HasMethod, "Boxed", "new"));
-    assert!(has_edge(&graph, RelationshipType::Imports, "lib.rs", "math.rs"));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::HasMethod,
+        "Boxed",
+        "new"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Imports,
+        "lib.rs",
+        "math.rs"
+    ));
     assert!(has_edge(&graph, RelationshipType::Calls, "run", "add"));
     assert!(has_edge(&graph, RelationshipType::Calls, "run", "new"));
     let go_id = code_explorer_core::id::generate_id("Function", "src/lib.rs:Boxed.go");
@@ -544,9 +623,7 @@ pub fn run(a: u8, b: u8) -> u8 {
         "expected Rust CALLS Boxed.chain -> Boxed.new"
     );
     assert!(
-        !graph
-            .iter_nodes()
-            .any(|n| n.label == NodeLabel::Annotation),
+        !graph.iter_nodes().any(|n| n.label == NodeLabel::Annotation),
         "plain Rust files must not gain Rattle contract annotations"
     );
 }
@@ -592,7 +669,11 @@ fn measure_real_rattle_corpus() {
     let mut files = Vec::new();
     collect_rt_files(&root, &mut files);
     files.sort();
-    assert!(!files.is_empty(), "no .rt files found in {}", root.display());
+    assert!(
+        !files.is_empty(),
+        "no .rt files found in {}",
+        root.display()
+    );
 
     let mut parser = tree_sitter::Parser::new();
     parser
@@ -626,7 +707,11 @@ fn measure_real_rattle_corpus() {
         }
 
         let prep = rattle::prepare(&src);
-        assert_eq!(prep.sanitized.len(), src.len(), "byte length mismatch in {rel}");
+        assert_eq!(
+            prep.sanitized.len(),
+            src.len(),
+            "byte length mismatch in {rel}"
+        );
         total_contracts += prep.contracts.len();
         for c in &prep.contracts {
             *by_kind.entry(c.kind.clone()).or_default() += 1;

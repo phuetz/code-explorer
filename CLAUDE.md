@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Code Explorer is a Rust-based code intelligence system that builds a knowledge graph from source code and exposes it via MCP (Model Context Protocol) for AI-powered code analysis. It supports 14 programming languages via tree-sitter parsing, with deep ASP.NET MVC 5 / Entity Framework 6 enrichment.
+Code Explorer is a Rust-based code intelligence system that builds a knowledge graph from source code and exposes it via MCP (Model Context Protocol) for AI-powered code analysis. It supports 22 programming languages via tree-sitter parsing, with deep ASP.NET MVC 5 / Entity Framework 6 enrichment.
 
 ## Build Commands
 
@@ -79,7 +79,7 @@ code-explorer-cli (binary: "code-explorer")
   ├── code-explorer-search      (Hybrid search: BM25 + optional ONNX semantic + RRF fusion)
   ├── code-explorer-db          (Database adapter: InMemory backend or optional KuzuDB)
   ├── code-explorer-ingest      (7 static phases plus optional enrichment as phase 8, parallel with rayon)
-  │     └── code-explorer-lang  (14 language providers: tree-sitter queries, import resolution, type extraction)
+  │     └── code-explorer-lang  (22 language providers: tree-sitter queries, import resolution, type extraction)
   ├── code-explorer-query       (Query execution)
   ├── code-explorer-output      (Output formatting)
   ├── code-explorer-git         (Git analytics: hotspots, coupling, ownership)
@@ -104,7 +104,7 @@ chat-ui/ (standalone web chat — Vite 8 + React 19 + Tailwind v4)
 
 **Core** (`code-explorer-core`): In-memory knowledge graph with HashMap-based O(1) node/relationship lookup. Defines `NodeLabel` (52 variants), `RelationshipType` (27 variants including `Calls`, `HasMethod`, `HasProperty`, `HasAction`), `SymbolDefinition`, and pipeline types. Node properties include `is_traced`, `is_dead_candidate`, `trace_call_count`. Not thread-safe on its own; wrapped in `Arc<RwLock<>>` when shared.
 
-**Lang** (`code-explorer-lang`): `LanguageProvider` trait for JS, TS, Python, Java, C, C++, C#, Go, Rust, PHP, Ruby, Kotlin, Swift, Razor and experimental COBOL, VB6/VBA and Fortran. Providers supply tree-sitter queries (`queries/`), import resolvers (`import_resolvers/`), named binding extractors (`named_bindings/`), type extractors, export detection, and call routing. Static dispatch via `registry.rs` (match on language variant, zero-cost).
+**Lang** (`code-explorer-lang`): `LanguageProvider` trait for JS, TS, Python, Java, C, C++, C#, Go, Rust, Rattle, PHP, Ruby, Kotlin, Swift, Razor, Bash, Scala, SQL, and HCL/Terraform, plus experimental COBOL, VB6/VBA and Fortran. Providers supply tree-sitter queries (`queries/`), import resolvers (`import_resolvers/`), named binding extractors (`named_bindings/`), type extractors, export detection, and call routing. Static dispatch via `registry.rs` (match on language variant, zero-cost).
 
 **Ingest** (`code-explorer-ingest`): Pipeline orchestrator in `pipeline.rs` runs 7 static phases (some with sub-phases) sequentially, followed by optional enrichment as phase 8:
 1. **Structure** — filesystem walk, File/Folder nodes

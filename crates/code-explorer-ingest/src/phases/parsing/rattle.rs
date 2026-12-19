@@ -149,7 +149,8 @@ pub(super) fn post_parse(
                         {
                             if let Some(trait_name_node) = trait_node.child_by_field_name("name") {
                                 if let Ok(trait_name) = trait_name_node.utf8_text(content) {
-                                    let trait_line = trait_name_node.start_position().row as u32 + 1;
+                                    let trait_line =
+                                        trait_name_node.start_position().row as u32 + 1;
                                     let owner = type_by_line_name
                                         .get(&(trait_line, trait_name.to_string()))
                                         .or_else(|| type_by_name.get(trait_name));
@@ -279,7 +280,10 @@ fn fn_owner_prefix<'a>(name_node: tree_sitter::Node, content: &'a [u8]) -> Optio
             };
             base.utf8_text(content).ok()
         }
-        "trait_item" => container.child_by_field_name("name")?.utf8_text(content).ok(),
+        "trait_item" => container
+            .child_by_field_name("name")?
+            .utf8_text(content)
+            .ok(),
         _ => None,
     }
 }
@@ -1494,7 +1498,9 @@ fn skip_raw_string(bytes: &[u8], pos: usize) -> Option<usize> {
     while p < bytes.len() {
         if bytes[p] == b'"' {
             let mut matched = 0usize;
-            while matched < hashes && p + 1 + matched < bytes.len() && bytes[p + 1 + matched] == b'#'
+            while matched < hashes
+                && p + 1 + matched < bytes.len()
+                && bytes[p + 1 + matched] == b'#'
             {
                 matched += 1;
             }
@@ -1799,7 +1805,10 @@ pub fn quiet(n: u8) -> u8
         assert!(prep.contracts.iter().any(|c| c.kind == "canceled"));
         assert!(prep.contracts.iter().any(|c| c.kind == "always"));
         assert!(prep.contracts.iter().any(|c| c.kind == "spec"));
-        assert!(prep.contracts.iter().any(|c| c.kind == "requires" && c.star));
+        assert!(prep
+            .contracts
+            .iter()
+            .any(|c| c.kind == "requires" && c.star));
         assert!(prep.contracts.iter().any(|c| c.kind == "ensures" && c.star));
     }
 
@@ -1933,7 +1942,8 @@ pub fn with_closures(a: bool, b: bool) -> u8 {
             prep.sanitized
         );
         assert!(
-            prep.sanitized.contains("fn keep(pin: u8) -> u8 {\n        pin\n    }"),
+            prep.sanitized
+                .contains("fn keep(pin: u8) -> u8 {\n        pin\n    }"),
             "parameter named `pin` must remain intact:\n{}",
             prep.sanitized
         );
