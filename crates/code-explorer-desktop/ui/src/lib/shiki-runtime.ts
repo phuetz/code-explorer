@@ -30,6 +30,8 @@ export type UiHighlighter = HighlighterGeneric<UiLang, UiTheme>;
 export const UI_LANG_MAP: Record<string, UiLang> = {
   rust: "rust",
   rs: "rust",
+  rattle: "rust",
+  rt: "rust",
   typescript: "typescript",
   ts: "typescript",
   tsx: "typescript",

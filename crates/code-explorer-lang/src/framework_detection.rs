@@ -306,8 +306,8 @@ pub fn detect_framework_from_path(path: &str) -> Option<FrameworkHint> {
 /// Check if a filename has a typical source code extension.
 fn has_code_extension(filename: &str) -> bool {
     let code_exts = [
-        ".ts", ".tsx", ".js", ".jsx", ".py", ".java", ".go", ".rs", ".rb", ".php", ".cs", ".kt",
-        ".swift", ".c", ".cpp", ".h", ".hpp", ".cshtml", ".razor",
+        ".ts", ".tsx", ".js", ".jsx", ".py", ".java", ".go", ".rs", ".rt", ".rb", ".php", ".cs",
+        ".kt", ".swift", ".c", ".cpp", ".h", ".hpp", ".cshtml", ".razor",
     ];
     code_exts.iter().any(|ext| filename.ends_with(ext))
 }

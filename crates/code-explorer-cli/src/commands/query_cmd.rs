@@ -377,12 +377,15 @@ pub async fn run(
             _ => r.file_path.clone(),
         };
         let evidence = if let Some(node) = graph.get_node(&r.node_id).filter(|node| {
-            node.properties.language == Some(SupportedLanguage::Hcl)
-                && node.label != NodeLabel::File
-                && node.properties.start_line.is_some()
+            let hcl_symbol = node.properties.language == Some(SupportedLanguage::Hcl)
+                && node.label != NodeLabel::File;
+            let rattle_annotation = node.properties.language == Some(SupportedLanguage::Rattle)
+                && node.label == NodeLabel::Annotation;
+            (hcl_symbol || rattle_annotation) && node.properties.start_line.is_some()
         }) {
-            // Terraform addresses combine separate labels (e.g. aws_vpc.main),
-            // so the address itself is not present verbatim on the source line.
+            // Terraform addresses (e.g. aws_vpc.main) and Rattle contract annotation
+            // names (e.g. caller.requires.fits) combine separate parts, so the symbol
+            // name itself is not present verbatim on the source line.
             // Authenticate the displayed bytes against the indexed file hash.
             let source = code_explorer_ingest::phases::parsing::context_source::for_node(
                 &repo_path,
@@ -1271,6 +1274,7 @@ fn is_test_source(path: &str) -> bool {
         .any(|part| matches!(part, "test" | "tests" | "__tests__"))
         || path.ends_with("tests.cs")
         || path.ends_with("_test.rs")
+        || path.ends_with("_test.rt")
         || path.contains(".test.")
         || path.contains(".spec.")
 }
@@ -1284,8 +1288,8 @@ fn is_source_file(path: &str, file_type: Option<&str>) -> bool {
         ));
     }
     [
-        ".rs", ".cs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".go", ".java", ".cpp",
-        ".c", ".h",
+        ".rs", ".rt", ".cs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".go", ".java",
+        ".cpp", ".c", ".h",
     ]
     .iter()
     .any(|extension| lower.ends_with(extension))

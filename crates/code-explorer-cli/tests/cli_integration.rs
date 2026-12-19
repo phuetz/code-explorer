@@ -4530,6 +4530,16 @@ fn rattle_analyze_query_context_and_impact_end_to_end() {
 pub mod math;
 use crate::math::add_bounded;
 
+pub struct Counter {
+    n: u8,
+}
+
+impl Counter {
+    pub fn go(&self, x: u8) -> u8 {
+        add_bounded(x, 1)
+    }
+}
+
 pub fn caller(a: u8, b: u8) -> u8
     requires fits { a + b < 100 }
     ensures exact { result ≡ a + b }
@@ -4571,13 +4581,20 @@ pub fn caller(a: u8, b: u8) -> u8
         "{query_fn_out}"
     );
 
-    let query_contract = repo.explorer(&["query", "caller.requires.fits", "--repo", repo_arg]);
-    assert_success(&query_contract, "query caller.requires.fits");
-    let query_contract_out = String::from_utf8_lossy(&query_contract.stdout);
-    assert!(
-        query_contract_out.contains("caller.requires.fits"),
-        "{query_contract_out}"
-    );
+    for contract_query in ["caller.requires.fits", "requires.fits"] {
+        let query_contract = repo.explorer(&["query", contract_query, "--repo", repo_arg]);
+        assert_success(&query_contract, contract_query);
+        let out = String::from_utf8_lossy(&query_contract.stdout);
+        assert!(
+            !out.contains("No results")
+                && out.contains("[Annotation")
+                && out.contains("caller.requires.fits")
+                && out.contains("src/lib.rt")
+                && !out.contains("extrait non concordant")
+                && out.contains("requires fits"),
+            "unexpected query output for {contract_query}:\n{out}"
+        );
+    }
 
     let query_antt = repo.explorer(&["query", "antt_only_symbol", "--repo", repo_arg]);
     assert_success(&query_antt, "query antt_only_symbol");
@@ -4588,13 +4605,7 @@ pub fn caller(a: u8, b: u8) -> u8
     );
 
     // Context --with-source returns original .rt source including contract clauses.
-    let ctx = repo.explorer(&[
-        "context",
-        "caller",
-        "--repo",
-        repo_arg,
-        "--with-source",
-    ]);
+    let ctx = repo.explorer(&["context", "caller", "--repo", repo_arg, "--with-source"]);
     assert_success(&ctx, "context caller --with-source");
     let ctx_out = String::from_utf8_lossy(&ctx.stdout);
     assert!(
@@ -4602,7 +4613,7 @@ pub fn caller(a: u8, b: u8) -> u8
         "expected original Rattle contracts in context --with-source output:\n{ctx_out}"
     );
 
-    // Impact upstream resolves cross-file caller in src/lib.rt.
+    // Impact upstream resolves both free caller and impl method Counter.go in src/lib.rt.
     let impact = repo.explorer(&[
         "impact",
         "add_bounded",
@@ -4614,7 +4625,31 @@ pub fn caller(a: u8, b: u8) -> u8
     assert_success(&impact, "impact add_bounded");
     let impact_out = String::from_utf8_lossy(&impact.stdout);
     assert!(
-        impact_out.contains("caller") && impact_out.contains("src/lib.rt"),
-        "expected upstream caller in src/lib.rt:\n{impact_out}"
+        impact_out.contains("caller")
+            && impact_out.contains("go")
+            && impact_out.contains("src/lib.rt"),
+        "expected upstream caller and Counter.go in src/lib.rt:\n{impact_out}"
+    );
+
+    // Context on impl method does not attribute its call to File.
+    let ctx_go = repo.explorer(&["context", "Counter.go", "--repo", repo_arg]);
+    assert_success(&ctx_go, "context Counter.go");
+    let ctx_go_out = String::from_utf8_lossy(&ctx_go.stdout);
+    assert!(
+        ctx_go_out.contains("add_bounded") && !ctx_go_out.contains("<- File lib.rt"),
+        "expected Counter.go -> add_bounded without File caller:\n{ctx_go_out}"
+    );
+
+    // Modifying src/lib.rt invalidates the authenticated excerpt hash for the annotation.
+    let lib_path = repo.path().join("src/lib.rt");
+    let mut updated = fs::read_to_string(&lib_path).unwrap();
+    updated.push_str("\n// modified after indexing\n");
+    fs::write(&lib_path, updated).unwrap();
+    let stale_query = repo.explorer(&["query", "caller.requires.fits", "--repo", repo_arg]);
+    assert_success(&stale_query, "query caller.requires.fits after edit");
+    let stale_out = String::from_utf8_lossy(&stale_query.stdout);
+    assert!(
+        stale_out.contains("extrait non concordant"),
+        "expected stale excerpt warning after modifying src/lib.rt:\n{stale_out}"
     );
 }

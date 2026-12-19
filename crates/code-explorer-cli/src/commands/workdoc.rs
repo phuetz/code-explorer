@@ -1806,7 +1806,7 @@ fn looks_like_source_path(value: &str) -> bool {
     let lower = value.trim_matches('`').to_ascii_lowercase();
     (lower.contains('/') || lower.contains('\\'))
         && [
-            ".cs", ".ts", ".tsx", ".js", ".rs", ".sql", ".cshtml", ".xml", ".json", ".md",
+            ".cs", ".ts", ".tsx", ".js", ".rs", ".rt", ".sql", ".cshtml", ".xml", ".json", ".md",
         ]
         .iter()
         .any(|ext| lower.contains(ext))

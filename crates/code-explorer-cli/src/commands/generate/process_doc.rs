@@ -1008,6 +1008,8 @@ fn detect_lang_from_path(path: &str) -> String {
         "javascript".to_string()
     } else if path.ends_with(".rs") {
         "rust".to_string()
+    } else if path.ends_with(".rt") {
+        "rattle".to_string()
     } else if path.ends_with(".py") {
         "python".to_string()
     } else if path.ends_with(".java") {

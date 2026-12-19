@@ -14,7 +14,7 @@ type Highlighter = UiHighlighter;
 let highlighterPromise: Promise<Highlighter> | null = null;
 
 export const LANG_MAP: Record<string, UiLang> = {
-  rs: "rust", rust: "rust",
+  rs: "rust", rust: "rust", rt: "rust", rattle: "rust",
   ts: "typescript", tsx: "typescript", typescript: "typescript",
   js: "javascript", jsx: "javascript", javascript: "javascript",
   cs: "csharp", csharp: "csharp",

@@ -1100,8 +1100,8 @@ fn label_color(label: NodeLabel) -> Color {
 }
 
 fn file_color(name: &str) -> Color {
-    if name.ends_with(".rs") {
-        Color::Indexed(208) // orange (Rust)
+    if name.ends_with(".rs") || name.ends_with(".rt") {
+        Color::Indexed(208) // orange (Rust / Rattle)
     } else if name.ends_with(".ts") || name.ends_with(".tsx") {
         Color::Indexed(39) // blue (TypeScript)
     } else if name.ends_with(".js") || name.ends_with(".jsx") {

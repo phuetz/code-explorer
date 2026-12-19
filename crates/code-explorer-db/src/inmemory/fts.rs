@@ -29,6 +29,8 @@ const FTS_LABELS: &[NodeLabel] = &[
     NodeLabel::Tool,
     NodeLabel::ApiEndpoint,
     NodeLabel::CodeElement,
+    // Annotations (e.g. Java annotations, Rattle contract/ghost clauses).
+    NodeLabel::Annotation,
     // Prose: a Markdown/rst heading is the searchable symbol of a document.
     NodeLabel::Section,
     // ASP.NET MVC searchable labels
@@ -1530,5 +1532,32 @@ mod listed_symbols_regression {
         let mut results = base();
         rank_listed_symbols(&mut results, "Config Schema files", vendor);
         assert_eq!(names(&results), names(&base()));
+    }
+
+    #[test]
+    fn fts_indexes_annotation_nodes() {
+        use code_explorer_core::graph::types::{GraphNode, NodeProperties};
+        let mut graph = KnowledgeGraph::new();
+        graph.add_node(GraphNode {
+            id: "Annotation:src/lib.rt:caller.requires.fits@5".into(),
+            label: NodeLabel::Annotation,
+            properties: NodeProperties {
+                name: "caller.requires.fits".into(),
+                file_path: "src/lib.rt".into(),
+                start_line: Some(5),
+                end_line: Some(5),
+                description: Some("requires fits { a + b < 100 }".into()),
+                ..Default::default()
+            },
+        });
+        let fts = FtsIndex::build(&graph);
+        let exact = fts.search(&graph, "caller.requires.fits", None, 10);
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].label, "Annotation");
+        assert_eq!(exact[0].name, "caller.requires.fits");
+
+        let partial = fts.search(&graph, "requires.fits", None, 10);
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].name, "caller.requires.fits");
     }
 }
