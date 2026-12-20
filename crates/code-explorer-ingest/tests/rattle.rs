@@ -390,6 +390,16 @@ pub struct Boxed<T> {
     inner: T,
 }
 
+pub type LocalAlias<T> = (u8, T);
+
+impl<T> Container for LocalAlias<T> {
+    ghost local_tag = { 2 };
+}
+
+impl Container for external::LocalAlias<u8> {
+    ghost external_tag = { 3 };
+}
+
 impl Score for Card {
     ghost value = { λ it. it.rank };
 
@@ -582,6 +592,24 @@ pub fn run_closure() -> u8 {
         RelationshipType::Decorates,
         "Boxed.ghost.tag",
         "Boxed"
+    ));
+    assert!(has_symbol(
+        &graph,
+        "LocalAlias",
+        NodeLabel::TypeAlias,
+        "rattle"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Decorates,
+        "LocalAlias.ghost.local_tag",
+        "LocalAlias"
+    ));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Decorates,
+        "Container.ghost.external_tag",
+        "Container"
     ));
     assert!(has_symbol(
         &graph,

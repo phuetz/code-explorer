@@ -102,6 +102,7 @@ pub(super) fn post_parse(
     let mut owners: HashMap<ContractOwner, (String, String)> = HashMap::new();
     let mut type_by_line_name: HashMap<(u32, String), (String, String)> = HashMap::new();
     let mut type_by_name: HashMap<String, (String, String)> = HashMap::new();
+    let mut alias_ids: HashMap<String, Option<String>> = HashMap::new();
     let mut existing_node_ids: HashSet<String> = HashSet::with_capacity(nodes.len());
     for node in nodes.iter() {
         existing_node_ids.insert(node.id.clone());
@@ -123,6 +124,14 @@ pub(super) fn post_parse(
             type_by_name
                 .entry(node.properties.name.clone())
                 .or_insert_with(|| (node.id.clone(), node.properties.name.clone()));
+        }
+        if node.label == NodeLabel::TypeAlias {
+            // The graph uses file and name to identify an alias. Multiple
+            // declarations of that name in this file share the same ID.
+            alias_ids
+                .entry(node.properties.name.clone())
+                .and_modify(|id| *id = None)
+                .or_insert_with(|| Some(node.id.clone()));
         }
     }
 
@@ -260,9 +269,14 @@ pub(super) fn post_parse(
                 }
             }
             ContractOwner::Enclosing { byte } => {
-                if let Some((id, name)) =
-                    find_enclosing_type(root, byte, content, &type_by_line_name, &type_by_name)
-                {
+                if let Some((id, name)) = find_enclosing_type(
+                    root,
+                    byte,
+                    content,
+                    &type_by_line_name,
+                    &type_by_name,
+                    &alias_ids,
+                ) {
                     (Some(id), Some(name), "rattle_ghost")
                 } else {
                     (None, None, "rattle_ghost")
@@ -376,12 +390,38 @@ fn unwrap_type_base_name<'a>(
     None
 }
 
+fn find_local_alias(
+    implementation: tree_sitter::Node,
+    type_name: tree_sitter::Node,
+    name: &str,
+    content: &[u8],
+    alias_ids: &HashMap<String, Option<String>>,
+) -> Option<(String, String)> {
+    let id = alias_ids.get(name)?.as_ref()?;
+    let expression = type_name.parent()?;
+    if expression.kind() == "scoped_type_identifier"
+        && expression.child_by_field_name("path")?.kind() != "self"
+    {
+        return None;
+    }
+
+    let scope = implementation.parent()?;
+    let mut cursor = scope.walk();
+    let declared_here = scope
+        .named_children(&mut cursor)
+        .filter(|item| item.kind() == "type_item")
+        .filter_map(|item| item.child_by_field_name("name"))
+        .any(|alias| alias.utf8_text(content) == Ok(name));
+    declared_here.then(|| (id.clone(), name.to_string()))
+}
+
 fn find_enclosing_type(
     root: tree_sitter::Node,
     byte: usize,
     content: &[u8],
     type_by_line_name: &HashMap<(u32, String), (String, String)>,
     type_by_name: &HashMap<String, (String, String)>,
+    alias_ids: &HashMap<String, Option<String>>,
 ) -> Option<(String, String)> {
     let mut node = root;
     let mut best: Option<(String, String)> = None;
@@ -403,17 +443,20 @@ fn find_enclosing_type(
             "impl_item" => {
                 let target_hit = unwrap_type_base_name(node.child_by_field_name("type"), content)
                     .and_then(|(nn, name)| {
-                        let line = nn.start_position().row as u32 + 1;
-                        type_by_line_name
-                            .get(&(line, name.to_string()))
-                            .or_else(|| type_by_name.get(name))
+                        find_local_alias(node, nn, name, content, alias_ids).or_else(|| {
+                            let line = nn.start_position().row as u32 + 1;
+                            type_by_line_name
+                                .get(&(line, name.to_string()))
+                                .or_else(|| type_by_name.get(name))
+                                .cloned()
+                        })
                     });
                 let trait_hit = || {
                     unwrap_type_base_name(node.child_by_field_name("trait"), content)
-                        .and_then(|(_, trait_name)| type_by_name.get(trait_name))
+                        .and_then(|(_, trait_name)| type_by_name.get(trait_name).cloned())
                 };
                 if let Some(hit) = target_hit.or_else(trait_hit) {
-                    best = Some(hit.clone());
+                    best = Some(hit);
                 }
             }
             _ => {}
