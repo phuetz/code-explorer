@@ -65,9 +65,11 @@ fn detects_rt_as_rattle_and_keeps_rs_and_antt_distinct() {
         detect_language_for_path(Path::new("src/lib.rt"), "src/lib.rt"),
         Some(SupportedLanguage::Rattle)
     );
+    // Lowercase only, like the Rattle compiler: an uppercase `.RT` was
+    // detected but its imports and calls were never resolved.
     assert_eq!(
         detect_language_for_path(Path::new("src/LIB.RT"), "src/LIB.RT"),
-        Some(SupportedLanguage::Rattle)
+        None
     );
     assert_eq!(
         detect_language_for_path(Path::new("src/lib.rs"), "src/lib.rs"),
@@ -77,6 +79,38 @@ fn detects_rt_as_rattle_and_keeps_rs_and_antt_distinct() {
         detect_language_for_path(Path::new("specs/Lib.antt"), "specs/Lib.antt"),
         None
     );
+}
+
+#[tokio::test]
+async fn uppercase_rt_is_not_indexed_as_a_partial_rattle_graph() {
+    let files = [
+        (
+            "src/lib.RT",
+            "pub mod math;\nuse crate::math::add;\npub fn run() -> u8 {\n    add(1, 2)\n}\n",
+        ),
+        (
+            "src/math.RT",
+            "pub fn add(a: u8, b: u8) -> u8\n    ensures { result ≡ a + b }\n{\n    a + b\n}\n",
+        ),
+    ];
+    let (_dir, graph) = analyze_files("uppercase", &files).await;
+    let rattle_nodes: Vec<_> = graph
+        .iter_nodes()
+        .filter(|n| n.properties.language == Some(SupportedLanguage::Rattle))
+        .map(|n| n.id.clone())
+        .collect();
+    assert!(
+        rattle_nodes.is_empty(),
+        "unexpected Rattle nodes: {rattle_nodes:?}"
+    );
+    for name in ["run", "add"] {
+        assert!(
+            !graph
+                .iter_nodes()
+                .any(|n| n.label == NodeLabel::Function && n.properties.name == name),
+            "`{name}` must not be indexed from an uppercase .RT file"
+        );
+    }
 }
 
 #[tokio::test]
@@ -646,12 +680,18 @@ fn count_syntax_errors(node: tree_sitter::Node) -> (usize, usize) {
     (errors, missing)
 }
 
-fn collect_rt_files(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_rt_files(dir: &Path, out: &mut Vec<PathBuf>, links: &mut usize) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
+            // A symbolic link repeats a file measured at its real path (or
+            // points outside the corpus): count it apart, measure it once.
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                *links += 1;
+                continue;
+            }
             if p.is_dir() {
-                collect_rt_files(&p, out);
+                collect_rt_files(&p, out, links);
             } else if p.extension().and_then(|e| e.to_str()) == Some("rt") {
                 out.push(p);
             }
@@ -664,10 +704,12 @@ fn collect_rt_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 #[ignore = "requires downloaded Rattle .rt corpus via RATTLE_CORPUS_DIR"]
 fn measure_real_rattle_corpus() {
+    use std::io::Write;
     let corpus = std::env::var("RATTLE_CORPUS_DIR").expect("RATTLE_CORPUS_DIR not set");
     let root = PathBuf::from(corpus);
     let mut files = Vec::new();
-    collect_rt_files(&root, &mut files);
+    let mut links = 0usize;
+    collect_rt_files(&root, &mut files, &mut links);
     files.sort();
     assert!(
         !files.is_empty(),
@@ -689,6 +731,11 @@ fn measure_real_rattle_corpus() {
     let mut total_contracts = 0usize;
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     let mut still_failing: Vec<(String, usize, usize, String)> = Vec::new();
+    // Optional per-contract listing (`file<TAB>line<TAB>kind<TAB>name`) to
+    // compare two revisions of the sanitizer file by file.
+    let mut contracts_out = std::env::var_os("RATTLE_CONTRACTS_OUT").map(|p| {
+        std::io::BufWriter::new(std::fs::File::create(p).expect("create RATTLE_CONTRACTS_OUT"))
+    });
 
     for path in &files {
         let rel = path
@@ -715,6 +762,10 @@ fn measure_real_rattle_corpus() {
         total_contracts += prep.contracts.len();
         for c in &prep.contracts {
             *by_kind.entry(c.kind.clone()).or_default() += 1;
+            if let Some(out) = contracts_out.as_mut() {
+                let name = c.name.as_deref().unwrap_or("-");
+                writeln!(out, "{rel}\t{}\t{}\t{name}", c.start_line, c.kind).unwrap();
+            }
         }
 
         let san_tree = parser.parse(&prep.sanitized, None).unwrap();
@@ -745,7 +796,7 @@ fn measure_real_rattle_corpus() {
     }
 
     println!("=== Rattle Real Corpus Measurement ===");
-    println!("Files: {}", files.len());
+    println!("Files: {} (symbolic links skipped: {links})", files.len());
     println!(
         "RAW tree-sitter-rust:       {raw_clean}/{} clean | ERROR={raw_errors} | MISSING={raw_missing}",
         files.len()

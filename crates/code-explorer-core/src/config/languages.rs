@@ -61,7 +61,15 @@ impl SupportedLanguage {
     }
 
     /// Detect language from a file extension (including the dot).
+    ///
+    /// Case-insensitive, except Rattle: only a lowercase `.rt` is Rattle, as
+    /// in its reference compiler (module candidates `{name}.rt`, `{name}.rs`,
+    /// `{name}/mod.rs`; source filter `ends_with(".rt")`). A `.RT` file stays
+    /// unrecognised rather than indexed without its imports and calls.
     pub fn from_extension(ext: &str) -> Option<Self> {
+        if ext == ".rt" {
+            return Some(Self::Rattle);
+        }
         let ext_lower = ext.to_lowercase();
         match ext_lower.as_str() {
             ".js" | ".jsx" | ".mjs" | ".cjs" => Some(Self::JavaScript),
@@ -86,7 +94,6 @@ impl SupportedLanguage {
             ".scala" | ".sc" => Some(Self::Scala),
             ".sql" => Some(Self::Sql),
             ".tf" | ".tfvars" | ".hcl" => Some(Self::Hcl),
-            ".rt" => Some(Self::Rattle),
             // Non-code files needed for ASP.NET MVC analysis (EDMX, config)
             ".edmx" | ".config" => Some(Self::CSharp),
             _ => None,
@@ -188,6 +195,13 @@ mod tests {
         );
         assert_eq!(SupportedLanguage::from_extension(".antt"), None);
         assert_eq!(SupportedLanguage::from_extension(".unknown"), None);
+        // Other languages stay case-insensitive; Rattle is lowercase only.
+        assert_eq!(
+            SupportedLanguage::from_extension(".RS"),
+            Some(SupportedLanguage::Rust)
+        );
+        assert_eq!(SupportedLanguage::from_extension(".RT"), None);
+        assert_eq!(SupportedLanguage::from_extension(".Rt"), None);
     }
 
     #[test]
