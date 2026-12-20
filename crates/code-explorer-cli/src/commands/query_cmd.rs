@@ -379,14 +379,13 @@ pub async fn run(
         let evidence = if let Some(node) = graph.get_node(&r.node_id).filter(|node| {
             let hcl_symbol = node.properties.language == Some(SupportedLanguage::Hcl)
                 && node.label != NodeLabel::File;
-            let rattle_annotation = node.properties.language == Some(SupportedLanguage::Rattle)
-                && node.label == NodeLabel::Annotation;
-            (hcl_symbol || rattle_annotation) && node.properties.start_line.is_some()
+            let rattle_symbol = node.properties.language == Some(SupportedLanguage::Rattle)
+                && matches!(node.label, NodeLabel::Annotation | NodeLabel::CodeElement);
+            (hcl_symbol || rattle_symbol) && node.properties.start_line.is_some()
         }) {
-            // Terraform addresses (e.g. aws_vpc.main) and Rattle contract annotation
-            // names (e.g. caller.requires.fits) combine separate parts, so the symbol
-            // name itself is not present verbatim on the source line.
-            // Authenticate the displayed bytes against the indexed file hash.
+            // Terraform addresses and the synthesized names of Rattle contracts
+            // and their expression owners need not appear verbatim in source.
+            // Check the displayed bytes against the indexed file hash.
             let source = code_explorer_ingest::phases::parsing::context_source::for_node(
                 &repo_path,
                 &graph,

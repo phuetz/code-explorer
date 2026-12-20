@@ -73,7 +73,9 @@ impl TestRepo {
 
 impl Drop for TestRepo {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        if std::env::var_os("CODE_EXPLORER_KEEP_TEST_REPOS").is_none() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
     }
 }
 
@@ -4523,9 +4525,7 @@ fn rattle_analyze_query_context_and_impact_end_to_end() {
     let repo = TestRepo::new("rattle-e2e");
     fs::create_dir_all(repo.path().join("src")).unwrap();
     fs::create_dir_all(repo.path().join("specs")).unwrap();
-    fs::write(
-        repo.path().join("src/lib.rt"),
-        r#"ghost { from Rattle.demo.specs use Spec };
+    let lib_source = r#"ghost { from Rattle.demo.specs use Spec };
 
 pub mod math;
 use crate::math::add_bounded;
@@ -4544,11 +4544,11 @@ pub fn caller(a: u8, b: u8) -> u8
     requires fits { a + b < 100 }
     ensures exact { result ≡ a + b }
 {
+    let _check = || requires ready { true } { 0 };
     add_bounded(a, b)
 }
-"#,
-    )
-    .unwrap();
+"#;
+    fs::write(repo.path().join("src/lib.rt"), lib_source).unwrap();
     fs::write(
         repo.path().join("src/math.rt"),
         r#"pub fn add_bounded(x: u8, y: u8) -> u8
@@ -4567,12 +4567,10 @@ pub fn caller(a: u8, b: u8) -> u8
     .unwrap();
 
     let repo_arg = repo.path().to_str().unwrap();
-    assert_success(
-        &repo.explorer(&["analyze", repo_arg, "--skip-git", "--no-docs"]),
-        "analyze rattle fixture",
-    );
+    let analyze = repo.explorer(&["analyze", repo_arg, "--skip-git", "--no-docs"]);
+    assert_success(&analyze, "analyze rattle fixture");
 
-    // Query finds Rattle function and contract annotation, not .antt spec symbol.
+    // Query finds the Rattle function and its contract annotations.
     let query_fn = repo.explorer(&["query", "add_bounded", "--repo", repo_arg]);
     assert_success(&query_fn, "query add_bounded");
     let query_fn_out = String::from_utf8_lossy(&query_fn.stdout);
@@ -4596,12 +4594,51 @@ pub fn caller(a: u8, b: u8) -> u8
         );
     }
 
+    let (line, column) = lib_source
+        .lines()
+        .enumerate()
+        .find_map(|(line, text)| {
+            text.find("|| requires ready")
+                .map(|column| (line + 1, column + 1))
+        })
+        .unwrap();
+    let closure_contract = format!("closure@{line}:{column}.requires.ready");
+    let query_closure = repo.explorer(&["query", &closure_contract, "--repo", repo_arg]);
+    assert_success(&query_closure, "query closure contract and owner");
+    let closure_out = String::from_utf8_lossy(&query_closure.stdout);
+    let has_owner_excerpt =
+        closure_out
+            .lines()
+            .zip(closure_out.lines().skip(1))
+            .any(|(result, excerpt)| {
+                result.contains("[CodeElement]")
+                    && excerpt
+                        .trim_start()
+                        .starts_with("preuve: let _check = || requires ready")
+            });
+    assert!(
+        closure_out
+            .lines()
+            .any(|line| line.contains("[Annotation]") && line.contains(&closure_contract))
+            && has_owner_excerpt
+            && !closure_out.contains("extrait non concordant"),
+        "expected verified excerpts for the closure and its contract:\n{closure_out}"
+    );
+
     let query_antt = repo.explorer(&["query", "antt_only_symbol", "--repo", repo_arg]);
     assert_success(&query_antt, "query antt_only_symbol");
     let query_antt_out = String::from_utf8_lossy(&query_antt.stdout);
+    assert_eq!(
+        query_antt_out.trim(),
+        "No results for 'antt_only_symbol'.",
+        "the .antt symbol must be absent from the search index"
+    );
+    let analyze_out = String::from_utf8_lossy(&analyze.stdout);
     assert!(
-        !query_antt_out.contains("[Function") && !query_antt_out.contains("[Method"),
-        ".antt should not be indexed as code symbols: {query_antt_out}"
+        analyze_out
+            .lines()
+            .any(|line| line.split_whitespace().eq(["Files:", "2"])),
+        "expected the two .rt files in the index:\n{analyze_out}"
     );
 
     // Context --with-source returns original .rt source including contract clauses.

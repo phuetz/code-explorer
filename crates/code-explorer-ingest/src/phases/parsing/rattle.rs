@@ -2480,6 +2480,14 @@ pub fn quiet(n: u8) -> u8
         assert!(prep.contracts.iter().any(|c| c.kind == "canceled"));
         assert!(prep.contracts.iter().any(|c| c.kind == "always"));
         assert!(prep.contracts.iter().any(|c| c.kind == "spec"));
+        assert_eq!(
+            prep.contracts
+                .iter()
+                .filter(|contract| matches!(contract.owner, ContractOwner::Closure { .. }))
+                .map(|contract| contract.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["requires", "ensures"],
+        );
         assert!(prep
             .contracts
             .iter()
@@ -2606,6 +2614,29 @@ pub fn with_closures(a: bool, b: bool) -> u8 {
 "#;
         let prep = prepare(src);
         assert_layout_preserved(src, &prep.sanitized);
+        let empty_closure = ContractOwner::Closure {
+            parameters_byte: src.find("||\n").unwrap(),
+        };
+        let unary_closure = ContractOwner::Closure {
+            parameters_byte: src.find("|x: u8|").unwrap(),
+        };
+        let async_block = ContractOwner::AsyncBlock {
+            async_byte: src.find("async move").unwrap(),
+        };
+        assert_eq!(
+            prep.contracts
+                .iter()
+                .map(|contract| (contract.kind.as_str(), contract.owner))
+                .collect::<Vec<_>>(),
+            [
+                ("requires", empty_closure),
+                ("ensures", empty_closure),
+                ("total_if", empty_closure),
+                ("ensures", unary_closure),
+                ("requires", async_block),
+                ("ensures", async_block),
+            ],
+        );
         let mut parser = tree_sitter::Parser::new();
         parser
             .set_language(&tree_sitter_rust::LANGUAGE.into())
