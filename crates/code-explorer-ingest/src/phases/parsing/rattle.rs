@@ -25,10 +25,14 @@ use crate::phases::structure::FileEntry;
 const MAX_SNIPPET_CHARS: usize = 512;
 
 /// Owner kind for an extracted Rattle contract clause or `ghost` declaration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContractOwner {
     /// Function/method clause attached to the `fn` whose name starts at `name_byte`.
     Function { name_byte: usize },
+    /// Closure clause keyed by the opening pipe of its parameter list.
+    Closure { parameters_byte: usize },
+    /// Async block clause keyed by its `async` keyword.
+    AsyncBlock { async_byte: usize },
     /// `ghost` item or invariant field located at `byte` inside a struct/trait/impl/file.
     Enclosing { byte: usize },
 }
@@ -95,7 +99,7 @@ pub(super) fn post_parse(
     let content = file.content.as_bytes();
 
     // Map (1-based start_line, simple_name) and simple_name to emitted type/impl nodes.
-    let mut fn_by_byte: HashMap<usize, (String, String)> = HashMap::new();
+    let mut owners: HashMap<ContractOwner, (String, String)> = HashMap::new();
     let mut type_by_line_name: HashMap<(u32, String), (String, String)> = HashMap::new();
     let mut type_by_name: HashMap<String, (String, String)> = HashMap::new();
     let mut existing_node_ids: HashSet<String> = HashSet::with_capacity(nodes.len());
@@ -122,7 +126,19 @@ pub(super) fn post_parse(
         }
     }
 
-    // Collect exact name_byte -> (node_id, display_name) for functions from the AST.
+    // Match scanner offsets to AST owners. Expressions with contracts get
+    // their own nodes without becoming named functions in call resolution.
+    let expression_sites: HashSet<_> = prepared
+        .contracts
+        .iter()
+        .map(|contract| contract.owner)
+        .filter(|owner| {
+            matches!(
+                owner,
+                ContractOwner::Closure { .. } | ContractOwner::AsyncBlock { .. }
+            )
+        })
+        .collect();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if node.kind() == "function_item" || node.kind() == "function_signature_item" {
@@ -137,7 +153,12 @@ pub(super) fn post_parse(
                             Some(owner) => format!("{owner}.{name}"),
                             None => name.to_string(),
                         };
-                        fn_by_byte.insert(name_node.start_byte(), (fn_id, display));
+                        owners.insert(
+                            ContractOwner::Function {
+                                name_byte: name_node.start_byte(),
+                            },
+                            (fn_id, display),
+                        );
                     } else if node.kind() == "function_signature_item" {
                         // Bodyless trait method signatures are not emitted as Function nodes
                         // (matching Rust behavior); attach their contracts to the enclosing Trait.
@@ -155,8 +176,10 @@ pub(super) fn post_parse(
                                         .get(&(trait_line, trait_name.to_string()))
                                         .or_else(|| type_by_name.get(trait_name));
                                     if let Some((trait_id, _)) = owner {
-                                        fn_by_byte.insert(
-                                            name_node.start_byte(),
+                                        owners.insert(
+                                            ContractOwner::Function {
+                                                name_byte: name_node.start_byte(),
+                                            },
                                             (trait_id.clone(), format!("{trait_name}.{name}")),
                                         );
                                     }
@@ -166,6 +189,55 @@ pub(super) fn post_parse(
                     }
                 }
             }
+        }
+        let expression = match node.kind() {
+            "closure_expression" => node.child_by_field_name("parameters").map(|parameters| {
+                (
+                    ContractOwner::Closure {
+                        parameters_byte: parameters.start_byte(),
+                    },
+                    "closure",
+                )
+            }),
+            "async_block" => Some((
+                ContractOwner::AsyncBlock {
+                    async_byte: node.start_byte(),
+                },
+                "async",
+            )),
+            _ => None,
+        };
+        if let Some((owner, prefix)) =
+            expression.filter(|(owner, _)| expression_sites.contains(owner))
+        {
+            let position = node.start_position();
+            let name = format!("{prefix}@{}:{}", position.row + 1, position.column + 1);
+            let id = generate_id(
+                NodeLabel::CodeElement.as_str(),
+                &format!("{}:{name}", file.path),
+            );
+            nodes.push(GraphNode {
+                id: id.clone(),
+                label: NodeLabel::CodeElement,
+                properties: NodeProperties {
+                    name: name.clone(),
+                    file_path: file.path.clone(),
+                    start_line: Some(position.row as u32 + 1),
+                    end_line: Some(node.end_position().row as u32 + 1),
+                    language: Some(SupportedLanguage::Rattle),
+                    ..Default::default()
+                },
+            });
+            relationships.push(GraphRelationship {
+                id: format!("defines_{file_node_id}_{id}"),
+                source_id: file_node_id.clone(),
+                target_id: id.clone(),
+                rel_type: RelationshipType::Defines,
+                confidence: 1.0,
+                reason: "rattle_contract".to_string(),
+                step: None,
+            });
+            owners.insert(owner, (id, name));
         }
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -178,8 +250,10 @@ pub(super) fn post_parse(
 
     for contract in &prepared.contracts {
         let (owner_id, owner_label, reason) = match contract.owner {
-            ContractOwner::Function { name_byte } => {
-                if let Some((id, display)) = fn_by_byte.get(&name_byte) {
+            ContractOwner::Function { .. }
+            | ContractOwner::Closure { .. }
+            | ContractOwner::AsyncBlock { .. } => {
+                if let Some((id, display)) = owners.get(&contract.owner) {
                     (Some(id.clone()), Some(display.clone()), "rattle_contract")
                 } else {
                     (None, None, "rattle_contract")
@@ -711,7 +785,8 @@ impl<'a> Scanner<'a> {
                             {
                                 let mut p = after;
                                 let mut consumed = false;
-                                while let Some(next) = self.try_consume_clause(p, None) {
+                                let owner = ContractOwner::AsyncBlock { async_byte: start };
+                                while let Some(next) = self.try_consume_clause(p, owner) {
                                     consumed = true;
                                     p = skip_ws_and_comments(self.bytes, next);
                                 }
@@ -1434,7 +1509,7 @@ impl<'a> Scanner<'a> {
 
         // Parse and blank zero or more contract clauses before `{` or `;`.
         let owner = ContractOwner::Function { name_byte };
-        while let Some(next) = self.try_consume_clause(p, Some(&owner)) {
+        while let Some(next) = self.try_consume_clause(p, owner) {
             p = skip_ws_and_comments(self.bytes, next);
         }
         // The main loop resumes after the header: blank `Fn<m>(…)` and
@@ -1764,7 +1839,10 @@ impl<'a> Scanner<'a> {
             return false;
         }
         let mut consumed = false;
-        while let Some(next) = self.try_consume_clause(p, None) {
+        let owner = ContractOwner::Closure {
+            parameters_byte: self.pos,
+        };
+        while let Some(next) = self.try_consume_clause(p, owner) {
             consumed = true;
             p = skip_ws_and_comments(self.bytes, next);
         }
@@ -1871,7 +1949,7 @@ impl<'a> Scanner<'a> {
 
     /// Try to consume a single Rattle contract clause at `pos`.
     /// Returns the byte index right after the closing `}` on success.
-    fn try_consume_clause(&mut self, pos: usize, owner: Option<&ContractOwner>) -> Option<usize> {
+    fn try_consume_clause(&mut self, pos: usize, owner: ContractOwner) -> Option<usize> {
         let word = peek_word(self.src, self.bytes, pos)?;
         let mut p = skip_ws_and_comments(self.bytes, pos + word.len());
         let mut star = false;
@@ -1926,9 +2004,7 @@ impl<'a> Scanner<'a> {
             return None;
         }
         let close = skip_antt_braced(self.bytes, p)?;
-        if let Some(owner) = owner {
-            self.record_contract(word, name, star, pos, close, owner.clone());
-        }
+        self.record_contract(word, name, star, pos, close, owner);
         self.blank_range(pos, close);
         Some(close)
     }

@@ -439,9 +439,15 @@ pub fn run_closure() -> u8 {
     let call = |f: u8| f;
     call({
         let run = ||
-            requires { true }
-            ensures { result ≡ 2 }
+            requires closure_ready { true }
+            ensures closure_result { result ≡ 2 }
         {
+            let _future = async move
+                requires async_ready { true }
+                ensures async_result { result ≡ 3 }
+            {
+                3
+            };
             bump(c.n)
         };
         run()
@@ -504,6 +510,41 @@ pub fn run_closure() -> u8 {
         has_edge(&graph, RelationshipType::Calls, "run_closure", "bump"),
         "expected CALLS run_closure -> bump inside untyped closure with contracts"
     );
+
+    let source = files[0].1;
+    for (header, clauses) in [
+        (
+            "let run = ||",
+            ["requires.closure_ready", "ensures.closure_result"],
+        ),
+        (
+            "let _future = async move",
+            ["requires.async_ready", "ensures.async_result"],
+        ),
+    ] {
+        let line = source
+            .lines()
+            .position(|text| text.trim() == header)
+            .unwrap() as u32
+            + 1;
+        let owner = graph
+            .iter_nodes()
+            .find(|node| {
+                node.label == NodeLabel::CodeElement && node.properties.start_line == Some(line)
+            })
+            .unwrap_or_else(|| panic!("missing expression owner at {header}"));
+        for clause in clauses {
+            let name = format!("{}.{clause}", owner.properties.name);
+            assert!(has_symbol(&graph, &name, NodeLabel::Annotation, "rattle"));
+            assert!(has_edge(
+                &graph,
+                RelationshipType::Decorates,
+                &name,
+                &owner.properties.name
+            ));
+            assert!(has_edge(&graph, RelationshipType::Defines, "lib.rt", &name));
+        }
+    }
 
     // Ghost declarations in `impl Trait for Type` / tuple / generic and bodyless trait method contracts.
     assert!(has_symbol(
