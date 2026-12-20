@@ -373,6 +373,12 @@ struct Scanner<'a> {
     expect_struct_body: bool,
     /// Pending `impl` header seen (allows blanking `as Name` and `?Trait`).
     in_impl_header: bool,
+    /// Pending `enum` header seen at current brace depth.
+    expect_enum_body: bool,
+    /// End byte of the last `macro_rules!` body reached by the forward scan.
+    /// Clauses written inside a macro template are blanked but not recorded:
+    /// the template is not a symbol of the graph.
+    macro_body_end: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,6 +386,7 @@ enum BraceKind {
     Other,
     StructFields,
     TraitOrImpl,
+    EnumVariants,
 }
 
 impl<'a> Scanner<'a> {
@@ -401,6 +408,8 @@ impl<'a> Scanner<'a> {
             brace_stack: Vec::new(),
             expect_struct_body: false,
             in_impl_header: false,
+            expect_enum_body: false,
+            macro_body_end: 0,
         }
     }
 
@@ -439,7 +448,9 @@ impl<'a> Scanner<'a> {
         end: usize,
         owner: ContractOwner,
     ) {
-        if !self.extract {
+        // The scan only moves forward, so a start before `macro_body_end` lies
+        // inside the last `macro_rules!` body reached.
+        if !self.extract || start < self.macro_body_end {
             return;
         }
         let end_inclusive = end.saturating_sub(1).max(start);
@@ -470,10 +481,16 @@ impl<'a> Scanner<'a> {
                     let kind = if self.expect_struct_body {
                         self.expect_struct_body = false;
                         BraceKind::StructFields
+                    } else if self.expect_enum_body {
+                        self.expect_enum_body = false;
+                        BraceKind::EnumVariants
                     } else if pending_trait_or_impl {
                         pending_trait_or_impl = false;
                         self.in_impl_header = false;
                         BraceKind::TraitOrImpl
+                    } else if self.brace_stack.last() == Some(&BraceKind::EnumVariants) {
+                        // Struct-like variant `Open { to: u8, ghost few: { … }, }`.
+                        BraceKind::StructFields
                     } else {
                         BraceKind::Other
                     };
@@ -483,14 +500,37 @@ impl<'a> Scanner<'a> {
                 b'}' => {
                     self.brace_stack.pop();
                     self.expect_struct_body = false;
+                    self.expect_enum_body = false;
                     self.in_impl_header = false;
                     pending_trait_or_impl = false;
                     self.pos += 1;
                 }
                 b';' => {
                     self.expect_struct_body = false;
+                    self.expect_enum_body = false;
                     self.in_impl_header = false;
                     pending_trait_or_impl = false;
+                    self.pos += 1;
+                }
+                b'(' if self.brace_stack.last() == Some(&BraceKind::EnumVariants) => {
+                    // Tuple variant `Held(pin Fixed)`.
+                    if let Some(end) = skip_balanced(self.bytes, self.pos, b'(', b')') {
+                        self.sanitize_tuple_fields(self.pos, end);
+                    }
+                    self.pos += 1;
+                }
+                b'<' => {
+                    // Negative const argument `offset::<-3>()`: tree-sitter-rust
+                    // 0.23 only takes a plain literal there, so blank the sign.
+                    if self.pos >= 2 && &self.bytes[self.pos - 2..self.pos] == b"::" {
+                        let q = skip_ws_and_comments(self.bytes, self.pos + 1);
+                        if q + 1 < self.bytes.len()
+                            && self.bytes[q] == b'-'
+                            && self.bytes[q + 1].is_ascii_digit()
+                        {
+                            self.blank_range(q, q + 1);
+                        }
+                    }
                     self.pos += 1;
                 }
                 b'&' => {
@@ -506,13 +546,54 @@ impl<'a> Scanner<'a> {
                     let end = scan_ident_end(self.bytes, start);
                     let word = &self.src[start..end];
 
+                    // `$ghost`, `$type`, `$struct`: macro metavariables, not
+                    // keywords; `r#type`: a raw identifier.
+                    let metavar = start > 0 && self.bytes[start - 1] == b'$';
+                    let raw_ident =
+                        start > 1 && self.bytes[start - 1] == b'#' && self.bytes[start - 2] == b'r';
+                    if metavar || raw_ident {
+                        self.pos = end;
+                        continue;
+                    }
+
                     match word {
                         "struct" => {
                             self.expect_struct_body = true;
+                            self.handle_type_header(end, true);
+                            self.pos = end;
+                        }
+                        "union" if self.handle_type_header(end, false) => {
+                            self.expect_struct_body = true;
+                            self.pos = end;
+                        }
+                        "enum" => {
+                            if self.handle_type_header(end, false) {
+                                self.expect_enum_body = true;
+                            }
                             self.pos = end;
                         }
                         "trait" => {
                             pending_trait_or_impl = true;
+                            self.handle_type_header(end, false);
+                            self.pos = end;
+                        }
+                        "type" => {
+                            // `type Alias<level l> logic l = Byte;`
+                            self.handle_type_header(end, false);
+                            self.pos = end;
+                        }
+                        "ref" => {
+                            // Pattern binding `ref pin const x` / `ref pin mut x`.
+                            let after = skip_ws_and_comments(self.bytes, end);
+                            if peek_word(self.src, self.bytes, after) == Some("pin") {
+                                let pin_end = after + 3;
+                                let next = skip_ws_and_comments(self.bytes, pin_end);
+                                match peek_word(self.src, self.bytes, next) {
+                                    Some("const") => self.blank_range(after, next + 5),
+                                    Some("mut") => self.blank_range(after, pin_end),
+                                    _ => {}
+                                }
+                            }
                             self.pos = end;
                         }
                         "impl" => {
@@ -520,6 +601,68 @@ impl<'a> Scanner<'a> {
                             self.in_impl_header = true;
                             self.pos = end;
                             self.handle_impl_header();
+                        }
+                        "pub" => {
+                            // `pub impl Key for u8 as Descending { … }`: Rust
+                            // has no visibility on impls, blank `pub[(…)]`.
+                            let mut after = skip_ws_and_comments(self.bytes, end);
+                            if after < self.bytes.len() && self.bytes[after] == b'(' {
+                                if let Some(close) = skip_balanced(self.bytes, after, b'(', b')') {
+                                    after = skip_ws_and_comments(self.bytes, close);
+                                }
+                            }
+                            if peek_word(self.src, self.bytes, after) == Some("impl")
+                                || self.is_foreign_type_decl(after)
+                            {
+                                self.blank_range(start, after);
+                            }
+                            self.pos = end;
+                        }
+                        "unsafe" => {
+                            // `unsafe extern "C" { … }` (Rust 2024 blocks) is not
+                            // read by tree-sitter-rust 0.23; `extern "C" { … }` is.
+                            let after = skip_ws_and_comments(self.bytes, end);
+                            if peek_word(self.src, self.bytes, after) == Some("extern") {
+                                let mut q = skip_ws_and_comments(self.bytes, after + 6);
+                                if q < self.bytes.len() && self.bytes[q] == b'"' {
+                                    if let Some(abi_end) = skip_normal_string(self.bytes, q) {
+                                        q = skip_ws_and_comments(self.bytes, abi_end);
+                                    }
+                                }
+                                if q < self.bytes.len() && self.bytes[q] == b'{' {
+                                    self.blank_range(start, end);
+                                }
+                            }
+                            self.pos = end;
+                        }
+                        "Fn" | "FnMut" | "FnOnce" => {
+                            self.blank_fn_level_args(end);
+                            self.pos = end;
+                        }
+                        "do" => {
+                            // `do { … } finally { … }` becomes two plain blocks.
+                            let after = skip_ws_and_comments(self.bytes, end);
+                            if after < self.bytes.len() && self.bytes[after] == b'{' {
+                                self.blank_range(start, end);
+                            }
+                            self.pos = end;
+                        }
+                        "finally" => {
+                            let after = skip_ws_and_comments(self.bytes, end);
+                            let before = self.bytes[..start]
+                                .iter()
+                                .rposition(|b| !b.is_ascii_whitespace());
+                            if after < self.bytes.len()
+                                && self.bytes[after] == b'{'
+                                && before.is_some_and(|i| self.bytes[i] == b'}')
+                            {
+                                self.blank_range(start, end);
+                            }
+                            self.pos = end;
+                        }
+                        "macro_rules" => {
+                            self.handle_macro_rules(end);
+                            self.pos = end;
                         }
                         "asm" => {
                             let after = skip_ws_and_comments(self.bytes, end);
@@ -581,7 +724,10 @@ impl<'a> Scanner<'a> {
                         }
                         "fn" => {
                             self.pos = end;
-                            self.handle_fn_header();
+                            // Function-pointer type with levels `fn<m>(u8) -> u8`.
+                            if !self.blank_fn_level_args(end) {
+                                self.handle_fn_header();
+                            }
                         }
                         "ghost" => {
                             if self.handle_ghost(start, end) {
@@ -725,14 +871,314 @@ impl<'a> Scanner<'a> {
         is_ident_start(self.bytes[after])
     }
 
+    /// Sanitize the header of a `struct`, `union`, `enum` or `trait` whose
+    /// keyword ends at `kw_end`: `level` in its generic parameters, then the
+    /// rest of the header (see [`Self::sanitize_item_tail`]). Returns false
+    /// when no plain identifier follows the keyword (`struct $name` in a
+    /// macro template, `set.union(…)`), and then touches nothing.
+    fn handle_type_header(&mut self, kw_end: usize, tuple_fields: bool) -> bool {
+        let mut p = skip_ws_and_comments(self.bytes, kw_end);
+        if p >= self.bytes.len() || !is_ident_start(self.bytes[p]) {
+            return false;
+        }
+        p = skip_ws_and_comments(self.bytes, scan_ident_end(self.bytes, p));
+        if p < self.bytes.len() && self.bytes[p] == b'<' {
+            let Some(end) = skip_balanced_angles(self.bytes, p) else {
+                return true;
+            };
+            self.blank_level_params(p, end);
+            p = skip_ws_and_comments(self.bytes, end);
+        }
+        self.sanitize_item_tail(p, tuple_fields);
+        true
+    }
+
+    /// From the end of an item's generics to its body (`{` or `;` at depth 0):
+    /// blank Rattle-only `where` predicates, a bare `logic <ident>` (after
+    /// supertraits or the struct name), and `pin` on tuple-struct fields.
+    fn sanitize_item_tail(&mut self, mut p: usize, tuple_fields: bool) {
+        let mut paren = 0usize;
+        let mut bracket = 0usize;
+        let mut angle = 0usize;
+        let mut saw_tuple = false;
+        while p < self.bytes.len() {
+            if let Some(next) = skip_comment_or_literal(self.bytes, p) {
+                p = next;
+                continue;
+            }
+            let at_depth0 = paren == 0 && bracket == 0 && angle == 0;
+            match self.bytes[p] {
+                b'(' if tuple_fields && at_depth0 => {
+                    let Some(end) = skip_balanced(self.bytes, p, b'(', b')') else {
+                        return;
+                    };
+                    saw_tuple = true;
+                    self.sanitize_tuple_fields(p, end);
+                    p = end;
+                }
+                b'(' => {
+                    paren += 1;
+                    p += 1;
+                }
+                b')' => {
+                    paren = paren.saturating_sub(1);
+                    p += 1;
+                }
+                b'[' => {
+                    bracket += 1;
+                    p += 1;
+                }
+                b']' => {
+                    bracket = bracket.saturating_sub(1);
+                    p += 1;
+                }
+                b'<' => {
+                    angle += 1;
+                    p += 1;
+                }
+                b'>' if p > 0 && matches!(self.bytes[p - 1], b'-' | b'=') => {
+                    p += 1;
+                }
+                b'>' => {
+                    angle = angle.saturating_sub(1);
+                    p += 1;
+                }
+                b'{' | b';' if at_depth0 => return,
+                b'{' => p = skip_brace_block(self.bytes, p),
+                _ if at_depth0 && is_ident_start(self.bytes[p]) => {
+                    let end = scan_ident_end(self.bytes, p);
+                    match &self.src[p..end] {
+                        "where" => {
+                            let body = skip_ws_and_comments(self.bytes, end);
+                            let stop = self.sanitize_where_predicates(p, body);
+                            // `struct S<T> where T: B;` (unit struct) is outside
+                            // tree-sitter-rust 0.23's `struct_item`; its bounds
+                            // carry nothing the index uses, blank the clause.
+                            if tuple_fields && !saw_tuple && self.bytes.get(stop) == Some(&b';') {
+                                self.blank_range(p, stop);
+                            }
+                            // `sanitize_where_predicates` stops on `{`, `;`, `=`
+                            // or a clause; always move forward.
+                            p = stop.max(end);
+                        }
+                        "logic" => match self.try_blank_logic(p) {
+                            Some(after) => p = after,
+                            None => p = end,
+                        },
+                        _ => p = end,
+                    }
+                }
+                _ => {
+                    p += 1;
+                }
+            }
+        }
+    }
+
+    /// Blank the Rattle `pin` modifier on tuple fields (`struct S(pin T, u8)`,
+    /// `Variant(u8, pin F)`) inside the parenthesised list `open..end`. `pin`
+    /// must start a field and be followed by a type, so a field whose type is
+    /// named `pin` stays.
+    fn sanitize_tuple_fields(&mut self, open: usize, end: usize) {
+        let close = end.saturating_sub(1);
+        let mut q = open + 1;
+        let mut depth = 0usize;
+        let mut at_field_start = true;
+        while q < close {
+            if let Some(next) = skip_comment_or_literal(self.bytes, q) {
+                q = next;
+                at_field_start = false;
+                continue;
+            }
+            let b = self.bytes[q];
+            match b {
+                b'#' if depth == 0 && at_field_start => {
+                    // Field attribute `#[…]` keeps the field start.
+                    let open_attr = skip_ws_and_comments(self.bytes, q + 1);
+                    match skip_balanced(self.bytes, open_attr, b'[', b']') {
+                        Some(attr_end) => q = attr_end,
+                        None => q += 1,
+                    }
+                }
+                b'(' | b'[' | b'<' | b'{' => {
+                    depth += 1;
+                    at_field_start = false;
+                    q += 1;
+                }
+                b'>' if matches!(self.bytes[q - 1], b'-' | b'=') => q += 1,
+                b')' | b']' | b'>' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    q += 1;
+                }
+                b',' if depth == 0 => {
+                    at_field_start = true;
+                    q += 1;
+                }
+                _ if b.is_ascii_whitespace() => q += 1,
+                _ if is_ident_start(b) => {
+                    let word_end = scan_ident_end(self.bytes, q);
+                    let word = &self.src[q..word_end];
+                    if depth == 0 && at_field_start && word == "pub" {
+                        // Visibility keeps the field start: `pub(crate) pin T`.
+                        q = word_end;
+                        let after = skip_ws_and_comments(self.bytes, q);
+                        if after < close && self.bytes[after] == b'(' {
+                            if let Some(vis_end) = skip_balanced(self.bytes, after, b'(', b')') {
+                                q = vis_end;
+                            }
+                        }
+                        continue;
+                    }
+                    if depth == 0 && at_field_start && word == "pin" {
+                        let after = skip_ws_and_comments(self.bytes, word_end);
+                        if after < close
+                            && (is_ident_start(self.bytes[after])
+                                || matches!(self.bytes[after], b'&' | b'*' | b'(' | b'[' | b'\''))
+                        {
+                            self.blank_range(q, word_end);
+                        }
+                    }
+                    at_field_start = false;
+                    q = word_end;
+                }
+                _ => {
+                    at_field_start = false;
+                    q += 1;
+                }
+            }
+        }
+    }
+
+    /// Blank level arguments of a closure trait or function-pointer type when
+    /// they precede its parameter list: `Fn<m>(u8)`, `FnOnce<0>(&T) -> U`,
+    /// `fn<m>(u8) -> u8`. Rust spells neither form, so a generic `Fn<T>` that
+    /// is not followed by `(` stays. Returns true when it blanked something.
+    fn blank_fn_level_args(&mut self, word_end: usize) -> bool {
+        let p = skip_ws_and_comments(self.bytes, word_end);
+        if p >= self.bytes.len() || self.bytes[p] != b'<' {
+            return false;
+        }
+        let Some(end) = skip_balanced_angles(self.bytes, p) else {
+            return false;
+        };
+        let after = skip_ws_and_comments(self.bytes, end);
+        if after < self.bytes.len() && self.bytes[after] == b'(' {
+            self.blank_range(p, end);
+            return true;
+        }
+        false
+    }
+
+    /// Apply [`Self::blank_fn_level_args`] to every `fn`, `Fn`, `FnMut` and
+    /// `FnOnce` in `start..end` (a function header the main loop skips).
+    fn blank_fn_level_args_in_range(&mut self, start: usize, end: usize) {
+        let mut q = start;
+        let limit = end.min(self.bytes.len());
+        while q < limit {
+            if let Some(next) = skip_comment_or_literal(self.bytes, q) {
+                q = next;
+                continue;
+            }
+            if is_ident_start(self.bytes[q]) {
+                let word_end = scan_ident_end(self.bytes, q);
+                if matches!(&self.src[q..word_end], "fn" | "Fn" | "FnMut" | "FnOnce") {
+                    self.blank_fn_level_args(word_end);
+                }
+                q = word_end;
+                continue;
+            }
+            q += 1;
+        }
+    }
+
+    /// `macro_rules! Name { … }`: blank Rattle's `derive()` rule prefix
+    /// (`derive() ($item:item) => { … };`) and remember the body end so
+    /// clauses inside the templates are blanked without being recorded.
+    fn handle_macro_rules(&mut self, kw_end: usize) {
+        let bang = skip_ws_and_comments(self.bytes, kw_end);
+        if bang >= self.bytes.len() || self.bytes[bang] != b'!' {
+            return;
+        }
+        let mut p = skip_ws_and_comments(self.bytes, bang + 1);
+        if p >= self.bytes.len() || !is_ident_start(self.bytes[p]) {
+            return;
+        }
+        p = skip_ws_and_comments(self.bytes, scan_ident_end(self.bytes, p));
+        let close = match self.bytes.get(p) {
+            Some(b'{') => b'}',
+            Some(b'(') => b')',
+            Some(b'[') => b']',
+            _ => return,
+        };
+        let Some(body_end) = skip_balanced(self.bytes, p, self.bytes[p], close) else {
+            return;
+        };
+        self.macro_body_end = self.macro_body_end.max(body_end);
+
+        let inner_end = body_end - 1;
+        let mut q = p + 1;
+        let mut rule_start = true;
+        while q < inner_end {
+            if self.bytes[q].is_ascii_whitespace() {
+                q += 1;
+                continue;
+            }
+            if let Some(next) = skip_comment_or_literal(self.bytes, q) {
+                q = next;
+                rule_start = false;
+                continue;
+            }
+            match self.bytes[q] {
+                b';' => {
+                    rule_start = true;
+                    q += 1;
+                }
+                open @ (b'(' | b'[' | b'{') => {
+                    let close = match open {
+                        b'(' => b')',
+                        b'[' => b']',
+                        _ => b'}',
+                    };
+                    match skip_balanced(self.bytes, q, open, close) {
+                        Some(group_end) => q = group_end,
+                        None => return,
+                    }
+                    rule_start = false;
+                }
+                _ if rule_start && peek_word(self.src, self.bytes, q) == Some("derive") => {
+                    let word_end = q + "derive".len();
+                    let paren = skip_ws_and_comments(self.bytes, word_end);
+                    let derive_end = skip_balanced(self.bytes, paren, b'(', b')');
+                    if let Some(derive_end) = derive_end {
+                        let next = skip_ws_and_comments(self.bytes, derive_end);
+                        if next < inner_end && matches!(self.bytes[next], b'(' | b'[' | b'{') {
+                            self.blank_range(q, derive_end);
+                        }
+                        q = derive_end;
+                    } else {
+                        q = word_end;
+                    }
+                    rule_start = false;
+                }
+                _ => {
+                    rule_start = false;
+                    q += 1;
+                }
+            }
+        }
+    }
+
     /// Handle Rattle `impl` header extras:
+    /// - `impl<level l> …` (blank `level` in the generic parameters)
     /// - `impl<T> ?Trait for Type` (blank `?` when not in `for` position)
     /// - `impl Trait for Type as Name { ... }` (blank `as Name`)
+    /// - `… logic l {` and Rattle-only `where` predicates
     fn handle_impl_header(&mut self) {
         let mut p = skip_ws_and_comments(self.bytes, self.pos);
-        // Skip optional generics `<...>`
+        // Optional generics `<...>`
         if p < self.bytes.len() && self.bytes[p] == b'<' {
             if let Some(end) = skip_balanced_angles(self.bytes, p) {
+                self.blank_level_params(p, end);
                 p = skip_ws_and_comments(self.bytes, end);
             }
         }
@@ -783,7 +1229,15 @@ impl<'a> Scanner<'a> {
                     let end = scan_ident_end(self.bytes, p);
                     let word = &self.src[p..end];
                     if word == "where" {
+                        let body = skip_ws_and_comments(self.bytes, end);
+                        self.sanitize_where_predicates(p, body);
                         break;
+                    }
+                    if word == "logic" {
+                        if let Some(after) = self.try_blank_logic(p) {
+                            p = after;
+                            continue;
+                        }
                     }
                     if word == "as" {
                         let name_start = skip_ws_and_comments(self.bytes, end);
@@ -792,8 +1246,10 @@ impl<'a> Scanner<'a> {
                             let after_name = skip_ws_and_comments(self.bytes, name_end);
                             let next_is_header_end = after_name < self.bytes.len()
                                 && (self.bytes[after_name] == b'{'
-                                    || peek_word(self.src, self.bytes, after_name)
-                                        == Some("where"));
+                                    || matches!(
+                                        peek_word(self.src, self.bytes, after_name),
+                                        Some("where" | "logic")
+                                    ));
                             if next_is_header_end {
                                 self.blank_range(p, name_end);
                                 p = after_name;
@@ -923,11 +1379,17 @@ impl<'a> Scanner<'a> {
     /// Scan a function header from right after `fn` to its contract clauses (if any).
     fn handle_fn_header(&mut self) {
         let mut p = skip_ws_and_comments(self.bytes, self.pos);
+        // `fn $name(…)` in a `macro_rules!` template: the clauses are blanked
+        // (and not recorded, see `record_contract`).
+        if p + 1 < self.bytes.len() && self.bytes[p] == b'$' && is_ident_start(self.bytes[p + 1]) {
+            p += 1;
+        }
         if p >= self.bytes.len() || !is_ident_start(self.bytes[p]) {
             return;
         }
         let name_byte = p;
         p = scan_ident_end(self.bytes, p);
+        let header_start = p;
         p = skip_ws_and_comments(self.bytes, p);
 
         // Optional generic parameters `<...>` (blank `level` in `<level l>`)
@@ -975,6 +1437,9 @@ impl<'a> Scanner<'a> {
         while let Some(next) = self.try_consume_clause(p, Some(&owner)) {
             p = skip_ws_and_comments(self.bytes, next);
         }
+        // The main loop resumes after the header: blank `Fn<m>(…)` and
+        // `fn<m>(…)` level arguments in generics, parameters and bounds here.
+        self.blank_fn_level_args_in_range(header_start, p);
         // Leave `self.pos` pointing right after the header so the main loop
         // still visits the body (`{ ... }`), including nested items, closures,
         // `prove!`, and `&pin mut`.
@@ -1102,6 +1567,15 @@ impl<'a> Scanner<'a> {
                                 q += 1;
                                 break;
                             }
+                            // `l >= { m + 1 }`: a block in operand position is
+                            // the bound itself, not the item body.
+                            b'{' if paren > 0
+                                || bracket > 0
+                                || angle > 0
+                                || self.after_operator(after_id + 2, q) =>
+                            {
+                                q = skip_brace_block(self.bytes, q);
+                            }
                             b'{' | b';' if paren == 0 && bracket == 0 && angle == 0 => break,
                             _ if paren == 0
                                 && bracket == 0
@@ -1119,63 +1593,132 @@ impl<'a> Scanner<'a> {
                     continue;
                 }
             }
+            // A function-pointer or unit bounded type (`fn(u8) -> u8: Unconditional`,
+            // `unsafe fn(*const ()) -> W: Unconditional`, `(): Rank<X>`) is
+            // outside tree-sitter-rust 0.23's `where_predicate`: blank it.
+            let fn_pointer = matches!(
+                peek_word(self.src, self.bytes, p),
+                Some("fn" | "unsafe" | "extern")
+            );
+            let unit = self.bytes[p] == b'('
+                && self.bytes.get(skip_ws_and_comments(self.bytes, p + 1)) == Some(&b')');
+            if fn_pointer || unit {
+                let end = self.where_predicate_end(p);
+                self.blank_range(p, end);
+                p = end;
+                continue;
+            }
             // Ordinary Rust predicate: advance to next comma or end of where clause.
             kept_predicate = true;
-            let mut paren = 0usize;
-            let mut bracket = 0usize;
-            let mut angle = 0usize;
-            while p < self.bytes.len() {
-                if let Some(next) = skip_comment_or_literal(self.bytes, p) {
-                    p = next;
-                    continue;
-                }
-                match self.bytes[p] {
-                    b'(' => {
-                        paren += 1;
-                        p += 1;
-                    }
-                    b')' => {
-                        paren = paren.saturating_sub(1);
-                        p += 1;
-                    }
-                    b'[' => {
-                        bracket += 1;
-                        p += 1;
-                    }
-                    b']' => {
-                        bracket = bracket.saturating_sub(1);
-                        p += 1;
-                    }
-                    b'<' => {
-                        angle += 1;
-                        p += 1;
-                    }
-                    b'>' if p > 0 && matches!(self.bytes[p - 1], b'-' | b'=') => {
-                        p += 1;
-                    }
-                    b'>' => {
-                        angle = angle.saturating_sub(1);
-                        p += 1;
-                    }
-                    b',' if paren == 0 && bracket == 0 && angle == 0 => {
-                        p += 1;
-                        break;
-                    }
-                    b'{' | b';' | b'=' if paren == 0 && bracket == 0 && angle == 0 => break,
-                    _ if paren == 0
-                        && bracket == 0
-                        && angle == 0
-                        && (self.at_clause(p)
-                            || peek_word(self.src, self.bytes, p) == Some("logic")) =>
-                    {
-                        break;
-                    }
-                    _ => p += 1,
-                }
-            }
+            let end = self.where_predicate_end(p);
+            // A lone `logic` not followed by a name stops the scan at `p`.
+            p = if end == p { p + 1 } else { end };
         }
         if !kept_predicate {
             self.blank_range(where_start, where_start + 5);
+        }
+        p
+    }
+
+    /// True when the last significant byte in `start..pos` is an operator, or
+    /// there is none (the operand right after `>=`).
+    fn after_operator(&self, start: usize, pos: usize) -> bool {
+        let mut q = pos;
+        while q > start && self.bytes[q - 1].is_ascii_whitespace() {
+            q -= 1;
+        }
+        q == start
+            || matches!(
+                self.bytes[q - 1],
+                b'=' | b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'|' | b'&' | b'!' | b'^'
+            )
+    }
+
+    /// `pub type X;` or `pub type X: Bound;` at `type_pos` (a foreign type in
+    /// an `extern` block): tree-sitter-rust 0.23 reads it without `pub` only.
+    fn is_foreign_type_decl(&self, type_pos: usize) -> bool {
+        if peek_word(self.src, self.bytes, type_pos) != Some("type") {
+            return false;
+        }
+        let name = skip_ws_and_comments(self.bytes, type_pos + 4);
+        if name >= self.bytes.len() || !is_ident_start(self.bytes[name]) {
+            return false;
+        }
+        let mut p = scan_ident_end(self.bytes, name);
+        let mut angle = 0usize;
+        while p < self.bytes.len() {
+            if let Some(next) = skip_comment_or_literal(self.bytes, p) {
+                p = next;
+                continue;
+            }
+            match self.bytes[p] {
+                b'<' => angle += 1,
+                b'>' if matches!(self.bytes[p - 1], b'-' | b'=') => {}
+                b'>' => angle = angle.saturating_sub(1),
+                b'=' if angle == 0 => return false,
+                b';' => return angle == 0,
+                b'{' | b'}' => return false,
+                _ => {}
+            }
+            p += 1;
+        }
+        false
+    }
+
+    /// End of the `where` predicate starting at `p`: right after its comma,
+    /// or on the `{`, `;`, `=`, clause or `logic` that closes the clause.
+    fn where_predicate_end(&self, mut p: usize) -> usize {
+        let mut paren = 0usize;
+        let mut bracket = 0usize;
+        let mut angle = 0usize;
+        while p < self.bytes.len() {
+            if let Some(next) = skip_comment_or_literal(self.bytes, p) {
+                p = next;
+                continue;
+            }
+            match self.bytes[p] {
+                b'(' => {
+                    paren += 1;
+                    p += 1;
+                }
+                b')' => {
+                    paren = paren.saturating_sub(1);
+                    p += 1;
+                }
+                b'[' => {
+                    bracket += 1;
+                    p += 1;
+                }
+                b']' => {
+                    bracket = bracket.saturating_sub(1);
+                    p += 1;
+                }
+                b'<' => {
+                    angle += 1;
+                    p += 1;
+                }
+                b'>' if p > 0 && matches!(self.bytes[p - 1], b'-' | b'=') => {
+                    p += 1;
+                }
+                b'>' => {
+                    angle = angle.saturating_sub(1);
+                    p += 1;
+                }
+                b',' if paren == 0 && bracket == 0 && angle == 0 => {
+                    return p + 1;
+                }
+                b'{' | b';' | b'=' if paren == 0 && bracket == 0 && angle == 0 => return p,
+                b'{' => p = skip_brace_block(self.bytes, p),
+                _ if paren == 0
+                    && bracket == 0
+                    && angle == 0
+                    && (self.at_clause(p)
+                        || peek_word(self.src, self.bytes, p) == Some("logic")) =>
+                {
+                    return p;
+                }
+                _ => p += 1,
+            }
         }
         p
     }
@@ -1276,6 +1819,7 @@ impl<'a> Scanner<'a> {
                     p += 1;
                 }
                 b'{' | b';' if paren == 0 && bracket == 0 && angle == 0 => return p,
+                b'{' => p = skip_brace_block(self.bytes, p),
                 _ if paren == 0 && bracket == 0 && angle == 0 && is_ident_start(self.bytes[p]) => {
                     let end = scan_ident_end(self.bytes, p);
                     let word = &self.src[p..end];
@@ -1627,6 +2171,12 @@ fn skip_balanced_angles(bytes: &[u8], start: usize) -> Option<usize> {
             p = next;
             continue;
         }
+        if bytes[p] == b'{' {
+            // Const-generic block (`Door<{ 1 < 2 }>`): its `<` and `>` are
+            // operators, not angle brackets.
+            p = skip_brace_block(bytes, p);
+            continue;
+        }
         if bytes[p] == b'<' {
             depth += 1;
         } else if bytes[p] == b'>' && !matches!(bytes[p - 1], b'-' | b'=') {
@@ -1635,6 +2185,12 @@ fn skip_balanced_angles(bytes: &[u8], start: usize) -> Option<usize> {
         p += 1;
     }
     (depth == 0).then_some(p)
+}
+
+/// Position right after the balanced `{ … }` block opening at `open`
+/// (end of input if it never closes).
+fn skip_brace_block(bytes: &[u8], open: usize) -> usize {
+    skip_balanced(bytes, open, b'{', b'}').unwrap_or(bytes.len())
 }
 
 /// If `ghost` is immediately preceded by `pub` or `pub(...)`, return the start byte
@@ -1951,6 +2507,183 @@ pub fn with_closures(a: bool, b: bool) -> u8 {
             prep.sanitized.contains("if a || b {"),
             "logical OR `a || b` must remain intact:\n{}",
             prep.sanitized
+        );
+    }
+
+    /// Sanitize `src`, check the layout, and require a parse without ERROR or
+    /// MISSING nodes from tree-sitter-rust.
+    fn prepare_clean(src: &str) -> PreparedRattle {
+        let prep = prepare(src);
+        assert_layout_preserved(src, &prep.sanitized);
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(&prep.sanitized, None).unwrap();
+        assert!(
+            !tree.root_node().has_error(),
+            "unexpected parse error in:\n{}",
+            prep.sanitized
+        );
+        prep
+    }
+
+    #[test]
+    fn blanks_levels_and_logic_on_items_and_bounds() {
+        let src = r#"
+pub trait Visitor<level l> logic l {
+    fn visit(&self);
+}
+pub struct Counted<level l, level m> where l >= { m + 1 }, logic l {
+    count: u8,
+}
+pub enum Choice<level l> logic l {
+    Left(u8),
+}
+pub union Bits<level l> logic l {
+    word: u32,
+}
+pub type Alias<level l> logic l = u8;
+unsafe impl<level l, T> Visitor<l> for Counted<T> logic l {
+    fn visit(&self) {}
+}
+fn many<level l, level m, level n>() where n >= { m + 1 }, l >= max(n, 2) + 1, logic l {}
+pub fn call<level m, F: Fn<m>(u8) -> u8>(step: &F, x: u8) -> u8 {
+    step(x)
+}
+fn pointers<level m>(_at: fn<m>(u8), _bare: fn(u8)) {}
+"#;
+        let prep = prepare_clean(src);
+        for gone in ["level", "logic", ">=", "Fn<m>", "fn<m>"] {
+            assert!(
+                !prep.sanitized.contains(gone),
+                "`{gone}` must be blanked:\n{}",
+                prep.sanitized
+            );
+        }
+        assert!(!prep.sanitized.contains("max(n, 2)"));
+        assert!(prep.sanitized.contains("_bare: fn(u8)"));
+    }
+
+    #[test]
+    fn const_generic_block_with_comparison_does_not_hide_the_rest() {
+        // `{ 1 < 2 }` used to unbalance the angle count of the return type and
+        // skip the rest of the file, leaving `::<-128>` unread.
+        let src = r#"
+struct Door<const IS_OPEN: bool>;
+fn open() -> Door<{ 1 < 2 }> {
+    Door
+}
+fn offset<const OFFSET: i8>() -> i64 {
+    OFFSET as i64
+}
+fn main() -> u8 {
+    if offset::<-128>() != -128 { 1 } else { 0 }
+}
+"#;
+        let prep = prepare_clean(src);
+        assert!(prep.sanitized.contains("Door<{ 1 < 2 }>"));
+        assert!(prep.sanitized.contains("offset::< 128>() != -128"));
+    }
+
+    #[test]
+    fn handles_foreign_blocks_pub_impl_and_tuple_pins() {
+        let src = r#"
+unsafe extern "C" {
+    pub type Handle;
+    pub type Shared: Send;
+    fn open() -> u8;
+}
+pub type Kept = u8;
+pub struct Pair(pin u8, pub pin u16, pin);
+pub struct Lanes<T, const N: usize>
+where
+    T: Copy;
+pub struct Wrap<T>(T) where T: Copy;
+pub enum Slot {
+    Held(pin u8, u16),
+    Named { pin value: u8 },
+}
+pub impl Ord for u8 as Descending {}
+pub(crate) impl Clone for Slot {}
+"#;
+        let prep = prepare_clean(src);
+        assert!(prep.sanitized.contains("    extern \"C\" {"));
+        assert!(prep.sanitized.contains("        type Handle;"));
+        assert!(prep.sanitized.contains("        type Shared: Send;"));
+        assert!(prep.sanitized.contains("pub type Kept = u8;"));
+        assert!(prep.sanitized.contains("Pair(    u8, pub     u16, pin)"));
+        assert!(prep.sanitized.contains("Held(    u8, u16)"));
+        assert!(prep
+            .sanitized
+            .contains("Lanes<T, const N: usize>\n     \n           ;"));
+        assert!(prep.sanitized.contains("Wrap<T>(T) where T: Copy;"));
+        assert!(!prep.sanitized.contains("pub impl"));
+        assert!(!prep.sanitized.contains("pub(crate) impl"));
+    }
+
+    #[test]
+    fn handles_do_finally_ref_pin_and_function_pointer_bounds() {
+        let src = r#"
+fn run(flag: bool) -> u8
+where
+    fn(u8) -> u8: Unconditional,
+    (): Rank<u8>,
+    u8: Copy,
+{
+    let r#type = 1u8;
+    do {
+        if flag {
+            return r#type;
+        }
+    } finally {
+        let _ = 2;
+    }
+    match Some(3u8) {
+        Some(ref pin const kept) => *kept,
+        Some(ref pin mut moved) => *moved,
+        None => 0,
+    }
+}
+"#;
+        let prep = prepare_clean(src);
+        assert!(prep.sanitized.contains("u8: Copy,"));
+        assert!(!prep.sanitized.contains("Unconditional"));
+        assert!(!prep.sanitized.contains("Rank"));
+        assert!(prep.sanitized.contains("let r#type = 1u8;"));
+        assert!(prep.sanitized.contains("Some(ref           kept)"));
+        assert!(prep.sanitized.contains("Some(ref     mut moved)"));
+        assert!(!prep.sanitized.contains("finally"));
+    }
+
+    #[test]
+    fn macro_templates_are_blanked_but_not_recorded() {
+        let src = r#"
+macro_rules! checked {
+    derive() ($name:ident) => {
+        fn $name(x: u8) -> u8
+            requires { x < 9 }
+        {
+            if $ghost { x } else { x }
+        }
+    };
+}
+fn derive_call(a: u8) -> u8
+    ensures { result ≡ a }
+{
+    derive(a)
+}
+"#;
+        let prep = prepare_clean(src);
+        assert!(!prep.sanitized.contains("derive()"));
+        assert!(prep.sanitized.contains("derive(a)"));
+        assert!(prep.sanitized.contains("if $ghost { x }"));
+        assert!(!prep.sanitized.contains("requires"));
+        let kinds: Vec<_> = prep.contracts.iter().map(|c| c.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec!["ensures"],
+            "template clause must not be recorded"
         );
     }
 
