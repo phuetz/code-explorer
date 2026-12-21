@@ -1,20 +1,39 @@
 # Code Explorer 0.2.3
 
-Cette version élargit l’analyse des dépôts et rend ses limites plus visibles.
+[Français](#en-français)
 
-## Ce qui change
+The first downloads since 0.2.1. Version 0.2.2 was never published.
 
-- Les appels Java non qualifiés peuvent être reliés à la classe courante, à une classe englobante ou à un supertype indexé. Le résolveur reconnaît aussi les classes du même paquet, les imports explicites et statiques et certains receveurs de type déclaré. Il tient compte de la visibilité des méthodes et des types membres.
-- Dans la comparaison des signatures effacées, `int... parts`, `int @Mark ... parts`, `int @Mark [] parts`, `int /* commentaire */ [] parts` et `int parts[]` désignent tous un paramètre de rang un. La méthode concrète héritée `Grand.cost` l’emporte sur la méthode d’interface par défaut `Discount.cost` de même signature. Les rangs différents restent distincts. Un supertype extérieur peut laisser une arête candidate à 0,5. Des surcharges compatibles réparties entre fichiers ou la substitution de `String` à `T` dans `extends Base<String>` peuvent conduire à une abstention. La liste des limites figure dans le README.
-- Des appels que la 0.2.2 reliait restent sans arête : sur Spring Petclinic, Gson et Apache Commons Lang 3.14.0, 13, 894 et 298 arêtes de la 0.2.2 qui visaient la méthode appelée selon javac disparaissent, pour 97 → 163, 5 231 → 3 924 et 5 079 → 6 914 arêtes d’appel au total. Aucune arête de la résolution Java ne pointe vers un autre fichier que celui de la méthode appelée selon javac sur ces trois dépôts.
-- Avertissements d’impact affichés dans la CLI et dans les réponses MCP ; diagnostics d’export et outils de vérification corrigés.
-- Dépendances de lecture DOCX et de connexions TLS mises à jour ; notices tierces actualisées.
-- Archives accompagnées d’un guide, contrôle des versions du greffon et chemins de construction mieux vérifiés.
+## What is new
 
-## Distribution et vérifications
+- **More languages:** Bash, Scala, SQL and Terraform are indexed by default, along with Rattle.
+- **Java:** calls are followed to parent classes, interfaces and explicit imports. The new rules are stricter: some links that earlier versions guessed are gone.
+- **Your agents connect in one command:** `code-explorer mcp-install --detect` finds the ones on your computer, among ten.
+- **The map stays up to date:** `code-explorer hook install` updates it after every commit.
+- **Read-only repositories:** `--storage-dir` keeps the index outside the project.
+- **Search:** long result lists can be read page by page, without repeats.
 
-Le workflow prépare des archives Linux x86_64, macOS Apple Silicon et Windows x86_64. Vérifiez les fichiers et attestations effectivement disponibles avant téléchargement. Le binaire Linux examiné exige GLIBC 2.39 ; celui construit par la CI doit être vérifié séparément.
+The [changelog](https://github.com/phuetz/code-explorer/blob/v0.2.3/CHANGELOG.md) has every change, and the [guide](https://github.com/phuetz/code-explorer/blob/v0.2.3/docs/GUIDE.md) has the measurements and the limits.
 
-## Limites
+## Which file to download
 
-La vérification native des archives Windows et macOS reste à faire pour cette version. Les candidats au code mort demandent une revue humaine. Sur le banc Linux du 1er décembre, cinq tours alternés avec la 0.2.2 donnent 0,23 → 0,25 s de CPU utilisateur médian pour une classe de 4 000 méthodes à quatre threads (+8,7 %). Sur Commons Lang 3.14.0, les médianes passent de 3,19 à 1,38 s à quatre threads et de 7,51 à 2,87 s à vingt-quatre threads. Le README donne également les pics de mémoire résidente. Voir `docs/AUDIT-REPORT.md` et `docs/windows-export.md`.
+| Computer | File |
+|---|---|
+| Windows (x64) | `code-explorer-windows-x86_64.zip` |
+| Mac with an Apple chip | `code-explorer-macos-aarch64.tar.gz` |
+| Linux (x64) with glibc 2.39 or newer, such as Ubuntu 24.04 | `code-explorer-linux-x86_64.tar.gz` |
+
+Each file comes with its SHA-256 checksum. You can also check where it was built with `gh attestation verify <file> --repo phuetz/code-explorer`. The Windows and macOS programs are not signed, so the system may show a warning the first time.
+
+## En français
+
+Ce sont les premiers téléchargements depuis la 0.2.1. La 0.2.2 n’a jamais été publiée.
+
+- **Plus de langages :** Bash, Scala, SQL et Terraform sont indexés par défaut, ainsi que Rattle.
+- **Java :** les appels sont suivis vers les classes parentes, les interfaces et les imports explicites. Les règles sont plus strictes : certains liens que les versions précédentes devinaient ont disparu.
+- **Vos agents se connectent en une commande :** `code-explorer mcp-install --detect` repère ceux de votre ordinateur, parmi dix.
+- **La carte reste à jour :** `code-explorer hook install` l’actualise après chaque commit.
+- **Dépôts en lecture seule :** `--storage-dir` garde l’index hors du projet.
+- **Recherche :** les longues listes se lisent page par page, sans doublon.
+
+Le tableau ci-dessus indique le fichier à prendre. Sous Linux, il faut glibc 2.39 ou plus récent, comme sur Ubuntu 24.04. Les programmes Windows et macOS ne sont pas signés : le système peut afficher un avertissement au premier lancement. Les mesures et les limites sont dans le [guide](https://github.com/phuetz/code-explorer/blob/v0.2.3/docs/GUIDE.fr.md).

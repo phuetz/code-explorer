@@ -121,7 +121,7 @@ PowerShell installe le paquet Windows x86_64. Utiliser `--install-dir` ou
 acceptent aussi `CODE_EXPLORER_BASE_URL` et `CODE_EXPLORER_INSTALL_DIR`.
 
 **Windows PowerShell** : suivre le [parcours Windows](../INSTALLATION.md#windows-x64--archive-précompilée)
-pour vérifier/extracter le ZIP, construire la CLI seule et lancer la démonstration.
+pour vérifier et extraire le ZIP, construire la CLI seule et lancer la démonstration.
 Les exemples Bash ci-dessous demandent un shell compatible ; PowerShell utilise
 `Get-FileHash`, `Expand-Archive`, `Set-Content` et `$env:PATH`.
 
@@ -267,9 +267,10 @@ configuration des applications et d’OpenCode suivent `XDG_CONFIG_HOME`.
 Pour configurer Claude Code dans le dépôt, exécuter
 `code-explorer mcp-install --client claude --scope project`. Cette commande
 met aussi à jour la section Code Explorer de `CLAUDE.md` et `AGENTS.md`.
-La configuration contient le chemin de l’exécutable de la machine.
+La configuration contient le chemin de l’exécutable de la machine : relisez-la avant de la commiter.
 Le catalogue MCP par défaut contient `list_repos`, `query`, `context`,
-`impact`, `path`, `cypher`, `search_code` et `read_file`.
+`impact`, `path`, `cypher`, `search_code` et `read_file`. `mcp --all-tools`
+active les outils d’analyse supplémentaires.
 Pour les autres portées et exemples, consulter le [guide d’intégration](agent-install.md).
 
 ### Actualiser l’index après un commit

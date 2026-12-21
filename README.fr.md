@@ -27,7 +27,7 @@ Upstream (called by / potentially impacted if modified):
   Total potentially impacted: 1 symbols
 ```
 
-Sur un vrai projet, cela évite beaucoup de tri. Dans le code de Code Explorer lui-même, une recherche de texte sur `find_cycles` renvoie 42 lignes dans 12 fichiers. `code-explorer impact find_cycles` donne ses 8 appelants directs, puis les fonctions qui les appellent.
+Sur un vrai projet, cela évite beaucoup de tri. Dans le code Rust de Code Explorer lui-même (`crates/`), une recherche de texte sur `find_cycles` renvoie 42 lignes dans 12 fichiers. `code-explorer impact find_cycles --direction upstream` donne ses 8 appelants directs, puis les fonctions qui les appellent.
 
 ## Installer
 
@@ -49,7 +49,7 @@ Certaines versions proposent aussi des archives prêtes à l’emploi sur la [pa
 | `code-explorer impact normalize_name` | Montre ce qu’une modification peut toucher |
 | `code-explorer status` | Dit si la carte est à jour |
 
-Après avoir modifié votre code, lancez `code-explorer analyze . --incremental`. Pour que cela se fasse après chaque commit, lancez une fois `code-explorer hook install`.
+Après avoir modifié votre code, lancez `code-explorer analyze . --incremental`. Dans un dépôt Git, lancez une fois `code-explorer hook install` pour que cela se fasse après chaque commit.
 
 La carte est rangée dans `.codeexplorer/`, dans votre projet. Ajoutez ce dossier à votre `.gitignore`.
 
@@ -79,7 +79,7 @@ Le [guide complet](docs/GUIDE.fr.md) donne la couverture mesurée de chaque lang
 
 ## En savoir plus
 
-[Guide complet](docs/GUIDE.fr.md) · [Connecter un agent, pas à pas (anglais)](docs/agent-install.md) · [Tests](docs/testing.md) · [Journal des versions](CHANGELOG.md) · [Contribuer](CONTRIBUTING.md)
+[Guide complet](docs/GUIDE.fr.md) · [Connecter un agent, pas à pas (anglais)](docs/agent-install.md) · [Tests](docs/testing.md) · [Journal des versions](CHANGELOG.md) · [Contribuer (anglais)](CONTRIBUTING.md)
 
 ## Licence
 

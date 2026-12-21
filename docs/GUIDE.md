@@ -24,9 +24,9 @@ code.
 
 ## Supported languages
 
-Bash (`.sh`, `.bash`), Scala (`.scala`, `.sc`), SQL (`.sql`) and HCL/Terraform (`.tf`, `.tfvars`, `.hcl`) are indexed by default and have independent Cargo features. Bash, Scala and SQL calls are resolved only within a file. Scala receiver calls are left unresolved; SQL grammar errors and some dialects remain only partially supported.
+Bash (`.sh`, `.bash`), Scala (`.scala`, `.sc`) and SQL (`.sql`) are enabled by default through the independent `bash`, `scala` and `sql` Cargo features of `code-explorer-ingest`. Calls in these three languages are resolved only within one file. In Scala, calls with a receiver are left without a target, and a call inside a class with a parent that is not defined exactly once in the file (a library type, an anonymous class of an external type) gets no edge. In SQL, each statement is analyzed separately. A function without a `RETURNS` clause (`OUT` parameters) is not indexed; calls in a body that the grammar does not understand, in particular inside PL/pgSQL `IF` blocks, are lost; a call outside a function in a statement with an error is ignored. A qualified call requires a definition with the same schema; a call without a schema only targets a single definition that has no schema or is in `public`, without reading `search_path`. Procedures, tables with a qualified name, the MySQL `DELIMITER` and dialects such as T-SQL are outside the verified coverage. On the PostgreSQL 17 PL/pgSQL regression corpus, 223 of the 229 `CREATE FUNCTION` statements are indexed.
 
-HCL indexes static top-level blocks, including resources, data sources, modules, variables, outputs and `locals`. Nested blocks are not treated as resources; standalone `.tfvars` assignments are not symbols, and Terraform references are neither evaluated nor linked.
+HCL/Terraform (`.tf`, `.tfvars`, `.hcl`) is enabled by default through the `hcl` Cargo feature. Static top-level blocks are indexed, including resources, data sources, modules, variables, outputs and `locals` values; nested blocks do not become resources. Standalone assignments in `.tfvars` files are not symbols yet. Terraform references and dependencies are neither evaluated nor linked.
 
 Rattle (`.rt`) reuses the Rust analyzer and tree-sitter queries with no extra dependency, after a preprocessor that replaces Rattle-only syntax with spaces while keeping byte offsets and line numbers: contract clauses (`requires`, `ensures`, `ghost`, `total_if`, `panics_only_if`, `canceled`, `always`, `spec`, `for "..."`), closures with contracts with or without `-> RetType`, `async` blocks with clauses, `ghost { ... };` imports, `ghost` items and invariant fields, `impl ... as Name`, `pub impl`, `asm fn`, `final fn`, `safe fn`/`safe static`, `unsafe extern { ... }` blocks and foreign types `pub type Name;`, `pin` modifiers (named and tuple fields, `&pin mut`/`&pin const`/`pin self`/`pin mut self` receivers and parameters, `ref pin const`/`ref pin mut` patterns, `&pin` returns, `let pin`), `<level l>` and `logic l` on functions, traits, structs, enums, unions, type aliases and `impl` blocks, level bounds in `where` (including `l >= { m + 1 }`), `Fn<m>(...)`/`fn<m>(...)`, `do { ... } finally { ... }`, negative generic arguments `::<-N>`, empty `derive()` in `macro_rules!`, and `prove! { ... }` bodies. Extracted contracts and `ghost` declarations become `Annotation` nodes, searchable with `query` and a hash-checked excerpt. A `DECORATES` edge links an annotation to its resolved owner, including the `Trait` node for bodyless method signatures. Closures and `async` blocks with contracts have their own `CodeElement` node, identified by its position in the syntax tree. Calls inside `impl` methods originate from the method (`Type.method`), and `context --with-source` returns the original `.rt` source with its contracts. Desktop highlighting reuses the Shiki Rust grammar for `.rt`/`rattle`. Only the lowercase `.rt` extension is recognised, as by the Rattle compiler: a `.RT` or `.Rt` file is not indexed. Plain `.rs` files remain Rust.
 
@@ -95,12 +95,31 @@ Razor: the page is indexed, but a call from a `.cshtml` view to a C# method is
 not linked yet. For ASP.NET, Code Explorer also records controllers, views,
 routes, `Web.config` and EDMX models.
 
-[Experimental fixed-format COBOL support](COBOL_PROTOTYPE.md) indexes
+[Experimental fixed-format COBOL support (French)](COBOL_PROTOTYPE.md) indexes
 programs, their paragraphs, supported calls and links to copybooks.
-[Experimental VB6, VBA and Fortran support](VB6_FORTRAN.md) indexes
+[Experimental VB6, VBA and Fortran support (French)](VB6_FORTRAN.md) indexes
 declarations and resolves links within known scopes.
 
 ## Install the CLI
+
+From the repository, give the installer the URL of the directory that holds the
+assets of the chosen release. It downloads the package and its SHA-256 checksum,
+checks the checksum, then installs the executable in `~/.local/bin`. The exit
+code is non-zero if the check fails. In that case an existing installation
+remains usable.
+
+```sh
+sh scripts/install.sh --base-url "$RELEASE_URL"
+```
+
+```powershell
+./scripts/install.ps1 -BaseUrl $ReleaseUrl
+```
+
+The sh script selects Linux x86_64 or macOS Apple Silicon. The PowerShell script
+installs the Windows x86_64 package. Use `--install-dir` or `-InstallDir` to
+choose a directory that is already in the PATH. Both scripts also accept
+`CODE_EXPLORER_BASE_URL` and `CODE_EXPLORER_INSTALL_DIR`.
 
 **Windows PowerShell**: follow the [Windows path](../INSTALLATION.md#windows-x64--archive-précompilée)
 (in French) to verify and extract the ZIP, build the CLI alone and run the demo.
@@ -141,7 +160,7 @@ A checksum detects an altered archive; also check its provenance with
 `gh attestation verify code-explorer-linux-x86_64.tar.gz --repo phuetz/code-explorer`
 when the attestation of this release is available. The workflow provides
 archives specific to each platform; see the prerequisites of each one in
-[INSTALLATION.md](../INSTALLATION.md). Do not replace a binary while a server is using it.
+[INSTALLATION.md (French)](../INSTALLATION.md). Do not replace a binary while a server is using it.
 
 To build from source, Rust ≥ 1.88 and a C/C++ toolchain are needed:
 
@@ -151,7 +170,7 @@ cargo build --locked --release -p code-explorer-cli
 ```
 
 A build is not promised in five minutes. For an initially empty target, the
-Node dependencies and the desktop variants, follow [the cold build recipe](BUILDING-COLD.md).
+Node dependencies and the desktop variants, follow [the cold build recipe (French)](BUILDING-COLD.md).
 
 ## A reproducible demo
 
@@ -186,29 +205,109 @@ holds the commands, exit codes, durations and the fingerprint of the tested bina
 The results of a small example measure neither general recall nor the cost of
 an agent session.
 
-## Connect an agent
+### Index a read-only repository
 
-Index the repository, then run:
+Choose a storage folder outside the repository and reuse it to read the index.
 
 ```bash
-code-explorer mcp-install --scope project
+code-explorer analyze /sources/project --storage-dir /cache/code-explorer
+code-explorer status /sources/project --storage-dir /cache/code-explorer
+code-explorer query normalize_name --repo /sources/project --storage-dir /cache/code-explorer
 ```
 
-Or configure your MCP client to launch `code-explorer mcp` over stdio. The default
-catalogue contains `list_repos`, `query`, `context`, `impact`, `path`, `cypher`,
-`search_code` and `read_file`. `mcp --all-tools` enables the additional analysis tools.
-The installed integration belongs to the repository and must be reviewed before committing.
-See [the integration guide](agent-install.md).
+`CODE_EXPLORER_STORAGE_DIR` provides the same setting to `analyze`, `status`, `query`,
+`context`, `impact`, `mcp` and `serve` (MCP over HTTP). An explicit `--storage-dir`
+option takes precedence. Each resolved repository path gets its own subfolder in
+the chosen folder, even when several repositories have the same name. The storage
+holds the graphs, the analysis caches and its `registry.json`. Storage paths that
+go through a symbolic link are refused.
+
+To find these repositories in `list_repos`, run `code-explorer mcp` with the same
+setting. With `--sfd-tools`, drafts are written under `docs/_drafts` in the
+external index. With `--all-tools`, `rename` is available as a preview.
+The default storage remains `<repository>/.codeexplorer`, with the registry of the
+user profile.
+
+## Connect an agent
+
+From the repository, preview the ten clients, then configure those whose profile
+or executable was found. Detection uses local files and the PATH. It works
+without starting the clients.
+
+```sh
+code-explorer mcp-install --detect --dry-run --json
+code-explorer mcp-install --detect
+code-explorer analyze .
+```
+
+For each client, the preview shows `detected`, `selected`, `scope`, `path`,
+`changed` and the full text in `content`. With `--detect`, the default scope is
+the user profile. A changed file is saved next to it with the `.bak` suffix.
+Running the command again with identical content keeps the file and its backup.
+Restart the client to load the stdio server.
+
+| Client (`--client`) | User profile file |
+|---|---|
+| Claude Code (`claude`) | `~/.claude.json` |
+| Claude Desktop (`claude-desktop`) | `Claude/claude_desktop_config.json` in the application configuration folder |
+| Codex (`codex`) | `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml` |
+| Cursor (`cursor`) | `~/.cursor/mcp.json` |
+| VS Code (`vscode`) | `Code/User/mcp.json` in the application configuration folder, for the default profile |
+| Windsurf Cascade (`windsurf`) | `~/.codeium/windsurf/mcp_config.json` |
+| Gemini CLI (`gemini`) | `~/.gemini/settings.json` |
+| OpenCode (`opencode`) | `~/.config/opencode/opencode.json`, or an existing `opencode.jsonc` |
+| Google Antigravity (`antigravity`) | `~/.gemini/config/mcp_config.json` |
+| Code Buddy (`code-buddy`, command `buddy`) | `~/.codebuddy/mcp.json` |
+
+OpenCode 1.x uses `mcp`. For a new OpenCode 2.x profile, add `--opencode-major 2`
+to write under `mcp.servers`. A file that already has this structure is
+recognized automatically. When Antigravity is present in `~/.gemini`, detecting
+Gemini CLI takes one more clue, such as its executable or its `settings.json`
+file. On Linux, the application and OpenCode configuration paths follow
+`XDG_CONFIG_HOME`.
+
+To configure Claude Code inside the repository, run
+`code-explorer mcp-install --client claude --scope project`. This command also
+updates the Code Explorer section of `CLAUDE.md` and `AGENTS.md`. The
+configuration contains the path of the executable on this machine: review it
+before committing it. The default MCP catalogue contains `list_repos`, `query`,
+`context`, `impact`, `path`, `cypher`, `search_code` and `read_file`.
+`mcp --all-tools` enables the additional analysis tools.
+For the other scopes and examples, see the [integration guide](agent-install.md).
+
+### Update the index after a commit
+
+```sh
+code-explorer hook install
+git commit -m "Update"
+code-explorer status --json
+code-explorer hook uninstall
+```
+
+The `post-commit` hook calls the executable hook that was already in place. It
+runs `code-explorer analyze --incremental` in the background. Analyses of commits
+made close together run one after the other. After the commit, `status --json`
+shows `INDEXED` and `changed_source_files: 0` once the analysis is finished.
+Errors are in `post-commit.code-explorer/analysis.log`, under the hooks directory
+shown at installation. Uninstalling restores the previous hook and its mode. A
+`core.hooksPath` inside the repository is taken into account. A shared hooks
+directory outside it is reported to the user.
+
+With `mcp --sfd-tools`, `write_sfd_draft` requires the lowercase `.md` extension
+and returns `INVALID_ARGUMENTS` for a name such as `economic-study`. If the folder
+contains no Markdown page, `validate_sfd` reports `RED` with zero pages scanned.
+`validate-docs` also gives `RED` and exits with code `2` (`status: "red"` and
+`total_pages: 0` with `--json`).
 
 ## What you can check
 
-For the Rust tests from fresh sources, see [Testing the project](testing.md).
+For the Rust tests from fresh sources, see [Testing the project (French)](testing.md).
 
 - Definitions and relations: `query`, `context`, `impact`, `cypher`.
 - Index health: `status` and `doctor . --json`.
 - Git history: `hotspots`, `coupling`, `ownership`, with a real Git repository.
 - Reports and documentation: `report`, `generate docs`, `generate html`.
-- Symbol relevance: [reproducible bench](symbol-relevance.md).
+- Symbol relevance: [reproducible bench (French)](symbol-relevance.md).
 
 `status` compares the sources with the manifest of the last indexing, including
 uncommitted changes, additions and deletions. It reports `STALE` and the number
@@ -245,7 +344,7 @@ without `offset`. In MCP, `group_by_process: false` returns a flat list from the
 loaded index. The CLI adds live source matches, groups file-search results by
 file, and prioritizes project results with equal name priority.
 
-The [Go callers bench](bench/ollama-callers.md) provides a pinned corpus,
+The [Go callers bench (French)](bench/ollama-callers.md) provides a pinned corpus,
 an oracle and the counting commands. The [versioned result](bench/ollama-callers-results.json)
 compares a single question on Ollama:
 
@@ -296,8 +395,8 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
 ## Documentation and development
 
 [Contributing](../CONTRIBUTING.md) ·
-[Cold build](BUILDING-COLD.md) · [Changelog](../CHANGELOG.md) ·
-[Installation](../INSTALLATION.md).
+[Cold build (French)](BUILDING-COLD.md) · [Changelog](../CHANGELOG.md) ·
+[Installation (French)](../INSTALLATION.md).
 
 ## Licence
 

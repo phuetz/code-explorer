@@ -27,7 +27,7 @@ Upstream (called by / potentially impacted if modified):
   Total potentially impacted: 1 symbols
 ```
 
-On a real project, this replaces a lot of sorting. In the source code of Code Explorer itself, a text search for `find_cycles` returns 42 lines in 12 files. `code-explorer impact find_cycles` lists its 8 direct callers, then the functions that call those.
+On a real project, this replaces a lot of sorting. In the Rust code of Code Explorer itself (`crates/`), a text search for `find_cycles` returns 42 lines in 12 files. `code-explorer impact find_cycles --direction upstream` lists its 8 direct callers, then the functions that call those.
 
 ## Install
 
@@ -49,7 +49,7 @@ Some versions also come with ready-made archives on the [releases page](https://
 | `code-explorer impact normalize_name` | Shows what a change could affect |
 | `code-explorer status` | Tells you whether the map is up to date |
 
-After changing your code, run `code-explorer analyze . --incremental`. To do it after every commit, run `code-explorer hook install` once.
+After changing your code, run `code-explorer analyze . --incremental`. In a Git repository, run `code-explorer hook install` once to do it after every commit.
 
 The map is stored in `.codeexplorer/` inside your project. Add this folder to your `.gitignore`.
 
@@ -79,7 +79,7 @@ The [full guide](docs/GUIDE.md) gives the measured coverage of each language.
 
 ## Learn more
 
-[Full guide](docs/GUIDE.md) · [Connect an agent, step by step](docs/agent-install.md) · [Testing](docs/testing.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[Full guide](docs/GUIDE.md) · [Connect an agent, step by step](docs/agent-install.md) · [Testing (French)](docs/testing.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ## License
 
