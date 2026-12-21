@@ -4895,8 +4895,7 @@ mod tests {
         }))
         .unwrap();
         let error = inject_enrichment(&page, content, &payload, vec![], false, "fr", "test")
-            .err()
-            .expect("normalizing CRLF alone must not report applied enrichment");
+            .expect_err("normalizing CRLF alone must not report applied enrichment");
         assert!(error.is::<NoChanges>());
         assert_eq!(std::fs::read_to_string(&page).unwrap(), content);
     }

@@ -147,11 +147,13 @@ pub async fn run(
                 &repo_path,
                 &symbol,
                 &callers,
-                (offset, page_size),
-                page,
-                compact,
-                offset_requested,
-                &caller_list,
+                CallerPage {
+                    window: (offset, page_size),
+                    page,
+                    compact,
+                    offset_requested,
+                    list_id: &caller_list,
+                },
             );
             return Ok(());
         }
@@ -677,16 +679,22 @@ fn indexed_callers<'g>(
     callers
 }
 
-fn print_callers(
-    repo: &Path,
-    symbol: &str,
-    callers: &[&GraphNode],
+struct CallerPage<'a> {
     window: (usize, usize),
     page: usize,
     compact: bool,
     offset_requested: bool,
-    list_id: &str,
-) {
+    list_id: &'a str,
+}
+
+fn print_callers(repo: &Path, symbol: &str, callers: &[&GraphNode], paging: CallerPage<'_>) {
+    let CallerPage {
+        window,
+        page,
+        compact,
+        offset_requested,
+        list_id,
+    } = paging;
     println!("Callers of {symbol}:");
     for (i, caller) in callers.iter().enumerate().skip(window.0).take(window.1) {
         let p = &caller.properties;

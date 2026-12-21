@@ -290,6 +290,34 @@ fn find_global_node_modules() -> Option<String> {
     None
 }
 
+pub fn render_many_mermaid(codes: &[String]) -> Result<Vec<Vec<u8>>> {
+    render_mermaid_pngs(codes)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, png)| png.with_context(|| format!("Mermaid diagram {i} could not be rendered")))
+        .collect()
+}
+pub fn render_mermaid_png(code: &str) -> Result<Vec<u8>> {
+    Ok(render_many_mermaid(&[code.to_string()])?.remove(0))
+}
+pub fn document_time() -> chrono::DateTime<chrono::Utc> {
+    std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .unwrap_or_else(chrono::Utc::now)
+}
+pub fn document_date() -> String {
+    if std::env::var_os("SOURCE_DATE_EPOCH").is_some() {
+        document_time().format("%d/%m/%Y").to_string()
+    } else {
+        String::new()
+    }
+}
+pub const BROWSER_RUNTIME_JS: &str = include_str!("browser-runtime.cjs");
+
+pub use crate::assets::MERMAID_LICENSE;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,31 +384,3 @@ mod tests {
         assert!(!kept.exists());
     }
 }
-
-pub fn render_many_mermaid(codes: &[String]) -> Result<Vec<Vec<u8>>> {
-    render_mermaid_pngs(codes)?
-        .into_iter()
-        .enumerate()
-        .map(|(i, png)| png.with_context(|| format!("Mermaid diagram {i} could not be rendered")))
-        .collect()
-}
-pub fn render_mermaid_png(code: &str) -> Result<Vec<u8>> {
-    Ok(render_many_mermaid(&[code.to_string()])?.remove(0))
-}
-pub fn document_time() -> chrono::DateTime<chrono::Utc> {
-    std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok())
-        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-        .unwrap_or_else(chrono::Utc::now)
-}
-pub fn document_date() -> String {
-    if std::env::var_os("SOURCE_DATE_EPOCH").is_some() {
-        document_time().format("%d/%m/%Y").to_string()
-    } else {
-        String::new()
-    }
-}
-pub const BROWSER_RUNTIME_JS: &str = include_str!("browser-runtime.cjs");
-
-pub use crate::assets::MERMAID_LICENSE;

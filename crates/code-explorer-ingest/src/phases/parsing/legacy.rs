@@ -474,7 +474,7 @@ impl<'a> Index<'a> {
             }
             for (importer, u) in dependents.get(module.id.as_str()).into_iter().flatten() {
                 for (local, original) in &u.names {
-                    if name.as_ref().map_or(true, |name| name == original) {
+                    if name.as_ref().is_none_or(|name| name == original) {
                         pending.push_back((*importer, Some(local.clone()), true));
                     }
                 }

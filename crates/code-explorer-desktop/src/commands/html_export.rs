@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn graph_json_cannot_close_script_element() {
         let attack = r#"[{"id":"</ScRiPt><script>document.title='EXPORT_BREAK'</script><!--", "file":"</script>"}]"#;
-        let html = build_html("control", &attack, &attack);
+        let html = build_html("control", attack, attack);
         assert!(!html.contains("</ScRiPt>"));
         assert!(!html.contains("<script>document.title="));
         assert!(html.contains("const NODES ="));

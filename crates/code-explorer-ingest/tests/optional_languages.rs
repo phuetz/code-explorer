@@ -78,9 +78,10 @@ fn feature_switches_control_extension_detection() {
         );
     }
 
-    for path in ["main.dart"] {
-        assert_eq!(detect_language_for_path(Path::new(path), path), None);
-    }
+    assert_eq!(
+        detect_language_for_path(Path::new("main.dart"), "main.dart"),
+        None
+    );
 }
 
 #[tokio::test]

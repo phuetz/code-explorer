@@ -1486,12 +1486,11 @@ impl LocalBackend {
             if !matches!(name.as_str(), "from" | "to" | "rel" | "max_depth" | "repo") {
                 return Err(invalid(format!(
                     "Unknown parameter '{name}'; use 'rel' for the relationship"
-                ))
-                .into());
+                )));
             }
         }
         if args.get("repo").is_some_and(|value| !value.is_string()) {
-            return Err(invalid("repo must be a string".into()).into());
+            return Err(invalid("repo must be a string".into()));
         }
         let from = args
             .get("from")

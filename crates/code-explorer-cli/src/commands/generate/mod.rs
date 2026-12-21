@@ -667,6 +667,65 @@ fn write_prompt_audit(
     )
 }
 
+/// Run exactly the same CLI path, capturing its display log into a JSON envelope.
+/// --json changes presentation only; no alternate generator or early-success path.
+pub fn run_json(path: Option<&str>, output_dir: Option<&str>, enrichment: bool) -> Result<()> {
+    let args = std::env::args_os()
+        .skip(1)
+        .filter(|arg| arg != "--json")
+        .collect::<Vec<_>>();
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(&args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().expect("piped stderr");
+    // Stream the pre-send notice immediately, even while stdout is captured for JSON.
+    let reader = std::thread::spawn(move || {
+        let mut error = String::new();
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            eprintln!("{}", line);
+            error.push_str(&line);
+            error.push('\n');
+        }
+        error
+    });
+    let output = child.wait_with_output()?;
+    let log = String::from_utf8_lossy(&output.stdout);
+    let error = reader.join().unwrap_or_default();
+    // The manifest is the run result; per-page display messages are not statuses.
+    let docs_dir = output_dir.map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::path::PathBuf::from(path.unwrap_or(".")).join(".codeexplorer/docs")
+    });
+    let manifest = if enrichment {
+        std::fs::read(docs_dir.join("_meta/enrichment.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    } else {
+        None
+    };
+    let status = if !output.status.success() {
+        "failed"
+    } else {
+        manifest
+            .as_ref()
+            .and_then(|m| m["status"].as_str())
+            .unwrap_or("generated")
+    };
+    println!(
+        "{}",
+        serde_json::json!({"status":status,"exit_code":output.status.code().unwrap_or(1),"log":log,"error":error})
+    );
+    if !output.status.success() {
+        std::process::exit(output.status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::html::strip_html_tags;
@@ -746,63 +805,4 @@ mod tests {
         );
         assert!(still_link);
     }
-}
-
-/// Run exactly the same CLI path, capturing its display log into a JSON envelope.
-/// --json changes presentation only; no alternate generator or early-success path.
-pub fn run_json(path: Option<&str>, output_dir: Option<&str>, enrichment: bool) -> Result<()> {
-    let args = std::env::args_os()
-        .skip(1)
-        .filter(|arg| arg != "--json")
-        .collect::<Vec<_>>();
-    use std::io::BufRead;
-    let mut child = std::process::Command::new(std::env::current_exe()?)
-        .args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    let stderr = child.stderr.take().expect("piped stderr");
-    // Stream the pre-send notice immediately, even while stdout is captured for JSON.
-    let reader = std::thread::spawn(move || {
-        let mut error = String::new();
-        for line in std::io::BufReader::new(stderr)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            eprintln!("{}", line);
-            error.push_str(&line);
-            error.push('\n');
-        }
-        error
-    });
-    let output = child.wait_with_output()?;
-    let log = String::from_utf8_lossy(&output.stdout);
-    let error = reader.join().unwrap_or_default();
-    // The manifest is the run result; per-page display messages are not statuses.
-    let docs_dir = output_dir.map(std::path::PathBuf::from).unwrap_or_else(|| {
-        std::path::PathBuf::from(path.unwrap_or(".")).join(".codeexplorer/docs")
-    });
-    let manifest = if enrichment {
-        std::fs::read(docs_dir.join("_meta/enrichment.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    } else {
-        None
-    };
-    let status = if !output.status.success() {
-        "failed"
-    } else {
-        manifest
-            .as_ref()
-            .and_then(|m| m["status"].as_str())
-            .unwrap_or("generated")
-    };
-    println!(
-        "{}",
-        serde_json::json!({"status":status,"exit_code":output.status.code().unwrap_or(1),"log":log,"error":error})
-    );
-    if !output.status.success() {
-        std::process::exit(output.status.code().unwrap_or(1));
-    }
-    Ok(())
 }

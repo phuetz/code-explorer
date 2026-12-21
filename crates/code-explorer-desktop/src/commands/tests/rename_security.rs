@@ -81,6 +81,7 @@ fn rename_scan_and_apply_enforce_same_source_boundary() {
     ];
     #[cfg(unix)]
     files.push("alias.rs".into());
+    let old_re = regex::Regex::new("old").unwrap();
     for file in files {
         let node = GraphNode {
             id: "fixture".into(),
@@ -92,15 +93,7 @@ fn rename_scan_and_apply_enforce_same_source_boundary() {
             },
         };
         assert!(
-            scan_node(
-                &repo.0,
-                &node,
-                &regex::Regex::new("old").unwrap(),
-                "new",
-                "definition",
-                1.0
-            )
-            .is_empty(),
+            scan_node(&repo.0, &node, &old_re, "new", "definition", 1.0).is_empty(),
             "must not scan {file}"
         );
         assert!(

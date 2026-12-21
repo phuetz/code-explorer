@@ -1215,7 +1215,7 @@ fn cli_failed_analyze_does_not_leave_a_misleading_index() {
     fs::create_dir_all(&registry_dir).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
-        .args(&["analyze", repo.path().to_str().unwrap(), "--skip-git"])
+        .args(["analyze", repo.path().to_str().unwrap(), "--skip-git"])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
         .output()
         .expect("failed to run code-explorer");
@@ -1231,7 +1231,7 @@ fn cli_failed_analyze_does_not_leave_a_misleading_index() {
     );
 
     let status_output = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
-        .args(&["status"])
+        .args(["status"])
         .current_dir(repo.path())
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
         .output()
@@ -1247,7 +1247,7 @@ fn cli_failed_analyze_does_not_leave_a_misleading_index() {
     fs::remove_dir_all(&registry_dir).unwrap();
 
     let output2 = Command::new(env!("CARGO_BIN_EXE_code-explorer"))
-        .args(&["analyze", repo.path().to_str().unwrap(), "--skip-git"])
+        .args(["analyze", repo.path().to_str().unwrap(), "--skip-git"])
         .env("CODE_EXPLORER_HOME", &repo.explorer_home)
         .output()
         .expect("failed to run code-explorer");

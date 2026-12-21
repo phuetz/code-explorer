@@ -1170,6 +1170,8 @@ async fn async_main() -> anyhow::Result<()> {
     }
 }
 
+pub use code_explorer_core::trf;
+
 #[cfg(test)]
 mod help_tests {
     use super::*;
@@ -1205,5 +1207,3 @@ mod help_tests {
         assert!(help.contains(".nupkg"), "{help}");
     }
 }
-
-pub use code_explorer_core::trf;

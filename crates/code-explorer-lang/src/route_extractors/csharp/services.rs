@@ -237,7 +237,7 @@ public class ManageController : Controller
         let deps = extract_constructor_dependencies(source, "ManageController");
         let types: Vec<&str> = deps.iter().map(|(t, _)| t.as_str()).collect();
         assert!(
-            types.iter().any(|t| *t == "IEmailSender"),
+            types.contains(&"IEmailSender"),
             "IEmailSender missing: {:?}",
             deps
         );
@@ -247,7 +247,7 @@ public class ManageController : Controller
             deps
         );
         assert!(
-            types.iter().any(|t| *t == "PizzaService"),
+            types.contains(&"PizzaService"),
             "concrete PizzaService missing: {:?}",
             deps
         );

@@ -659,14 +659,12 @@ pub(super) fn summarize(
                 }
             }
         }
-        "identifier" => {
-            if !is_value_use(n, parent) {
-                if let Some(id) = text(n, source) {
-                    site.possible_bindings
-                        .entry(id)
-                        .or_default()
-                        .push(n.start_byte());
-                }
+        "identifier" if !is_value_use(n, parent) => {
+            if let Some(id) = text(n, source) {
+                site.possible_bindings
+                    .entry(id)
+                    .or_default()
+                    .push(n.start_byte());
             }
         }
         _ if type_key(n, parent).is_some() => {

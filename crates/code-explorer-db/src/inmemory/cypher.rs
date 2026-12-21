@@ -948,11 +948,11 @@ fn bounded_paths<'a>(
     hops: (usize, usize),
     direction: Direction,
     rel_type: Option<RelationshipType>,
-    outgoing: &RelationshipAdjacency<'a>,
-    incoming: &RelationshipAdjacency<'a>,
+    adjacency: (&RelationshipAdjacency<'a>, &RelationshipAdjacency<'a>),
     work: &mut usize,
     mut visit: impl FnMut(&str, &[&'a GraphRelationship]) -> bool,
 ) -> Result<(), DbError> {
+    let (outgoing, incoming) = adjacency;
     let mut stack = vec![(start.to_owned(), Vec::<&GraphRelationship>::new())];
     while let Some((node, path)) = stack.pop() {
         if path.len() >= hops.0 && !visit(&node, &path) {
@@ -1104,8 +1104,7 @@ fn execute_match(
                             *hops,
                             *direction,
                             rel_type_filter,
-                            &outgoing_relationships,
-                            &incoming_relationships,
+                            (&outgoing_relationships, &incoming_relationships),
                             &mut traversal_work,
                             |tid, path| {
                                 if dst_label.as_deref().is_some_and(|label| {
