@@ -32,7 +32,8 @@ class LicenseReview(unittest.TestCase):
         paths = load('release-paths')
         policy = paths.build_paths(root='/workspace/clone', environ={'HOME': '/builder-profile'}, username='builder')
         self.assertNotIn('clone', policy['markers'])
-        self.assertTrue(any(item['from'] == '/workspace/clone' for item in policy['remaps']))
+        expected = {str(Path('/workspace/clone').absolute()), str(Path('/workspace/clone').resolve())}
+        self.assertTrue(expected & {item['from'] for item in policy['remaps']})
 
 
     def test_release_draft_uses_nonempty_versioned_notes(self):

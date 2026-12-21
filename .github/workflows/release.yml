@@ -132,9 +132,10 @@ jobs:
           Get-Content "${{ matrix.asset }}.sha256"
 
       # A manual run on a branch is a rehearsal: it keeps the archives as workflow
-      # artifacts and creates neither an attestation nor a release.
+      # artifacts and creates neither an attestation nor a release. A refused archive is
+      # kept too, so that the refusal can be examined.
       - name: Keep the rehearsal archive
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        if: ${{ !cancelled() && !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
         with:
           name: rehearsal-${{ matrix.target }}

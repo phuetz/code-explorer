@@ -60,6 +60,10 @@ EMAIL_PATTERNS = (
     (re.compile(rb'(?i)(?:\x00[a-z0-9._%+-]){1,64}\x00@(?:\x00[a-z0-9.-]){1,253}\x00\.(?:\x00[a-z]){2,63}'), 'utf-16be'),
 )
 EXAMPLE_EMAIL_DOMAINS = {'example.com', 'example.org', 'example.net', 'y.tld'}
+# The maintainer's public business contact, printed on the overview. Exact address and
+# folder only: any other address there, or this one elsewhere, is still reported.
+OVERVIEW = 'docs/plaquette/'
+OVERVIEW_CONTACT = 'contact' + '@' + 'agile-up.com'
 # These strings are asset/template syntax in the tracked source, not addresses.
 FALSE_EMAIL_DOMAINS = {'2x.png', 'html.partial'}
 # Upstream attributions compiled into every release binary, qualified by their
@@ -83,7 +87,13 @@ def qualified_attribution(data, start, end):
             and data[end:end + 2] == b'>\0')
 
 
-def email_violations(data, *, compiled_attributions=False):
+def example_domain(domain):
+    # Subdomains of the reserved example domains are reserved too (RFC 2606).
+    return (domain in EXAMPLE_EMAIL_DOMAINS or domain.endswith('.invalid')
+            or domain.endswith(('.example.com', '.example.org', '.example.net')))
+
+
+def email_violations(data, *, compiled_attributions=False, approved=()):
     """Yield offsets only; address values are never copied into diagnostics."""
     for pattern, encoding in EMAIL_PATTERNS:
         for match in pattern.finditer(data):
@@ -92,7 +102,7 @@ def email_violations(data, *, compiled_attributions=False):
             if (compiled_attributions and encoding == 'utf-8'
                     and qualified_attribution(data, match.start(), match.end())):
                 continue
-            if domain not in EXAMPLE_EMAIL_DOMAINS and domain not in FALSE_EMAIL_DOMAINS and not domain.endswith('.invalid'):
+            if value not in approved and domain not in FALSE_EMAIL_DOMAINS and not example_domain(domain):
                 yield match.start()
 
 
@@ -102,7 +112,8 @@ def payload_email_violations(label, data, notices_digest, *, artifact=False):
         if hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest() == notices_digest:
             return
     yield from email_violations(
-        data, compiled_attributions=artifact and data.startswith(NATIVE_BINARY_MAGIC)
+        data, compiled_attributions=artifact and data.startswith(NATIVE_BINARY_MAGIC),
+        approved=() if artifact or not label.replace('\\', '/').startswith(OVERVIEW) else (OVERVIEW_CONTACT,)
     )
 
 
@@ -264,6 +275,21 @@ class GuardTests(unittest.TestCase):
 
     def test_padded_shared_address_is_not_an_escape(self):
         self.assertTrue(list(violations(f"100.{64:03d}.0.2".encode())))
+
+    def test_business_contact_is_accepted_only_on_the_overview(self):
+        contact, other = OVERVIEW_CONTACT.encode(), b'person' + b'@' + b'agile-up.com'
+        page = OVERVIEW + 'page.mjs'
+        self.assertFalse(list(payload_email_violations(page, contact, None)))
+        self.assertFalse(list(payload_email_violations(page.replace('/', '\\'), contact, None)))
+        for label, data, artifact in [(page, other, False), (page, b'x' + contact, False),
+                                      ('README.md', contact, False), ('other/' + page, contact, False),
+                                      (page, contact, True), ('release.zip!' + page, contact, True)]:
+            with self.subTest(label=label, artifact=artifact):
+                self.assertTrue(list(payload_email_violations(label, data, None, artifact=artifact)))
+
+    def test_reserved_example_subdomains_are_not_addresses(self):
+        self.assertFalse(list(email_violations(b'http://localhost:80' + b'@' + b'evil.example.com/v1')))
+        self.assertTrue(list(email_violations(b'user' + b'@' + b'evil-example.com')))
 
     def test_binary_and_gzip(self):
         private = b'internal-example-host'

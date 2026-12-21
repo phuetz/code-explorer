@@ -7,7 +7,7 @@
   ],
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
-    ".github/workflows/release.yml": "6d10491b3badf60933a688542e59a6608688942b13196b4e1bff6ad9a2c9cb78",
+    ".github/workflows/release.yml": "4b0be5f75bc9a7bbb65aba32287ea08db1fd2ebb0fc2e13ccb079f4c8a308d3e",
     "Cargo.lock": "0e4a9446e16c05dd5ad43fd1b9597d2c0f2169c407d1b1baec650dfa758161f4",
     "Cargo.toml": "1a65db94b7f9448b54299d4319c74dd5148095becd8c609e7f7d432d2ed8827d",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
