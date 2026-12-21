@@ -68,8 +68,12 @@ OVERVIEW_CONTACT = 'contact' + '@' + 'agile-up.com'
 FALSE_EMAIL_DOMAINS = {'2x.png', 'html.partial'}
 # Upstream attributions compiled into every release binary, qualified by their
 # exact surrounding text only (ring 0.17 assembly banners: "<algorithm>,
-# CRYPTOGAMS by <...>"; ring is listed in THIRD-PARTY-NOTICES).
-CRYPTOGAMS_PREFIX = b', CRYPTOGAMS by <'
+# CRYPTOGAMS by <...>", and the one ARMv8 banner worded differently, taken
+# whole from ghash-neon-armv8; ring is listed in THIRD-PARTY-NOTICES).
+CRYPTOGAMS_PREFIXES = (
+    b', CRYPTOGAMS by <',
+    b'\0GHASH for ARMv8, derived from ARMv4 version by <',
+)
 CRYPTOGAMS_ADDRESS = b'appro' + b'@' + b'openssl.org'
 NATIVE_BINARY_MAGIC = (
     b'\x7fELF', b'MZ',
@@ -81,8 +85,7 @@ NATIVE_BINARY_MAGIC = (
 
 
 def qualified_attribution(data, start, end):
-    head = start - len(CRYPTOGAMS_PREFIX)
-    return (head >= 0 and data[head:start] == CRYPTOGAMS_PREFIX
+    return (any(data.endswith(prefix, 0, start) for prefix in CRYPTOGAMS_PREFIXES)
             and data[start:end] == CRYPTOGAMS_ADDRESS
             and data[end:end + 2] == b'>\0')
 

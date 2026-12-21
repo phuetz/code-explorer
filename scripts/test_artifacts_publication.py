@@ -222,6 +222,23 @@ class EmailGuardTests(unittest.TestCase):
             with self.subTest(data=data):
                 self.assertTrue(list(scan('package!code-explorer', b'\x7fELF\0' + data, None, artifact=True)))
 
+    def test_compiled_armv8_ghash_banner_is_qualified_only_in_its_exact_form(self):
+        # ring words this single ARMv8 banner differently from all the others.
+        address = b'appro' + b'@' + b'openssl.org'
+        words = b'GHASH for ARMv8, derived from ARMv4 version by <'
+        banner = b'\xcf\xfa\xed\xfe' + b'\0' * 8 + words + address + b'>\0'
+        scan = guard.payload_email_violations
+        self.assertFalse(list(scan('package!code-explorer', banner, None, artifact=True)))
+        self.assertTrue(list(scan('tracked', banner, None)))
+        self.assertTrue(list(scan('package!text', banner[4:], None, artifact=True)))
+        for data in (words + address + b'>', b'X' + words + address + b'>\0',
+                     words.replace(b'ARMv4', b'ARMv7') + address + b'>\0',
+                     b'derived from ARMv4 version by <' + address + b'>\0',
+                     words + b'contact' + b'@' + b'privacy.test>\0',
+                     words + address + b'.evil>\0'):
+            with self.subTest(data=data):
+                self.assertTrue(list(scan('package!code-explorer', b'\xcf\xfa\xed\xfe\0' + data, None, artifact=True)))
+
     def test_email_candidates_in_archive_are_refused_without_printing_value(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as folder:
