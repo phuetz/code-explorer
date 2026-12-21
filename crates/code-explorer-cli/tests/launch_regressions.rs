@@ -134,13 +134,13 @@ fn launch_closed_stdout_query_and_impact_exit_zero_without_panic() {
 }
 
 #[test]
-fn launch_readme_uses_the_measured_comparison_and_replay() {
-    let readme = include_str!("../../../README.md");
+fn launch_guide_uses_the_measured_comparison_and_replay() {
+    let readme = include_str!("../../../docs/GUIDE.fr.md");
     for expected in [
         "2 071",
         "153 705",
         "1 100",
-        "docs/bench/ollama-callers.md",
+        "](bench/ollama-callers.md)",
         "grep seul",
         "Aucune session d’agent",
     ] {
@@ -148,5 +148,51 @@ fn launch_readme_uses_the_measured_comparison_and_replay() {
     }
     for obsolete in ["~40×", "164×", "Median **~36×**"] {
         assert!(!readme.contains(obsolete), "obsolete claim: {obsolete}");
+    }
+}
+
+/// Both short READMEs show the same demo; its files and its answer are replayed here.
+#[test]
+fn launch_readme_demo_is_the_real_output() {
+    let files = [
+        (
+            "names.py",
+            "def normalize_name(name):\n    return name.strip().lower()\n",
+        ),
+        (
+            "shop.py",
+            "from names import normalize_name\n\ndef find_product(name):\n    return normalize_name(name)\n",
+        ),
+    ];
+    let root = tempfile::Builder::new()
+        .prefix("ce-readme-")
+        .tempdir()
+        .unwrap();
+    for (name, source) in files {
+        fs::write(root.path().join(name), source).unwrap();
+    }
+    let repo = Repo(root);
+    repo.run(&["analyze", ".", "--skip-git"]);
+    let answer = repo
+        .run(&["impact", "normalize_name", "--direction", "upstream"])
+        .replace('\r', "");
+    for (page, readme) in [
+        ("README.md", include_str!("../../../README.md")),
+        ("README.fr.md", include_str!("../../../README.fr.md")),
+    ] {
+        let readme = readme.replace('\r', "");
+        for (name, source) in files {
+            let line = format!("printf '{}' > {name}", source.replace('\n', "\\n"));
+            assert!(readme.contains(&line), "{page}: {line}");
+        }
+        assert!(
+            readme.contains(
+                "analyze . --skip-git\ncode-explorer impact normalize_name --direction upstream\n"
+            ),
+            "{page}: demo commands"
+        );
+        let shown = readme.split("```text\n").nth(1).expect("answer block");
+        let shown = shown.split("```").next().unwrap();
+        assert!(answer.contains(shown), "{page}: {answer}");
     }
 }

@@ -1,6 +1,6 @@
-# Code Explorer
+# Code Explorer: full guide
 
-Version 0.2.3 · [Français](README.md) · [Installation guide (French)](INSTALLATION.md) · [Website](docs/index.html)
+Version 0.2.3 · [Français](GUIDE.fr.md) · [Installation guide (French)](../INSTALLATION.md) · [Website](index.html)
 
 Code Explorer builds a local map of a repository: files, symbols, imports,
 calls and inheritance. Its CLI and its MCP server let you find a definition,
@@ -10,11 +10,11 @@ lines to check in the sources.
 To try it in five minutes with an already built binary, follow the
 [two-file demo](#a-reproducible-demo): `analyze` creates the index, `query`
 finds a function and `impact` shows its caller. The
-[automated walkthrough](scripts/publication-smoke.py) checks these results and
+[automated walkthrough](../scripts/publication-smoke.py) checks these results and
 the MCP responses; it needs neither an account nor an API key. Compiling and
 downloading dependencies are not part of these five minutes.
 
-![From the repository to verifiable answers](docs/architecture.svg)
+![From the repository to verifiable answers](architecture.en.svg)
 
 The engine is written in Rust and uses tree-sitter. Indexing, lexical search
 and impact analysis work without an API key. LLM features, embeddings and some
@@ -95,14 +95,14 @@ Razor: the page is indexed, but a call from a `.cshtml` view to a C# method is
 not linked yet. For ASP.NET, Code Explorer also records controllers, views,
 routes, `Web.config` and EDMX models.
 
-[Experimental fixed-format COBOL support](docs/COBOL_PROTOTYPE.md) indexes
+[Experimental fixed-format COBOL support](COBOL_PROTOTYPE.md) indexes
 programs, their paragraphs, supported calls and links to copybooks.
-[Experimental VB6, VBA and Fortran support](docs/VB6_FORTRAN.md) indexes
+[Experimental VB6, VBA and Fortran support](VB6_FORTRAN.md) indexes
 declarations and resolves links within known scopes.
 
 ## Install the CLI
 
-**Windows PowerShell**: follow the [Windows path](INSTALLATION.md#windows-x64--archive-précompilée)
+**Windows PowerShell**: follow the [Windows path](../INSTALLATION.md#windows-x64--archive-précompilée)
 (in French) to verify and extract the ZIP, build the CLI alone and run the demo.
 The Bash examples below need a compatible shell; PowerShell uses
 `Get-FileHash`, `Expand-Archive`, `Set-Content` and `$env:PATH`.
@@ -141,7 +141,7 @@ A checksum detects an altered archive; also check its provenance with
 `gh attestation verify code-explorer-linux-x86_64.tar.gz --repo phuetz/code-explorer`
 when the attestation of this release is available. The workflow provides
 archives specific to each platform; see the prerequisites of each one in
-[INSTALLATION.md](INSTALLATION.md). Do not replace a binary while a server is using it.
+[INSTALLATION.md](../INSTALLATION.md). Do not replace a binary while a server is using it.
 
 To build from source, Rust ≥ 1.88 and a C/C++ toolchain are needed:
 
@@ -151,7 +151,7 @@ cargo build --locked --release -p code-explorer-cli
 ```
 
 A build is not promised in five minutes. For an initially empty target, the
-Node dependencies and the desktop variants, follow [the cold build recipe](docs/BUILDING-COLD.md).
+Node dependencies and the desktop variants, follow [the cold build recipe](BUILDING-COLD.md).
 
 ## A reproducible demo
 
@@ -198,17 +198,17 @@ Or configure your MCP client to launch `code-explorer mcp` over stdio. The defau
 catalogue contains `list_repos`, `query`, `context`, `impact`, `path`, `cypher`,
 `search_code` and `read_file`. `mcp --all-tools` enables the additional analysis tools.
 The installed integration belongs to the repository and must be reviewed before committing.
-See [the integration guide](docs/agent-install.md).
+See [the integration guide](agent-install.md).
 
 ## What you can check
 
-For the Rust tests from fresh sources, see [Testing the project](docs/testing.md).
+For the Rust tests from fresh sources, see [Testing the project](testing.md).
 
 - Definitions and relations: `query`, `context`, `impact`, `cypher`.
 - Index health: `status` and `doctor . --json`.
 - Git history: `hotspots`, `coupling`, `ownership`, with a real Git repository.
 - Reports and documentation: `report`, `generate docs`, `generate html`.
-- Symbol relevance: [reproducible bench](docs/symbol-relevance.md).
+- Symbol relevance: [reproducible bench](symbol-relevance.md).
 
 `status` compares the sources with the manifest of the last indexing, including
 uncommitted changes, additions and deletions. It reports `STALE` and the number
@@ -245,8 +245,8 @@ without `offset`. In MCP, `group_by_process: false` returns a flat list from the
 loaded index. The CLI adds live source matches, groups file-search results by
 file, and prioritizes project results with equal name priority.
 
-The [Go callers bench](docs/bench/ollama-callers.md) provides a pinned corpus,
-an oracle and the counting commands. The [versioned result](docs/bench/ollama-callers-results.json)
+The [Go callers bench](bench/ollama-callers.md) provides a pinned corpus,
+an oracle and the counting commands. The [versioned result](bench/ollama-callers-results.json)
 compares a single question on Ollama:
 
 | Counted text | 0.2.1 (historical) | 0.3.0 (historical) | Unit |
@@ -295,9 +295,9 @@ python3 scripts/bench-ollama-callers.py _qa/ollama-callers/source \
 
 ## Documentation and development
 
-[Contributing](CONTRIBUTING.md) ·
-[Cold build](docs/BUILDING-COLD.md) · [Changelog](CHANGELOG.md) ·
-[Installation](INSTALLATION.md).
+[Contributing](../CONTRIBUTING.md) ·
+[Cold build](BUILDING-COLD.md) · [Changelog](../CHANGELOG.md) ·
+[Installation](../INSTALLATION.md).
 
 ## Licence
 
@@ -306,4 +306,4 @@ commercial needs and for personal or non-commercial use. The Additional Use
 Grant excludes commercial code-intelligence services offered to third parties
 and commercial products or services whose value comes mainly from Code
 Explorer. Uses outside this scope require a commercial licence. Read
-[LICENSE](LICENSE) for the full terms and the date of the change to Apache-2.0.
+[LICENSE](../LICENSE) for the full terms and the date of the change to Apache-2.0.

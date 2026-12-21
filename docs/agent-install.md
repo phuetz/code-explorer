@@ -239,7 +239,7 @@ This configures all ten clients. With project scope, Claude Desktop, Codex
 and Windsurf use their user files. To configure only installed clients, use
 `code-explorer mcp-install --detect`. Preview the exact files and contents with
 `code-explorer mcp-install --detect --dry-run --json`. See the [client paths
-and version-specific formats](../README.md#connecter-un-agent).
+and version-specific formats](GUIDE.fr.md#connecter-un-agent).
 
 ## 10. Try It
 

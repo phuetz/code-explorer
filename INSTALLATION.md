@@ -2,7 +2,7 @@
 
 Pour Ubuntu, suivez le [guide d’installation Ubuntu](INSTALLATION_UBUNTU.md).
 Sous Windows x64, utilisez le parcours PowerShell ci-dessous. Pour les autres
-plateformes, consultez les [instructions de compilation](README.fr.md#installer-la-cli).
+plateformes, consultez les [instructions de compilation](docs/GUIDE.fr.md#installer-la-cli).
 
 ## Windows x64 : archive précompilée
 
