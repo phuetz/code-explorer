@@ -6,7 +6,7 @@
 
 L’analyse, la recherche et l’impact tournent sur votre ordinateur, sans compte ni clé d’API.
 
-![Code Explorer lit vos fichiers, construit un graphe des symboles et des appels, et répond en ligne de commande ou par MCP](docs/architecture.svg)
+![Code Explorer lit vos fichiers, construit un graphe des symboles et des appels, et répond en ligne de commande ou par MCP](docs/plaquette/code-explorer.fr.webp)
 
 ## Essayer sur deux fichiers
 

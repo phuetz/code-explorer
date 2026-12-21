@@ -6,7 +6,7 @@
 
 Analysis, search and impact run on your computer, with no account and no API key.
 
-![Code Explorer parses your files, builds a graph of symbols and calls, and answers through the command line or MCP](docs/architecture.en.svg)
+![Code Explorer parses your files, builds a graph of symbols and calls, and answers through the command line or MCP](docs/plaquette/code-explorer.en.webp)
 
 ## Try it on two files
 
