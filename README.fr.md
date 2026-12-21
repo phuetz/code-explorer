@@ -1,6 +1,6 @@
 # Code Explorer
 
-[English](README.md)
+[English](README.md) · [Plaquette de deux pages (PDF)](docs/plaquette/code-explorer.fr.pdf)
 
 « Qu’est-ce qui casse si je modifie cette fonction ? » Code Explorer dresse une carte de votre code (fichiers, fonctions, imports, appels) et répond avec les noms, les fichiers et les lignes à vérifier. Vous pouvez l’interroger vous-même, ou laisser votre agent de code le faire.
 

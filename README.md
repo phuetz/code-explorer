@@ -1,6 +1,6 @@
 # Code Explorer
 
-[Français](README.fr.md)
+[Français](README.fr.md) · [Two-page overview (PDF)](docs/plaquette/code-explorer.en.pdf)
 
 "What breaks if I change this function?" Code Explorer builds a map of your code (files, functions, imports, calls) and answers with the names, files and lines to check. You can ask it yourself, or let your coding agent ask.
 
