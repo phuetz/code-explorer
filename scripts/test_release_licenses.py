@@ -102,6 +102,20 @@ class ReleaseLicenses(unittest.TestCase):
                 load('package-windows-export').package(binary, folder / 'windows.zip')
             self.assertFalse((folder / 'windows.zip').exists())
 
+    def test_system_directml_copy_is_left_out_of_the_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            binary = folder / 'binary.exe'
+            binary.write_bytes(b'fixture')
+            (folder / 'DirectML.dll').write_bytes(b'system component')
+            load('package-windows-export').package(binary, folder / 'windows.zip')
+            with zipfile.ZipFile(folder / 'windows.zip') as archive:
+                self.assertFalse([name for name in archive.namelist() if name.lower().endswith('.dll')])
+                self.assertEqual(archive.read('code-explorer.exe'), b'fixture')
+            (folder / 'other.dll').write_bytes(b'unknown license')
+            with self.assertRaisesRegex(ValueError, 'notice|licence|invent'):
+                load('package-windows-export').package(binary, folder / 'second.zip')
+
     def test_extra_payload_inventory_is_enforced_and_packaged(self):
         policy = load('release-licenses')
         with tempfile.TemporaryDirectory() as folder:

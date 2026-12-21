@@ -13,6 +13,10 @@ import shutil
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# Component of Windows 10 (1903 and later) and Windows 11, already present in System32.
+# The ONNX build copies one next to the executable; its licence is Microsoft's own and
+# the program never selects DirectML, so the archive leaves the system copy in charge.
+SYSTEM_DLLS = {'directml.dll'}
 
 
 def portable_member(name):
@@ -35,7 +39,7 @@ def package(binary, output, runtime_archive=None, extra_licenses=None, path_poli
     policy = runpy.run_path(str(ROOT / 'scripts/release-licenses.py'))
     policy['check_binary'](binary, path_policy)
     legal = policy['legal_files']()
-    dlls = sorted(binary.parent.glob('*.dll'))
+    dlls = sorted(dll for dll in binary.parent.glob('*.dll') if dll.name.lower() not in SYSTEM_DLLS)
     payloads = {}
     for dll in dlls:
         with dll.open('rb') as stream:

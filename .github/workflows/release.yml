@@ -105,6 +105,14 @@ jobs:
         shell: pwsh
         run: python scripts/package-windows-export.py --binary "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}" --output "${{ matrix.asset }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
 
+      # The archive must work on its own, away from the DLLs left in the build folder.
+      - name: Run the program from the finished archive (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive -Path "${{ matrix.asset }}" -DestinationPath "_qa/from-archive"
+          python scripts/publication-smoke.py --binary "_qa/from-archive/code-explorer.exe"
+
       # Refuse archives missing legal notices or matching the default privacy guard.
       # The private marker policy is kept outside the repository and must also be
       # applied in the private release verification before publication.

@@ -114,5 +114,7 @@ DLL voisines de l'exécutable. Le format et les obligations sont décrits dans
 [les licences de release](RELEASE-LICENSES.md#paquets-et-compléments-windows).
 Cette archive doit contenir uniquement `export-runtime/node_modules/` (issu
 du verrou npm) et `export-runtime/browsers/` (Chromium pour Windows x64).
+`DirectML.dll` n'est jamais jointe : c'est un composant de Windows 10 (à partir de
+la version 1903) et de Windows 11, et Code Explorer ne l'utilise pas pour ses calculs.
 Node.js demeure un prérequis externe. Le script refuse un fichier ZIP de
 sortie déjà existant.

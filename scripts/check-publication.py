@@ -95,15 +95,54 @@ def example_domain(domain):
 
 def email_violations(data, *, compiled_attributions=False, approved=()):
     """Yield offsets only; address values are never copied into diagnostics."""
+    native = data.startswith(NATIVE_BINARY_MAGIC)
     for pattern, encoding in EMAIL_PATTERNS:
         for match in pattern.finditer(data):
             value = match.group().decode(encoding).casefold()
             domain = value.rsplit('@', 1)[-1]
+            # A percent sign right before the at sign is the Objective-C object placeholder.
+            if native and value.split('@', 1)[0].endswith('%'):
+                continue
             if (compiled_attributions and encoding == 'utf-8'
                     and qualified_attribution(data, match.start(), match.end())):
                 continue
             if value not in approved and domain not in FALSE_EMAIL_DOMAINS and not example_domain(domain):
                 yield match.start()
+
+
+def email_shape(data, offset):
+    """Describe a refused candidate without its value: masked text and Mach-O section."""
+    for pattern, encoding in EMAIL_PATTERNS:
+        match = pattern.match(data, offset)
+        if match:
+            text = match.group().decode(encoding)[:120]
+            shape = re.sub(r'[0-9]', '9', re.sub(r'[A-Za-z]', 'a', text))
+            return f'{encoding} {shape}{macho_section(data, offset)}'
+    return 'unknown'
+
+
+def macho_section(data, offset):
+    """Name the 64-bit little-endian Mach-O segment and section holding an offset."""
+    if not data.startswith(b'\xcf\xfa\xed\xfe') or len(data) < 32:
+        return ''
+    place, position = '', 32
+    for _ in range(int.from_bytes(data[16:20], 'little')):
+        command = int.from_bytes(data[position:position + 4], 'little')
+        size = int.from_bytes(data[position + 4:position + 8], 'little')
+        if size < 8 or position + size > len(data):
+            break
+        if command == 0x19 and size >= 72:  # LC_SEGMENT_64
+            start = int.from_bytes(data[position + 40:position + 48], 'little')
+            length = int.from_bytes(data[position + 48:position + 56], 'little')
+            if start <= offset < start + length:
+                place = data[position + 8:position + 24].rstrip(b'\0').decode('ascii', 'replace')
+                for index in range(int.from_bytes(data[position + 64:position + 68], 'little')):
+                    head = position + 72 + index * 80
+                    first = int.from_bytes(data[head + 48:head + 52], 'little')
+                    if first <= offset < first + int.from_bytes(data[head + 40:head + 48], 'little'):
+                        place += ',' + data[head:head + 16].rstrip(b'\0').decode('ascii', 'replace')
+        position += size
+    return f' in {place}' if place else ''
 
 
 def payload_email_violations(label, data, notices_digest, *, artifact=False):
@@ -291,6 +330,26 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(list(email_violations(b'http://localhost:80' + b'@' + b'evil.example.com/v1')))
         self.assertTrue(list(email_violations(b'user' + b'@' + b'evil-example.com')))
 
+    def test_objective_c_placeholder_is_not_an_address_in_a_native_binary(self):
+        text = b'\0name-%' + b'@' + b'.part.model\0'
+        macho = b'\xcf\xfa\xed\xfe' + b'\0' * 28
+        self.assertFalse(list(email_violations(macho + text)))
+        self.assertTrue(list(email_violations(text)))
+        self.assertTrue(list(email_violations(macho + b'\0name' + b'@' + b'private.model\0')))
+
+    def test_refused_candidate_is_located_and_masked(self):
+        address = b'jane.doe7' + b'@' + b'private-host.fr'
+        word = lambda value, size=4: value.to_bytes(size, 'little')
+        section = b'__cstring'.ljust(16, b'\0') + b'__TEXT'.ljust(16, b'\0') + word(0, 8) + word(64, 8) + word(184) + b'\0' * 28
+        segment = (word(0x19) + word(152) + b'__TEXT'.ljust(16, b'\0') + word(0, 8) + word(248, 8) + word(0, 8)
+                   + word(248, 8) + b'\0' * 8 + word(1) + word(0) + section)
+        data = b'\xcf\xfa\xed\xfe' + b'\0' * 12 + word(1) + word(152) + b'\0' * 8 + segment + address.ljust(64, b'\0')
+        offsets = list(email_violations(data))
+        self.assertEqual(offsets, [184])
+        shape = email_shape(data, offsets[0])
+        self.assertEqual(shape, 'utf-8 aaaa.aaa9' + '@' + 'aaaaaaa-aaaa.aa in __TEXT,__cstring')
+        self.assertNotIn('jane', shape)
+
     def test_binary_and_gzip(self):
         private = b'internal-example-host'
         self.assertTrue(list(violations(b'\x00' + private, (private.decode(),))))
@@ -413,7 +472,7 @@ def main(root=None):
                         failures += 1
                 if args.reject_emails:
                     for offset in payload_email_violations(label, payload, notices_digest, artifact=True):
-                        print(f'{label}: byte {offset}: unqualified email candidate')
+                        print(f'{label}: byte {offset}: unqualified email candidate ({email_shape(payload, offset)})')
                         failures += 1
                 for number, _ in violations(payload, markers):
                     print(f'{label}:{number}: forbidden private detail')
