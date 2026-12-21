@@ -495,12 +495,18 @@ fn remove_entry(dir: &File, name: &std::ffi::OsStr, depth: usize) -> io::Result<
 }
 
 #[cfg(test)]
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    dir.canonicalize().unwrap_or(dir)
+}
+
+#[cfg(test)]
 mod portable_tests {
     use super::*;
 
     #[test]
     fn nested_document_paths_work_without_allowing_escape() {
-        let root = std::env::temp_dir().join(format!("ce-doc-nested-{}", uuid::Uuid::new_v4()));
+        let root = canonical_temp_dir().join(format!("ce-doc-nested-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let docs = DocumentationDir::open(&root).unwrap();
         let nested = Path::new("modules").join("page.md");
@@ -525,7 +531,7 @@ mod portable_tests {
 
     #[test]
     fn names_are_sorted_for_root_and_nested_directories() {
-        let root = std::env::temp_dir().join(format!("ce-doc-names-{}", uuid::Uuid::new_v4()));
+        let root = canonical_temp_dir().join(format!("ce-doc-names-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("nested")).unwrap();
         std::fs::write(root.join("z.md"), b"z").unwrap();
         std::fs::write(root.join("a.md"), b"a").unwrap();
@@ -553,7 +559,7 @@ mod tests {
     struct Fixture(std::path::PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("ce-doc-reader-{}", uuid::Uuid::new_v4()));
+            let root = canonical_temp_dir().join(format!("ce-doc-reader-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(root.join("docs/modules")).unwrap();
             fs::create_dir(root.join("outside")).unwrap();
             fs::write(root.join("docs/control.md"), "CONTROL").unwrap();

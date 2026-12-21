@@ -65,10 +65,10 @@ fn rpc(mut command: Command, calls: &[(&str, Value)]) -> Vec<Value> {
 #[test]
 fn context_refuses_stale_source_ranges_in_external_storage() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+    let root = temp.path().canonicalize().unwrap();
     let home = root.join("home");
     let storage = root.join("cache");
-    let repo = source(root, "checkout", "unchanged");
+    let repo = source(&root, "checkout", "unchanged");
     let fixtures = [
         (
             "config.rs",

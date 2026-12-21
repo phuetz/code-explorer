@@ -505,9 +505,17 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// Canonical temporary directory for confined-fs tests: on macOS `/var`
+    /// symlinks to `/private/var`, which `open_directory` refuses by design.
+    fn canonical_tempdir() -> TempDir {
+        let base = std::env::temp_dir();
+        let base = base.canonicalize().unwrap_or(base);
+        TempDir::new_in(base).unwrap()
+    }
+
     #[test]
     fn list_pages_missing_docs_returns_missing_flag() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = canonical_tempdir();
         let result = list_pages(tmp.path());
         assert!(result.missing);
         assert!(result.pages.is_empty());
@@ -516,7 +524,7 @@ mod tests {
 
     #[test]
     fn list_pages_returns_sorted_md_names() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = canonical_tempdir();
         let modules = tmp.path().join(".codeexplorer/docs/modules");
         let drafts = tmp.path().join(".codeexplorer/docs/_drafts");
         std::fs::create_dir_all(&modules).unwrap();
@@ -535,7 +543,7 @@ mod tests {
     #[test]
     fn write_draft_refuses_swapped_repository_root() {
         use std::os::unix::fs::symlink;
-        let parent = TempDir::new().unwrap();
+        let parent = canonical_tempdir();
         let repo = parent.path().join("repo");
         let real = parent.path().join("real");
         let outside = parent.path().join("outside");
@@ -552,7 +560,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn validate_draft_refuses_repository_link_without_path_fallback() {
-        let parent = TempDir::new().unwrap();
+        let parent = canonical_tempdir();
         let repo = parent.path().join("repo");
         let outside = parent.path().join("outside");
         std::fs::create_dir_all(outside.join(".codeexplorer/docs")).unwrap();
@@ -575,7 +583,7 @@ mod tests {
             atomic::{AtomicBool, Ordering},
             Arc,
         };
-        let parent = TempDir::new().unwrap();
+        let parent = canonical_tempdir();
         let repo = parent.path().join("repo");
         let stash = parent.path().join("repo.real");
         let outside = parent.path().join("outside");
@@ -612,7 +620,7 @@ mod tests {
 
     #[test]
     fn write_draft_rejects_path_traversal() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = canonical_tempdir();
         for bad in ["../escape.md", "../../etc/passwd", "/abs.md", "  ", ""] {
             let err = write_draft(tmp.path(), bad, "x").unwrap_err();
             assert!(
@@ -626,7 +634,7 @@ mod tests {
 
     #[test]
     fn write_draft_writes_atomically_into_drafts_dir() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = canonical_tempdir();
         let written = write_draft(tmp.path(), "dossiers.md", "# Dossiers\n").unwrap();
         assert_eq!(written.bytes, 11);
         assert!(written
@@ -652,8 +660,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_draft_refuses_to_write_through_a_symlinked_subdirectory() {
-        let repo = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let outside = canonical_tempdir();
         let drafts = drafts_dir(repo.path());
         std::os::unix::fs::symlink(outside.path(), drafts.join("link")).unwrap();
 
@@ -673,8 +681,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_draft_does_not_follow_a_planted_tmp_symlink() {
-        let repo = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let outside = canonical_tempdir();
         let victim = outside.path().join("victim.txt");
         std::fs::write(&victim, "ORIGINAL").unwrap();
         let drafts = drafts_dir(repo.path());
@@ -694,7 +702,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_draft_still_accepts_real_subdirectories() {
-        let repo = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
         let drafts = drafts_dir(repo.path());
         std::fs::create_dir(drafts.join("sub")).unwrap();
         let ok = write_draft(repo.path(), "sub/p.md", "x").unwrap();
@@ -708,8 +716,8 @@ mod tests {
     #[test]
     fn write_draft_refuses_a_drafts_chain_that_resolves_outside_the_repo() {
         for link_at in ["_drafts", "docs", ".codeexplorer"] {
-            let repo = TempDir::new().unwrap();
-            let outside = TempDir::new().unwrap();
+            let repo = canonical_tempdir();
+            let outside = canonical_tempdir();
             let ce = repo.path().join(".codeexplorer");
             let docs = ce.join("docs");
             match link_at {
@@ -748,8 +756,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_draft_does_not_create_directories_through_a_dangling_link() {
-        let repo = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let outside = canonical_tempdir();
         let target = outside.path().join("not-yet");
         let ce = repo.path().join(".codeexplorer");
         std::fs::create_dir_all(&ce).unwrap();
@@ -762,8 +770,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_draft_can_be_told_to_accept_a_drafts_dir_outside_the_repo() {
-        let repo = TempDir::new().unwrap();
-        let other = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let other = canonical_tempdir();
         let docs = repo.path().join(".codeexplorer").join("docs");
         std::fs::create_dir_all(&docs).unwrap();
         std::os::unix::fs::symlink(other.path(), docs.join("_drafts")).unwrap();
@@ -785,8 +793,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
 
-        let repo = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let outside = canonical_tempdir();
         std::fs::create_dir_all(outside.path().join("_drafts")).unwrap();
         let ce = repo.path().join(".codeexplorer");
         let docs = ce.join("docs");
@@ -832,8 +840,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn list_pages_does_not_follow_modules_or_drafts_links() {
-        let repo = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let outside = canonical_tempdir();
         std::fs::write(outside.path().join("secret-name.md"), "x").unwrap();
         let docs = repo.path().join(".codeexplorer").join("docs");
         std::fs::create_dir_all(&docs).unwrap();
@@ -848,7 +856,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn list_pages_still_lists_real_directories() {
-        let repo = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
         let modules = repo.path().join(".codeexplorer/docs/modules");
         let drafts = repo.path().join(".codeexplorer/docs/_drafts");
         std::fs::create_dir_all(&modules).unwrap();
@@ -868,7 +876,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_draft_refuses_any_link_in_the_chain_unless_opted_in() {
-        let repo = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
         let docs = repo.path().join(".codeexplorer").join("docs");
         std::fs::create_dir_all(&docs).unwrap();
         let inside = repo.path().join("notes").join("drafts");
@@ -899,8 +907,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn validate_and_list_do_not_read_a_docs_root_that_resolves_outside_the_repo() {
-        let repo = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let outside = canonical_tempdir();
         std::fs::write(outside.path().join("private.md"), "TODO: secret note\n").unwrap();
         std::fs::create_dir_all(outside.path().join("modules")).unwrap();
         std::fs::write(outside.path().join("modules/m.md"), "# m\n").unwrap();
@@ -918,8 +926,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn validate_draft_does_not_walk_symlinks_out_of_the_tree() {
-        let repo = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let repo = canonical_tempdir();
+        let outside = canonical_tempdir();
         std::fs::write(outside.path().join("private.md"), "TODO: secret note\n").unwrap();
         let drafts = drafts_dir(repo.path());
         std::fs::write(drafts.join("ok.md"), "# ok\n").unwrap();
@@ -934,7 +942,7 @@ mod tests {
 
     #[test]
     fn validate_draft_rejects_unsafe_sub_path() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = canonical_tempdir();
         let err = validate_draft(tmp.path(), "../etc").unwrap_err();
         assert!(err.to_string().contains("invalid path"));
     }

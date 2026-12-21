@@ -48,17 +48,30 @@ pub(super) fn generate_pdf_from_docs(
     generate_pdf(&md_files, output_path, &metadata)
 }
 
-/// Generate PDF from a standalone Markdown file or directory.
-pub(super) fn generate_pdf_from_input(input_path: &Path, output_path: &Path) -> Result<()> {
-    let md_files = if input_path.is_dir() {
-        collect_md_from_directory(input_path)?
-    } else {
+/// Read standalone Markdown input while allowing host ancestor links (e.g.
+/// macOS `/var -> /private/var`, `/tmp -> /private/tmp`), without ever
+/// following a link at the target itself or inside an input directory.
+fn collect_standalone_input(input_path: &Path) -> Result<Vec<(String, String, String)>> {
+    if let Some(filename) = input_path.file_name() {
         let parent = input_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let docs = DocumentationDir::open(parent)?;
-        let filename = input_path.file_name().context("Missing input filename")?;
+            .unwrap_or(Path::new("."))
+            .canonicalize()
+            .with_context(|| format!("Cannot access input {}", input_path.display()))?;
+        let candidate = parent.join(filename);
+        let meta = std::fs::symlink_metadata(&candidate)
+            .with_context(|| format!("Cannot access input {}", input_path.display()))?;
+        if meta.file_type().is_symlink() {
+            bail!(
+                "Refusing missing, linked or non-regular input {}",
+                input_path.display()
+            );
+        }
+        if meta.is_dir() {
+            return collect_md_from_directory(&candidate);
+        }
+        let docs = DocumentationDir::open(&parent)?;
         let content = docs.read_text(Path::new(filename))?.with_context(|| {
             format!(
                 "Refusing missing, linked or non-regular input {}",
@@ -70,8 +83,17 @@ pub(super) fn generate_pdf_from_input(input_path: &Path, output_path: &Path) -> 
             .and_then(|s| s.to_str())
             .unwrap_or("document")
             .to_string();
-        vec![(name, input_path.display().to_string(), content)]
-    };
+        return Ok(vec![(name, input_path.display().to_string(), content)]);
+    }
+    let dir = input_path
+        .canonicalize()
+        .with_context(|| format!("Cannot access input {}", input_path.display()))?;
+    collect_md_from_directory(&dir)
+}
+
+/// Generate PDF from a standalone Markdown file or directory.
+pub(super) fn generate_pdf_from_input(input_path: &Path, output_path: &Path) -> Result<()> {
+    let md_files = collect_standalone_input(input_path)?;
 
     if md_files.is_empty() {
         bail!("No Markdown files found at {}", input_path.display());
@@ -1315,6 +1337,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
         assert_eq!(mode, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_pdf_input_allows_ancestor_symlink_but_refuses_linked_target() {
+        use std::{fs, os::unix::fs::symlink};
+        let base = crate::canonical_temp_dir().join(format!(
+            "code-explorer-pdf-ancestor-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let real_parent = base.join("private/var/docs");
+        let linked_var = base.join("var");
+        let outside = base.join("outside");
+        fs::create_dir_all(&real_parent).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(base.join("private/var"), &linked_var).unwrap();
+
+        fs::write(real_parent.join("report.md"), "# Report\nLEGIT-BODY").unwrap();
+        fs::write(outside.join("secret.md"), "# Secret\nOUTSIDE-CANARY").unwrap();
+        symlink(outside.join("secret.md"), real_parent.join("linked.md")).unwrap();
+        symlink(&outside, real_parent.join("linked-dir")).unwrap();
+
+        // Accessing a regular file or directory through an OS ancestor symlink
+        // (simulating macOS `/var -> /private/var`) succeeds.
+        let via_link_file = linked_var.join("docs/report.md");
+        let files = collect_standalone_input(&via_link_file).unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].2.contains("LEGIT-BODY"));
+
+        let via_link_dir = linked_var.join("docs");
+        let dir_files = collect_standalone_input(&via_link_dir).unwrap();
+        assert!(dir_files.iter().any(|f| f.2.contains("LEGIT-BODY")));
+        assert!(dir_files.iter().all(|f| !f.2.contains("OUTSIDE-CANARY")));
+
+        // A symlinked file or directory target is still refused, even with a
+        // trailing slash.
+        assert!(collect_standalone_input(&linked_var.join("docs/linked.md")).is_err());
+        assert!(collect_standalone_input(&linked_var.join("docs/linked-dir")).is_err());
+        assert!(collect_standalone_input(Path::new(&format!(
+            "{}/",
+            linked_var.join("docs/linked-dir").display()
+        )))
+        .is_err());
+
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -2433,7 +2433,9 @@ mod tests {
     }
 
     fn review_multisection_docx_parts() -> (String, String) {
-        let root = std::env::temp_dir().join(format!("ce-word-pages-{}", uuid::Uuid::new_v4()));
+        let base = std::env::temp_dir();
+        let base = base.canonicalize().unwrap_or(base);
+        let root = base.join(format!("ce-word-pages-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("modules")).unwrap();
         std::fs::write(
             root.join("overview.md"),

@@ -504,7 +504,9 @@ mod confined_tests {
 
     #[test]
     fn confined_validation_never_reads_linked_pages() {
-        let root = tempfile::tempdir().unwrap();
+        let base = std::env::temp_dir();
+        let base = base.canonicalize().unwrap_or(base);
+        let root = tempfile::tempdir_in(base).unwrap();
         let docs = root.path().join("docs");
         let outside = root.path().join("outside");
         std::fs::create_dir_all(docs.join("modules")).unwrap();
