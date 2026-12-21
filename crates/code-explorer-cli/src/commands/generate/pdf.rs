@@ -1229,7 +1229,8 @@ mod tests {
     fn assert_collection_is_confined(case: &str) {
         use std::{fs, os::unix::fs::symlink};
         let root = private_work_dir().unwrap();
-        let docs = root.join("docs");
+        // macOS : /var est un lien vers /private/var, que l ouverture confinée refuse.
+        let docs = root.canonicalize().unwrap().join("docs");
         fs::create_dir(&docs).unwrap();
         fs::write(docs.join("legit.md"), "# Legitimate\nCONTROL-IN-DOCS").unwrap();
         let outside = root.join("outside.md");
@@ -1474,7 +1475,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or_default();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::canonical_temp_dir().join(format!(
             "code-explorer-cli-pdf-test-{}-{nanos}",
             std::process::id()
         ));

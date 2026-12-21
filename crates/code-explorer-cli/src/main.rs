@@ -2,6 +2,14 @@ mod auth;
 mod closed_pipe;
 mod commands;
 
+/// Dossier temporaire des tests, sans lien symbolique : sous macOS, `/var` pointe vers
+/// `/private/var`, et l'ouverture confinée de la documentation refuse les liens.
+#[cfg(test)]
+pub(crate) fn canonical_temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    dir.canonicalize().unwrap_or(dir)
+}
+
 use clap::{Parser, Subcommand};
 use commands::utils::StorageArgs;
 

@@ -274,7 +274,7 @@ mod security_tests {
     #[test]
     fn cross_references_do_not_read_foreign_markdown() {
         use std::{fs, os::unix::fs::symlink};
-        let root = std::env::temp_dir().join(format!("ce-xref-{}", uuid::Uuid::new_v4()));
+        let root = crate::canonical_temp_dir().join(format!("ce-xref-{}", uuid::Uuid::new_v4()));
         let docs = root.join("docs");
         fs::create_dir_all(&docs).unwrap();
         fs::write(docs.join("legit.md"), "# Legitimate").unwrap();
@@ -303,8 +303,8 @@ mod tests {
     }
 
     fn docs_with(pages: &[(&str, &str)]) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-xref-{}", uuid::Uuid::new_v4()));
+        let root = crate::canonical_temp_dir()
+            .join(format!("code-explorer-xref-{}", uuid::Uuid::new_v4()));
         for (path, content) in pages {
             let file = root.join(path);
             std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn j1_cross_references_resolve_from_each_page_directory() {
-        let dir = std::env::temp_dir().join(format!("ce-xref-{}", uuid::Uuid::new_v4()));
+        let dir = crate::canonical_temp_dir().join(format!("ce-xref-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("modules")).unwrap();
         std::fs::create_dir_all(dir.join("processes")).unwrap();
         let mut graph = KnowledgeGraph::new();
@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn cross_references_add_no_text_of_their_own_with_lang_en() {
         let _en = crate::commands::doc_lang::set(crate::commands::doc_lang::DocLang::En);
-        let dir = std::env::temp_dir().join(format!("ce-xref-en-{}", uuid::Uuid::new_v4()));
+        let dir = crate::canonical_temp_dir().join(format!("ce-xref-en-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("modules")).unwrap();
         let mut graph = KnowledgeGraph::new();
         graph.add_node(GraphNode {
@@ -452,7 +452,8 @@ mod regression_tests {
     use super::*;
     #[test]
     fn review_cross_refs_preserve_paths_and_resolve_from_modules() {
-        let dir = std::env::temp_dir().join(format!("xref-regression-{}", uuid::Uuid::new_v4()));
+        let dir =
+            crate::canonical_temp_dir().join(format!("xref-regression-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("modules")).unwrap();
         std::fs::write(
             dir.join("modules/services.md"),

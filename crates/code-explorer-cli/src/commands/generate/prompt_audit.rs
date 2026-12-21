@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn prompt_audit_does_not_overwrite_link_target() {
         use std::{fs, os::unix::fs::symlink};
-        let root = std::env::temp_dir().join(format!("ce-audit-{}", uuid::Uuid::new_v4()));
+        let root = crate::canonical_temp_dir().join(format!("ce-audit-{}", uuid::Uuid::new_v4()));
         let docs = root.join("docs");
         fs::create_dir_all(docs.join("_meta")).unwrap();
         fs::write(root.join("victim.json"), "VICTIM-UNCHANGED").unwrap();

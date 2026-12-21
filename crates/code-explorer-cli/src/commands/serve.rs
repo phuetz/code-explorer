@@ -1793,7 +1793,7 @@ mod tests {
     use zip::write::{FileOptions, SimpleFileOptions};
 
     fn write_impacts_questionnaire_fixture() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::canonical_temp_dir().join(format!(
             "code-explorer-workdoc-fixture-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -2219,7 +2219,7 @@ Contexte technique.
 
     #[test]
     fn workdoc_state_sqlite_round_trips_snapshot() {
-        let db_path = std::env::temp_dir().join(format!(
+        let db_path = crate::canonical_temp_dir().join(format!(
             "code-explorer-workdoc-state-test-{}.sqlite3",
             uuid::Uuid::new_v4()
         ));
@@ -2333,7 +2333,7 @@ Contexte technique.
     /// they must not be served anonymously by the static fallback.
     #[tokio::test]
     async fn generated_docs_require_the_token_when_one_is_set() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::canonical_temp_dir().join(format!(
             "code-explorer-docs-fallback-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -2413,7 +2413,7 @@ Contexte technique.
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or_default();
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::canonical_temp_dir().join(format!(
             "code-explorer-static-{label}-{}-{nanos}",
             std::process::id()
         ));

@@ -4635,7 +4635,8 @@ mod tests {
             step: None,
         });
 
-        let root = std::env::temp_dir().join(format!("code-explorer-rag-{}", uuid::Uuid::new_v4()));
+        let root =
+            crate::canonical_temp_dir().join(format!("code-explorer-rag-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("src")).expect("repo dir");
         std::fs::write(root.join("src/commission.rs"), "fn commission() {}\n").expect("source");
 
@@ -4696,7 +4697,7 @@ mod tests {
             step: None,
         });
 
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::canonical_temp_dir().join(format!(
             "code-explorer-rag-screenshot-{}",
             uuid::Uuid::new_v4()
         ));
@@ -4758,8 +4759,8 @@ mod tests {
             step: None,
         });
 
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-empty-rag-{}", uuid::Uuid::new_v4()));
+        let root = crate::canonical_temp_dir()
+            .join(format!("code-explorer-empty-rag-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("src")).expect("repo dir");
         std::fs::write(root.join("src/commission.rs"), "fn commission() {}\n").expect("source");
 
@@ -4778,7 +4779,7 @@ mod tests {
 
     #[test]
     fn inject_enrichment_renders_used_sources_by_evidence_type() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::canonical_temp_dir().join(format!(
             "code-explorer-used-sources-{}",
             uuid::Uuid::new_v4()
         ));
@@ -4992,8 +4993,8 @@ mod tests {
     fn test_llm_cache_roundtrip_in_docs_tree() {
         // Build a minimal docs/ tree so meta_dir_for can resolve _meta/
         // relative to it, then store and retrieve a fake LLM response.
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-enr-test-{}", std::process::id()));
+        let root = crate::canonical_temp_dir()
+            .join(format!("code-explorer-enr-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         let page_dir = docs_dir.join("modules");
         std::fs::create_dir_all(&page_dir).unwrap();
@@ -5016,8 +5017,8 @@ mod tests {
 
     #[test]
     fn test_atomic_write_page_overwrites_atomically() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-atomic-test-{}", std::process::id()));
+        let root = crate::canonical_temp_dir()
+            .join(format!("code-explorer-atomic-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let page = root.join("page.md");
 
@@ -5038,8 +5039,8 @@ mod tests {
 
     #[test]
     fn test_dump_debug_raw_writes_to_meta_debug() {
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-debug-test-{}", std::process::id()));
+        let root = crate::canonical_temp_dir()
+            .join(format!("code-explorer-debug-test-{}", std::process::id()));
         let docs_dir = root.join("docs");
         std::fs::create_dir_all(&docs_dir).unwrap();
         let page = docs_dir.join("broken.md");
@@ -5275,7 +5276,7 @@ mod tests {
             limit: 0,
             ..Default::default()
         })));
-        let dir = std::env::temp_dir().join(format!("ce-wire-{}", uuid::Uuid::new_v4()));
+        let dir = crate::canonical_temp_dir().join(format!("ce-wire-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let page = dir.join("overview.md");
         std::fs::write(
@@ -5746,7 +5747,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         const CANARY: &str = "CANARY-ENRICH-OUTSIDE";
         const CONTROL: &str = "CONTROL-ENRICH-LEGIT";
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::canonical_temp_dir().join(format!(
             "code-explorer-enrich-links-{}",
             uuid::Uuid::new_v4()
         ));
@@ -5851,7 +5852,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn enrichment_metadata_is_never_written_through_a_link() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::canonical_temp_dir().join(format!(
             "code-explorer-enrich-meta-{}",
             uuid::Uuid::new_v4()
         ));
@@ -5910,8 +5911,8 @@ mod tests {
     #[test]
     fn evidence_excerpts_are_read_beneath_the_repository_only() {
         const CANARY: &str = "CANARY-EVIDENCE-OUTSIDE";
-        let root =
-            std::env::temp_dir().join(format!("code-explorer-evidence-{}", uuid::Uuid::new_v4()));
+        let root = crate::canonical_temp_dir()
+            .join(format!("code-explorer-evidence-{}", uuid::Uuid::new_v4()));
         let repo = root.join("repo");
         let outside = root.join("outside");
         std::fs::create_dir_all(repo.join("src")).unwrap();
