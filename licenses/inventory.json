@@ -33,7 +33,7 @@
     "export-runtime/package-lock.json": "04cb40d645d7514d2aa28fa9181570d7af4cee9bc1a00aff77a06aec215b07d2",
     "licenses/cargo-excluded.json": "1f358c7eb50654ad7a7bb6356b8d31375fc17361cd9c346414e2dc6626596c37",
     "scripts/build-release-cli.py": "e68b666b3153d81dcee09dede65efb268a3bd04275a8125cd5d813828b1a01cb",
-    "scripts/build-release.py": "0634af4d72454e6aa9c3c1d16d1107665015f2c90dc5e6e56cdfbcdbe3eacb3d",
+    "scripts/build-release.py": "bf8a8b493dced87f76999c36e5b6c8887c53f41cf3e61ff702a1aa16a683c034",
     "scripts/package-release.py": "855a7cdf597e451ccde6c4bdd7f00b2e55b83567b7e5b7248284950c81965187",
     "scripts/package-windows-export.py": "c3c994dd6943887065794569e411e6d4388ea2eb0d99971f7ea1a1c6669a975f",
     "scripts/prepare-onnx-release.py": "e1d176136a40e5da1d43b4085d66048987be708e7c7fd5b394708de93f4c8c7c",

@@ -11,14 +11,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def prepare_cargo_directories(target=None, profile='release'):
-    # ort-sys copie les DLL dans ces dossiers même après restauration du cache.
+    # ort-sys 2.0.0-rc.12 copie les DLL dans <base>, <base>/examples et
+    # <base>/deps où <base> = OUT_DIR.ancestors().nth(3). Ce chemin vaut
+    # target/<profile> avant Cargo 1.100, mais target/<profile>/build avec le
+    # layout v2 de Cargo 1.100+ (build/<pkg>/<hash>/out).
     target_dir = Path(os.environ.get('CARGO_TARGET_DIR', 'target'))
     if not target_dir.is_absolute():
         target_dir = ROOT / target_dir
     if target:
         target_dir /= target
-    for name in ('examples', 'deps'):
-        (target_dir / profile / name).mkdir(parents=True, exist_ok=True)
+    for base in (target_dir / profile, target_dir / profile / 'build'):
+        for name in ('examples', 'deps'):
+            (base / name).mkdir(parents=True, exist_ok=True)
 
 
 def build(path_policy, target=None):

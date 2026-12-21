@@ -51,8 +51,16 @@ class LicenseReview(unittest.TestCase):
                 builder.prepare_cargo_directories('x86_64-pc-windows-msvc')
                 builder.prepare_cargo_directories(profile='debug')
             for base in [Path(folder) / 'x86_64-pc-windows-msvc' / 'release', Path(folder) / 'debug']:
-                self.assertTrue((base / 'examples').is_dir())
-                self.assertTrue((base / 'deps').is_dir())
+                for root in (base, base / 'build'):
+                    self.assertTrue((root / 'examples').is_dir())
+                    self.assertTrue((root / 'deps').is_dir())
+            # Simule OUT_DIR.ancestors().nth(3) d'ort-sys 2.0.0-rc.12 pour Cargo <1.100 et >=1.100.
+            legacy_out = Path(folder) / 'debug' / 'build' / 'ort-sys-7a28f7353d2c0afa' / 'out'
+            cargo_1100_out = Path(folder) / 'debug' / 'build' / 'ort-sys' / '7a28f7353d2c0afa' / 'out'
+            for out_dir in (legacy_out, cargo_1100_out):
+                target_root = out_dir.parents[2]
+                for sub in (target_root, target_root / 'examples', target_root / 'deps'):
+                    self.assertTrue(sub.is_dir(), f'missing {sub} for OUT_DIR={out_dir}')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows build hook')
     def test_release_builder_prepares_windows_directories_before_cargo(self):
@@ -62,8 +70,9 @@ class LicenseReview(unittest.TestCase):
             target_dir = folder / 'cargo-output'
             def run(*args, **kwargs):
                 base = target_dir / 'x86_64-pc-windows-msvc' / 'release'
-                self.assertTrue((base / 'examples').is_dir())
-                self.assertTrue((base / 'deps').is_dir())
+                for root in (base, base / 'build'):
+                    self.assertTrue((root / 'examples').is_dir())
+                    self.assertTrue((root / 'deps').is_dir())
             with patch.dict(os.environ, {'CARGO_TARGET_DIR': str(target_dir)}), patch('subprocess.run', side_effect=run):
                 builder.build(folder / 'paths.json', 'x86_64-pc-windows-msvc')
 
