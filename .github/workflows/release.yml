@@ -82,8 +82,19 @@ jobs:
       - name: Prepare portable binary diagnostics
         run: python scripts/prepare-release-binary.py --binary "target/${{ matrix.target }}/release/${{ matrix.binary }}" --output "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}" --path-policy "target/${{ matrix.target }}/release-paths.json"
 
+      # Rewriting the diagnostic paths invalidates the linker's ad hoc signature,
+      # and Apple Silicon refuses to run a program whose signature is invalid.
+      - name: Renew the ad hoc signature (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}"
+          codesign --verify --strict --verbose=2 "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}"
+
       - name: Verify shipped CLI version
         run: python scripts/check-versions.py --binary "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}"
+
+      - name: Index and query a small project with the shipped binary
+        run: python scripts/publication-smoke.py --binary "target/${{ matrix.target }}/release/portable-${{ matrix.binary }}"
 
       - name: Package (unix)
         if: runner.os != 'Windows'
@@ -120,13 +131,28 @@ jobs:
           "$hash  ${{ matrix.asset }}" | Out-File -Encoding ascii "${{ matrix.asset }}.sha256"
           Get-Content "${{ matrix.asset }}.sha256"
 
+      # A manual run on a branch is a rehearsal: it keeps the archives as workflow
+      # artifacts and creates neither an attestation nor a release.
+      - name: Keep the rehearsal archive
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-${{ matrix.target }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
       # Verify with: gh attestation verify <asset> --repo phuetz/code-explorer
       - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/')
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ matrix.asset }}
 
       - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
