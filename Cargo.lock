@@ -858,6 +858,7 @@ dependencies = [
  "code-explorer-db",
  "ndarray 0.16.1",
  "ort",
+ "ort-sys",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

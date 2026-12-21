@@ -85,6 +85,29 @@ class LicenseReview(unittest.TestCase):
         self.assertEqual(steps[prepare]['if'], "runner.os == 'Windows'")
         self.assertIn("prepare_cargo_directories'](profile='debug')", steps[prepare]['run'])
 
+    def test_windows_search_build_script_is_ordered_after_ort_sys(self):
+        import tomllib
+
+        workspace = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
+        ort_version = workspace['workspace']['dependencies']['ort']
+        if isinstance(ort_version, dict):
+            ort_version = ort_version['version']
+        search = tomllib.loads((ROOT / 'crates/code-explorer-search/Cargo.toml').read_text(encoding='utf-8'))
+        win_deps = search.get('target', {}).get('cfg(windows)', {}).get('dependencies', {})
+        self.assertIn('ort-sys', win_deps)
+        ort_sys = win_deps['ort-sys']
+        self.assertIsInstance(ort_sys, dict)
+        self.assertEqual(ort_sys.get('version'), f'={ort_version}')
+        self.assertTrue(ort_sys.get('optional'))
+        self.assertFalse(ort_sys.get('default-features', True))
+        self.assertIn('dep:ort-sys', search.get('features', {}).get('embeddings', []))
+        lock = tomllib.loads((ROOT / 'Cargo.lock').read_text(encoding='utf-8'))
+        search_pkg = next(pkg for pkg in lock['package'] if pkg['name'] == 'code-explorer-search')
+        self.assertTrue(
+            any(dep == 'ort-sys' or dep.startswith('ort-sys ') for dep in search_pkg.get('dependencies', [])),
+            'code-explorer-search must directly depend on ort-sys in Cargo.lock so Cargo orders build scripts',
+        )
+
     def test_macos_native_prefix_is_independent_of_builder_home(self):
         preparation = load('prepare-release-binary')
         with tempfile.TemporaryDirectory() as folder:

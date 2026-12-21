@@ -19,6 +19,12 @@ mod onnx {
     use std::path::{Path, PathBuf};
     use tokenizers::Tokenizer;
 
+    // Keep the direct Windows `ort-sys` dependency referenced for
+    // `unused_crate_dependencies` (Cargo 1.100+); its `links = "onnxruntime"`
+    // metadata orders `ort-sys`'s build script ahead of `build.rs`.
+    #[cfg(windows)]
+    const _: i32 = ort_sys::OrtErrorCode::ORT_OK as i32;
+
     const INPUT_IDS: &str = "input_ids";
     const ATTENTION_MASK: &str = "attention_mask";
     const TOKEN_TYPE_IDS: &str = "token_type_ids";

@@ -8,7 +8,7 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "576d508206e7739208872a7f0bc80c9abb5e090f31371c86ba6fde2dc1a0a0db",
+    "Cargo.lock": "0e4a9446e16c05dd5ad43fd1b9597d2c0f2169c407d1b1baec650dfa758161f4",
     "Cargo.toml": "1a65db94b7f9448b54299d4319c74dd5148095becd8c609e7f7d432d2ed8827d",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
@@ -28,7 +28,7 @@
     "crates/code-explorer-output/build.rs": "1d9cc5ba19b08c99ef417b96240ced32f8c08cee5533c554d43edc9abe8d1720",
     "crates/code-explorer-query/Cargo.toml": "587a9603b3a40ee59e5afe54f4f3355f161ff16c8e74507f0d829696b3f5e202",
     "crates/code-explorer-rag/Cargo.toml": "3a29242e14efb2a0d22144990aa47273e196ff7fcdd231a3077ccdfd5b151852",
-    "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
+    "crates/code-explorer-search/Cargo.toml": "321755bd89900c96d954f89c28784aa086a110d7d0cd3266786edad91f9be2e1",
     "docs/RELEASE-LICENSES.md": "db271730f61b9ebc2f4de2cb3eae5087c417b4d486a6e947209a6ae114153919",
     "export-runtime/package-lock.json": "04cb40d645d7514d2aa28fa9181570d7af4cee9bc1a00aff77a06aec215b07d2",
     "licenses/cargo-excluded.json": "1f358c7eb50654ad7a7bb6356b8d31375fc17361cd9c346414e2dc6626596c37",

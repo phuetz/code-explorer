@@ -23,9 +23,15 @@ ndarray = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 tokenizers = { workspace = true, optional = true }
 
+# Direct dependency on `ort-sys` (`links = "onnxruntime"`) on Windows so Cargo
+# guarantees `ort-sys`'s build script finishes before `build.rs` relays
+# `DirectML.dll` out of Cargo 1.100+'s v2 `build/` directory.
+[target.'cfg(windows)'.dependencies]
+ort-sys = { version = "=2.0.0-rc.12", default-features = false, optional = true }
+
 [features]
 default = []
-embeddings = ["ort", "ndarray", "tokenizers"]
+embeddings = ["ort", "dep:ort-sys", "ndarray", "tokenizers"]
 reranker-llm = ["reqwest"]
 
 [dev-dependencies]
