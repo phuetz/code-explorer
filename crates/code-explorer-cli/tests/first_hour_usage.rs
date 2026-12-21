@@ -74,15 +74,25 @@ fn status_in_a_plain_directory_explains_how_to_index_it() {
     let output = run(work.path(), &dir, &["status"]);
     let report = stdout(&output);
     let canonical = dir.canonicalize().unwrap();
+    // Windows prints a path people can paste, possibly in its short form,
+    // while `canonicalize` adds the `\\?\` prefix: compare the directories.
+    let same_directory = |path: &str| Path::new(path).canonicalize().is_ok_and(|p| p == canonical);
+    let printed = report
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Directory: "))
+        .unwrap_or_default();
     assert!(
-        report.contains(&format!("Directory: {}", canonical.display()))
+        same_directory(printed)
             && report.contains("No index found here")
             && report.contains("code-explorer analyze ."),
         "expected the requested directory and an indexing command, got:\n{report}"
     );
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&run(work.path(), &dir, &["status", "--json"]))).unwrap();
-    assert_eq!(json["directory"].as_str(), canonical.to_str());
+    assert!(
+        json["directory"].as_str().is_some_and(same_directory),
+        "{json}"
+    );
     assert_eq!(json["status"], "NOT INDEXED");
     let help = stdout(&run(work.path(), &dir, &["status", "--help"]));
     assert!(help.contains("Exit code 0"), "{help}");
