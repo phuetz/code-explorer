@@ -313,11 +313,6 @@
       "checksum": "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
     },
     {
-      "name": "foldhash",
-      "version": "0.2.0",
-      "checksum": "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-    },
-    {
       "name": "foreign-types",
       "version": "0.5.0",
       "checksum": "d737d9aa519fb7b749cbc3b962edcf310a8dd1f4b67c91c4f83975dbdd17d965"

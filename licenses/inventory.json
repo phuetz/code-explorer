@@ -8,7 +8,7 @@
   "inputs": {
     ".cargo/config.toml": "bea47de377f01a89a62d8a2c71ad5a4e1ad5bf79ccf54bf7da1094df674b8c4b",
     ".github/workflows/release.yml": "b5987f92d2d1233d800f294c79ccfb91eea6d1b0310614fd455ec8f5b1e4fcb6",
-    "Cargo.lock": "1f612d41e984dfce1471d2795377bff0f45265d2e50e8a4aad00bbdb9fcda9d3",
+    "Cargo.lock": "576d508206e7739208872a7f0bc80c9abb5e090f31371c86ba6fde2dc1a0a0db",
     "Cargo.toml": "1a65db94b7f9448b54299d4319c74dd5148095becd8c609e7f7d432d2ed8827d",
     "LICENSE": "bb9a6b3dc3305d5d96f624dcab4cebc338b68fcd7d66c4817b174c20a96e5a0c",
     "chat-ui/LICENSE": "9bc0ec63951947d2e1c676e580f4caadee50e7670c83a7aa9ba5290f64e55eca",
@@ -31,7 +31,7 @@
     "crates/code-explorer-search/Cargo.toml": "2d725b30a2be113aa7f9abc0d7496768faeccb33c3e041e8e8ca5f1da4b2c5d5",
     "docs/RELEASE-LICENSES.md": "db271730f61b9ebc2f4de2cb3eae5087c417b4d486a6e947209a6ae114153919",
     "export-runtime/package-lock.json": "04cb40d645d7514d2aa28fa9181570d7af4cee9bc1a00aff77a06aec215b07d2",
-    "licenses/cargo-excluded.json": "57df74c435e039db64e9b2e3d35343ef657fb1873826b50074d740ab3e32c184",
+    "licenses/cargo-excluded.json": "1f358c7eb50654ad7a7bb6356b8d31375fc17361cd9c346414e2dc6626596c37",
     "scripts/build-release-cli.py": "e68b666b3153d81dcee09dede65efb268a3bd04275a8125cd5d813828b1a01cb",
     "scripts/build-release.py": "0634af4d72454e6aa9c3c1d16d1107665015f2c90dc5e6e56cdfbcdbe3eacb3d",
     "scripts/package-release.py": "855a7cdf597e451ccde6c4bdd7f00b2e55b83567b7e5b7248284950c81965187",
@@ -57,7 +57,7 @@
     "vendor/tree-sitter-vb6/LICENSE.tree-sitter": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
     "vendor/tree-sitter-vb6/PROVENANCE.md": "9bf419f9d13ba0ea64cf8d8ad59d72b12ef4a773dbc299f3ce880a3d27578869"
   },
-  "notices_sha256": "ab2db7b0df63e56b925cb89f8e3114145a9967bbe7a92a1ff693be9611e470e7",
+  "notices_sha256": "d7d447c71b9dc7d5133670641f706e85e56ed1df915fa2e1cc67a62bcab12a04",
   "components": [
     {
       "ecosystem": "cargo",
@@ -2185,6 +2185,29 @@
       "documents": [
         {
           "source": "crate:foldhash@0.1.5/LICENSE",
+          "sha256": "1d4c38d56650edc2c673cadbec74bec14db1fe8f2f10f4e3477dcbb49563be40"
+        }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "foldhash",
+      "version": "0.2.0",
+      "license": "Zlib",
+      "selected": "Zlib",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "source": "https://crates.io/api/v1/crates/foldhash/0.2.0/download",
+      "crate_sha256": "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb",
+      "source_revision": "8f878c636fda9c9e93384824ea45e06d03f009f5",
+      "source_dirty": false,
+      "repository": "https://github.com/orlp/foldhash",
+      "documents": [
+        {
+          "source": "crate:foldhash@0.2.0/LICENSE",
           "sha256": "1d4c38d56650edc2c673cadbec74bec14db1fe8f2f10f4e3477dcbb49563be40"
         }
       ]
@@ -6435,7 +6458,7 @@
     {
       "ecosystem": "cargo",
       "name": "serde_json",
-      "version": "1.0.149",
+      "version": "1.0.157",
       "license": "MIT OR Apache-2.0",
       "selected": "MIT",
       "targets": [
@@ -6443,18 +6466,18 @@
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu"
       ],
-      "source": "https://crates.io/api/v1/crates/serde_json/1.0.149/download",
-      "crate_sha256": "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86",
-      "source_revision": "4f6dbfac79647d032b0997b5ab73022340c6dab7",
+      "source": "https://crates.io/api/v1/crates/serde_json/1.0.157/download",
+      "crate_sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "source_revision": "fb0e0849a5f39efdf2847519d762fd130ec9f290",
       "source_dirty": false,
       "repository": "https://github.com/serde-rs/json",
       "documents": [
         {
-          "source": "crate:serde_json@1.0.149/LICENSE-APACHE",
+          "source": "crate:serde_json@1.0.157/LICENSE-APACHE",
           "sha256": "b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e"
         },
         {
-          "source": "crate:serde_json@1.0.149/LICENSE-MIT",
+          "source": "crate:serde_json@1.0.157/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]

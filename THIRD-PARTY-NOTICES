@@ -562,6 +562,12 @@ Selected: Zlib
 Source: https://crates.io/api/v1/crates/foldhash/0.1.5/download
   TEXT 1d4c38d56650edc2c673cadbec74bec14db1fe8f2f10f4e3477dcbb49563be40 — crate:foldhash@0.1.5/LICENSE
 
+cargo: foldhash@0.2.0
+Declared: Zlib
+Selected: Zlib
+Source: https://crates.io/api/v1/crates/foldhash/0.2.0/download
+  TEXT 1d4c38d56650edc2c673cadbec74bec14db1fe8f2f10f4e3477dcbb49563be40 — crate:foldhash@0.2.0/LICENSE
+
 cargo: foreign-types@0.3.2
 Declared: MIT/Apache-2.0
 Selected: MIT
@@ -1670,12 +1676,12 @@ Source: https://crates.io/api/v1/crates/serde_derive/1.0.228/download
   TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e — crate:serde_derive@1.0.228/LICENSE-APACHE
   TEXT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 — crate:serde_derive@1.0.228/LICENSE-MIT
 
-cargo: serde_json@1.0.149
+cargo: serde_json@1.0.157
 Declared: MIT OR Apache-2.0
 Selected: MIT
-Source: https://crates.io/api/v1/crates/serde_json/1.0.149/download
-  TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e — crate:serde_json@1.0.149/LICENSE-APACHE
-  TEXT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 — crate:serde_json@1.0.149/LICENSE-MIT
+Source: https://crates.io/api/v1/crates/serde_json/1.0.157/download
+  TEXT b30df9a48463d1c99c6a66cdee623b1b0832c3811d58a80b338268d71cea190e — crate:serde_json@1.0.157/LICENSE-APACHE
+  TEXT 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3 — crate:serde_json@1.0.157/LICENSE-MIT
 
 cargo: serde_path_to_error@0.1.20
 Declared: MIT OR Apache-2.0
