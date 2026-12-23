@@ -98,8 +98,12 @@ enum Commands {
         no_default_excludes: bool,
         /// Refuse to index more candidate files than this, instead of running
         /// for an unbounded time. 0 removes the guard.
-        #[arg(long, default_value = "50000", value_name = "N")]
-        max_files: usize,
+        /// [default: 50000, or the limit of the index with --saved-options]
+        #[arg(long, value_name = "N")]
+        max_files: Option<usize>,
+        /// Copy the content of `analyze.json` to this file
+        #[arg(long, hide = true, value_name = "FILE")]
+        report_file: Option<std::path::PathBuf>,
         #[command(flatten)]
         third_party: commands::third_party::ThirdPartyArgs,
     },
@@ -816,6 +820,7 @@ async fn async_main() -> anyhow::Result<()> {
             include,
             no_default_excludes,
             max_files,
+            report_file,
             third_party,
         } => {
             let docs = match (include_docs, no_docs) {
@@ -846,6 +851,7 @@ async fn async_main() -> anyhow::Result<()> {
                         include_generated,
                     },
                     quiet: false,
+                    report_file,
                 },
             )
             .await

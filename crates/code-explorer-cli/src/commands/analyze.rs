@@ -21,12 +21,16 @@ pub struct WalkOptions {
     pub include: Vec<String>,
     /// `--no-default-excludes`: drop the built-in list.
     pub no_default_excludes: bool,
-    /// `--max-files`: refuse a repository bigger than this. 0 disables.
-    pub max_files: usize,
+    /// `--max-files`: refuse a repository bigger than this. 0 disables, absent
+    /// leaves the choice to the index being updated, then to the default.
+    pub max_files: Option<usize>,
     /// `--include-third-party` / `--include-file` / `--exclude-file`: what the
     /// dead-code analysis does with third-party files (those a lexical hint marks).
     pub third_party: super::third_party::ThirdPartyArgs,
 }
+
+/// Candidate files `analyze` accepts unless it is told otherwise.
+const DEFAULT_MAX_FILES: usize = 50_000;
 
 /// Everything `analyze` can be asked, besides the repository and the index.
 #[derive(Debug, Default)]
@@ -45,19 +49,19 @@ pub struct AnalyzeOptions {
     pub walk: WalkOptions,
     /// Print the outcome only, for callers that run this over and over.
     pub quiet: bool,
+    /// Also write the content of `analyze.json` here, for the program that
+    /// started this run: the shared file may already be the next run's.
+    pub report_file: Option<std::path::PathBuf>,
 }
 
 /// The options an index was built with, read back from its `analyze.json`.
 struct SavedOptions {
     walk: WalkOptions,
     include_docs: Option<bool>,
-    /// Set when the index predates the record of the command line itself.
-    exclusions: Option<ExclusionRules>,
 }
 
 impl SavedOptions {
-    /// `max_files` applies to an index that did not record its own limit.
-    fn load(repo_path: &Path, storage: &Path, max_files: usize) -> Option<Self> {
+    fn load(storage: &Path) -> Option<Self> {
         let raw = std::fs::read(storage.join("analyze.json")).ok()?;
         let saved: serde_json::Value = serde_json::from_slice(&raw).ok()?;
         let options = saved.get("source_options").filter(|o| o.is_object())?;
@@ -66,25 +70,33 @@ impl SavedOptions {
             serde_json::from_value(value.clone()).unwrap_or_default()
         };
         let flag = |name: &str| arguments[name].as_bool().unwrap_or(false);
+        // Version 0.2.3 did not record the command line, only the rules it led
+        // to. Ask for exactly those: they then hold for every later update.
+        let rules_only = arguments.is_null() && options["exclude_patterns"].is_array();
+        let (exclude, include) = if rules_only {
+            (&options["exclude_patterns"], &options["include_patterns"])
+        } else {
+            (&arguments["exclude"], &arguments["include"])
+        };
+        let include_third_party = flag("include_third_party")
+            || options["third_party"]
+                .as_str()
+                .is_some_and(|args| args.contains("include_third_party: true"));
         Some(Self {
             walk: WalkOptions {
                 include_generated: options["include_generated"].as_bool().unwrap_or(false),
-                exclude: strings(&arguments["exclude"]),
-                include: strings(&arguments["include"]),
-                no_default_excludes: flag("no_default_excludes"),
-                max_files: saved["max_files"]
-                    .as_u64()
-                    .map_or(max_files, |limit| limit as usize),
+                exclude: strings(exclude),
+                include: strings(include),
+                no_default_excludes: rules_only || flag("no_default_excludes"),
+                // The size of an index that recorded no limit was accepted.
+                max_files: Some(saved["max_files"].as_u64().unwrap_or(0) as usize),
                 third_party: super::third_party::ThirdPartyArgs {
-                    include_third_party: flag("include_third_party"),
+                    include_third_party,
                     include_file: strings(&options["include_file"]),
                     exclude_file: strings(&options["exclude_file"]),
                 },
             },
             include_docs: options["include_docs"].as_bool(),
-            exclusions: arguments.is_null().then(|| {
-                code_explorer_ingest::phases::structure::saved_exclusion_rules(repo_path, &saved)
-            }),
         })
     }
 }
@@ -180,6 +192,7 @@ pub async fn run(
         mut include_docs,
         mut walk,
         quiet,
+        report_file,
     } = options;
     macro_rules! say {
         ($($text:tt)*) => { if !quiet { println!($($text)*); } };
@@ -229,17 +242,21 @@ pub async fn run(
         }
     }
 
-    let mut exclusions = None;
+    // The options to replay are those of the index once other analyses are
+    // done with it. Otherwise wait only when there is something to write: a
+    // refused repository gets no index folder.
+    let mut lock = saved_options.then(|| IndexLock::open(&storage_paths.storage_path));
+    let _saved_guard = lock.as_mut().and_then(IndexLock::wait);
     if saved_options {
-        if let Some(saved) =
-            SavedOptions::load(&repo_path, &storage_paths.storage_path, walk.max_files)
-        {
+        if let Some(saved) = SavedOptions::load(&storage_paths.storage_path) {
+            let asked = walk.max_files;
             walk = saved.walk;
+            walk.max_files = asked.or(walk.max_files);
             include_docs = saved.include_docs;
-            exclusions = saved.exclusions;
         }
     }
-    let exclusions = exclusions.unwrap_or_else(|| walk.resolve(&repo_path));
+    let max_files = walk.max_files.unwrap_or(DEFAULT_MAX_FILES);
+    let exclusions = walk.resolve(&repo_path);
     let include_generated = walk.include_generated || walk.third_party.include_third_party;
     let source_options = serde_json::json!({
         "include_generated": include_generated,
@@ -274,17 +291,18 @@ pub async fn run(
         scan.walked,
         scan_start.elapsed().as_secs_f64()
     );
-    if walk.max_files > 0 && scan.candidates > walk.max_files {
-        eprint!("{}", over_budget_message(&repo_path, &scan, walk.max_files));
+    if max_files > 0 && scan.candidates > max_files {
+        eprint!("{}", over_budget_message(&repo_path, &scan, max_files));
         anyhow::bail!(
             "{} candidate files exceeds --max-files {}",
             scan.candidates,
-            walk.max_files
+            max_files
         );
     }
 
-    let mut lock = IndexLock::open(&storage_paths.storage_path);
-    let _guard = lock.wait();
+    let mut lock = (!saved_options).then(|| IndexLock::open(&storage_paths.storage_path));
+    let _guard = lock.as_mut().and_then(IndexLock::wait);
+    remove_abandoned_files(&storage_paths.storage_path);
     let previous_manifest = code_explorer_ingest::manifest::load_manifest(
         &code_explorer_ingest::manifest::manifest_path(&storage_paths.storage_path),
     )
@@ -527,14 +545,12 @@ pub async fn run(
                 .map(|old| Changes::between(old, &result.manifest));
             let annotations_dropped =
                 previous_run["llm_annotated"].as_bool() == Some(true) && !llm_annotated;
-            write_report(
-                &storage_paths.storage_path,
-                &serde_json::to_vec_pretty(&serde_json::json!({
+            let report = serde_json::to_vec_pretty(&serde_json::json!({
                     "parsed_files": result.parsed_files,
                     "parse_diagnostics": result.parse_diagnostics,
                     "total_files": result.total_file_count,
                     "changes": changes,
-                    "max_files": walk.max_files,
+                    "max_files": max_files,
                     "llm_annotated": llm_annotated,
                     "llm_annotations_dropped": annotations_dropped,
                     "duration_ms": result.total_duration_ms,
@@ -542,11 +558,14 @@ pub async fn run(
                     "resolution_scope": "repository",
                     "local_enrichments": result.local_enrichments,
                     "source_options": source_options
-                }))?,
-            )?;
+            }))?;
+            write_report(&storage_paths.storage_path, &report)?;
             index_storage.register_repo(&repo_path, &meta)?;
             // Publish freshness only after all required persistence succeeds.
             repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
+            if let Some(path) = &report_file {
+                std::fs::write(path, &report)?;
+            }
 
             if annotations_dropped {
                 eprintln!(
@@ -641,6 +660,35 @@ fn write_report(storage: &Path, report: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&temporary, storage.join("analyze.json")).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })
+}
+
+/// Drop the temporary files of runs that were killed. They are renamed within
+/// moments when all goes well, and one of them can weigh as much as the graph.
+fn remove_abandoned_files(storage: &Path) {
+    const OLD: std::time::Duration = std::time::Duration::from_secs(3600);
+    const OURS: [&str; 8] = [
+        "graph.tmp.",
+        "manifest.json.tmp.",
+        "meta.json.tmp.",
+        "metrics.json.tmp.",
+        "analyze.json.tmp.",
+        "local-enrichment.tmp.",
+        "parse-cache.tmp.",
+        "update.tmp.",
+    ];
+    for entry in std::fs::read_dir(storage).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .is_some_and(|name| OURS.iter().any(|prefix| name.starts_with(prefix)));
+        let old = || {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some(modified.elapsed().ok()? > OLD)
+        };
+        if ours && old() == Some(true) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn chrono_now() -> String {

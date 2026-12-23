@@ -44,6 +44,10 @@ pub async fn run(path: Option<&str>, symbol: Option<&str>) -> anyhow::Result<()>
             &repo_manager::IndexStorage::default(),
             crate::commands::analyze::AnalyzeOptions {
                 force: true,
+                walk: crate::commands::analyze::WalkOptions {
+                    max_files: Some(0),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )

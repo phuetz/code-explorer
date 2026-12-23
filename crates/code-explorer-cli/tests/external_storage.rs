@@ -471,3 +471,183 @@ fn read_commands_find_the_index_in_external_storage() {
     }
     assert!(!repo.join(".codeexplorer").exists());
 }
+
+fn storage_of(storage: &Path) -> std::path::PathBuf {
+    std::fs::read_dir(storage)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .unwrap()
+        .join(".codeexplorer")
+}
+
+fn edit_report(storage: &Path, edit: impl FnOnce(&mut Value)) {
+    let path = storage_of(storage).join("analyze.json");
+    let mut report: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    edit(&mut report);
+    std::fs::write(path, serde_json::to_vec(&report).unwrap()).unwrap();
+}
+
+/// Version 0.2.3 recorded the exclusions in effect, not the command line.
+#[test]
+fn the_options_of_an_older_index_survive_every_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (home, storage) = (root.join("home"), root.join("cache"));
+    let repo = source(&root, "first", "kept");
+    for (path, symbol) in [("vendored/x.py", "left_out"), ("build/y.py", "put_back")] {
+        std::fs::create_dir_all(repo.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.join(path), format!("def {symbol}():\n    pass\n")).unwrap();
+    }
+    let analyze = |arguments: &[&str]| {
+        let output = cli(&home, &repo)
+            .arg("analyze")
+            .args(arguments)
+            .arg("--storage-dir")
+            .arg(&storage)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    analyze(&[
+        "--exclude",
+        "vendored",
+        "--include",
+        "build",
+        "--include-third-party",
+        "--max-files",
+        "0",
+    ]);
+    edit_report(&storage, |report| {
+        let report = report.as_object_mut().unwrap();
+        for added_since in [
+            "max_files",
+            "changes",
+            "llm_annotated",
+            "llm_annotations_dropped",
+        ] {
+            report.remove(added_since);
+        }
+        let options = report["source_options"].as_object_mut().unwrap();
+        options.remove("arguments");
+    });
+    for pass in 1..=3 {
+        std::fs::write(
+            repo.join("src/sample.py"),
+            format!("def pass_{pass}():\n    return {pass}\n"),
+        )
+        .unwrap();
+        analyze(&["--incremental", "--saved-options"]);
+        let graph = indexed_graph(&storage).unwrap();
+        assert!(graph.contains(&format!("pass_{pass}")), "pass {pass}");
+        assert!(!graph.contains("left_out"), "pass {pass}: exclusion lost");
+        assert!(graph.contains("put_back"), "pass {pass}: inclusion lost");
+        edit_report(&storage, |report| {
+            let options = report["source_options"]["third_party"].as_str().unwrap();
+            assert!(
+                options.contains("include_third_party: true"),
+                "pass {pass}: {options}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_limit_given_with_the_saved_options_is_obeyed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let repo = source(&root, "first", "one");
+    std::fs::write(repo.join("src/two.py"), "def two():\n    pass\n").unwrap();
+    let analyze = |arguments: &[&str]| {
+        cli(&home, &repo)
+            .arg("analyze")
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    assert!(analyze(&[]).status.success());
+    let saved = ["--incremental", "--saved-options"];
+    let refused = analyze(&[&saved[..], &["--max-files", "1"]].concat());
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(analyze(&saved).status.success());
+}
+
+/// The options must be those of the index as it is once the wait is over.
+#[test]
+fn an_update_that_waited_uses_the_options_of_the_analysis_it_waited_for() {
+    use std::io::BufRead;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (home, storage) = (root.join("home"), root.join("cache"));
+    let repo = source(&root, "first", "kept");
+    std::fs::create_dir(repo.join("vendored")).unwrap();
+    std::fs::write(repo.join("vendored/x.py"), "def left_out():\n    pass\n").unwrap();
+    let analyze = |arguments: &[&str]| {
+        let mut command = cli(&home, &repo);
+        command
+            .arg("analyze")
+            .args(arguments)
+            .env("CODE_EXPLORER_STORAGE_DIR", &storage);
+        command
+    };
+    stdout(analyze(&["--exclude", "vendored"]).output().unwrap());
+    let excluding = std::fs::read(storage_of(&storage).join("analyze.json")).unwrap();
+    stdout(analyze(&["--force"]).output().unwrap());
+    assert!(indexed_graph(&storage).unwrap().contains("left_out"));
+
+    // This test plays the first analysis: it holds the lock, then publishes.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(storage_of(&storage).join("index.lock"))
+        .unwrap();
+    let mut lock = fd_lock::RwLock::new(file);
+    let guard = lock.write().unwrap();
+    let mut update = analyze(&["--incremental", "--saved-options"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(update.stderr.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert!(said.contains("waiting for it to finish"), "{said}");
+    std::fs::write(storage_of(&storage).join("analyze.json"), excluding).unwrap();
+    drop(guard);
+    assert!(update.wait().unwrap().success());
+    assert!(!indexed_graph(&storage).unwrap().contains("left_out"));
+}
+
+#[cfg(unix)]
+#[test]
+fn installing_the_hook_again_replaces_its_record_at_once() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let repo = source(&root, "first", "one");
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let install = |storage: &str| {
+        stdout(
+            cli(&home, &repo)
+                .args(["hook", "install"])
+                .env("CODE_EXPLORER_STORAGE_DIR", root.join(storage))
+                .output()
+                .unwrap(),
+        );
+        let record = repo.join(".git/hooks/post-commit.code-explorer/install.json");
+        let text = std::fs::read_to_string(&record).unwrap();
+        assert!(text.contains(storage), "{text}");
+        // A reader that opened the old record keeps it whole.
+        std::fs::metadata(record).unwrap().ino()
+    };
+    assert_ne!(install("cache-one"), install("cache-two"));
+}

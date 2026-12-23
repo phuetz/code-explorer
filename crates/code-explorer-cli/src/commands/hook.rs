@@ -123,7 +123,10 @@ impl Hooks {
             let storage_dir = storage_dir()?;
             if info.storage_dir != storage_dir {
                 info.storage_dir = storage_dir;
-                fs::write(self.state.join("install.json"), serde_json::to_vec(&info)?)?;
+                // A hook running now may be reading the record.
+                let mut record = tempfile::NamedTempFile::new_in(&self.state)?;
+                record.write_all(&serde_json::to_vec(&info)?)?;
+                record.persist(self.state.join("install.json"))?;
             }
             return Ok(());
         }
