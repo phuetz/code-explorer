@@ -173,9 +173,9 @@ fn visit(n: tree_sitter::Node, file: &FileEntry, mut scope: usize, out: &mut Fil
             let Some(name) = n.child_by_field_name("name").filter(|n| !n.has_error()) else {
                 return;
             };
-            let public = n.child_by_field_name("visibility").is_none_or(|v| {
-                !text(v, &file.content).eq_ignore_ascii_case("private")
-            });
+            let public = n
+                .child_by_field_name("visibility")
+                .is_none_or(|v| !text(v, &file.content).eq_ignore_ascii_case("private"));
             let kind = n.kind().trim_end_matches("_declaration");
             scope = symbol(
                 out,
