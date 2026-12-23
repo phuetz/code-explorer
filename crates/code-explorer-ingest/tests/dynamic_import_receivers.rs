@@ -98,3 +98,60 @@ async fn computed_path_stays_unlinked() {
     .await;
     assert_eq!(calls, Vec::<(String, String)>::new());
 }
+
+/// `caller -> callee` ids of every call edge of a small repository.
+async fn call_edges(files: &[(&str, &str)]) -> Vec<String> {
+    let root = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let options = PipelineOptions {
+        skip_git: true,
+        ..Default::default()
+    };
+    let graph = run_pipeline(root.path(), None, options)
+        .await
+        .unwrap()
+        .graph;
+    let mut edges: Vec<_> = graph
+        .iter_relationships()
+        .filter(|rel| rel.rel_type == RelationshipType::Calls)
+        .map(|rel| format!("{} -> {}", rel.source_id, rel.target_id))
+        .collect();
+    edges.sort();
+    edges
+}
+
+#[tokio::test]
+async fn a_call_on_the_result_of_a_module_call_is_not_a_module_call() {
+    let edges = call_edges(&[
+        (
+            "lib/a.ts",
+            "export function create() { return {}; }\nexport function run() {}\n",
+        ),
+        (
+            "consumer.ts",
+            "export function viaThen() { return import('./lib/a.js').then((m) => m.create().run()); }\n\
+             export async function inPlace() { return (await import('./lib/a.js')).create().run(); }\n\
+             export async function assigned() { let m: any; m = await import('./lib/a.js'); return m.create().run(); }\n",
+        ),
+    ])
+    .await;
+    assert_eq!(
+        edges,
+        ["assigned", "inPlace", "viaThen"]
+            .map(|caller| format!("Function:consumer.ts:{caller} -> Function:lib/a.ts:create"))
+    );
+}
+
+#[tokio::test]
+async fn names_taken_from_a_computed_module_variable_stay_unlinked() {
+    let calls = calls_to_foo(
+        "export async function declared(p: string) { const m = await import(p); const { foo } = m; return foo(); }\n\
+         export async function assigned(p: string) { let n: any; n = await import(p); const { foo } = n; return foo(); }\n",
+    )
+    .await;
+    assert_eq!(calls, Vec::<(String, String)>::new());
+}

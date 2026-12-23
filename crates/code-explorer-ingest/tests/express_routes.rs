@@ -145,3 +145,96 @@ export function createRoutes() {
         "{calls:?}"
     );
 }
+
+/// `caller -> callee` names of the calls between functions of one file.
+async fn calls_of(source: &str) -> Vec<String> {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("routes.ts"), source).unwrap();
+    let options = PipelineOptions {
+        skip_git: true,
+        ..Default::default()
+    };
+    let graph = run_pipeline(root.path(), None, options)
+        .await
+        .unwrap()
+        .graph;
+    let short = |id: &str| id.rsplit("routes.ts:").next().unwrap().to_string();
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|rel| rel.rel_type == RelationshipType::Calls)
+        .map(|rel| format!("{} -> {}", short(&rel.source_id), short(&rel.target_id)))
+        .collect();
+    calls.sort();
+    calls
+}
+
+#[tokio::test]
+async fn a_middleware_never_takes_the_name_of_the_handler() {
+    let calls = calls_of(
+        "import { Router } from 'express';\nconst router = Router();\n\
+         function check(r: any) {}\nfunction handle(r: any) {}\n\
+         router.post('/x', requireAuth((req) => check(req)), (req, res) => handle(req));\n\
+         router.get('/y', (req, res, next) => { check(req); next(); }, (req, res) => handle(req));\n\
+         router.put('/z', requireAuth((req) => check(req)), handle);\n",
+    )
+    .await;
+    assert_eq!(
+        calls,
+        [
+            // A function given to a middleware factory belongs to the file.
+            "File:routes.ts -> check",
+            "GET /y #2 -> check",
+            "GET /y -> handle",
+            "POST /x -> handle",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn each_handler_keeps_the_types_of_its_own_variables() {
+    let calls = calls_of(
+        "import { Router } from 'express';\n\
+         export class A { run() {} }\nexport class B { run() {} }\n\
+         export class C { run() {} }\n\
+         const router = Router();\nconst shared = new C();\n\
+         router.get('/a', (req, res) => { const svc = new A(); svc.run(); });\n\
+         router.get('/b', (req, res) => { const svc = new B(); const go = () => svc.run(); go(); });\n\
+         router.get('/c', (req, res) => { shared.run(); });\n",
+    )
+    .await;
+    let runs: Vec<_> = calls.iter().filter(|c| c.ends_with(".run")).collect();
+    assert_eq!(
+        runs,
+        ["GET /a -> A.run", "GET /c -> C.run", "go -> B.run"],
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn chained_routes_and_member_wrappers_are_handlers_too() {
+    let calls = calls_of(
+        "import { Router } from 'express';\nconst router = Router();\n\
+         function one() {}\nfunction two() {}\nfunction three() {}\n\
+         router.get('/a', () => one()).post('/b', () => two());\n\
+         router.put('/c', utils.asyncHandler(async () => three()));\n",
+    )
+    .await;
+    assert_eq!(
+        calls,
+        ["GET /a -> one", "POST /b -> two", "PUT /c -> three"]
+    );
+}
+
+#[tokio::test]
+async fn the_response_of_a_global_middleware_is_not_an_object_of_the_file() {
+    let calls = calls_of(
+        "import express from 'express';\nconst requests = { redirect: [] as string[] };\n\
+         const app = express();\napp.post('/a', (req, res) => { res.end(); });\n\
+         app.use((req, res) => { res.redirect(302, '/b'); });\n",
+    )
+    .await;
+    assert!(
+        !calls.iter().any(|call| call.contains("-> redirect")),
+        "{calls:?}"
+    );
+}

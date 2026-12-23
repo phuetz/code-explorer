@@ -36,11 +36,24 @@ pub(super) fn bind_dynamic_import_receivers(
         let Some(source) = call_receiver_source(node, content) else {
             continue;
         };
+        let member = |field| {
+            node.child_by_field_name("function")?
+                .child_by_field_name(field)?
+                .utf8_text(content)
+                .ok()
+        };
+        let (object, called) = (member("object"), member("property"));
         let position = node.start_position();
         let alias = format!("dynamicImport_{}_{}", position.row + 1, node.start_byte());
         let mut bound = false;
         for call in &mut extracted.calls {
-            if call.file_path == file.path && call.start_byte == Some(node.start_byte()) {
+            // `m.create()` and `m.create().run()` start at the same byte: only
+            // the first is a call on the module.
+            if call.file_path == file.path
+                && call.start_byte == Some(node.start_byte())
+                && Some(call.called_name.as_str()) == called
+                && (call.receiver_name.is_none() || call.receiver_name.as_deref() == object)
+            {
                 call.receiver_name = Some(alias.clone());
                 bound = true;
             }

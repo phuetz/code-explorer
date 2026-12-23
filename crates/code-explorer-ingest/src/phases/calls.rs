@@ -195,8 +195,75 @@ struct TsTypeEnv {
     callable_parameter_names: HashMap<String, HashSet<String>>,
     opaque_local_callable_names: HashMap<String, HashSet<String>>,
     scopes: Vec<TsScopeRange>,
-    /// Express handler id to the caller that surrounds it.
-    route_callers: HashMap<String, String>,
+    /// The scopes that have a name of their own, without the Express handlers.
+    named_scopes: Vec<TsScopeRange>,
+    /// Express handlers and the functions inside them -> the scope around.
+    enclosing: HashMap<String, String>,
+}
+
+/// Give each anonymous Express handler a scope of its own: two handlers of a
+/// file may use one variable name for different types. A handler still reads
+/// the variables of the function that registers it, and a function declared in
+/// a handler those of the handler.
+fn nest_route_handlers(
+    handlers: Vec<TsScopeRange>,
+    scopes: &mut Vec<TsScopeRange>,
+) -> HashMap<String, String> {
+    let contains = |outer: &TsScopeRange, inner: &TsScopeRange| {
+        outer.start_byte <= inner.start_byte
+            && inner.end_byte <= outer.end_byte
+            && outer.end_byte - outer.start_byte > inner.end_byte - inner.start_byte
+    };
+    let inside: Vec<TsScopeRange> = scopes
+        .iter()
+        .filter(|scope| handlers.iter().any(|handler| contains(handler, scope)))
+        .chain(&handlers)
+        .cloned()
+        .collect();
+    scopes.extend(handlers);
+    let mut enclosing = HashMap::new();
+    let mut unsure = HashSet::new();
+    for scope in inside {
+        let around = scopes
+            .iter()
+            .filter(|outer| contains(outer, &scope))
+            .min_by_key(|outer| outer.end_byte - outer.start_byte)
+            .map(|outer| outer.source_id.clone())
+            .unwrap_or_default();
+        // Functions of the same name in two handlers share one identifier.
+        if let Some(other) = enclosing.insert(scope.source_id.clone(), around.clone()) {
+            if other != around {
+                unsure.insert(scope.source_id);
+            }
+        }
+    }
+    enclosing.retain(|scope, around| !unsure.contains(scope) && !around.is_empty());
+    enclosing
+}
+
+/// What is known by name in the function around a handler holds inside it.
+fn inherit<T: Clone>(
+    names: &mut HashMap<String, T>,
+    enclosing: &HashMap<String, String>,
+    merge: impl Fn(&mut T, T),
+) {
+    let inherited: Vec<(String, T)> = enclosing
+        .keys()
+        .flat_map(|scope| {
+            std::iter::successors(enclosing.get(scope), |around| enclosing.get(*around))
+                .take(enclosing.len())
+                .filter_map(|around| Some((scope.clone(), names.get(around)?.clone())))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (scope, value) in inherited {
+        match names.entry(scope) {
+            std::collections::hash_map::Entry::Occupied(mut known) => merge(known.get_mut(), value),
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(value);
+            }
+        }
+    }
 }
 
 fn build_ts_type_env(
@@ -208,21 +275,24 @@ fn build_ts_type_env(
     let mut callable_parameter_names = HashMap::new();
     let mut opaque_local_callable_names = HashMap::new();
     let mut scope_ranges = Vec::new();
-    let mut route_callers = HashMap::new();
+    let mut named_scopes = Vec::new();
+    let mut enclosing = HashMap::new();
 
     if let Some(tree) = tree {
         let root = tree.root_node();
         let content = file.content.as_bytes();
         collect_ts_scope_ranges(root, &file.path, content, &mut scope_ranges);
-        // Types stay bound to the scope around an Express handler.
-        for (handler, name) in super::express_routes::route_handlers(root, content) {
-            let caller = super::parsing::find_enclosing_method_id(&handler, &file.path, content)
-                .unwrap_or_else(|| generate_id("File", &file.path));
-            route_callers.insert(
-                generate_id("Function", &format!("{}:{name}", file.path)),
-                caller,
-            );
-        }
+        let handlers = super::express_routes::route_handlers(root, content)
+            .into_iter()
+            .map(|(handler, name)| TsScopeRange {
+                start_byte: handler.start_byte(),
+                end_byte: handler.end_byte(),
+                source_id: generate_id("Function", &format!("{}:{name}", file.path)),
+            })
+            .collect();
+        named_scopes.clone_from(&scope_ranges);
+        enclosing = nest_route_handlers(handlers, &mut scope_ranges);
+        env.nest(enclosing.clone());
         collect_ts_parameter_type_bindings(root, &file.path, content, &mut env);
         collect_ts_callable_parameter_names(
             root,
@@ -236,6 +306,12 @@ fn build_ts_type_env(
             content,
             &mut opaque_local_callable_names,
         );
+        for names in [
+            &mut callable_parameter_names,
+            &mut opaque_local_callable_names,
+        ] {
+            inherit(names, &enclosing, |known, more| known.extend(more));
+        }
     }
 
     for cap in TS_EXPLICIT_TYPE_RE.captures_iter(&file.content) {
@@ -293,7 +369,8 @@ fn build_ts_type_env(
         callable_parameter_names,
         opaque_local_callable_names,
         scopes: scope_ranges,
-        route_callers,
+        named_scopes,
+        enclosing,
     }
 }
 
@@ -313,7 +390,6 @@ pub(crate) struct ScriptCallFacts {
     external_names: HashSet<String>,
     /// What `this` means at each `this.x()` call, by position of the call.
     this_scopes: HashMap<usize, ScriptThis>,
-    route_callers: HashMap<String, String>,
 }
 
 impl ScriptCallFacts {
@@ -330,14 +406,17 @@ impl ScriptCallFacts {
             Some(SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)
         );
         let mut scopes = HashMap::new();
+        let mut named_scopes = HashMap::new();
+        let mut enclosing = HashMap::new();
         if script && is_ts_like_file(&file.path) {
             let external = build_ts_external_imported_type_names(extracted);
             let found = build_ts_type_env(file, tree, external.get(&file.path));
             facts.types = Some(found.env);
             facts.callable_parameters = found.callable_parameter_names;
             facts.opaque_callables = found.opaque_local_callable_names;
-            facts.route_callers = found.route_callers;
+            enclosing = found.enclosing;
             scopes.insert(file.path.clone(), found.scopes);
+            named_scopes.insert(file.path.clone(), found.named_scopes);
             if let Some(tree) = tree {
                 facts.this_scopes = extracted
                     .calls
@@ -350,9 +429,17 @@ impl ScriptCallFacts {
                     .collect();
             }
         }
-        facts.external_receivers = build_ts_external_receiver_envs(one, &scopes).remove(&file.path);
+        // These only ever prevent a link. Seen from the whole file, the `res` of
+        // one handler also says what the `res` of an unnamed middleware is.
+        facts.external_receivers =
+            build_ts_external_receiver_envs(one, &named_scopes, &enclosing).remove(&file.path);
         if script {
             facts.bound_methods = build_ts_bound_method_aliases(one, &scopes);
+            inherit(&mut facts.bound_methods, &enclosing, |known, more| {
+                for (alias, target) in more {
+                    known.entry(alias).or_insert(target);
+                }
+            });
             if let Some(tree) = tree {
                 facts.external_names = ts_external_namespace_destructured_names(file, tree);
             }
@@ -371,7 +458,6 @@ struct ScriptCallIndex {
     bound_methods: HashMap<String, HashMap<String, TsBoundMethodAlias>>,
     external_names: HashMap<String, HashSet<String>>,
     this_scopes: HashMap<String, HashMap<usize, ScriptThis>>,
-    route_callers: HashMap<String, String>,
 }
 
 impl ScriptCallIndex {
@@ -391,7 +477,6 @@ impl ScriptCallIndex {
                 .external_receivers
                 .extend(facts.external_receivers.map(|env| (path(), env)));
             index.callable_parameters.extend(facts.callable_parameters);
-            index.route_callers.extend(facts.route_callers);
             for (scope, names) in facts.opaque_callables {
                 index
                     .opaque_callables
@@ -473,6 +558,7 @@ fn keep_lexical_this_candidates(resolved: &mut TieredCandidates, scope: &ScriptT
 fn build_ts_external_receiver_envs(
     file_entries: &[crate::phases::structure::FileEntry],
     scopes_by_file: &HashMap<String, Vec<TsScopeRange>>,
+    enclosing: &HashMap<String, String>,
 ) -> HashMap<String, TypeEnvironment> {
     let mut envs = HashMap::new();
 
@@ -483,6 +569,7 @@ fn build_ts_external_receiver_envs(
 
         let fs_aliases = collect_ts_node_fs_aliases(&file.content);
         let mut env = TypeEnvironment::new();
+        env.nest(enclosing.clone());
         let scope_ranges = scopes_by_file
             .get(&file.path)
             .map(Vec::as_slice)
@@ -1018,7 +1105,6 @@ pub(crate) fn resolve_calls_prepared(
         bound_methods: ts_bound_method_aliases,
         external_names: ts_external_names,
         this_scopes: ts_this_scopes,
-        route_callers,
     } = ScriptCallIndex::build(file_entries, script_facts);
     let ts_global_fallback_blocked_names = build_ts_global_fallback_blocked_names(
         extracted,
@@ -1088,18 +1174,6 @@ pub(crate) fn resolve_calls_prepared(
     );
 
     for (call_index, call) in extracted.calls.iter().enumerate() {
-        let edge_source = &call.source_id;
-        let scoped_call;
-        let call = match route_callers.get(edge_source) {
-            Some(caller) => {
-                scoped_call = ExtractedCall {
-                    source_id: caller.clone(),
-                    ..call.clone()
-                };
-                &scoped_call
-            }
-            None => call,
-        };
         if let Some(index) = &cobol_index {
             if cobol_files.contains(call.file_path.as_str()) {
                 edge_count += usize::from(super::parsing::cobol::resolve_static_call(
@@ -1115,11 +1189,11 @@ pub(crate) fn resolve_calls_prepared(
             use super::java_calls::JavaCall;
             match std::mem::replace(&mut java_calls[call_index], JavaCall::Unresolved) {
                 JavaCall::Method(id, reason, confidence) => {
-                    let edge_id = format!("calls_{}_{}", edge_source, id);
+                    let edge_id = format!("calls_{}_{}", call.source_id, id);
                     if graph.get_node(&id).is_some() && graph.get_relationship(&edge_id).is_none() {
                         graph.add_relationship(GraphRelationship {
                             id: edge_id,
-                            source_id: edge_source.clone(),
+                            source_id: call.source_id.clone(),
                             target_id: id,
                             rel_type: RelationshipType::Calls,
                             confidence,
@@ -1143,11 +1217,11 @@ pub(crate) fn resolve_calls_prepared(
                 .collect();
             if candidates.len() == 1 {
                 let target = &candidates[0];
-                let edge_id = format!("calls_{}_{}", edge_source, target.node_id);
+                let edge_id = format!("calls_{}_{}", call.source_id, target.node_id);
                 if graph.get_relationship(&edge_id).is_none() {
                     graph.add_relationship(GraphRelationship {
                         id: edge_id,
-                        source_id: edge_source.clone(),
+                        source_id: call.source_id.clone(),
                         target_id: target.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence,
@@ -1159,7 +1233,7 @@ pub(crate) fn resolve_calls_prepared(
             } else if call.receiver_name.is_some() || candidates.len() > 1 {
                 note_ambiguous_call(
                     graph,
-                    edge_source,
+                    &call.source_id,
                     &call.file_path,
                     &format!(
                         "{reason}:{} ({} candidates) @ {evidence}",
@@ -1210,11 +1284,11 @@ pub(crate) fn resolve_calls_prepared(
             if let Some(decision) = factory.or(typed).or(imported) {
                 match decision {
                     crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
-                        let edge_id = format!("calls_rusttype_{}_{}", edge_source, node_id);
+                        let edge_id = format!("calls_rusttype_{}_{}", call.source_id, node_id);
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: edge_source.clone(),
+                                source_id: call.source_id.clone(),
                                 target_id: node_id,
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.93,
@@ -1226,7 +1300,7 @@ pub(crate) fn resolve_calls_prepared(
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Ambiguous { note } => {
-                        note_ambiguous_call(graph, edge_source, &call.file_path, &note);
+                        note_ambiguous_call(graph, &call.source_id, &call.file_path, &note);
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Unresolved => {
@@ -1260,11 +1334,11 @@ pub(crate) fn resolve_calls_prepared(
                     call.start_byte,
                 ) {
                     crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
-                        let edge_id = format!("calls_rustq_{}_{}", edge_source, node_id);
+                        let edge_id = format!("calls_rustq_{}_{}", call.source_id, node_id);
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: edge_source.clone(),
+                                source_id: call.source_id.clone(),
                                 target_id: node_id,
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.95,
@@ -1276,7 +1350,7 @@ pub(crate) fn resolve_calls_prepared(
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Ambiguous { note } => {
-                        note_ambiguous_call(graph, edge_source, &call.file_path, &note);
+                        note_ambiguous_call(graph, &call.source_id, &call.file_path, &note);
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Unresolved => continue,
@@ -1298,11 +1372,11 @@ pub(crate) fn resolve_calls_prepared(
                                     node_id,
                                     ..
                                 } => {
-                                    let edge_id = format!("calls_{}_{}", edge_source, node_id);
+                                    let edge_id = format!("calls_{}_{}", call.source_id, node_id);
                                     if graph.get_relationship(&edge_id).is_none() {
                                         graph.add_relationship(GraphRelationship {
                                             id: edge_id,
-                                            source_id: edge_source.clone(),
+                                            source_id: call.source_id.clone(),
                                             target_id: node_id,
                                             rel_type: RelationshipType::Calls,
                                             confidence: ResolutionTier::SameFile.confidence(),
@@ -1318,7 +1392,12 @@ pub(crate) fn resolve_calls_prepared(
                                 crate::phases::rust_qualified::RustCallDecision::Ambiguous {
                                     note,
                                 } => {
-                                    note_ambiguous_call(graph, edge_source, &call.file_path, &note);
+                                    note_ambiguous_call(
+                                        graph,
+                                        &call.source_id,
+                                        &call.file_path,
+                                        &note,
+                                    );
                                 }
                                 _ => {}
                             }
@@ -1345,8 +1424,8 @@ pub(crate) fn resolve_calls_prepared(
                 if targets.len() == 1 {
                     let target = &targets[0];
                     graph.add_relationship(GraphRelationship {
-                        id: format!("calls_python_module_{}_{}", edge_source, target.node_id),
-                        source_id: edge_source.clone(),
+                        id: format!("calls_python_module_{}_{}", call.source_id, target.node_id),
+                        source_id: call.source_id.clone(),
                         target_id: target.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence: 0.95,
@@ -1360,7 +1439,7 @@ pub(crate) fn resolve_calls_prepared(
                 } else {
                     note_ambiguous_call(
                         graph,
-                        edge_source,
+                        &call.source_id,
                         &call.file_path,
                         &format!(
                             "unresolved-python-module-export:{receiver}.{} ({} candidates)",
@@ -1374,8 +1453,8 @@ pub(crate) fn resolve_calls_prepared(
             if let Some(targets) = python_index.resolve(call, graph) {
                 for target in targets {
                     graph.add_relationship(GraphRelationship {
-                        id: format!("calls_python_{}_{}", edge_source, target),
-                        source_id: edge_source.clone(),
+                        id: format!("calls_python_{}_{}", call.source_id, target),
+                        source_id: call.source_id.clone(),
                         target_id: target,
                         rel_type: RelationshipType::Calls,
                         confidence: 0.9,
@@ -1396,7 +1475,7 @@ pub(crate) fn resolve_calls_prepared(
                 if ambiguous {
                     note_ambiguous_call(
                         graph,
-                        edge_source,
+                        &call.source_id,
                         &call.file_path,
                         &format!(
                             "{}: {} viable overloads on the declared type",
@@ -1410,11 +1489,11 @@ pub(crate) fn resolve_calls_prepared(
                     if graph.get_node(&target).is_none() {
                         continue;
                     }
-                    let id = format!("calls_csharp_{}_{}", edge_source, target);
+                    let id = format!("calls_csharp_{}_{}", call.source_id, target);
                     if graph.get_relationship(&id).is_none() {
                         graph.add_relationship(GraphRelationship {
                             id,
-                            source_id: edge_source.clone(),
+                            source_id: call.source_id.clone(),
                             target_id: target,
                             rel_type: RelationshipType::Calls,
                             confidence: if ambiguous { 0.65 } else { type_confidence },
@@ -1452,12 +1531,14 @@ pub(crate) fn resolve_calls_prepared(
                     match targets.len() {
                         1 => {
                             let target_def = &targets[0];
-                            let edge_id =
-                                format!("calls_cs_lambda_{}_{}", edge_source, target_def.node_id);
+                            let edge_id = format!(
+                                "calls_cs_lambda_{}_{}",
+                                call.source_id, target_def.node_id
+                            );
                             if graph.get_relationship(&edge_id).is_none() {
                                 graph.add_relationship(GraphRelationship {
                                     id: edge_id,
-                                    source_id: edge_source.clone(),
+                                    source_id: call.source_id.clone(),
                                     target_id: target_def.node_id.clone(),
                                     rel_type: RelationshipType::Calls,
                                     confidence: 0.9,
@@ -1480,7 +1561,7 @@ pub(crate) fn resolve_calls_prepared(
                                 .join(", ");
                             note_ambiguous_call(
                                 graph,
-                                edge_source,
+                                &call.source_id,
                                 &call.file_path,
                                 &format!(
                                     "{receiver}.{} ({n} candidates: {files})",
@@ -1518,12 +1599,12 @@ pub(crate) fn resolve_calls_prepared(
             ) {
                 let edge_id = format!(
                     "calls_ts_default_object_{}_{}",
-                    edge_source, target_def.node_id
+                    call.source_id, target_def.node_id
                 );
                 if graph.get_relationship(&edge_id).is_none() {
                     graph.add_relationship(GraphRelationship {
                         id: edge_id,
-                        source_id: edge_source.clone(),
+                        source_id: call.source_id.clone(),
                         target_id: target_def.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence: 0.94,
@@ -1556,12 +1637,14 @@ pub(crate) fn resolve_calls_prepared(
                         type_name,
                         &call.called_name,
                     ) {
-                        let edge_id =
-                            format!("calls_ts_receiver_{}_{}", edge_source, target_def.node_id);
+                        let edge_id = format!(
+                            "calls_ts_receiver_{}_{}",
+                            call.source_id, target_def.node_id
+                        );
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: edge_source.clone(),
+                                source_id: call.source_id.clone(),
                                 target_id: target_def.node_id.clone(),
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.90,
@@ -1601,11 +1684,11 @@ pub(crate) fn resolve_calls_prepared(
                         &call.called_name,
                     ) {
                         let edge_id =
-                            format!("calls_ts_static_{}_{}", edge_source, target_def.node_id);
+                            format!("calls_ts_static_{}_{}", call.source_id, target_def.node_id);
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: edge_source.clone(),
+                                source_id: call.source_id.clone(),
                                 target_id: target_def.node_id.clone(),
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.88,
@@ -1651,12 +1734,12 @@ pub(crate) fn resolve_calls_prepared(
                         {
                             let edge_id = format!(
                                 "calls_module_alias_{}_{}",
-                                edge_source, target_def.node_id
+                                call.source_id, target_def.node_id
                             );
                             if graph.get_relationship(&edge_id).is_none() {
                                 graph.add_relationship(GraphRelationship {
                                     id: edge_id,
-                                    source_id: edge_source.clone(),
+                                    source_id: call.source_id.clone(),
                                     target_id: target_def.node_id.clone(),
                                     rel_type: RelationshipType::Calls,
                                     confidence: 0.93,
@@ -1698,12 +1781,12 @@ pub(crate) fn resolve_calls_prepared(
         ) {
             let edge_id = format!(
                 "calls_ts_bound_method_{}_{}",
-                edge_source, target_def.node_id
+                call.source_id, target_def.node_id
             );
             if graph.get_relationship(&edge_id).is_none() {
                 graph.add_relationship(GraphRelationship {
                     id: edge_id,
-                    source_id: edge_source.clone(),
+                    source_id: call.source_id.clone(),
                     target_id: target_def.node_id.clone(),
                     rel_type: RelationshipType::Calls,
                     confidence: 0.89,
@@ -1759,7 +1842,7 @@ pub(crate) fn resolve_calls_prepared(
                     {
                         note_ambiguous_call(
                             graph,
-                            edge_source,
+                            &call.source_id,
                             &call.file_path,
                             &format!(
                                 "unresolved-python-bound-member-without-type:{}",
@@ -1776,7 +1859,7 @@ pub(crate) fn resolve_calls_prepared(
                         ) {
                             note_ambiguous_call(
                                 graph,
-                                edge_source,
+                                &call.source_id,
                                 &call.file_path,
                                 &format!(
                                     "unresolved-python-receiver:{receiver}.{}",
@@ -1787,12 +1870,12 @@ pub(crate) fn resolve_calls_prepared(
                         }
                     }
                 }
-                let edge_id = format!("calls_{}_{}", edge_source, target_def.node_id);
+                let edge_id = format!("calls_{}_{}", call.source_id, target_def.node_id);
                 // Skip if this exact edge already exists
                 if graph.get_relationship(&edge_id).is_none() {
                     graph.add_relationship(GraphRelationship {
                         id: edge_id,
-                        source_id: edge_source.clone(),
+                        source_id: call.source_id.clone(),
                         target_id: target_def.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence,
@@ -3192,6 +3275,25 @@ fn collect_ts_external_namespace_destructured_names(
         }
     }
 
+    // `const m = await import(path)`, or the same as an assignment: what is
+    // taken from `m` afterwards is as unknown as the path.
+    let assigned = match node.kind() {
+        "variable_declarator" => node
+            .child_by_field_name("name")
+            .zip(node.child_by_field_name("value")),
+        "assignment_expression" => node
+            .child_by_field_name("left")
+            .zip(node.child_by_field_name("right")),
+        _ => None,
+    };
+    if let Some((name, value)) = assigned {
+        if name.kind() == "identifier" && is_computed_import(value) {
+            if let Ok(name) = name.utf8_text(content) {
+                namespace_vars.insert(name.to_string());
+            }
+        }
+    }
+
     // Names taken from a computed `import(path)` must not be guessed globally.
     if let Some(pattern) = computed_import_pattern(node, content) {
         add_ts_binding_names_from_pattern(file_path, pattern, content, names_by_file);
@@ -3209,26 +3311,27 @@ fn collect_ts_external_namespace_destructured_names(
     }
 }
 
+/// `import(path)`, awaited or not, when `path` is not a string literal.
+fn is_computed_import(mut node: Node) -> bool {
+    while matches!(node.kind(), "await_expression" | "parenthesized_expression") {
+        let Some(child) = node.named_child(0) else {
+            return false;
+        };
+        node = child;
+    }
+    node.kind() == "call_expression"
+        && node
+            .child_by_field_name("function")
+            .is_some_and(|function| function.kind() == "import")
+        && node
+            .child_by_field_name("arguments")
+            .and_then(|arguments| arguments.named_child(0))
+            .is_some_and(|argument| argument.kind() != "string")
+}
+
 /// The object pattern of `const {..} = await import(path)` or
 /// `import(path).then(({..}) => ..)` when `path` is not a string literal.
 fn computed_import_pattern<'tree>(node: Node<'tree>, content: &[u8]) -> Option<Node<'tree>> {
-    fn is_computed_import(mut node: Node) -> bool {
-        while matches!(node.kind(), "await_expression" | "parenthesized_expression") {
-            let Some(child) = node.named_child(0) else {
-                return false;
-            };
-            node = child;
-        }
-        node.kind() == "call_expression"
-            && node
-                .child_by_field_name("function")
-                .is_some_and(|function| function.kind() == "import")
-            && node
-                .child_by_field_name("arguments")
-                .and_then(|arguments| arguments.named_child(0))
-                .is_some_and(|argument| argument.kind() != "string")
-    }
-
     let pattern = match node.kind() {
         "variable_declarator" => is_computed_import(node.child_by_field_name("value")?)
             .then(|| node.child_by_field_name("name"))??,

@@ -4,7 +4,8 @@
 //! /users/{id}`. Path parameters are written with braces because `:` separates
 //! the parts of a node id. Routes registered twice in a file are numbered in
 //! source order (`GET / #2`), so ids do not change between two indexings of the
-//! same content.
+//! same content. The last argument of a route is its handler; functions given
+//! before it are middlewares and are numbered after it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +14,9 @@ use tree_sitter::Node;
 const METHODS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "head", "options", "all", "use",
 ];
+
+/// How many wrappers may surround a handler.
+const WRAPPER_DEPTH: u8 = 3;
 
 /// The anonymous handlers of a script file with their route name, in source
 /// order.
@@ -50,8 +54,18 @@ pub(crate) fn route_handlers<'tree>(
         };
         let mut functions = Vec::new();
         let mut cursor = arguments.walk();
-        for argument in arguments.named_children(&mut cursor).skip(1) {
-            anonymous_functions(argument, 0, &mut functions);
+        let mut given: Vec<_> = arguments
+            .named_children(&mut cursor)
+            .skip(1)
+            .filter(|argument| argument.kind() != "comment")
+            .collect();
+        if let Some(handler) = given.pop() {
+            anonymous_functions(handler, 0, &mut functions);
+        }
+        // `requireAuth((req) => ..)` calls that function itself, whenever it
+        // likes: only a function given directly is run for the route.
+        for middleware in given {
+            anonymous_functions(middleware, WRAPPER_DEPTH, &mut functions);
         }
         for function in functions {
             let count = seen.entry(route.clone()).or_default();
@@ -97,7 +111,16 @@ fn route_call<'tree>(
     if !METHODS.contains(&method) {
         return None;
     }
-    let object = function.child_by_field_name("object")?;
+    let mut object = function.child_by_field_name("object")?;
+    // `router.get(..).post(..)`: each call returns the router.
+    while object.kind() == "call_expression" {
+        let chained = object.child_by_field_name("function")?;
+        let name = chained.child_by_field_name("property")?;
+        if !METHODS.contains(&name.utf8_text(content).ok()?) {
+            return None;
+        }
+        object = chained.child_by_field_name("object")?;
+    }
     let receiver = match object.kind() {
         "identifier" => object,
         "member_expression" => object.child_by_field_name("property")?,
@@ -152,13 +175,19 @@ fn anonymous_functions<'tree>(node: Node<'tree>, depth: u8, found: &mut Vec<Node
             return;
         }
         "call_expression" => {
+            // `asyncHandler(fn)` or `utils.asyncHandler(fn)`.
             let wrapper = node
                 .child_by_field_name("function")
-                .is_some_and(|function| function.kind() == "identifier");
+                .is_some_and(|function| {
+                    function.kind() == "identifier"
+                        || function
+                            .child_by_field_name("object")
+                            .is_some_and(|object| object.kind() == "identifier")
+                });
             let Some(arguments) = node.child_by_field_name("arguments").filter(|_| wrapper) else {
                 return;
             };
-            if depth < 3 {
+            if depth < WRAPPER_DEPTH {
                 let mut cursor = arguments.walk();
                 for argument in arguments.named_children(&mut cursor) {
                     anonymous_functions(argument, depth + 1, found);
