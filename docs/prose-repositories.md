@@ -73,7 +73,5 @@ script (release build, `scripts/d2-prose-bench.sh`):
 
 - Prose has no call graph: sections are related by nesting and by links, not by
   resolved references to code symbols.
-- In the `watch` incremental engine, a link from an **unchanged** document to a
-  **newly added** one is not created until the next full index — the same
-  boundary as call resolution from unchanged files. `analyze --incremental`
-  rebuilds the graph and is not affected.
+- `watch` updates links like `analyze --incremental` does: a link from an
+  unchanged document to a newly added one is created.

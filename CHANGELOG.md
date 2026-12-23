@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Mise à jour de l’index
+
+- `analyze --incremental` ne relit que les fichiers changés quelle que soit la taille du dépôt : la limite de 64 Mo de sources, au-delà de laquelle tout était relu, n’existe plus. La résolution des imports et des appels JavaScript et TypeScript ne relit plus les fichiers inchangés, et chaque requête de grammaire n’est compilée qu’une fois, ce qui accélère aussi l’analyse complète. Le graphe reste identique, octet pour octet, à celui d’une analyse complète.
+- Nouvel outil MCP `update_index`, proposé par `mcp --allow-update` en stdio seulement : il met à jour l’index d’un dépôt enregistré et rend le nombre de fichiers ajoutés, modifiés, supprimés et relus.
+- `analyze --saved-options` reprend les exclusions, documents et options de tiers de l’index existant. `watch` et le hook Git s’en servent.
+- Le résumé de `analyze` indique « N of M files » relus, les changements depuis l’index précédent et la raison d’une relecture complète.
+- `watch` et `hook install` respectent `CODE_EXPLORER_STORAGE_DIR` ; `watch` accepte `--storage-dir` et tient aussi à jour le registre et les CSV.
+- Deux analyses simultanées du même index passent l’une après l’autre. Un fichier modifié pendant une analyse est signalé comme non indexé au lieu d’être tenu pour à jour.
+
 ## [0.2.3] - 2026-12-21
 
 ### Langages et recherche

@@ -49,7 +49,7 @@ Some versions also come with ready-made archives on the [releases page](https://
 | `code-explorer impact normalize_name` | Shows what a change could affect |
 | `code-explorer status` | Tells you whether the map is up to date |
 
-After changing your code, run `code-explorer analyze . --incremental`. In a Git repository, run `code-explorer hook install` once to do it after every commit.
+After changing your code, run `code-explorer analyze . --incremental`. In a Git repository, run `code-explorer hook install` once to do it after every commit. An agent connected with `code-explorer mcp --allow-update` can ask for it itself, with the `update_index` tool.
 
 The map is stored in `.codeexplorer/` inside your project. Add this folder to your `.gitignore`.
 
