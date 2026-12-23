@@ -268,6 +268,13 @@ fn every_kind_of_edit_gives_the_graph_of_a_full_analysis() {
         "app/Worker.java",
         "package app;\npublic class Worker { void work() { rest(); } void rest() {} }\n",
     );
+    // Resolved by `tsconfig.json` alone, which only a later step provides.
+    write(
+        root,
+        "app/aliased.ts",
+        "import { launchpad } from '@/pads';\nexport function aliased() { return launchpad(); }\n",
+    );
+    write(root, "src/pads.ts", "export function launchpad() {}\n");
     write(
         root,
         "py/a.py",
@@ -368,6 +375,15 @@ fn every_kind_of_edit_gives_the_graph_of_a_full_analysis() {
         let report = report(root);
         assert_eq!(report["parsed_files"], parsed, "{what}: {report}");
         assert!(report["fallback_reason"].is_null(), "{what}: {report}");
+        assert_eq!(
+            has_call(
+                root,
+                "Function:app/aliased.ts:aliased",
+                "Function:src/pads.ts:launchpad"
+            ),
+            what.starts_with("only a file that is not a source"),
+            "{what}"
+        );
         if what.starts_with("a called symbol moves") {
             assert!(has_call(
                 root,
@@ -534,4 +550,52 @@ fn routes_and_dynamic_imports_of_unchanged_files_survive_an_update() {
     let incremental = graph(root);
     analyze(root, "--force");
     assert!(incremental == graph(root), "the graphs differ");
+}
+
+fn pack_bytes(root: &Path) -> (usize, u64) {
+    let packs: Vec<_> = fs::read_dir(root.join(".codeexplorer"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+        .collect();
+    let bytes = packs.iter().map(|p| p.metadata().unwrap().len()).sum();
+    (packs.len(), bytes)
+}
+
+#[test]
+fn the_cache_gives_back_the_room_of_deleted_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for i in 0..40 {
+        write(
+            root,
+            &format!("m{i}.ts"),
+            &format!("export function f{i}() {{ return {i}; }}\n"),
+        );
+    }
+    analyze(root, "--force");
+    let (_, before) = pack_bytes(root);
+    for i in 1..40 {
+        fs::remove_file(root.join(format!("m{i}.ts"))).unwrap();
+    }
+    analyze(root, "--incremental");
+    let (packs, after) = pack_bytes(root);
+    assert_eq!(packs, 1);
+    assert!(after * 10 < before, "{after} of {before} bytes kept");
+}
+
+#[test]
+fn nothing_is_left_behind_when_the_cache_cannot_be_published() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "a.ts", "export function a() {}\n");
+    fs::create_dir_all(root.join(".codeexplorer/parse-cache.bin/occupied")).unwrap();
+    analyze(root, "--force");
+    assert_eq!(pack_bytes(root).0, 0);
+    let leftovers: Vec<_> = fs::read_dir(root.join(".codeexplorer"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }

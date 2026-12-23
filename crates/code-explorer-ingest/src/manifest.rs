@@ -121,6 +121,18 @@ pub fn add_documents(
     }
 }
 
+/// Add documents already read, from the very text the graph is built from.
+pub fn add_loaded_documents(manifest: &mut FileManifest, docs: &[crate::phases::docs::DocEntry]) {
+    for doc in docs {
+        let digest = FileDigest {
+            hash: compute_hash_from_content(&doc.content),
+            size: doc.content.len() as u64,
+            modified: 0,
+        };
+        manifest.files.insert(doc.path.clone(), digest);
+    }
+}
+
 fn build_digest(abs_path: &Path) -> io::Result<FileDigest> {
     let metadata = fs::metadata(abs_path)?;
     let modified = metadata

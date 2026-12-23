@@ -225,8 +225,8 @@ pub(crate) fn run_local_pipeline(
         .unwrap_or_else(|| phases::docs::should_index_docs(total_files, doc_entries.len()));
     let doc_stats = if index_docs && !doc_entries.is_empty() {
         send_progress(PipelinePhase::Structure, 100.0, "Indexing documents...");
-        crate::manifest::add_documents(&mut manifest, repo_path, &doc_entries);
         phases::docs::load_document_contents(repo_path, &mut doc_entries);
+        crate::manifest::add_loaded_documents(&mut manifest, &doc_entries);
         let known_files: HashSet<String> = file_entries.iter().map(|f| f.path.clone()).collect();
         let stats = phases::docs::create_document_nodes(&mut graph, &doc_entries, &known_files);
         tracing::info!(

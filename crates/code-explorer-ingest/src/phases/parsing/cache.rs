@@ -65,6 +65,8 @@ pub(super) struct ParseCache {
     next: HashMap<String, Entry>,
     /// Pack being written, with its position in `packs` and its length.
     writer: Option<(BufWriter<File>, usize, u64)>,
+    /// The pack this run created, which nothing names if it cannot publish.
+    created: Option<String>,
     /// The first write error; the run goes on without a cache.
     failure: Option<io::Error>,
 }
@@ -162,6 +164,7 @@ impl ParseCache {
             known,
             next: HashMap::new(),
             writer: None,
+            created: None,
         };
         (cache, fallback)
     }
@@ -239,6 +242,7 @@ impl ParseCache {
             std::fs::create_dir_all(&self.storage)?;
             let name = format!("{PACK_PREFIX}{}{PACK_SUFFIX}", nonce());
             let file = create(&self.storage.join(&name))?;
+            self.created = Some(name.clone());
             self.packs.push(name);
             self.handles.push(None);
             self.writer = Some((BufWriter::new(file), self.packs.len() - 1, 0));
@@ -259,10 +263,10 @@ impl ParseCache {
         };
         if let Err(error) = outcome {
             tracing::warn!(%error, "Could not save parse cache; next run may need full parsing");
-            if let Some((out, pack, _)) = self.writer.take() {
-                // Windows refuses to delete an open file.
-                drop(out);
-                let _ = std::fs::remove_file(self.storage.join(&self.packs[pack]));
+            // Windows refuses to delete an open file.
+            self.writer = None;
+            if let Some(name) = self.created {
+                let _ = std::fs::remove_file(self.storage.join(name));
             }
         }
     }
@@ -330,7 +334,7 @@ impl ParseCache {
                 _ => 0,
             })
             .sum();
-        used.len() > 1 && (used.len() > MAX_PACKS || held > live.saturating_mul(2))
+        used.len() > MAX_PACKS || held > live.saturating_mul(2)
     }
 
     /// Copy the entries of older packs into the one being written.
