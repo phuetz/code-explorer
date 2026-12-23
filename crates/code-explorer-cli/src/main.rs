@@ -155,6 +155,9 @@ enum Commands {
         storage: StorageArgs,
         #[arg(long)]
         json: bool,
+        /// Also list repositories whose folder no longer exists
+        #[arg(long)]
+        all: bool,
     },
     /// Show index status for the current directory
     #[command(
@@ -870,7 +873,9 @@ async fn async_main() -> anyhow::Result<()> {
             ui,
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
-        Commands::List { storage, json } => commands::list::run(json, &storage.resolve()?),
+        Commands::List { storage, json, all } => {
+            commands::list::run(json, all, &storage.resolve()?)
+        }
         Commands::Status {
             storage,
             path,

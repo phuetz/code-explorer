@@ -1,12 +1,26 @@
 //! The `list` command: display all indexed repositories.
 
-use code_explorer_core::storage::repo_manager::{self, IndexStorage};
+use std::path::Path;
 
-pub fn run(json: bool, storage: &IndexStorage) -> anyhow::Result<()> {
+use code_explorer_core::storage::repo_manager::{self, IndexStorage, RegistryEntry};
+
+/// Only a confirmed absence counts: an unreadable folder is still listed.
+fn is_missing(entry: &RegistryEntry) -> bool {
+    matches!(Path::new(&entry.path).try_exists(), Ok(false))
+}
+
+pub fn run(json: bool, all: bool, storage: &IndexStorage) -> anyhow::Result<()> {
     storage.check_registry()?;
     let entries = repo_manager::read_registry_from(&storage.registry_path())?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&entries)?);
+        // Scripts keep receiving every entry, with a flag on the missing ones.
+        let mut rows = serde_json::to_value(&entries)?;
+        for (row, entry) in rows.as_array_mut().into_iter().flatten().zip(&entries) {
+            if is_missing(entry) {
+                row["missing"] = true.into();
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(());
     }
 
@@ -16,11 +30,17 @@ pub fn run(json: bool, storage: &IndexStorage) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    println!("Indexed repositories ({}):", entries.len());
+    let shown: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry, is_missing(entry)))
+        .filter(|(_, missing)| all || !missing)
+        .collect();
+    println!("Indexed repositories ({}):", shown.len());
     println!();
 
-    for entry in &entries {
-        println!("  {} ({})", entry.name, entry.path);
+    for &(entry, missing) in &shown {
+        let mark = if missing { " [folder not found]" } else { "" };
+        println!("  {} ({}){mark}", entry.name, entry.path);
         println!("    Indexed at: {}", entry.indexed_at);
         println!("    Commit: {}", entry.last_commit);
         if let Some(stats) = &entry.stats {
@@ -39,6 +59,17 @@ pub fn run(json: bool, storage: &IndexStorage) -> anyhow::Result<()> {
             }
         }
         println!();
+    }
+
+    let hidden = entries.len() - shown.len();
+    if hidden > 0 {
+        let noun = if hidden == 1 {
+            "repository"
+        } else {
+            "repositories"
+        };
+        println!("{hidden} registered {noun} not shown: folder not found.");
+        println!("Use `code-explorer list --all` to see them. Nothing was deleted.");
     }
 
     Ok(())
