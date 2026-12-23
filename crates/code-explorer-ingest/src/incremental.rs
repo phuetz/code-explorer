@@ -173,6 +173,8 @@ pub fn incremental_update(
                 .unwrap_or(false),
             exclusions: Some(rules),
             third_party,
+            incremental: true,
+            storage_path: Some(storage_path.to_path_buf()),
             ..Default::default()
         };
         let rebuilt = crate::pipeline::run_local_pipeline(repo_path, None, &options)?;

@@ -83,14 +83,15 @@ fn resolve_absolute_import(cleaned: &str, ctx: &ResolveCtx<'_>) -> ImportResult 
             }
         }
     }
+    // Most absolute imports name the standard library and match no file at all.
+    let endings: Vec<_> = SUFFIXES
+        .iter()
+        .map(|suffix| format!("/{path}{suffix}"))
+        .collect();
     let candidates: Vec<_> = ctx
         .all_file_list
         .iter()
-        .filter(|file| {
-            SUFFIXES
-                .iter()
-                .any(|suffix| file.ends_with(&format!("/{path}{suffix}")))
-        })
+        .filter(|file| endings.iter().any(|ending| file.ends_with(ending)))
         .cloned()
         .collect();
     if candidates.len() == 1 {

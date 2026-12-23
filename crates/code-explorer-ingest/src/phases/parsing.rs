@@ -16,6 +16,7 @@ use crate::grammar;
 use crate::phases::structure::FileEntry;
 use crate::pipeline::ProgressSender;
 
+mod cache;
 pub(crate) mod cobol;
 pub mod context_source;
 mod cpp;
@@ -31,6 +32,7 @@ mod rust;
 mod typescript;
 mod vb6;
 
+pub(crate) use cache::executable_identity;
 pub(crate) use cpp::reconcile_out_of_class_methods;
 pub use csharp::detect_csproj_components;
 pub(crate) use go::reconcile_cross_file_methods;
@@ -60,6 +62,9 @@ pub struct ExtractedData {
     pub legacy: legacy::LegacyData,
     #[serde(default)]
     pub(crate) rust_factories: FactoryFacts,
+    /// By source path, for JavaScript and TypeScript.
+    #[serde(default)]
+    pub(crate) script_facts: HashMap<String, ScriptFacts>,
     pub imports: Vec<ExtractedImport>,
     pub calls: Vec<ExtractedCall>,
     pub assignments: Vec<ExtractedAssignment>,
@@ -69,6 +74,7 @@ pub struct ExtractedData {
 impl ExtractedData {
     fn merge(&mut self, other: ExtractedData) {
         self.legacy.merge(other.legacy);
+        self.script_facts.extend(other.script_facts);
         self.imports.extend(other.imports);
         self.rust_factories
             .merge(other.rust_factories, self.calls.len());
@@ -76,6 +82,15 @@ impl ExtractedData {
         self.assignments.extend(other.assignments);
         self.heritage.extend(other.heritage);
     }
+}
+
+/// What the import and call phases need from one script besides its nodes,
+/// imports and calls. Collected from the tree already built for parsing.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ScriptFacts {
+    /// `(public name, local name)` of each export under another name.
+    pub export_aliases: Vec<(String, String)>,
+    pub calls: super::calls::ScriptCallFacts,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -130,7 +145,6 @@ pub struct ExtractedHeritage {
 /// Result of parsing a single file (graph nodes + extracted data).
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct FileParsed {
-    #[serde(skip)]
     java: Option<Box<(String, super::java_calls::FileSummary)>>,
     nodes: Vec<GraphNode>,
     relationships: Vec<GraphRelationship>,
@@ -144,16 +158,18 @@ pub fn parse_files(
     _progress_tx: Option<&ProgressSender>,
 ) -> Result<ExtractedData, crate::IngestError> {
     // Parse all files in parallel using rayon
-    let results: Vec<FileParsed> = files
-        .par_iter()
-        .filter_map(|file| {
-            let lang = file.language?;
-            if !grammar::is_language_available(lang) {
-                return None;
-            }
-            Some(parse_single_file(file, lang))
-        })
-        .collect();
+    let results: Vec<FileParsed> = on_parse_pool(|| {
+        files
+            .par_iter()
+            .filter_map(|file| {
+                let lang = file.language?;
+                if !grammar::is_language_available(lang) {
+                    return None;
+                }
+                Some(parse_single_file(file, lang))
+            })
+            .collect()
+    });
 
     // Merge results into the graph (single-threaded for graph mutation)
     let mut extracted = ExtractedData::default();
@@ -170,192 +186,150 @@ pub fn parse_files(
     Ok(extracted)
 }
 
-/// Content-addressed, pre-resolution parse results. Never cache enriched nodes:
-/// their properties and incident edges depend on the entire repository.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ParseCache {
-    executable: String,
-    files: std::collections::HashMap<String, (String, FileParsed)>,
+/// Threads that walk syntax trees. Several collectors recurse once per nesting
+/// level: they get the stack of the CLI main thread, where they used to run.
+/// Only the part really used takes memory.
+fn parse_pool() -> Option<&'static rayon::ThreadPool> {
+    const STACK_BYTES: usize = 64 * 1024 * 1024;
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .stack_size(STACK_BYTES)
+            .thread_name(|index| format!("parse-{index}"))
+            .build()
+            .map_err(|error| warn!(%error, "Parsing on the default threads"))
+            .ok()
+    })
+    .as_ref()
 }
 
+fn on_parse_pool<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    match parse_pool() {
+        Some(pool) => pool.install(work),
+        None => work(),
+    }
+}
+
+/// How the parsing phase obtained its results.
+#[derive(Default)]
+pub(crate) struct ParseOutcome {
+    pub extracted: ExtractedData,
+    pub java_files: HashMap<String, super::java_calls::FileSummary>,
+    /// Files passed to a parser in this run.
+    pub parsed_files: usize,
+    /// Why an incremental run parsed files that did not change.
+    pub fallback: Option<String>,
+}
+
+/// Parse `files` in bounded batches, reusing the stored result of every file
+/// whose content did not change. Only pre-resolution results are stored: the
+/// properties and edges added later depend on the entire repository.
 pub(crate) fn parse_files_cached(
     graph: &mut KnowledgeGraph,
     files: &[FileEntry],
     storage: &std::path::Path,
     incremental: bool,
-    java_files: &mut HashMap<String, super::java_calls::FileSummary>,
-) -> Result<(ExtractedData, usize, Option<String>), crate::IngestError> {
-    // Keeping a second copy of every parsed node/call for incremental runs
-    // dominates memory on large repositories. Bound the source represented by
-    // the cache; oversized repositories still get the same complete graph and
-    // can be reparsed on the next incremental run.
-    const PARSE_CACHE_SOURCE_BUDGET: usize = 64 * 1024 * 1024;
+) -> Result<ParseOutcome, crate::IngestError> {
     const MAX_PARSE_BATCH_FILES: usize = 512;
     const PARSE_BATCH_BYTES: usize = 20 * 1024 * 1024;
     let batch_files = rayon::current_num_threads()
         .saturating_mul(4)
         .clamp(64, MAX_PARSE_BATCH_FILES);
-    let source_bytes: usize = files.iter().map(|file| file.content.len()).sum();
-    if source_bytes > PARSE_CACHE_SOURCE_BUDGET {
-        let path = storage.join("parse-cache.bin");
-        if let Err(error) = std::fs::remove_file(&path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(%error, "Could not remove oversized parse cache");
+    let (mut cache, fallback) = cache::ParseCache::open(storage, incremental);
+    let mut outcome = ParseOutcome {
+        fallback,
+        ..Default::default()
+    };
+    let mut damaged = 0;
+    let mut start = 0;
+    while start < files.len() {
+        let mut end = start;
+        let mut bytes: usize = 0;
+        while end < files.len() && end - start < batch_files {
+            let next = files[end].content.len();
+            if end > start && bytes.saturating_add(next) > PARSE_BATCH_BYTES {
+                break;
             }
+            bytes = bytes.saturating_add(next);
+            end += 1;
         }
-        tracing::info!(
-            source_bytes,
-            budget_bytes = PARSE_CACHE_SOURCE_BUDGET,
-            batch_files,
-            batch_bytes = PARSE_BATCH_BYTES,
-            "Parse cache skipped; parsing in bounded batches"
-        );
-        let mut extracted = ExtractedData::default();
-        let mut parsed_files = 0;
-        let mut start = 0;
-        while start < files.len() {
-            let mut end = start;
-            let mut bytes: usize = 0;
-            while end < files.len() && end - start < batch_files {
-                let next = files[end].content.len();
-                if end > start && bytes.saturating_add(next) > PARSE_BATCH_BYTES {
-                    break;
-                }
-                bytes = bytes.saturating_add(next);
-                end += 1;
-            }
-            let batch: Vec<_> = files[start..end]
+        let batch: Vec<_> = on_parse_pool(|| {
+            files[start..end]
                 .par_iter()
                 .filter_map(|file| {
                     let lang = file
                         .language
                         .filter(|lang| grammar::is_language_available(*lang))?;
-                    Some(parse_single_file(file, lang))
+                    let key = format!(
+                        "{}:{}",
+                        lang.as_str(),
+                        crate::manifest::compute_hash_from_content(&file.content)
+                    );
+                    let lookup = cache.load(&file.path, &key);
+                    let damaged = matches!(lookup, cache::Lookup::Damaged);
+                    if let cache::Lookup::Hit(parsed) = lookup {
+                        return Some((file, *parsed, None, damaged));
+                    }
+                    let parsed = parse_single_file(file, lang);
+                    let encoded = cache::ParseCache::encode(&parsed);
+                    Some((file, parsed, Some((key, encoded)), damaged))
                 })
-                .collect();
-            parsed_files += batch.len();
-            for result in batch {
-                java_files.extend(result.java.map(|file| *file));
-                for node in result.nodes {
-                    graph.add_node(node);
+                .collect()
+        });
+        // Merge in file order: identifiers of two files can collide.
+        for (file, result, fresh, was_damaged) in batch {
+            damaged += usize::from(was_damaged);
+            match fresh {
+                Some((key, encoded)) => {
+                    outcome.parsed_files += 1;
+                    if let Some(encoded) = encoded {
+                        cache.store(&file.path, key, encoded);
+                    }
                 }
-                for rel in result.relationships {
-                    graph.add_relationship(rel);
-                }
-                extracted.merge(result.extracted);
+                None => cache.keep(&file.path),
             }
-            start = end;
-        }
-        let fallback = incremental.then(|| format!(
-            "parse cache disabled: {source_bytes} source bytes exceeds {PARSE_CACHE_SOURCE_BUDGET} byte budget"
-        ));
-        return Ok((extracted, parsed_files, fallback));
-    }
-
-    // A changed executable invalidates parsing semantics, grammar and feature changes.
-    let executable = std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .and_then(|m| Some(format!("{}:{:?}", m.len(), m.modified().ok()?)))
-        .unwrap_or_default();
-    let path = storage.join("parse-cache.bin");
-    let mut fallback = None;
-    let mut cached = if incremental && !executable.is_empty() {
-        match std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| {
-                let text = std::str::from_utf8(&bytes).ok()?;
-                let (digest, payload) = text.split_once('\n')?;
-                if crate::manifest::compute_hash_from_content(payload) != digest {
-                    return None;
-                }
-                serde_json::from_str::<ParseCache>(payload).ok()
-            })
-            .filter(|cache| cache.executable == executable)
-        {
-            Some(cache) => cache.files,
-            None => {
-                fallback = Some(
-                    "parse cache missing, incompatible or unreadable; full refresh".to_string(),
-                );
-                Default::default()
-            }
-        }
-    } else {
-        Default::default()
-    };
-    if let Some(reason) = &fallback {
-        eprintln!("Incremental fallback: {reason}");
-    }
-    let mut reused = std::collections::HashMap::new();
-    let mut pending = Vec::new();
-    for file in files {
-        let Some(lang) = file
-            .language
-            .filter(|lang| grammar::is_language_available(*lang))
-        else {
-            continue;
-        };
-        let hash = crate::manifest::compute_hash_from_content(&file.content);
-        match cached.remove(&file.path) {
-            Some((old_hash, parsed)) if old_hash == hash => {
-                reused.insert(file.path.clone(), (hash, parsed));
-            }
-            _ => pending.push((file, lang, hash)),
-        }
-    }
-    let parsed_files = pending.len();
-    let parsed: Vec<_> = pending
-        .into_par_iter()
-        .map(|(file, lang, hash)| (file.path.clone(), (hash, parse_single_file(file, lang))))
-        .collect();
-    reused.extend(parsed);
-    let cache = ParseCache {
-        executable,
-        files: reused,
-    };
-    // Cache publication is independent of snapshot publication: entries are pure
-    // parse results keyed by content, so interrupted graph saves cannot make them stale.
-    let save = || -> std::io::Result<()> {
-        use std::io::Write;
-        std::fs::create_dir_all(storage)?;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp = path.with_extension(format!("tmp.{}.{nonce}", std::process::id()));
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        let payload = serde_json::to_string(&cache)?;
-        writeln!(
-            out,
-            "{}",
-            crate::manifest::compute_hash_from_content(&payload)
-        )?;
-        out.write_all(payload.as_bytes())?;
-        out.flush()?;
-        out.get_ref().sync_all()?;
-        drop(out);
-        std::fs::rename(tmp, &path)
-    };
-    if let Err(error) = save() {
-        tracing::warn!(%error, "Could not save parse cache; next run may need full parsing");
-    }
-    let mut extracted = ExtractedData::default();
-    let mut results = cache.files;
-    // Keep exactly the same merge order as full parsing, including collisions.
-    for file in files {
-        if let Some((_, result)) = results.remove(&file.path) {
-            java_files.extend(result.java.map(|file| *file));
+            outcome.java_files.extend(result.java.map(|file| *file));
             for node in result.nodes {
                 graph.add_node(node);
             }
             for rel in result.relationships {
                 graph.add_relationship(rel);
             }
-            extracted.merge(result.extracted);
+            outcome.extracted.merge(result.extracted);
         }
+        start = end;
     }
-    Ok((extracted, parsed_files, fallback))
+    // Published apart from the graph snapshot: entries are pure results keyed
+    // by content, so an interrupted save cannot make them stale.
+    cache.finish();
+    if damaged > 0 {
+        outcome.fallback = Some(format!(
+            "{damaged} stored parse results were missing or damaged and computed again"
+        ));
+    }
+    if let Some(reason) = &outcome.fallback {
+        eprintln!("Incremental fallback: {reason}");
+    }
+    Ok(outcome)
+}
+
+/// Compiling the TypeScript query costs more than parsing most files, so each
+/// query is compiled once. There is one per grammar.
+fn shared_query(
+    language: &tree_sitter::Language,
+    source: &'static str,
+) -> &'static Result<Query, tree_sitter::QueryError> {
+    type Compiled = &'static Result<Query, tree_sitter::QueryError>;
+    static QUERIES: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<(tree_sitter::Language, &'static str), Compiled>>,
+    > = std::sync::OnceLock::new();
+    let mut queries = QUERIES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    queries
+        .entry((language.clone(), source))
+        .or_insert_with(|| Box::leak(Box::new(Query::new(language, source))))
 }
 
 /// True for Rust and languages sharing its tree-sitter grammar and extraction path.
@@ -417,7 +391,6 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
     // Compile query
     static JAVA_QUERY: std::sync::OnceLock<Result<Query, tree_sitter::QueryError>> =
         std::sync::OnceLock::new();
-    let local_query;
     let compiled = if lang == SupportedLanguage::Java {
         JAVA_QUERY.get_or_init(|| {
             let mut query = Query::new(&ts_language, query_str)?;
@@ -434,8 +407,7 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
             Ok(query)
         })
     } else {
-        local_query = Query::new(&ts_language, query_str);
-        &local_query
+        shared_query(&ts_language, query_str)
     };
     let query = match compiled {
         Ok(q) => q,
@@ -573,6 +545,10 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         kotlin::post_parse(tree.root_node(), file, &nodes, &mut relationships);
     }
 
+    if let Some(facts) = script_facts(file, lang, &tree, &extracted) {
+        extracted.script_facts.insert(file.path.clone(), facts);
+    }
+
     FileParsed {
         java: (lang == SupportedLanguage::Java).then(|| {
             Box::new((
@@ -584,6 +560,34 @@ fn parse_single_file(file: &FileEntry, lang: SupportedLanguage) -> FileParsed {
         relationships,
         extracted,
     }
+}
+
+fn script_facts(
+    file: &FileEntry,
+    lang: SupportedLanguage,
+    tree: &tree_sitter::Tree,
+    extracted: &ExtractedData,
+) -> Option<ScriptFacts> {
+    let is_script = |lang| {
+        matches!(
+            lang,
+            SupportedLanguage::JavaScript | SupportedLanguage::TypeScript
+        )
+    };
+    if !is_script(lang) {
+        return None;
+    }
+    // Import resolution goes by the file name; a script recognised by its
+    // content alone has no export another module could name.
+    let named = SupportedLanguage::from_filename(&file.path) == Some(lang);
+    Some(ScriptFacts {
+        export_aliases: if named {
+            super::imports::local_export_aliases(tree, &file.content)
+        } else {
+            Vec::new()
+        },
+        calls: super::calls::ScriptCallFacts::collect(file, Some(tree), extracted),
+    })
 }
 
 /// Process a single query match and extract nodes/edges/data.

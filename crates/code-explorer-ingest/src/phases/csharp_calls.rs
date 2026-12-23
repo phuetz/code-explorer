@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use code_explorer_core::graph::{GraphRelationship, KnowledgeGraph, NodeLabel, RelationshipType};
 use code_explorer_core::id::generate_id;
+use rayon::prelude::*;
 use tree_sitter::{Node, Parser};
 
 use super::parsing::ExtractedCall;
@@ -222,20 +223,28 @@ pub(crate) struct CsharpIndex {
 
 impl CsharpIndex {
     pub(crate) fn build(files: &[FileEntry]) -> Self {
+        // Trees weigh far more than their sources: hold one batch at a time.
+        const BATCH: usize = 256;
+        let sources: Vec<_> = files.iter().filter(|f| f.path.ends_with(".cs")).collect();
         let mut index = Self::default();
-        for file in files.iter().filter(|f| f.path.ends_with(".cs")) {
-            let mut parser = Parser::new();
-            if parser
-                .set_language(&crate::grammar::get_language_for_file(
-                    code_explorer_core::config::languages::SupportedLanguage::CSharp,
-                    &file.path,
-                ))
-                .is_err()
-            {
-                continue;
-            }
-            if let Some(tree) = parser.parse(&file.content, None) {
-                index.collect(tree.root_node(), &file.path, file.content.as_bytes());
+        for batch in sources.chunks(BATCH) {
+            let trees: Vec<_> = batch
+                .par_iter()
+                .map(|file| {
+                    let mut parser = Parser::new();
+                    parser
+                        .set_language(&crate::grammar::get_language_for_file(
+                            code_explorer_core::config::languages::SupportedLanguage::CSharp,
+                            &file.path,
+                        ))
+                        .ok()?;
+                    parser.parse(&file.content, None)
+                })
+                .collect();
+            for (file, tree) in batch.iter().zip(trees) {
+                if let Some(tree) = tree {
+                    index.collect(tree.root_node(), &file.path, file.content.as_bytes());
+                }
             }
         }
         index.infer_bindings();

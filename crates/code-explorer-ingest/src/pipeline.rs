@@ -25,6 +25,10 @@ pub struct PipelineResult {
     /// VB6, VBA and Fortran parser diagnostics, including cached diagnostics.
     pub parse_diagnostics: Vec<(String, String)>,
     pub incremental_fallback: Option<String>,
+    /// Digests of the very contents this graph was built from. Saving these,
+    /// rather than reading the files again, keeps an edit made during the run
+    /// visible as a change not indexed yet.
+    pub manifest: crate::manifest::FileManifest,
     pub local_enrichments:
         std::collections::BTreeMap<String, phases::local_enrichment::LocalPhaseStats>,
     pub repo_path: String,
@@ -162,6 +166,7 @@ pub(crate) fn run_local_pipeline(
     });
     let mut file_entries = phases::structure::walk_repository_with(repo_path, &exclusions)?;
     let discovered_files = file_entries.len();
+    let mut manifest = crate::manifest::build_manifest_from_entries(&file_entries);
 
     let mut graph = KnowledgeGraph::with_capacity(discovered_files * 5, discovered_files * 10);
 
@@ -220,6 +225,7 @@ pub(crate) fn run_local_pipeline(
         .unwrap_or_else(|| phases::docs::should_index_docs(total_files, doc_entries.len()));
     let doc_stats = if index_docs && !doc_entries.is_empty() {
         send_progress(PipelinePhase::Structure, 100.0, "Indexing documents...");
+        crate::manifest::add_documents(&mut manifest, repo_path, &doc_entries);
         phases::docs::load_document_contents(repo_path, &mut doc_entries);
         let known_files: HashSet<String> = file_entries.iter().map(|f| f.path.clone()).collect();
         let stats = phases::docs::create_document_nodes(&mut graph, &doc_entries, &known_files);
@@ -242,13 +248,16 @@ pub(crate) fn run_local_pipeline(
     // Phase 2: Parsing - extract symbols from AST
     send_progress(PipelinePhase::Parsing, 0.0, "Parsing files...");
     let phase_start = Instant::now();
-    let mut java_files = std::collections::HashMap::new();
-    let (extracted, parsed_files, incremental_fallback) = phases::parsing::parse_files_cached(
+    let phases::parsing::ParseOutcome {
+        mut extracted,
+        java_files,
+        parsed_files,
+        fallback: incremental_fallback,
+    } = phases::parsing::parse_files_cached(
         &mut graph,
         &file_entries,
         storage_path,
         options.incremental && !options.force,
-        &mut java_files,
     )?;
 
     // Phase 2b: Detect component libraries from .csproj project files.
@@ -338,6 +347,7 @@ pub(crate) fn run_local_pipeline(
     // Phase 4: Call resolution
     send_progress(PipelinePhase::Calls, 0.0, "Resolving calls...");
     let phase_start = Instant::now();
+    let script_facts = std::mem::take(&mut extracted.script_facts);
     phases::calls::resolve_calls_prepared(
         &mut graph,
         &extracted,
@@ -350,6 +360,7 @@ pub(crate) fn run_local_pipeline(
         &file_entries,
         repo_path,
         java_files,
+        script_facts,
     )?;
     // Safety net: re-point any CALLS edge whose source node doesn't exist to its File
     // node (keeps best-effort source attribution, e.g. C/C++, from leaving orphan edges).
@@ -639,6 +650,7 @@ pub(crate) fn run_local_pipeline(
         parsed_files,
         parse_diagnostics: extracted.legacy.diagnostics,
         incremental_fallback,
+        manifest,
         local_enrichments: local_enrichment.counts,
         repo_path: repo_path_str,
         total_file_count: total_files,

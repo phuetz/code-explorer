@@ -8,7 +8,6 @@ use code_explorer_core::id::generate_id;
 use code_explorer_core::resolution::types::*;
 use code_explorer_core::symbol::SymbolTable;
 use serde_json::Value;
-use tree_sitter::Parser;
 
 use code_explorer_lang::import_resolvers::types::{
     ImportConfigs, ImportResult, ResolveCtx, SuffixIndex,
@@ -65,7 +64,28 @@ pub fn resolve_imports(
     let mut package_map: PackageMap = HashMap::new();
     let mut module_alias_map: ModuleAliasMap = HashMap::new();
 
-    add_local_export_aliases(files, &mut re_export_map);
+    for file in files {
+        let aliases = extracted
+            .script_facts
+            .get(&file.path)
+            .map(|facts| facts.export_aliases.as_slice())
+            .unwrap_or_default();
+        if !aliases.is_empty() {
+            re_export_map
+                .entry(file.path.clone())
+                .or_default()
+                .extend(
+                    aliases
+                        .iter()
+                        .map(|(public_name, local_name)| ReExportBinding {
+                            source_path: file.path.clone(),
+                            local_name: Some(public_name.clone()),
+                            exported_name: Some(local_name.clone()),
+                            is_type_only: false,
+                        }),
+                );
+        }
+    }
 
     if !extracted.legacy.is_empty() {
         for (source, target) in
@@ -331,38 +351,17 @@ fn is_script_language_file(file_path: &str) -> bool {
     )
 }
 
-fn add_local_export_aliases(files: &[FileEntry], re_export_map: &mut ReExportMap) {
-    for file in files {
-        let Some(lang @ (SupportedLanguage::JavaScript | SupportedLanguage::TypeScript)) =
-            SupportedLanguage::from_filename(&file.path)
-        else {
-            continue;
-        };
-
-        let ts_language = crate::grammar::get_language_for_file(lang, &file.path);
-        let mut parser = Parser::new();
-        if parser.set_language(&ts_language).is_err() {
-            continue;
-        }
-        let Some(tree) = parser.parse(&file.content, None) else {
-            continue;
-        };
-
-        let mut local_object_aliases = HashMap::new();
-        collect_local_object_member_aliases(
-            tree.root_node(),
-            file.content.as_bytes(),
-            &mut local_object_aliases,
-        );
-
-        collect_local_export_aliases(
-            tree.root_node(),
-            file.content.as_bytes(),
-            &file.path,
-            re_export_map,
-            &local_object_aliases,
-        );
-    }
+/// Names a script exports under another local name, as `(public, local)`
+/// pairs in source order. They depend on that script alone.
+pub(super) fn local_export_aliases(
+    tree: &tree_sitter::Tree,
+    content: &str,
+) -> Vec<(String, String)> {
+    let mut objects = HashMap::new();
+    collect_local_object_member_aliases(tree.root_node(), content.as_bytes(), &mut objects);
+    let mut aliases = Vec::new();
+    collect_local_export_aliases(tree.root_node(), content.as_bytes(), &mut aliases, &objects);
+    aliases
 }
 
 fn collect_local_object_member_aliases(
@@ -415,37 +414,21 @@ fn is_top_level_variable_declarator(node: tree_sitter::Node) -> bool {
 fn collect_local_export_aliases(
     node: tree_sitter::Node,
     content: &[u8],
-    file_path: &str,
-    re_export_map: &mut ReExportMap,
+    aliases: &mut Vec<(String, String)>,
     local_object_aliases: &HashMap<String, Vec<(String, String)>>,
 ) {
     if node.kind() == "export_statement" {
         if let Ok(text) = node.utf8_text(content) {
             let export_aliases = extract_local_export_aliases(text);
-            for (public_name, local_name) in &export_aliases {
-                re_export_map
-                    .entry(file_path.to_string())
-                    .or_default()
-                    .push(ReExportBinding {
-                        source_path: file_path.to_string(),
-                        local_name: Some(public_name.clone()),
-                        exported_name: Some(local_name.clone()),
-                        is_type_only: false,
-                    });
-            }
+            aliases.extend(export_aliases.iter().cloned());
 
             for (public_name, local_name) in export_aliases {
                 if let Some(members) = local_object_aliases.get(&local_name) {
                     for (member_public_name, member_local_name) in members {
-                        re_export_map
-                            .entry(file_path.to_string())
-                            .or_default()
-                            .push(ReExportBinding {
-                                source_path: file_path.to_string(),
-                                local_name: Some(format!("{public_name}.{member_public_name}")),
-                                exported_name: Some(member_local_name.clone()),
-                                is_type_only: false,
-                            });
+                        aliases.push((
+                            format!("{public_name}.{member_public_name}"),
+                            member_local_name.clone(),
+                        ));
                     }
                 }
             }
@@ -454,13 +437,7 @@ fn collect_local_export_aliases(
 
     for idx in 0..node.child_count() {
         if let Some(child) = node.child(idx) {
-            collect_local_export_aliases(
-                child,
-                content,
-                file_path,
-                re_export_map,
-                local_object_aliases,
-            );
+            collect_local_export_aliases(child, content, aliases, local_object_aliases);
         }
     }
 }

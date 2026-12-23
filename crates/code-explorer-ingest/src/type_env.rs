@@ -6,6 +6,7 @@ use std::collections::HashMap;
 /// 1. Explicit type annotations: `let x: User = ...`
 /// 2. Constructor inference: `let x = new User()` -> x is User
 /// 3. Assignment propagation: `let y = x` where x is known -> y has same type
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TypeEnvironment {
     /// scope -> (variable_name -> type_name)
     /// scope="" for file-level, otherwise the source node id for a local scope

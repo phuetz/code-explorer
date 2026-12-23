@@ -713,6 +713,7 @@ dependencies = [
  "code-explorer-db",
  "code-explorer-git",
  "code-explorer-lang",
+ "flate2",
  "futures-util",
  "ignore",
  "lru",
