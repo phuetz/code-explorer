@@ -42,16 +42,10 @@ pub async fn run(path: Option<&str>, symbol: Option<&str>) -> anyhow::Result<()>
         crate::commands::analyze::run(
             path_str,
             &repo_manager::IndexStorage::default(),
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            None,
-            None,
-            None,
-            crate::commands::analyze::WalkOptions::default(),
+            crate::commands::analyze::AnalyzeOptions {
+                force: true,
+                ..Default::default()
+            },
         )
         .await?;
         println!();

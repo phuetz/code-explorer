@@ -305,3 +305,116 @@ fn external_storage_refuses_indices_in_the_source_or_behind_links() {
     assert!(!storage.join("registry.json").exists());
     assert!(!repo.join(".codeexplorer").exists());
 }
+
+fn indexed_graph(storage: &Path) -> Option<String> {
+    let bucket = std::fs::read_dir(storage)
+        .ok()?
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())?;
+    std::fs::read_to_string(bucket.join(".codeexplorer/graph.bin")).ok()
+}
+
+#[test]
+fn watch_updates_the_index_in_the_external_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (home, storage) = (root.join("home"), root.join("cache"));
+    let repo = source(&root, "first", "before_watch");
+    let mut watch = cli(&home, &repo)
+        .arg("watch")
+        .env("CODE_EXPLORER_STORAGE_DIR", &storage)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait_for = |symbol: &str| {
+        for _ in 0..300 {
+            if indexed_graph(&storage).is_some_and(|graph| graph.contains(symbol)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    };
+    let first = wait_for("before_watch");
+    std::fs::write(
+        repo.join("src/sample.py"),
+        "def after_watch():\n    return 18\n",
+    )
+    .unwrap();
+    let second = wait_for("after_watch");
+    let _ = watch.kill();
+    let _ = watch.wait();
+    assert!(first, "the first index is not in the external storage");
+    assert!(second, "the edit did not reach the external storage");
+    assert!(!repo.join(".codeexplorer").exists());
+}
+
+#[test]
+fn the_commit_hook_remembers_the_storage_and_the_options_of_the_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (home, storage) = (root.join("home"), root.join("cache"));
+    let repo = source(&root, "first", "kept");
+    std::fs::create_dir(repo.join("lib")).unwrap();
+    std::fs::write(repo.join("lib/x.py"), "def left_out():\n    pass\n").unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let with_storage = |arguments: &[&str]| {
+        stdout(
+            cli(&home, &repo)
+                .args(arguments)
+                .env("CODE_EXPLORER_STORAGE_DIR", &storage)
+                .output()
+                .unwrap(),
+        )
+    };
+    with_storage(&["analyze", "--exclude", "lib"]);
+    with_storage(&["hook", "install"]);
+    std::fs::write(
+        repo.join("src/sample.py"),
+        "def committed():\n    return 18\n",
+    )
+    .unwrap();
+    // The program that commits does not have the variable.
+    stdout(cli(&home, &repo).args(["hook", "run"]).output().unwrap());
+    let graph = indexed_graph(&storage).unwrap();
+    assert!(graph.contains("committed"));
+    assert!(!graph.contains("left_out"));
+    assert!(!repo.join(".codeexplorer").exists());
+}
+
+#[test]
+fn the_summary_tells_what_was_parsed_and_what_changed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let repo = source(&root, "first", "one");
+    std::fs::write(repo.join("src/other.py"), "def other():\n    pass\n").unwrap();
+    let analyze = |arguments: &[&str]| {
+        stdout(
+            cli(&home, &repo)
+                .args(["analyze", "--incremental"])
+                .args(arguments)
+                .output()
+                .unwrap(),
+        )
+    };
+    let first = analyze(&[]);
+    assert!(first.contains("Parsed:      2 of 2 files"), "{first}");
+    assert!(first.contains("not only the changed files"), "{first}");
+    std::fs::write(repo.join("src/other.py"), "def changed():\n    pass\n").unwrap();
+    std::fs::write(repo.join("src/new.py"), "def new():\n    pass\n").unwrap();
+    let second = analyze(&[]);
+    assert!(second.contains("Parsed:      2 of 3 files"), "{second}");
+    assert!(
+        second.contains("Changes:     1 added, 1 modified, 0 removed"),
+        "{second}"
+    );
+    assert!(!second.contains("not only the changed files"), "{second}");
+}

@@ -28,6 +28,127 @@ pub struct WalkOptions {
     pub third_party: super::third_party::ThirdPartyArgs,
 }
 
+/// Everything `analyze` can be asked, besides the repository and the index.
+#[derive(Debug, Default)]
+pub struct AnalyzeOptions {
+    pub force: bool,
+    pub embeddings: bool,
+    pub verbose: bool,
+    pub skip_git: bool,
+    pub incremental: bool,
+    /// Replay the options of the existing index instead of the ones below.
+    pub saved_options: bool,
+    pub llm_enrich: bool,
+    pub llm_token_budget: Option<u64>,
+    pub llm_max_symbols: Option<usize>,
+    pub include_docs: Option<bool>,
+    pub walk: WalkOptions,
+    /// Print the outcome only, for callers that run this over and over.
+    pub quiet: bool,
+}
+
+/// The options an index was built with, read back from its `analyze.json`.
+struct SavedOptions {
+    walk: WalkOptions,
+    include_docs: Option<bool>,
+    /// Set when the index predates the record of the command line itself.
+    exclusions: Option<ExclusionRules>,
+}
+
+impl SavedOptions {
+    /// `max_files` applies to an index that did not record its own limit.
+    fn load(repo_path: &Path, storage: &Path, max_files: usize) -> Option<Self> {
+        let raw = std::fs::read(storage.join("analyze.json")).ok()?;
+        let saved: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        let options = saved.get("source_options").filter(|o| o.is_object())?;
+        let arguments = &options["arguments"];
+        let strings = |value: &serde_json::Value| -> Vec<String> {
+            serde_json::from_value(value.clone()).unwrap_or_default()
+        };
+        let flag = |name: &str| arguments[name].as_bool().unwrap_or(false);
+        Some(Self {
+            walk: WalkOptions {
+                include_generated: options["include_generated"].as_bool().unwrap_or(false),
+                exclude: strings(&arguments["exclude"]),
+                include: strings(&arguments["include"]),
+                no_default_excludes: flag("no_default_excludes"),
+                max_files: saved["max_files"]
+                    .as_u64()
+                    .map_or(max_files, |limit| limit as usize),
+                third_party: super::third_party::ThirdPartyArgs {
+                    include_third_party: flag("include_third_party"),
+                    include_file: strings(&options["include_file"]),
+                    exclude_file: strings(&options["exclude_file"]),
+                },
+            },
+            include_docs: options["include_docs"].as_bool(),
+            exclusions: arguments.is_null().then(|| {
+                code_explorer_ingest::phases::structure::saved_exclusion_rules(repo_path, &saved)
+            }),
+        })
+    }
+}
+
+/// One analysis at a time per index, whatever program asks for it: two runs
+/// interleaving their files could pair one graph with the other's manifest.
+struct IndexLock(Option<fd_lock::RwLock<std::fs::File>>);
+
+impl IndexLock {
+    fn open(storage: &Path) -> Self {
+        let path = storage.join("index.lock");
+        let file = std::fs::create_dir_all(storage)
+            .and_then(|()| repo_manager::ensure_external_output_not_linked(&path))
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&path)
+            });
+        // An index that cannot be written is reported by the first real write.
+        Self(file.ok().map(fd_lock::RwLock::new))
+    }
+
+    /// Wait for the other analyses of this index. Without a lock, as on a file
+    /// system that has none, the analysis runs as it always did.
+    fn wait(&mut self) -> Option<fd_lock::RwLockWriteGuard<'_, std::fs::File>> {
+        let lock = self.0.as_mut()?;
+        let busy = lock
+            .try_write()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+        if busy {
+            eprintln!("Another analysis of this index is running; waiting for it to finish.");
+        }
+        lock.write().ok()
+    }
+}
+
+/// Files added, modified and removed since the previous index.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+struct Changes {
+    added: usize,
+    modified: usize,
+    removed: usize,
+}
+
+impl Changes {
+    fn between(
+        old: &code_explorer_ingest::manifest::FileManifest,
+        new: &code_explorer_ingest::manifest::FileManifest,
+    ) -> Self {
+        use code_explorer_ingest::manifest::FileChange;
+        let mut changes = Self::default();
+        for change in code_explorer_ingest::manifest::diff_manifests(old, new) {
+            match change {
+                FileChange::Added(_) => changes.added += 1,
+                FileChange::Modified(_) => changes.modified += 1,
+                FileChange::Removed(_) => changes.removed += 1,
+            }
+        }
+        changes
+    }
+}
+
 impl WalkOptions {
     /// Merge the flags with what the repository itself declares.
     pub fn resolve(&self, repo_path: &Path) -> ExclusionRules {
@@ -41,21 +162,29 @@ impl WalkOptions {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn run(
     path: &str,
     index_storage: &IndexStorage,
-    force: bool,
-    embeddings: bool,
-    verbose: bool,
-    skip_git: bool,
-    incremental: bool,
-    llm_enrich: bool,
-    llm_token_budget: Option<u64>,
-    llm_max_symbols: Option<usize>,
-    include_docs: Option<bool>,
-    walk: WalkOptions,
+    options: AnalyzeOptions,
 ) -> anyhow::Result<()> {
+    let AnalyzeOptions {
+        force,
+        embeddings,
+        verbose,
+        skip_git,
+        incremental,
+        saved_options,
+        llm_enrich,
+        llm_token_budget,
+        llm_max_symbols,
+        mut include_docs,
+        mut walk,
+        quiet,
+    } = options;
+    macro_rules! say {
+        ($($text:tt)*) => { if !quiet { println!($($text)*); } };
+    }
+    let run_start = std::time::Instant::now();
     let repo_path = Path::new(path)
         .canonicalize()
         .map_err(|error| {
@@ -70,7 +199,7 @@ pub async fn run(
         );
     }
 
-    println!("Indexing repository: {}", repo_path.display());
+    say!("Indexing repository: {}", repo_path.display());
     // Refuse a `.codeexplorer` that is a link before the pipeline reads the
     // manifest or writes anything next to it.
     let storage_paths = index_storage.paths(&repo_path)?;
@@ -100,7 +229,17 @@ pub async fn run(
         }
     }
 
-    let exclusions = walk.resolve(&repo_path);
+    let mut exclusions = None;
+    if saved_options {
+        if let Some(saved) =
+            SavedOptions::load(&repo_path, &storage_paths.storage_path, walk.max_files)
+        {
+            walk = saved.walk;
+            include_docs = saved.include_docs;
+            exclusions = saved.exclusions;
+        }
+    }
+    let exclusions = exclusions.unwrap_or_else(|| walk.resolve(&repo_path));
     let include_generated = walk.include_generated || walk.third_party.include_third_party;
     let source_options = serde_json::json!({
         "include_generated": include_generated,
@@ -111,11 +250,17 @@ pub async fn run(
         "exclude_patterns": exclusions.patterns(),
         "include_patterns": exclusions.includes(),
         "include_docs": include_docs,
+        "arguments": {
+            "exclude": walk.exclude,
+            "include": walk.include,
+            "no_default_excludes": walk.no_default_excludes,
+            "include_third_party": walk.third_party.include_third_party,
+        },
     });
     if exclusions.is_empty() {
-        println!("Exclusions:  none (--no-default-excludes)");
+        say!("Exclusions:  none (--no-default-excludes)");
     } else {
-        println!("Exclusions:  {}", describe(&exclusions));
+        say!("Exclusions:  {}", describe(&exclusions));
     }
 
     // Say how big the job is *before* starting it, and refuse a job that has
@@ -123,7 +268,7 @@ pub async fn run(
     // the user nothing, and costs them an afternoon.
     let scan_start = std::time::Instant::now();
     let scan = code_explorer_ingest::phases::structure::scan_candidates(&repo_path, &exclusions)?;
-    println!(
+    say!(
         "Candidates:  {} parseable of {} files walked ({:.2}s)",
         scan.candidates,
         scan.walked,
@@ -138,6 +283,19 @@ pub async fn run(
         );
     }
 
+    let mut lock = IndexLock::open(&storage_paths.storage_path);
+    let _guard = lock.wait();
+    let previous_manifest = code_explorer_ingest::manifest::load_manifest(
+        &code_explorer_ingest::manifest::manifest_path(&storage_paths.storage_path),
+    )
+    .ok()
+    .flatten();
+    let previous_run: serde_json::Value =
+        std::fs::read(storage_paths.storage_path.join("analyze.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default();
+
     // Reuse an index only when both its revision and source contents still match.
     // A dirty tree, an older HEAD or an interrupted run must be refreshable
     // without requiring the caller to know about --force.
@@ -149,11 +307,6 @@ pub async fn run(
             .as_ref()
             .zip(head.as_ref())
             .is_some_and(|(meta, head)| meta.last_commit == *head);
-        let old_manifest = code_explorer_ingest::manifest::load_manifest(
-            &code_explorer_ingest::manifest::manifest_path(storage),
-        )
-        .ok()
-        .flatten();
         let entries =
             code_explorer_ingest::phases::structure::walk_repository_with(&repo_path, &exclusions)?;
         let mut current_manifest =
@@ -165,22 +318,19 @@ pub async fn run(
         }) {
             code_explorer_ingest::manifest::add_documents(&mut current_manifest, &repo_path, &docs);
         }
-        let same_sources = old_manifest.as_ref().is_some_and(|old| {
+        let same_sources = previous_manifest.as_ref().is_some_and(|old| {
             code_explorer_ingest::manifest::diff_manifests(old, &current_manifest).is_empty()
         });
-        let same_options = std::fs::read(storage.join("analyze.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-            .is_some_and(|saved| saved["source_options"] == source_options);
+        let same_options = previous_run["source_options"] == source_options;
         if same_revision && same_sources && same_options {
-            println!("Repository already indexed and up-to-date.");
+            say!("Repository already indexed and up-to-date.");
             return Ok(());
         }
-        println!("Refreshing the existing index (revision or working tree changed).");
+        say!("Refreshing the existing index (revision or working tree changed).");
     }
 
     if incremental && !force {
-        println!("Incremental parsing; repository-wide resolution and enrichment.");
+        say!("Incremental parsing; repository-wide resolution and enrichment.");
     }
 
     // Create progress bar
@@ -240,6 +390,7 @@ pub async fn run(
         None
     };
 
+    let llm_annotated = llm_config.is_some();
     // Run pipeline
     let options = code_explorer_ingest::pipeline::PipelineOptions {
         force,
@@ -317,67 +468,75 @@ pub async fn run(
                 })?;
             }
 
-            // Save binary snapshot for fast reload (REPL, MCP, CLI queries)
-            let snapshot_start = std::time::Instant::now();
+            // The snapshot serves the REPL, MCP and CLI queries; the CSVs serve
+            // exports. Both only read the finished graph, so write them together.
             let snap_path = code_explorer_db::snapshot::snapshot_path(&storage_paths.storage_path);
-            code_explorer_db::snapshot::save_snapshot(&result.graph, &snap_path)?;
-            println!(
-                "  Graph snapshot saved ({} bytes, {} ms)",
-                std::fs::metadata(&snap_path).map(|m| m.len()).unwrap_or(0),
-                snapshot_start.elapsed().as_millis()
-            );
-
-            // Save file manifest for incremental indexing
-            {
-                let file_entries = code_explorer_ingest::phases::structure::walk_repository_with(
-                    &repo_path,
-                    &exclusions,
-                )?;
-                let mut manifest =
-                    code_explorer_ingest::manifest::build_manifest_from_entries(&file_entries);
-                if result.doc_stats.documents > 0 {
-                    let docs = code_explorer_ingest::phases::docs::walk_documents_with(
-                        &repo_path,
-                        &exclusions,
-                    )?;
-                    code_explorer_ingest::manifest::add_documents(&mut manifest, &repo_path, &docs);
-                }
-                let manifest_file =
-                    code_explorer_ingest::manifest::manifest_path(&storage_paths.storage_path);
-                code_explorer_ingest::manifest::save_manifest(&manifest, &manifest_file)?;
-                println!("  File manifest saved ({} files)", manifest.files.len());
-            }
-
-            // Generate CSV and save
-            println!("  Saving CSVs...");
-            let csv_start = std::time::Instant::now();
             let csv_dir = storage_paths.storage_path.join("csv");
             std::fs::create_dir_all(&csv_dir)?;
-            code_explorer_db::csv_generator::generate_all_csvs(
-                &result.graph,
-                &repo_path,
-                &csv_dir,
+            let (snapshot, csvs) = std::thread::scope(|scope| {
+                let snapshot = scope.spawn(|| {
+                    let start = std::time::Instant::now();
+                    code_explorer_db::snapshot::save_snapshot(&result.graph, &snap_path)
+                        .map(|()| start.elapsed())
+                });
+                let start = std::time::Instant::now();
+                let csvs = code_explorer_db::csv_generator::generate_all_csvs(
+                    &result.graph,
+                    &repo_path,
+                    &csv_dir,
+                )
+                .map(|_| start.elapsed());
+                let snapshot = snapshot
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                (snapshot, csvs)
+            });
+            let snapshot = snapshot?;
+            say!(
+                "  Graph snapshot saved ({} bytes, {} ms)",
+                std::fs::metadata(&snap_path).map(|m| m.len()).unwrap_or(0),
+                snapshot.as_millis()
+            );
+
+            // Only now: a manifest newer than the graph would hide changes the
+            // graph does not hold.
+            code_explorer_ingest::manifest::save_manifest(
+                &result.manifest,
+                &code_explorer_ingest::manifest::manifest_path(&storage_paths.storage_path),
             )?;
-            println!("  CSVs saved ({} ms)", csv_start.elapsed().as_millis());
+            say!(
+                "  File manifest saved ({} files)",
+                result.manifest.files.len()
+            );
+            say!("  CSVs saved ({} ms)", csvs?.as_millis());
 
             // Load CSVs into KuzuDB (when the kuzu-backend feature is enabled)
             #[cfg(feature = "kuzu-backend")]
             {
-                println!("  Loading into KuzuDB...");
+                say!("  Loading into KuzuDB...");
                 let mut db = code_explorer_db::adapter::DbAdapter::new_kuzu();
                 db.open(&storage_paths.lbug_path)?;
                 db.create_schema()?;
                 db.bulk_load_csv(&csv_dir)?;
                 db.close()?;
-                println!("  KuzuDB loaded successfully.");
+                say!("  KuzuDB loaded successfully.");
             }
 
-            std::fs::write(
-                storage_paths.storage_path.join("analyze.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
+            let changes = previous_manifest
+                .as_ref()
+                .map(|old| Changes::between(old, &result.manifest));
+            let annotations_dropped =
+                previous_run["llm_annotated"].as_bool() == Some(true) && !llm_annotated;
+            write_report(
+                &storage_paths.storage_path,
+                &serde_json::to_vec_pretty(&serde_json::json!({
                     "parsed_files": result.parsed_files,
                     "parse_diagnostics": result.parse_diagnostics,
                     "total_files": result.total_file_count,
+                    "changes": changes,
+                    "max_files": walk.max_files,
+                    "llm_annotated": llm_annotated,
+                    "llm_annotations_dropped": annotations_dropped,
                     "duration_ms": result.total_duration_ms,
                     "fallback_reason": result.incremental_fallback,
                     "resolution_scope": "repository",
@@ -389,10 +548,42 @@ pub async fn run(
             // Publish freshness only after all required persistence succeeds.
             repo_manager::save_meta(&storage_paths.storage_path, &meta)?;
 
+            if annotations_dropped {
+                eprintln!(
+                    "Warning: the LLM annotations of the previous index were not kept; run `code-explorer analyze --llm-enrich` to add them again."
+                );
+            }
+            if quiet {
+                let Changes {
+                    added,
+                    modified,
+                    removed,
+                } = changes.unwrap_or_default();
+                println!(
+                    "Index updated in {:.1}s: {added} added, {modified} modified, {removed} removed; {} of {} files parsed.",
+                    run_start.elapsed().as_secs_f64(),
+                    result.parsed_files,
+                    result.total_file_count
+                );
+                return Ok(());
+            }
+
             // Print summary
             println!("\nIndexing complete!");
             println!("  Files:       {}", result.total_file_count);
-            println!("  Parsed:      {}", result.parsed_files);
+            println!(
+                "  Parsed:      {} of {} files",
+                result.parsed_files, result.total_file_count
+            );
+            if let Some(reason) = &result.incremental_fallback {
+                println!("               not only the changed files: {reason}");
+            }
+            if let Some(changes) = changes {
+                println!(
+                    "  Changes:     {} added, {} modified, {} removed since the previous index",
+                    changes.added, changes.modified, changes.removed
+                );
+            }
             if !result.parse_diagnostics.is_empty() {
                 let report_path = if index_storage.is_external() {
                     storage_paths.storage_path.join("analyze.json")
@@ -441,6 +632,15 @@ pub async fn run(
             Err(e.into())
         }
     }
+}
+
+/// Replace `analyze.json` at once: other programs read it at any time.
+fn write_report(storage: &Path, report: &[u8]) -> std::io::Result<()> {
+    let temporary = storage.join(format!("analyze.json.tmp.{}", std::process::id()));
+    std::fs::write(&temporary, report)?;
+    std::fs::rename(&temporary, storage.join("analyze.json")).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
 }
 
 fn chrono_now() -> String {

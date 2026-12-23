@@ -56,6 +56,15 @@ enum Commands {
         /// Use incremental indexing (only re-parse changed files)
         #[arg(long)]
         incremental: bool,
+        /// Keep the exclusions, documents and third-party options of the existing index
+        #[arg(
+            long,
+            conflicts_with_all = [
+                "include_generated", "include_docs", "no_docs", "exclude", "include",
+                "no_default_excludes", "include_third_party", "include_file", "exclude_file",
+            ]
+        )]
+        saved_options: bool,
         /// Run LLM enrichment (Phase 8) — annotate symbols with code smells, patterns, risk scores
         #[arg(long)]
         llm_enrich: bool,
@@ -472,6 +481,8 @@ enum Commands {
     },
     /// Watch a repository for changes and incrementally update the knowledge graph
     Watch {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Path to the repository (defaults to current directory)
         path: Option<String>,
     },
@@ -777,6 +788,7 @@ async fn async_main() -> anyhow::Result<()> {
             skip_git,
             include_generated,
             incremental,
+            saved_options,
             llm_enrich,
             llm_token_budget,
             llm_max_symbols,
@@ -796,22 +808,26 @@ async fn async_main() -> anyhow::Result<()> {
             commands::analyze::run(
                 &path,
                 &storage.resolve()?,
-                force,
-                embeddings,
-                verbose,
-                skip_git,
-                incremental,
-                llm_enrich,
-                llm_token_budget,
-                llm_max_symbols,
-                docs,
-                commands::analyze::WalkOptions {
-                    exclude,
-                    include,
-                    no_default_excludes,
-                    max_files,
-                    third_party,
-                    include_generated,
+                commands::analyze::AnalyzeOptions {
+                    force,
+                    embeddings,
+                    verbose,
+                    skip_git,
+                    incremental,
+                    saved_options,
+                    llm_enrich,
+                    llm_token_budget,
+                    llm_max_symbols,
+                    include_docs: docs,
+                    walk: commands::analyze::WalkOptions {
+                        exclude,
+                        include,
+                        no_default_excludes,
+                        max_files,
+                        third_party,
+                        include_generated,
+                    },
+                    quiet: false,
                 },
             )
             .await
@@ -1064,7 +1080,9 @@ async fn async_main() -> anyhow::Result<()> {
                 enrich_token_budget,
             )
         }
-        Commands::Watch { path } => commands::watch::run(path.as_deref()).await,
+        Commands::Watch { storage, path } => {
+            commands::watch::run(path.as_deref(), &storage.resolve()?).await
+        }
         Commands::Dashboard { path } => commands::dashboard::run(path.as_deref()),
         Commands::Hotspots {
             since,

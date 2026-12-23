@@ -23,6 +23,24 @@ struct Installed {
     executable: String,
     previous: bool,
     created_dirs: usize,
+    /// `CODE_EXPLORER_STORAGE_DIR` at installation. The program that commits,
+    /// often an editor, does not always have it in its own environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    storage_dir: Option<String>,
+}
+
+const STORAGE_DIR: &str = "CODE_EXPLORER_STORAGE_DIR";
+
+fn storage_dir() -> Result<Option<String>> {
+    std::env::var_os(STORAGE_DIR)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            std::path::absolute(&value)?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("{STORAGE_DIR} requires a UTF-8 path"))
+        })
+        .transpose()
 }
 
 impl Installed {
@@ -101,7 +119,12 @@ impl Hooks {
 
     fn install(&self, created_dirs: usize) -> Result<()> {
         if exists(&self.state)? {
-            self.installed()?;
+            let mut info = self.installed()?;
+            let storage_dir = storage_dir()?;
+            if info.storage_dir != storage_dir {
+                info.storage_dir = storage_dir;
+                fs::write(self.state.join("install.json"), serde_json::to_vec(&info)?)?;
+            }
             return Ok(());
         }
         ensure!(
@@ -131,6 +154,7 @@ impl Hooks {
             executable,
             previous,
             created_dirs,
+            storage_dir: storage_dir()?,
         };
         let mut script = tempfile::NamedTempFile::new_in(&self.dir)?;
         script.write_all(info.script().as_bytes())?;
@@ -179,10 +203,15 @@ impl Hooks {
         // Concurrent commits serialize only their background workers.
         let mut worker = self.worker_lock()?;
         let _guard = worker.write()?;
-        let status = Command::new(std::env::current_exe()?)
-            .args(["analyze", "--incremental"])
-            .stdout(Stdio::null())
-            .status()?;
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args(["analyze", "--incremental", "--saved-options"])
+            .stdout(Stdio::null());
+        let info: Installed = serde_json::from_slice(&fs::read(self.state.join("install.json"))?)?;
+        if let Some(dir) = storage_dir()?.or(info.storage_dir) {
+            command.env(STORAGE_DIR, dir);
+        }
+        let status = command.status()?;
         ensure!(
             status.success(),
             "code-explorer analyze --incremental returned {status}"
