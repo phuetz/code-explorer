@@ -1424,6 +1424,15 @@ pub(super) fn post_parse_script(
     super::dynamic_receivers::bind_dynamic_import_receivers(root, file, lang, extracted);
     extract_jsx_component_calls(root, file, file_node_id, extracted);
     process_script_default_exports(root, file, lang, file_node_id, nodes, relationships);
+    super::express::bind_express_handlers(
+        root,
+        file,
+        lang,
+        file_node_id,
+        nodes,
+        relationships,
+        extracted,
+    );
 }
 
 fn extract_jsx_component_calls(

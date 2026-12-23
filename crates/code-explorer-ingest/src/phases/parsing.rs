@@ -21,6 +21,7 @@ pub mod context_source;
 mod cpp;
 mod csharp;
 mod dynamic_receivers;
+mod express;
 mod fortran;
 mod go;
 mod kotlin;
@@ -2561,9 +2562,14 @@ fn extract_new_call(
             .get("new.args")
             .map(|(text, _)| count_parameters(text));
 
-        let source_id = captures
+        let position = captures
             .get("new.constructor")
-            .or_else(|| captures.get("new.type"))
+            .or_else(|| captures.get("new.type"));
+        // Scripts need it to attribute the call to an Express handler.
+        let start_byte = position
+            .filter(|_| is_script_path(&file.path))
+            .map(|(_, node)| node.start_byte());
+        let source_id = position
             .and_then(|(_, node)| {
                 find_enclosing_method_id(node, &file.path, file.content.as_bytes())
             })
@@ -2577,7 +2583,7 @@ fn extract_new_call(
             call_form: CallForm::Constructor,
             receiver_name: None,
             receiver_type_name: None,
-            start_byte: None,
+            start_byte,
         });
     }
 }

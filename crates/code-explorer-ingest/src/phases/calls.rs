@@ -195,6 +195,8 @@ struct TsTypeEnvs {
     opaque_local_callable_names: HashMap<String, HashSet<String>>,
     scopes_by_file: HashMap<String, Vec<TsScopeRange>>,
     this_trees: HashMap<String, Tree>,
+    /// Express handler id to the caller that surrounds it.
+    route_callers: HashMap<String, String>,
 }
 
 fn build_ts_type_envs(
@@ -206,6 +208,7 @@ fn build_ts_type_envs(
     let mut opaque_local_callable_names = HashMap::new();
     let mut scopes_by_file = HashMap::new();
     let mut this_trees = HashMap::new();
+    let mut route_callers = HashMap::new();
 
     for file in file_entries {
         if !is_ts_like_file(&file.path) {
@@ -231,6 +234,21 @@ fn build_ts_type_envs(
                     file.content.as_bytes(),
                     &mut scope_ranges,
                 );
+                // Types stay bound to the scope around an Express handler.
+                for (handler, name) in
+                    super::express_routes::route_handlers(root, file.content.as_bytes())
+                {
+                    let caller = super::parsing::find_enclosing_method_id(
+                        &handler,
+                        &file.path,
+                        file.content.as_bytes(),
+                    )
+                    .unwrap_or_else(|| generate_id("File", &file.path));
+                    route_callers.insert(
+                        generate_id("Function", &format!("{}:{name}", file.path)),
+                        caller,
+                    );
+                }
                 collect_ts_parameter_type_bindings(
                     root,
                     &file.path,
@@ -317,6 +335,7 @@ fn build_ts_type_envs(
         opaque_local_callable_names,
         scopes_by_file,
         this_trees,
+        route_callers,
     }
 }
 
@@ -917,6 +936,7 @@ pub(crate) fn resolve_calls_prepared(
         opaque_local_callable_names: ts_opaque_local_callable_names,
         scopes_by_file: ts_scopes,
         this_trees,
+        route_callers,
     } = build_ts_type_envs(file_entries, &ts_external_imported_type_names);
     let ts_external_receiver_envs = build_ts_external_receiver_envs(file_entries, &ts_scopes);
     let ts_global_fallback_blocked_names = build_ts_global_fallback_blocked_names(
@@ -988,6 +1008,18 @@ pub(crate) fn resolve_calls_prepared(
     );
 
     for (call_index, call) in extracted.calls.iter().enumerate() {
+        let edge_source = &call.source_id;
+        let scoped_call;
+        let call = match route_callers.get(edge_source) {
+            Some(caller) => {
+                scoped_call = ExtractedCall {
+                    source_id: caller.clone(),
+                    ..call.clone()
+                };
+                &scoped_call
+            }
+            None => call,
+        };
         if let Some(index) = &cobol_index {
             if cobol_files.contains(call.file_path.as_str()) {
                 edge_count += usize::from(super::parsing::cobol::resolve_static_call(
@@ -1003,11 +1035,11 @@ pub(crate) fn resolve_calls_prepared(
             use super::java_calls::JavaCall;
             match std::mem::replace(&mut java_calls[call_index], JavaCall::Unresolved) {
                 JavaCall::Method(id, reason, confidence) => {
-                    let edge_id = format!("calls_{}_{}", call.source_id, id);
+                    let edge_id = format!("calls_{}_{}", edge_source, id);
                     if graph.get_node(&id).is_some() && graph.get_relationship(&edge_id).is_none() {
                         graph.add_relationship(GraphRelationship {
                             id: edge_id,
-                            source_id: call.source_id.clone(),
+                            source_id: edge_source.clone(),
                             target_id: id,
                             rel_type: RelationshipType::Calls,
                             confidence,
@@ -1031,11 +1063,11 @@ pub(crate) fn resolve_calls_prepared(
                 .collect();
             if candidates.len() == 1 {
                 let target = &candidates[0];
-                let edge_id = format!("calls_{}_{}", call.source_id, target.node_id);
+                let edge_id = format!("calls_{}_{}", edge_source, target.node_id);
                 if graph.get_relationship(&edge_id).is_none() {
                     graph.add_relationship(GraphRelationship {
                         id: edge_id,
-                        source_id: call.source_id.clone(),
+                        source_id: edge_source.clone(),
                         target_id: target.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence,
@@ -1047,7 +1079,7 @@ pub(crate) fn resolve_calls_prepared(
             } else if call.receiver_name.is_some() || candidates.len() > 1 {
                 note_ambiguous_call(
                     graph,
-                    &call.source_id,
+                    edge_source,
                     &call.file_path,
                     &format!(
                         "{reason}:{} ({} candidates) @ {evidence}",
@@ -1098,11 +1130,11 @@ pub(crate) fn resolve_calls_prepared(
             if let Some(decision) = factory.or(typed).or(imported) {
                 match decision {
                     crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
-                        let edge_id = format!("calls_rusttype_{}_{}", call.source_id, node_id);
+                        let edge_id = format!("calls_rusttype_{}_{}", edge_source, node_id);
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: call.source_id.clone(),
+                                source_id: edge_source.clone(),
                                 target_id: node_id,
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.93,
@@ -1114,7 +1146,7 @@ pub(crate) fn resolve_calls_prepared(
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Ambiguous { note } => {
-                        note_ambiguous_call(graph, &call.source_id, &call.file_path, &note);
+                        note_ambiguous_call(graph, edge_source, &call.file_path, &note);
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Unresolved => {
@@ -1148,11 +1180,11 @@ pub(crate) fn resolve_calls_prepared(
                     call.start_byte,
                 ) {
                     crate::phases::rust_qualified::RustCallDecision::Link { node_id, reason } => {
-                        let edge_id = format!("calls_rustq_{}_{}", call.source_id, node_id);
+                        let edge_id = format!("calls_rustq_{}_{}", edge_source, node_id);
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: call.source_id.clone(),
+                                source_id: edge_source.clone(),
                                 target_id: node_id,
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.95,
@@ -1164,7 +1196,7 @@ pub(crate) fn resolve_calls_prepared(
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Ambiguous { note } => {
-                        note_ambiguous_call(graph, &call.source_id, &call.file_path, &note);
+                        note_ambiguous_call(graph, edge_source, &call.file_path, &note);
                         continue;
                     }
                     crate::phases::rust_qualified::RustCallDecision::Unresolved => continue,
@@ -1186,11 +1218,11 @@ pub(crate) fn resolve_calls_prepared(
                                     node_id,
                                     ..
                                 } => {
-                                    let edge_id = format!("calls_{}_{}", call.source_id, node_id);
+                                    let edge_id = format!("calls_{}_{}", edge_source, node_id);
                                     if graph.get_relationship(&edge_id).is_none() {
                                         graph.add_relationship(GraphRelationship {
                                             id: edge_id,
-                                            source_id: call.source_id.clone(),
+                                            source_id: edge_source.clone(),
                                             target_id: node_id,
                                             rel_type: RelationshipType::Calls,
                                             confidence: ResolutionTier::SameFile.confidence(),
@@ -1206,12 +1238,7 @@ pub(crate) fn resolve_calls_prepared(
                                 crate::phases::rust_qualified::RustCallDecision::Ambiguous {
                                     note,
                                 } => {
-                                    note_ambiguous_call(
-                                        graph,
-                                        &call.source_id,
-                                        &call.file_path,
-                                        &note,
-                                    );
+                                    note_ambiguous_call(graph, edge_source, &call.file_path, &note);
                                 }
                                 _ => {}
                             }
@@ -1238,8 +1265,8 @@ pub(crate) fn resolve_calls_prepared(
                 if targets.len() == 1 {
                     let target = &targets[0];
                     graph.add_relationship(GraphRelationship {
-                        id: format!("calls_python_module_{}_{}", call.source_id, target.node_id),
-                        source_id: call.source_id.clone(),
+                        id: format!("calls_python_module_{}_{}", edge_source, target.node_id),
+                        source_id: edge_source.clone(),
                         target_id: target.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence: 0.95,
@@ -1253,7 +1280,7 @@ pub(crate) fn resolve_calls_prepared(
                 } else {
                     note_ambiguous_call(
                         graph,
-                        &call.source_id,
+                        edge_source,
                         &call.file_path,
                         &format!(
                             "unresolved-python-module-export:{receiver}.{} ({} candidates)",
@@ -1267,8 +1294,8 @@ pub(crate) fn resolve_calls_prepared(
             if let Some(targets) = python_index.resolve(call, graph) {
                 for target in targets {
                     graph.add_relationship(GraphRelationship {
-                        id: format!("calls_python_{}_{}", call.source_id, target),
-                        source_id: call.source_id.clone(),
+                        id: format!("calls_python_{}_{}", edge_source, target),
+                        source_id: edge_source.clone(),
                         target_id: target,
                         rel_type: RelationshipType::Calls,
                         confidence: 0.9,
@@ -1289,7 +1316,7 @@ pub(crate) fn resolve_calls_prepared(
                 if ambiguous {
                     note_ambiguous_call(
                         graph,
-                        &call.source_id,
+                        edge_source,
                         &call.file_path,
                         &format!(
                             "{}: {} viable overloads on the declared type",
@@ -1303,11 +1330,11 @@ pub(crate) fn resolve_calls_prepared(
                     if graph.get_node(&target).is_none() {
                         continue;
                     }
-                    let id = format!("calls_csharp_{}_{}", call.source_id, target);
+                    let id = format!("calls_csharp_{}_{}", edge_source, target);
                     if graph.get_relationship(&id).is_none() {
                         graph.add_relationship(GraphRelationship {
                             id,
-                            source_id: call.source_id.clone(),
+                            source_id: edge_source.clone(),
                             target_id: target,
                             rel_type: RelationshipType::Calls,
                             confidence: if ambiguous { 0.65 } else { type_confidence },
@@ -1345,14 +1372,12 @@ pub(crate) fn resolve_calls_prepared(
                     match targets.len() {
                         1 => {
                             let target_def = &targets[0];
-                            let edge_id = format!(
-                                "calls_cs_lambda_{}_{}",
-                                call.source_id, target_def.node_id
-                            );
+                            let edge_id =
+                                format!("calls_cs_lambda_{}_{}", edge_source, target_def.node_id);
                             if graph.get_relationship(&edge_id).is_none() {
                                 graph.add_relationship(GraphRelationship {
                                     id: edge_id,
-                                    source_id: call.source_id.clone(),
+                                    source_id: edge_source.clone(),
                                     target_id: target_def.node_id.clone(),
                                     rel_type: RelationshipType::Calls,
                                     confidence: 0.9,
@@ -1375,7 +1400,7 @@ pub(crate) fn resolve_calls_prepared(
                                 .join(", ");
                             note_ambiguous_call(
                                 graph,
-                                &call.source_id,
+                                edge_source,
                                 &call.file_path,
                                 &format!(
                                     "{receiver}.{} ({n} candidates: {files})",
@@ -1413,12 +1438,12 @@ pub(crate) fn resolve_calls_prepared(
             ) {
                 let edge_id = format!(
                     "calls_ts_default_object_{}_{}",
-                    call.source_id, target_def.node_id
+                    edge_source, target_def.node_id
                 );
                 if graph.get_relationship(&edge_id).is_none() {
                     graph.add_relationship(GraphRelationship {
                         id: edge_id,
-                        source_id: call.source_id.clone(),
+                        source_id: edge_source.clone(),
                         target_id: target_def.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence: 0.94,
@@ -1451,14 +1476,12 @@ pub(crate) fn resolve_calls_prepared(
                         type_name,
                         &call.called_name,
                     ) {
-                        let edge_id = format!(
-                            "calls_ts_receiver_{}_{}",
-                            call.source_id, target_def.node_id
-                        );
+                        let edge_id =
+                            format!("calls_ts_receiver_{}_{}", edge_source, target_def.node_id);
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: call.source_id.clone(),
+                                source_id: edge_source.clone(),
                                 target_id: target_def.node_id.clone(),
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.90,
@@ -1498,11 +1521,11 @@ pub(crate) fn resolve_calls_prepared(
                         &call.called_name,
                     ) {
                         let edge_id =
-                            format!("calls_ts_static_{}_{}", call.source_id, target_def.node_id);
+                            format!("calls_ts_static_{}_{}", edge_source, target_def.node_id);
                         if graph.get_relationship(&edge_id).is_none() {
                             graph.add_relationship(GraphRelationship {
                                 id: edge_id,
-                                source_id: call.source_id.clone(),
+                                source_id: edge_source.clone(),
                                 target_id: target_def.node_id.clone(),
                                 rel_type: RelationshipType::Calls,
                                 confidence: 0.88,
@@ -1548,12 +1571,12 @@ pub(crate) fn resolve_calls_prepared(
                         {
                             let edge_id = format!(
                                 "calls_module_alias_{}_{}",
-                                call.source_id, target_def.node_id
+                                edge_source, target_def.node_id
                             );
                             if graph.get_relationship(&edge_id).is_none() {
                                 graph.add_relationship(GraphRelationship {
                                     id: edge_id,
-                                    source_id: call.source_id.clone(),
+                                    source_id: edge_source.clone(),
                                     target_id: target_def.node_id.clone(),
                                     rel_type: RelationshipType::Calls,
                                     confidence: 0.93,
@@ -1595,12 +1618,12 @@ pub(crate) fn resolve_calls_prepared(
         ) {
             let edge_id = format!(
                 "calls_ts_bound_method_{}_{}",
-                call.source_id, target_def.node_id
+                edge_source, target_def.node_id
             );
             if graph.get_relationship(&edge_id).is_none() {
                 graph.add_relationship(GraphRelationship {
                     id: edge_id,
-                    source_id: call.source_id.clone(),
+                    source_id: edge_source.clone(),
                     target_id: target_def.node_id.clone(),
                     rel_type: RelationshipType::Calls,
                     confidence: 0.89,
@@ -1658,7 +1681,7 @@ pub(crate) fn resolve_calls_prepared(
                     {
                         note_ambiguous_call(
                             graph,
-                            &call.source_id,
+                            edge_source,
                             &call.file_path,
                             &format!(
                                 "unresolved-python-bound-member-without-type:{}",
@@ -1675,7 +1698,7 @@ pub(crate) fn resolve_calls_prepared(
                         ) {
                             note_ambiguous_call(
                                 graph,
-                                &call.source_id,
+                                edge_source,
                                 &call.file_path,
                                 &format!(
                                     "unresolved-python-receiver:{receiver}.{}",
@@ -1686,12 +1709,12 @@ pub(crate) fn resolve_calls_prepared(
                         }
                     }
                 }
-                let edge_id = format!("calls_{}_{}", call.source_id, target_def.node_id);
+                let edge_id = format!("calls_{}_{}", edge_source, target_def.node_id);
                 // Skip if this exact edge already exists
                 if graph.get_relationship(&edge_id).is_none() {
                     graph.add_relationship(GraphRelationship {
                         id: edge_id,
-                        source_id: call.source_id.clone(),
+                        source_id: edge_source.clone(),
                         target_id: target_def.node_id.clone(),
                         rel_type: RelationshipType::Calls,
                         confidence,
