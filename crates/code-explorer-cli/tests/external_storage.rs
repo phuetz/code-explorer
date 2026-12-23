@@ -305,3 +305,56 @@ fn external_storage_refuses_indices_in_the_source_or_behind_links() {
     assert!(!storage.join("registry.json").exists());
     assert!(!repo.join(".codeexplorer").exists());
 }
+
+#[test]
+fn read_commands_find_the_index_in_external_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let storage = root.join("cache");
+    let repo = source(&root, "checkout", "external_symbol");
+    let command = || cli(&home, &repo);
+    stdout(
+        command()
+            .args(["analyze", "--skip-git", "--storage-dir"])
+            .arg(&storage)
+            .output()
+            .unwrap(),
+    );
+
+    let checks: [&[&str]; 6] = [
+        &["doctor"],
+        &["list"],
+        &["cypher", "MATCH (f:Function) RETURN f.name"],
+        &["path", "external_symbol", "external_symbol"],
+        &["coverage"],
+        &["diagram", "external_symbol"],
+    ];
+    let expected = [
+        "registered as 'projet'",
+        "projet (",
+        "external_symbol",
+        "path",
+        "Static Instrumentation",
+        "external_symbol",
+    ];
+    for (arguments, expected) in checks.iter().zip(expected) {
+        let from_environment = command()
+            .env("CODE_EXPLORER_STORAGE_DIR", &storage)
+            .args(*arguments)
+            .output()
+            .unwrap();
+        let from_option = command()
+            .args(*arguments)
+            .arg("--storage-dir")
+            .arg(&storage)
+            .output()
+            .unwrap();
+        for output in [from_environment, from_option] {
+            let text = stdout(output);
+            assert!(text.contains(expected), "{arguments:?}: {text}");
+            assert!(!text.contains("No index"), "{arguments:?}: {text}");
+        }
+    }
+    assert!(!repo.join(".codeexplorer").exists());
+}

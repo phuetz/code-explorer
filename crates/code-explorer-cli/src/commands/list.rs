@@ -1,9 +1,10 @@
 //! The `list` command: display all indexed repositories.
 
-use code_explorer_core::storage::repo_manager;
+use code_explorer_core::storage::repo_manager::{self, IndexStorage};
 
-pub fn run(json: bool) -> anyhow::Result<()> {
-    let entries = repo_manager::read_registry()?;
+pub fn run(json: bool, storage: &IndexStorage) -> anyhow::Result<()> {
+    storage.check_registry()?;
+    let entries = repo_manager::read_registry_from(&storage.registry_path())?;
     if json {
         println!("{}", serde_json::to_string_pretty(&entries)?);
         return Ok(());

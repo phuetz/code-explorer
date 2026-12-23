@@ -4,9 +4,7 @@ use code_explorer_core::storage::{
 };
 use std::path::{Path, PathBuf};
 
-pub use code_explorer_ingest::freshness::{
-    indexed_sources_changed, only_agent_integration_committed,
-};
+pub use code_explorer_ingest::freshness::only_agent_integration_committed;
 
 #[derive(clap::Args)]
 pub struct StorageArgs {

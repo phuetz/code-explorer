@@ -151,6 +151,8 @@ enum Commands {
     },
     /// List indexed repositories
     List {
+        #[command(flatten)]
+        storage: StorageArgs,
         #[arg(long)]
         json: bool,
     },
@@ -175,6 +177,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer doctor\n  code-explorer doctor ../other-checkout\n  code-explorer doctor --json"
     )]
     Doctor {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Test protected secret storage in memory, without credentials or files
         #[arg(long)]
         secrets: bool,
@@ -337,6 +341,8 @@ enum Commands {
     },
     /// Find a directed path between two symbols along one relationship type
     Path {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Source symbol name or node ID
         from: String,
         /// Target symbol name or node ID
@@ -359,6 +365,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer cypher \"MATCH (a)-[r:CALLS]->(b) RETURN r.confidence, r.reason LIMIT 5\"\n  code-explorer cypher \"MATCH (c)-[:EXTENDS*1..3]->(b) RETURN c.name, b.name\"\n\nVariable paths require explicit bounds (0..32 hops); traversal fails above 100000 expansions."
     )]
     Cypher {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Cypher query string
         query: String,
         /// Repository name or path
@@ -603,6 +611,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer diagram LetterController --type flowchart\n  code-explorer diagram CustomerService --format slides\n  code-explorer diagram LetterController --type class --output diagram.md"
     )]
     Diagram {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Symbol name to diagram
         target: String,
         /// Diagram type: flowchart, sequence, or class
@@ -662,6 +672,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer coverage LetterService\n  code-explorer coverage --json\n  code-explorer coverage LetterService --path C:\\repos\\sample-app"
     )]
     Coverage {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Class/Service name to analyze (omit for global report)
         target: Option<String>,
         /// Path to the repository (defaults to current directory)
@@ -858,7 +870,7 @@ async fn async_main() -> anyhow::Result<()> {
             ui,
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
-        Commands::List { json } => commands::list::run(json),
+        Commands::List { storage, json } => commands::list::run(json, &storage.resolve()?),
         Commands::Status {
             storage,
             path,
@@ -870,6 +882,7 @@ async fn async_main() -> anyhow::Result<()> {
             &storage.resolve()?,
         ),
         Commands::Doctor {
+            storage,
             path,
             json,
             secrets,
@@ -877,7 +890,7 @@ async fn async_main() -> anyhow::Result<()> {
             let code = if secrets {
                 commands::doctor::check_secret_store(json)?
             } else {
-                commands::doctor::run(&path, json)?
+                commands::doctor::run(&path, json, &storage.resolve()?)?
             };
             if code != 0 {
                 std::process::exit(code);
@@ -983,16 +996,30 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Path {
+            storage,
             from,
             to,
             rel,
             max_depth,
             repo,
             json,
-        } => commands::path_cmd::run(&from, &to, &rel, max_depth, repo.as_deref(), json).await,
-        Commands::Cypher { query, repo } => {
-            commands::cypher_cmd::run(&query, repo.as_deref()).await
+        } => {
+            commands::path_cmd::run(
+                &from,
+                &to,
+                &rel,
+                max_depth,
+                repo.as_deref(),
+                json,
+                &storage.resolve()?,
+            )
+            .await
         }
+        Commands::Cypher {
+            storage,
+            query,
+            repo,
+        } => commands::cypher_cmd::run(&query, repo.as_deref(), &storage.resolve()?).await,
         Commands::Setup => commands::setup::run(),
         Commands::McpInstall {
             scope,
@@ -1129,6 +1156,7 @@ async fn async_main() -> anyhow::Result<()> {
             json,
         } => commands::trace_files::run(&target, path.as_deref(), depth, json),
         Commands::Diagram {
+            storage,
             target,
             r#type,
             format,
@@ -1140,6 +1168,7 @@ async fn async_main() -> anyhow::Result<()> {
             &format,
             path.as_deref(),
             output.as_deref(),
+            &storage.resolve()?,
         ),
         Commands::TraceImport { file, path } => commands::trace_import::run(&file, path.as_deref()),
         Commands::RagImport { docs_dir, path } => {
@@ -1149,6 +1178,7 @@ async fn async_main() -> anyhow::Result<()> {
             commands::trace_doc::run(&file, output.as_deref(), path.as_deref()).await
         }
         Commands::Coverage {
+            storage,
             target,
             path,
             json,
@@ -1160,6 +1190,7 @@ async fn async_main() -> anyhow::Result<()> {
             json,
             trace,
             &third_party,
+            &storage.resolve()?,
         ),
         Commands::ValidateDocs {
             repo,

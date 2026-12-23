@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `doctor`, `list`, `cypher`, `path`, `coverage` and `diagram` now read `CODE_EXPLORER_STORAGE_DIR` and accept `--storage-dir`, like `analyze` and `query`. Commands that write or serve from the repository, such as `clean`, `embed`, `watch` and `generate`, still use `.codeexplorer/`.
 - JavaScript/TypeScript: each anonymous Express handler is now a function of its own, named by method and path (`GET /users/{id}`), instead of being merged into its file. Path parameters use braces; a route registered twice is numbered in source order. `router.route()` chains are not covered.
 - JavaScript/TypeScript: calls made on a module from `import("literal")` are now linked in `then((m) => m.f())`, `(await import("x")).f()` and when the module is assigned to a variable declared empty. A name taken from a computed `import(path)` is no longer guessed from a same-named export elsewhere. Loader helpers that receive a path as an argument remain unlinked.
 
