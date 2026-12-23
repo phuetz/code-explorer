@@ -479,3 +479,59 @@ fn a_damaged_cache_pack_is_computed_again() {
     analyze(root, "--force");
     assert!(incremental == graph(root));
 }
+
+/// Route handlers and dynamic imports are read from the stored facts of a file
+/// that did not change: an update of the callee must not lose them.
+#[test]
+fn routes_and_dynamic_imports_of_unchanged_files_survive_an_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "routes.ts",
+        "import { Router } from 'express';\nimport { allowed } from './guard';\n\
+         export class Client { ping() {} }\nexport class Other { ping() {} }\n\
+         export function createRoutes() {\n  const router = Router();\n\
+         \x20 const client = new Other();\n\
+         \x20 router.get('/ping', () => { allowed(); client.ping(); });\n\
+         \x20 return router;\n}\n",
+    );
+    write(root, "guard.ts", "export function allowed() {}\n");
+    write(
+        root,
+        "consumer.ts",
+        "export function late() { return import('./lib/a.js').then((m) => m.foo()); }\n",
+    );
+    write(root, "lib/a.ts", "export function foo() { return 1; }\n");
+    write(root, "lib/z.ts", "export function foo() { return 1; }\n");
+    let route = "Function:routes.ts:GET /ping";
+    let expected = [
+        (route, "Function:guard.ts:allowed"),
+        (route, "Method:routes.ts:Other.ping"),
+        ("Function:routes.ts:createRoutes", route),
+        ("Function:consumer.ts:late", "Function:lib/a.ts:foo"),
+    ];
+    let check = |when: &str| {
+        for (from, to) in expected {
+            assert!(has_call(root, from, to), "{when}: {from} -> {to}");
+        }
+        assert!(
+            !has_call(root, "Function:consumer.ts:late", "Function:lib/z.ts:foo"),
+            "{when}: the wrong module is called"
+        );
+    };
+    analyze(root, "--force");
+    check("full analysis");
+    write(
+        root,
+        "guard.ts",
+        "export function allowed() { return 2; }\n",
+    );
+    write(root, "lib/a.ts", "export function foo() { return 2; }\n");
+    analyze(root, "--incremental");
+    assert_eq!(report(root)["parsed_files"], 2);
+    check("update");
+    let incremental = graph(root);
+    analyze(root, "--force");
+    assert!(incremental == graph(root), "the graphs differ");
+}

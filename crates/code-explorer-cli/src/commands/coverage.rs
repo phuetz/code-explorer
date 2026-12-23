@@ -14,6 +14,7 @@ pub fn run(
     json: bool,
     trace: bool,
     third_party_args: &super::third_party::ThirdPartyArgs,
+    storage: &code_explorer_core::storage::repo_manager::IndexStorage,
 ) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
@@ -21,7 +22,7 @@ pub fn run(
         std::env::current_dir()?
     };
 
-    let storage = code_explorer_core::storage::repo_manager::get_storage_paths(&repo_path);
+    let storage = storage.paths(&repo_path)?;
     let snap_path =
         code_explorer_db::snapshot::snapshot_path(std::path::Path::new(&storage.storage_path));
     if !snap_path.exists() {

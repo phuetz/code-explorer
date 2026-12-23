@@ -3,18 +3,19 @@
 use anyhow::Result;
 use colored::Colorize;
 
+use code_explorer_core::storage::repo_manager::IndexStorage;
 use code_explorer_db::inmemory::cypher::{self, GraphIndexes};
 use code_explorer_db::inmemory::fts::FtsIndex;
 use code_explorer_db::snapshot;
 
-pub async fn run(query: &str, repo: Option<&str>) -> Result<()> {
+pub async fn run(query: &str, repo: Option<&str>, storage: &IndexStorage) -> Result<()> {
     let repo_path = if let Some(p) = repo {
         std::path::PathBuf::from(p)
     } else {
         std::env::current_dir()?
     };
 
-    let snap_path = repo_path.join(".codeexplorer").join("graph.bin");
+    let snap_path = storage.paths(&repo_path)?.storage_path.join("graph.bin");
     if !snap_path.exists() {
         anyhow::bail!("No index found. Run 'code-explorer analyze' first.");
     }
