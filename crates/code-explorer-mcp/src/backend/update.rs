@@ -42,8 +42,12 @@ enum State {
         /// read them may be what that request is about.
         again: bool,
     },
-    /// Finished after every caller had been told to come back.
-    Unclaimed(Report),
+    /// Finished after every caller had been told to come back. The outcome
+    /// answers the next one, unless a file changed since `inputs` was taken.
+    Unclaimed {
+        outcome: Outcome,
+        inputs: Option<String>,
+    },
 }
 
 /// What changed, summed over the runs that served one request.
@@ -66,9 +70,9 @@ pub struct Target {
 }
 
 impl Report {
-    fn read(storage: &Path, elapsed: Duration) -> Result<Self, String> {
-        let raw = std::fs::read(storage.join("analyze.json"))
-            .map_err(|error| format!("the analysis left no report: {error}"))?;
+    fn read(path: &Path, elapsed: Duration) -> Result<Self, String> {
+        let raw =
+            std::fs::read(path).map_err(|error| format!("the analysis left no report: {error}"))?;
         let run: Value = serde_json::from_slice(&raw)
             .map_err(|error| format!("the report of the analysis is unreadable: {error}"))?;
         let count = |value: &Value| value.as_u64().unwrap_or_default();
@@ -183,6 +187,24 @@ impl IndexUpdates {
             repo,
             storage,
         } = target;
+        let unread = {
+            let mut indexes = self.lock();
+            match indexes.remove(&storage) {
+                Some(State::Unclaimed { outcome, inputs }) => Some((outcome, inputs)),
+                Some(running) => {
+                    indexes.insert(storage.clone(), running);
+                    None
+                }
+                None => None,
+            }
+        };
+        let mut earlier = None;
+        if let Some((outcome, inputs)) = unread {
+            if inputs.is_some() && inputs_stamp(&repo, &storage).await == inputs {
+                return outcome.map(|report| report.to_json(&name));
+            }
+            earlier = outcome.ok();
+        }
         let (since, mut outcome) = {
             let mut indexes = self.lock();
             if let Some(State::Running {
@@ -196,10 +218,6 @@ impl IndexUpdates {
                 *waiting += 1;
                 (*since, outcome.clone())
             } else {
-                let earlier = match indexes.remove(&storage) {
-                    Some(State::Unclaimed(report)) => Some(report),
-                    _ => None,
-                };
                 let (publish, outcome) = watch::channel(None);
                 let since = Instant::now();
                 indexes.insert(
@@ -257,86 +275,254 @@ impl IndexUpdates {
         earlier: Option<Report>,
         publish: watch::Sender<Option<Outcome>>,
     ) {
-        let mut report = earlier;
-        // A result nobody has read yet still answers when no file moved since.
-        let mut due = report.is_none() || sources_changed(&repo, &storage).await;
+        let mut outcome = earlier.map_or_else(|| Err(String::new()), Ok);
+        let mut inputs = inputs_stamp(&repo, &storage).await;
         loop {
-            if due {
-                match self.analyze(&repo, &storage).await {
-                    Ok(run) => report = Some(run.after(report.take())),
-                    Err(error) => {
-                        let mut indexes = self.lock();
-                        indexes.remove(&storage);
-                        publish.send_replace(Some(Err(error)));
+            outcome = match self.analyze(&repo, &storage).await {
+                Ok(run) => Ok(run.after(outcome.ok())),
+                Err(error) => Err(error),
+            };
+            // Files changed while the analysis ran only matter to a request
+            // that came in the meantime; without one, the next will see them.
+            loop {
+                let asked_again = match self.lock().get_mut(&storage) {
+                    Some(State::Running { again, .. }) => std::mem::take(again),
+                    _ => false,
+                };
+                if !asked_again {
+                    if self.finish(&storage, &outcome, &inputs, &publish) {
                         return;
                     }
+                    continue;
+                }
+                let now = inputs_stamp(&repo, &storage).await;
+                if now.is_none() || now != inputs {
+                    inputs = now;
+                    break;
                 }
             }
-            {
-                let mut indexes = self.lock();
-                match indexes.get_mut(&storage) {
-                    Some(State::Running { again, .. }) if *again => *again = false,
-                    state => {
-                        let unread = matches!(state, Some(State::Running { waiting: 0, .. }));
-                        indexes.remove(&storage);
-                        let report = report.unwrap_or_default();
-                        if unread {
-                            indexes.insert(storage, State::Unclaimed(report.clone()));
-                        }
-                        publish.send_replace(Some(Ok(report)));
-                        return;
-                    }
-                }
-            }
-            due = sources_changed(&repo, &storage).await;
         }
+    }
+
+    /// Give the outcome to those who wait, or keep it for the next request.
+    /// False when a request arrived since the caller last looked.
+    fn finish(
+        &self,
+        storage: &Path,
+        outcome: &Outcome,
+        inputs: &Option<String>,
+        publish: &watch::Sender<Option<Outcome>>,
+    ) -> bool {
+        let mut indexes = self.lock();
+        let unread = match indexes.get(storage) {
+            Some(State::Running { again: true, .. }) => return false,
+            Some(State::Running { waiting, .. }) => *waiting == 0,
+            _ => false,
+        };
+        indexes.remove(storage);
+        if unread {
+            indexes.insert(
+                storage.to_path_buf(),
+                State::Unclaimed {
+                    outcome: outcome.clone(),
+                    inputs: inputs.clone(),
+                },
+            );
+        }
+        publish.send_replace(Some(outcome.clone()));
+        true
     }
 
     async fn analyze(&self, repo: &Path, storage: &Path) -> Outcome {
         let start = Instant::now();
+        let files = RunFiles::new(storage);
         let mut command = tokio::process::Command::new(&self.program);
         command
             .arg("analyze")
             .arg(repo)
-            .args(["--incremental", "--saved-options"])
+            .args(["--incremental", "--saved-options", "--report-file"])
+            .arg(&files.report)
             .env_remove("CODE_EXPLORER_STORAGE_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+            .stderr(files.log()?);
         if let Some(root) = &self.storage_root {
             command.arg("--storage-dir").arg(root);
         }
         // A server started by an editor has no console: do not open one.
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        let output = command
-            .output()
+        let status = command
+            .status()
             .await
             .map_err(|error| format!("cannot start the analysis: {error}"))?;
-        if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
+        if !status.success() {
+            let said = std::fs::read(&files.log).unwrap_or_default();
+            let said = String::from_utf8_lossy(&said);
             let said = said.trim();
             let skipped = said.chars().count().saturating_sub(MAX_ERROR_CHARS);
             return Err(format!(
                 "the analysis failed ({}): {}",
-                output.status,
+                status,
                 said.chars().skip(skipped).collect::<String>()
             ));
         }
-        Report::read(storage, start.elapsed())
+        Report::read(&files.report, start.elapsed())
     }
 }
 
-/// Unknown counts as changed: one analysis too many costs only time.
-async fn sources_changed(repo: &Path, storage: &Path) -> bool {
+/// Where one analysis reports and complains. Files rather than pipes: it goes on
+/// after this server ended, and a write to a closed pipe would stop it.
+struct RunFiles {
+    report: PathBuf,
+    log: PathBuf,
+}
+
+impl RunFiles {
+    fn new(storage: &Path) -> Self {
+        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base = format!("update.tmp.{}.{run}", std::process::id());
+        Self {
+            report: storage.join(format!("{base}.json")),
+            log: storage.join(format!("{base}.log")),
+        }
+    }
+
+    fn log(&self) -> Result<Stdio, String> {
+        // A leftover of an earlier server with this process number, at most.
+        let _ = std::fs::remove_file(&self.report);
+        let _ = std::fs::remove_file(&self.log);
+        std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&self.log)
+            .map(Stdio::from)
+            .map_err(|error| format!("cannot write in the index folder: {error}"))
+    }
+}
+
+impl Drop for RunFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.report);
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
+async fn inputs_stamp(repo: &Path, storage: &Path) -> Option<String> {
     let (repo, storage) = (repo.to_path_buf(), storage.to_path_buf());
     tokio::task::spawn_blocking(move || {
-        code_explorer_ingest::freshness::indexed_sources_changed_in(
-            &repo,
-            &storage,
-            &mut Default::default(),
-        )
+        code_explorer_ingest::freshness::inputs_stamp(&repo, &storage)
     })
     .await
-    .unwrap_or(true)
+    .ok()
+    .flatten()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A repository, its index folder, and a program that stands for the
+    /// analysis: it notes that it ran, then obeys `script`.
+    struct Bench {
+        temp: tempfile::TempDir,
+        updates: IndexUpdates,
+    }
+
+    impl Bench {
+        fn new(script: &str) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            for folder in ["repo", "index"] {
+                std::fs::create_dir(temp.path().join(folder)).unwrap();
+            }
+            std::fs::write(temp.path().join("repo/a.ts"), "export const a = 1;\n").unwrap();
+            // What another program's analysis left there is not our result.
+            std::fs::write(
+                temp.path().join("index/analyze.json"),
+                r#"{"changes": {"added": 99, "modified": 99, "removed": 99}}"#,
+            )
+            .unwrap();
+            let program = temp.path().join("program");
+            let text = format!("#!/bin/sh\necho run >> \"$2/../runs\"\n{script}\n");
+            // Written by a child: this process then never holds a program open
+            // for writing while another test starts one.
+            let written = std::process::Command::new("sh")
+                .args(["-c", "printf '%s' \"$1\" > \"$0\" && chmod +x \"$0\""])
+                .arg(&program)
+                .arg(text)
+                .status()
+                .unwrap();
+            assert!(written.success());
+            Self {
+                updates: IndexUpdates::new(program, None),
+                temp,
+            }
+        }
+
+        async fn ask(&self, wait: Duration) -> Result<Value, String> {
+            let target = Target {
+                name: "repo".into(),
+                repo: self.temp.path().join("repo"),
+                storage: self.temp.path().join("index"),
+            };
+            self.updates.request(target, wait).await
+        }
+
+        /// Ask without waiting, then let the run end with nobody there.
+        async fn ask_and_leave(&self) {
+            let answer = self.ask(Duration::ZERO).await.unwrap();
+            assert_eq!(answer["status"], "running");
+            while !self
+                .updates
+                .lock()
+                .values()
+                .any(|state| matches!(state, State::Unclaimed { .. }))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        fn runs(&self) -> usize {
+            std::fs::read_to_string(self.temp.path().join("runs"))
+                .unwrap()
+                .lines()
+                .count()
+        }
+    }
+
+    const ONE_ADDED: &str = r#"printf '{"changes": {"added": 1, "modified": 0, "removed": 0}, "parsed_files": 1, "total_files": 1}' > "$6""#;
+    const LONG: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn an_unread_result_answers_until_a_file_changes() {
+        let bench = Bench::new(ONE_ADDED);
+        bench.ask_and_leave().await;
+        let answer = bench.ask(Duration::ZERO).await.unwrap();
+        assert_eq!(answer["status"], "up_to_date", "{answer}");
+        assert_eq!(answer["added"], 1, "{answer}");
+        assert_eq!(bench.runs(), 1);
+
+        bench.ask_and_leave().await;
+        std::fs::write(bench.temp.path().join("repo/tsconfig.json"), "{}").unwrap();
+        let answer = bench.ask(LONG).await.unwrap();
+        assert_eq!(answer["added"], 2, "{answer}");
+        assert_eq!(bench.runs(), 3);
+        let left: Vec<_> = std::fs::read_dir(bench.temp.path().join("index"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["analyze.json"]);
+    }
+
+    #[tokio::test]
+    async fn an_unread_failure_is_told_once() {
+        let bench = Bench::new("echo 'the disk is full' >&2; exit 3");
+        bench.ask_and_leave().await;
+        let error = bench.ask(Duration::ZERO).await.unwrap_err();
+        assert!(error.contains("the disk is full"), "{error}");
+        assert_eq!(bench.runs(), 1);
+        bench.ask(LONG).await.unwrap_err();
+        assert_eq!(bench.runs(), 2);
+    }
 }

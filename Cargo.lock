@@ -785,6 +785,7 @@ dependencies = [
  "code-explorer-search",
  "futures-util",
  "ignore",
+ "libc",
  "regex",
  "reqwest 0.12.28",
  "serde",

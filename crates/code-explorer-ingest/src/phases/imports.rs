@@ -1238,7 +1238,7 @@ fn push_unique(out: &mut Vec<String>, item: String) {
     }
 }
 
-fn discover_ts_config_paths(repo_path: &Path) -> Vec<PathBuf> {
+pub(crate) fn discover_ts_config_paths(repo_path: &Path) -> Vec<PathBuf> {
     let mut configs = Vec::new();
     let mut current = Some(repo_path);
     let mut depth = 0;

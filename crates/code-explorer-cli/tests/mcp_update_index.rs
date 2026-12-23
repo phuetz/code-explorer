@@ -73,13 +73,26 @@ impl Bench {
         }
     }
 
-    fn graph(&self) -> Vec<u8> {
-        let bucket = std::fs::read_dir(self.root.join("cache"))
+    fn storage(&self) -> PathBuf {
+        std::fs::read_dir(self.root.join("cache"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| path.is_dir())
+            .unwrap()
+            .join(".codeexplorer")
+    }
+
+    fn graph(&self) -> Vec<u8> {
+        std::fs::read(self.storage().join("graph.bin")).unwrap()
+    }
+
+    /// While the guard lives, an update of this index waits.
+    fn index_lock(&self) -> fd_lock::RwLock<std::fs::File> {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(self.storage().join("index.lock"))
             .unwrap();
-        std::fs::read(bucket.join(".codeexplorer/graph.bin")).unwrap()
+        fd_lock::RwLock::new(file)
     }
 }
 
@@ -276,7 +289,7 @@ fn an_unfinished_update_answers_in_time_and_gives_its_result_later() {
     // Other questions are answered in the meantime.
     let other = server.call("list_repos", json!({}));
     assert!(other["result"].is_object(), "{other}");
-    std::thread::sleep(std::time::Duration::from_secs(4));
+    // Finished or not by now, the update started above answers this call.
     let finished = server.update(json!({}));
     assert_eq!(finished["status"], "up_to_date", "{finished}");
     assert_eq!(counts(&finished), [1, 0, 0, 1], "{finished}");
@@ -333,4 +346,142 @@ fn a_network_server_never_offers_update_index() {
         .block_on(backend.call_tool("update_index", &json!({})))
         .unwrap_err();
     assert_eq!(refused.to_string(), "Unknown tool: update_index");
+}
+
+#[test]
+fn an_update_that_fails_after_the_answer_still_says_why() {
+    let bench = Bench::new();
+    bench.analyze(&[]);
+    let report = bench.storage().join("analyze.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    saved["max_files"] = json!(1);
+    std::fs::write(&report, saved.to_string()).unwrap();
+    let mut server = bench.server(&["--allow-update"]);
+    // An agent told to come back must not start the same failure for ever.
+    let error = (0..100).find_map(|_| {
+        let response = server.call("update_index", json!({"wait_seconds": 0}));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        response["error"]["message"].as_str().map(str::to_string)
+    });
+    let error = error.expect("the error never came back");
+    assert!(error.contains("max-files"), "{error}");
+}
+
+#[test]
+fn a_configuration_edited_during_an_update_is_not_forgotten() {
+    let bench = Bench::new();
+    bench.write("lib/pads.ts", "export function pad() {}\n");
+    bench.write(
+        "src/aliased.ts",
+        "import { pad } from '@/pads';\nexport function aliased() { return pad(); }\n",
+    );
+    bench.analyze(&[]);
+    let mut server = bench.server(&["--allow-update"]);
+    let callees = |server: &mut Server| {
+        server
+            .call(
+                "impact",
+                json!({"target": "aliased", "direction": "downstream"}),
+            )
+            .to_string()
+    };
+    assert!(!callees(&mut server).contains("lib/pads.ts"));
+    bench.write("src/other.ts", "export function other() {}\n");
+    let mut lock = bench.index_lock();
+    let guard = lock.write().unwrap();
+    assert_eq!(
+        server.update(json!({"wait_seconds": 0}))["status"],
+        "running"
+    );
+    drop(guard);
+    // Let that update read the old configuration before it changes.
+    while !String::from_utf8_lossy(&bench.graph()).contains("other") {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    bench.write(
+        "tsconfig.json",
+        "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"lib/*\"]}}}\n",
+    );
+    let update = server.update(json!({}));
+    assert_eq!(update["status"], "up_to_date", "{update}");
+    assert!(callees(&mut server).contains("lib/pads.ts"), "{update}");
+}
+
+/// Whether the server ends within a few seconds of `leave`.
+#[cfg(unix)]
+fn ends_after(server: Server, leave: impl FnOnce(&mut Server)) -> bool {
+    let mut server = server;
+    leave(&mut server);
+    for _ in 0..80 {
+        if server.child.try_wait().unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    server.child.kill().unwrap();
+    false
+}
+
+#[cfg(unix)]
+#[test]
+fn the_server_does_not_outlive_the_client_that_left() {
+    let bench = Bench::new();
+    bench.analyze(&[]);
+    bench.write("src/late.ts", "export function late() {}\n");
+    let mut lock = bench.index_lock();
+    let guard = lock.write().unwrap();
+    let start = || {
+        let mut server = bench.server(&["--allow-update"]);
+        server.send(1, "update_index", json!({"wait_seconds": 30}));
+        server.send(2, "list_repos", json!({}));
+        assert_eq!(server.receive()["id"], 2);
+        server
+    };
+    assert!(
+        ends_after(start(), |server| {
+            drop(server.input.take());
+            let closed = Command::new("true").stdout(Stdio::piped()).spawn().unwrap();
+            let mut closed = closed;
+            closed.wait().unwrap();
+            // Replacing the reader closes the pipe the server writes to.
+            server.output = BufReader::new(closed.stdout.take().unwrap());
+        }),
+        "the client is gone and the server still waits"
+    );
+    assert!(
+        ends_after(start(), |server| {
+            drop(server.input.take());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let status = Command::new("kill")
+                .args(["-INT", &server.child.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }),
+        "the server ignores an interruption while it waits"
+    );
+    drop(guard);
+    // The update itself was only waiting for the lock: it still takes place.
+    let updated = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        String::from_utf8_lossy(&bench.graph()).contains("late")
+    });
+    assert!(updated, "the update stopped with the server");
+}
+
+/// A script may write its requests, close the input and read the answers.
+#[test]
+fn a_client_that_only_closed_its_input_gets_its_answer() {
+    let bench = Bench::new();
+    bench.analyze(&[]);
+    bench.write("src/late.ts", "export function late() {}\n");
+    let mut lock = bench.index_lock();
+    let guard = lock.write().unwrap();
+    let mut server = bench.server(&["--allow-update"]);
+    server.send(1, "update_index", json!({}));
+    drop(server.input.take());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    drop(guard);
+    let update = answer(&server.receive());
+    assert_eq!(counts(&update), [1, 0, 0, 1], "{update}");
 }

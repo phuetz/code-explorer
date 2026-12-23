@@ -84,14 +84,49 @@ pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result
         }
     }
 
-    // The client sends nothing more but may still read: owe it no answer.
+    // The client sends nothing more, but a script that wrote its requests in one
+    // go still reads: give it the answers it is waiting for. Stop as soon as
+    // nobody can read them; the analysis itself goes on without this server.
     drop(background);
-    while let Some(response) = finished.recv().await {
+    let mut listening = tokio::time::interval(std::time::Duration::from_millis(250));
+    loop {
+        let response = tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = listening.tick() => {
+                if output_is_closed() {
+                    break;
+                }
+                continue;
+            }
+            response = finished.recv() => response,
+        };
+        let Some(response) = response else {
+            break;
+        };
         if transport.send_message(&serialize(&response)).await.is_err() {
             break;
         }
     }
     Ok(())
+}
+
+/// Whether the reader of the standard output is gone.
+#[cfg(unix)]
+fn output_is_closed() -> bool {
+    let mut output = libc::pollfd {
+        fd: libc::STDOUT_FILENO,
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: one valid descriptor entry, and no wait.
+    let ready = unsafe { libc::poll(&mut output, 1, 0) };
+    ready > 0 && output.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+}
+
+/// Not known here: the server then ends with the wait of the last request.
+#[cfg(not(unix))]
+fn output_is_closed() -> bool {
+    false
 }
 
 fn serialize(response: &JsonRpcResponse) -> String {
