@@ -790,6 +790,34 @@ pub fn is_essential_tool(name: &str) -> bool {
     )
 }
 
+/// The tool that writes an index. It is kept apart from [`tool_definitions`],
+/// from which chats and network servers choose what they offer: only a backend
+/// that was given the means to run an analysis publishes it.
+pub fn update_index_definition() -> Value {
+    use crate::backend::update::{DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS};
+    json!({
+        "name": "update_index",
+        "description": "Bring an indexed repository up to date after files were edited, added, moved or deleted. Only changed files are parsed again; the other tools then answer from the new graph. Returns the counts, or status=running when the update outlasts wait_seconds: call again to get the result.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {
+                    "type": "string",
+                    "description": "Registered repository name or path; defaults to launch directory."
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_WAIT_SECONDS,
+                    "default": DEFAULT_WAIT_SECONDS,
+                    "description": "Answer after this delay even if the update is still running."
+                }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
 pub fn tool_enabled(name: &str, sfd_tools: bool, all_tools: bool) -> bool {
     if is_sfd_tool(name) {
         sfd_tools

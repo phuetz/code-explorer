@@ -31,54 +31,41 @@ pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result
         // Continue anyway - some tools may still work
     }
 
-    let mut transport = StdioTransport::new();
-
     info!("Code Explorer MCP server starting on stdio");
 
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                info!("Received ctrl+c, shutting down MCP server");
+    // Messages are read in their own task: waiting for the next one while an
+    // answer is being sent must not lose a message read halfway.
+    let (incoming, mut messages) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        let mut transport = StdioTransport::new();
+        loop {
+            let message = transport.read_message().await;
+            let last = !matches!(message, Ok(Some(_)));
+            if incoming.send((message, transport.framing())).await.is_err() || last {
                 break;
             }
-            message = transport.read_message() => {
+        }
+    });
+    let mut transport = StdioTransport::new();
+    // `update_index` can take minutes. It answers here when it is done, and
+    // the requests received in the meantime are served without waiting for it.
+    let (background, mut finished) = tokio::sync::mpsc::unbounded_channel::<JsonRpcResponse>();
+
+    loop {
+        let response = tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                info!("Received ctrl+c, shutting down MCP server");
+                return Ok(());
+            }
+            Some(response) = finished.recv() => Some(response),
+            message = messages.recv() => {
+                let Some((message, framing)) = message else {
+                    break;
+                };
+                transport.use_framing(framing);
                 match message {
-                    Ok(Some(raw)) => {
-                        // Try to parse as a request
-                        match serde_json::from_str::<JsonRpcRequest>(&raw) {
-                            Ok(request) => {
-                                let response = handle_request(&request, &mut backend).await;
-                                let response_json = serde_json::to_string(&response)
-                                    // Fallback must include "id":null to remain a valid
-                                    // JSON-RPC 2.0 response object — strict clients drop
-                                    // responses that omit it.
-                                    .unwrap_or_else(|_| r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Serialization error"}}"#.to_string());
-                                if let Err(e) = transport.send_message(&response_json).await {
-                                    error!("Failed to send response: {e}");
-                                    break;
-                                }
-                            }
-                            Err(e) => {
-                                // Check if it's a notification (no id field)
-                                if let Ok(notif) = serde_json::from_str::<crate::jsonrpc::JsonRpcNotification>(&raw) {
-                                    // Notifications don't require a response
-                                    info!("Received notification: {}", notif.method);
-                                } else {
-                                    // Parse error
-                                    let error_resp = JsonRpcResponse::error(
-                                        Value::Null,
-                                        -32700,
-                                        format!("Parse error: {e}"),
-                                        None,
-                                    );
-                                    let response_json = serde_json::to_string(&error_resp).unwrap_or_default();
-                                    let _ = transport.send_message(&response_json).await;
-                                }
-                            }
-                        }
-                    }
+                    Ok(Some(raw)) => respond(&raw, &mut backend, &background).await,
                     Ok(None) => {
-                        // EOF - stdin closed
                         info!("Stdin closed, shutting down MCP server");
                         break;
                     }
@@ -88,10 +75,87 @@ pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result
                     }
                 }
             }
+        };
+        if let Some(response) = response {
+            if let Err(e) = transport.send_message(&serialize(&response)).await {
+                error!("Failed to send response: {e}");
+                return Ok(());
+            }
         }
     }
 
+    // The client sends nothing more but may still read: owe it no answer.
+    drop(background);
+    while let Some(response) = finished.recv().await {
+        if transport.send_message(&serialize(&response)).await.is_err() {
+            break;
+        }
+    }
     Ok(())
+}
+
+fn serialize(response: &JsonRpcResponse) -> String {
+    // Fallback must include "id":null to remain a valid JSON-RPC 2.0 response
+    // object — strict clients drop responses that omit it.
+    serde_json::to_string(response).unwrap_or_else(|_| {
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Serialization error"}}"#
+            .to_string()
+    })
+}
+
+/// Answer one message, or nothing for a notification and for a request whose
+/// answer will come through `background`.
+async fn respond(
+    raw: &str,
+    backend: &mut LocalBackend,
+    background: &tokio::sync::mpsc::UnboundedSender<JsonRpcResponse>,
+) -> Option<JsonRpcResponse> {
+    match serde_json::from_str::<JsonRpcRequest>(raw) {
+        Ok(request) => {
+            if request.method == "tools/call"
+                && request.params["name"]
+                    .as_str()
+                    .is_some_and(|name| backend.is_index_update(name))
+            {
+                let work = match backend.start_index_update(&request.params["arguments"]) {
+                    Ok(work) => work,
+                    Err(error) => return Some(tool_error(request.id, &error)),
+                };
+                let background = background.clone();
+                tokio::spawn(async move {
+                    let response = match work.await {
+                        Ok(result) => JsonRpcResponse::success(request.id, result),
+                        Err(error) => tool_error(request.id, &error),
+                    };
+                    let _ = background.send(response);
+                });
+                return None;
+            }
+            Some(handle_request(&request, backend).await)
+        }
+        Err(e) => {
+            // Check if it's a notification (no id field)
+            if let Ok(notif) = serde_json::from_str::<crate::jsonrpc::JsonRpcNotification>(raw) {
+                info!("Received notification: {}", notif.method);
+                return None;
+            }
+            Some(JsonRpcResponse::error(
+                Value::Null,
+                -32700,
+                format!("Parse error: {e}"),
+                None,
+            ))
+        }
+    }
+}
+
+fn tool_error(id: Value, error: &crate::error::McpError) -> JsonRpcResponse {
+    JsonRpcResponse::error(
+        id,
+        error.error_code(),
+        error.to_string(),
+        Some(error.error_data()),
+    )
 }
 
 /// Handle a single JSON-RPC request and return a response.
@@ -127,12 +191,9 @@ pub async fn handle_request(
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if !backend.mcp_tool_allowed(tool_name) {
-                let error = crate::error::McpError::UnknownTool(tool_name.to_string());
-                return JsonRpcResponse::error(
+                return tool_error(
                     id,
-                    error.error_code(),
-                    error.to_string(),
-                    Some(error.error_data()),
+                    &crate::error::McpError::UnknownTool(tool_name.to_string()),
                 );
             }
             let arguments = request
@@ -143,9 +204,7 @@ pub async fn handle_request(
 
             match backend.call_tool(tool_name, &arguments).await {
                 Ok(result) => JsonRpcResponse::success(id, result),
-                Err(e) => {
-                    JsonRpcResponse::error(id, e.error_code(), e.to_string(), Some(e.error_data()))
-                }
+                Err(e) => tool_error(id, &e),
             }
         }
         "resources/list" => JsonRpcResponse::success(id, resources::resource_definitions()),

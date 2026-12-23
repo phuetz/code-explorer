@@ -177,6 +177,11 @@ impl StdioTransport {
         Ok(())
     }
 
+    /// Write the way the other end was found to talk.
+    pub(crate) fn use_framing(&mut self, framing: Option<StdioFraming>) {
+        self.framing = framing;
+    }
+
     /// Get the detected framing mode.
     pub fn framing(&self) -> Option<StdioFraming> {
         self.framing

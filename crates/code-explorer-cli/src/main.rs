@@ -116,6 +116,9 @@ enum Commands {
         /// Expose the full MCP catalog instead of the eight essential tools
         #[arg(long)]
         all_tools: bool,
+        /// Add `update_index`, which updates the index of a registered repository on request
+        #[arg(long)]
+        allow_update: bool,
     },
     /// Authenticate with ChatGPT (Codex OAuth) so the chat can use your
     /// ChatGPT Pro / Plus subscription instead of a separate API key.
@@ -837,7 +840,17 @@ async fn async_main() -> anyhow::Result<()> {
             repo,
             sfd_tools,
             all_tools,
-        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools, storage.resolve()?).await,
+            allow_update,
+        } => {
+            commands::mcp::run(
+                repo.as_deref(),
+                sfd_tools,
+                all_tools,
+                allow_update,
+                storage.resolve()?,
+            )
+            .await
+        }
         Commands::Login => match auth::login().await {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("login failed: {e}")),

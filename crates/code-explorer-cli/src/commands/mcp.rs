@@ -8,12 +8,16 @@ pub async fn run(
     repo: Option<&str>,
     sfd_tools: bool,
     all_tools: bool,
+    allow_update: bool,
     storage: IndexStorage,
 ) -> anyhow::Result<()> {
     storage.check_registry()?;
     let mut backend = LocalBackend::with_index_storage(storage)
         .with_sfd_tools(sfd_tools)
         .with_all_tools(all_tools);
+    if allow_update {
+        backend = backend.with_index_updates(own_program()?);
+    }
     if let Some(repo) = repo {
         backend.init()?;
         let entry = backend.resolve_repo(Some(repo))?;
@@ -23,4 +27,18 @@ pub async fn run(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(())
+}
+
+/// The program running now. On Linux this name keeps working, and keeps
+/// meaning this very build, after an upgrade replaced the file: a newer build
+/// would not reuse the parse cache of this one.
+fn own_program() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let running = std::path::PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+        if running.exists() {
+            return Ok(running);
+        }
+    }
+    std::env::current_exe()
 }

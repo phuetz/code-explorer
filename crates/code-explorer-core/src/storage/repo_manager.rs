@@ -145,6 +145,11 @@ impl IndexStorage {
         self.external_root.is_some()
     }
 
+    /// The root given with `--storage-dir`, to hand over to a child process.
+    pub fn external_root(&self) -> Option<&Path> {
+        self.external_root.as_deref()
+    }
+
     pub fn paths(&self, repo_path: &Path) -> io::Result<StoragePaths> {
         let Some(root) = &self.external_root else {
             return Ok(get_storage_paths(repo_path));
