@@ -1421,6 +1421,7 @@ pub(super) fn post_parse_script(
     extract_dynamic_import_factory_bindings(root, file, lang, extracted);
     extract_imported_call_result_bindings(root, file, lang, extracted);
     extract_namespace_import_member_bindings(root, file, lang, extracted);
+    super::dynamic_receivers::bind_dynamic_import_receivers(root, file, lang, extracted);
     extract_jsx_component_calls(root, file, file_node_id, extracted);
     process_script_default_exports(root, file, lang, file_node_id, nodes, relationships);
 }

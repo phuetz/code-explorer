@@ -3110,6 +3110,11 @@ fn collect_ts_external_namespace_destructured_names(
         }
     }
 
+    // Names taken from a computed `import(path)` must not be guessed globally.
+    if let Some(pattern) = computed_import_pattern(node, content) {
+        add_ts_binding_names_from_pattern(file_path, pattern, content, names_by_file);
+    }
+
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         collect_ts_external_namespace_destructured_names(
@@ -3120,6 +3125,47 @@ fn collect_ts_external_namespace_destructured_names(
             names_by_file,
         );
     }
+}
+
+/// The object pattern of `const {..} = await import(path)` or
+/// `import(path).then(({..}) => ..)` when `path` is not a string literal.
+fn computed_import_pattern<'tree>(node: Node<'tree>, content: &[u8]) -> Option<Node<'tree>> {
+    fn is_computed_import(mut node: Node) -> bool {
+        while matches!(node.kind(), "await_expression" | "parenthesized_expression") {
+            let Some(child) = node.named_child(0) else {
+                return false;
+            };
+            node = child;
+        }
+        node.kind() == "call_expression"
+            && node
+                .child_by_field_name("function")
+                .is_some_and(|function| function.kind() == "import")
+            && node
+                .child_by_field_name("arguments")
+                .and_then(|arguments| arguments.named_child(0))
+                .is_some_and(|argument| argument.kind() != "string")
+    }
+
+    let pattern = match node.kind() {
+        "variable_declarator" => is_computed_import(node.child_by_field_name("value")?)
+            .then(|| node.child_by_field_name("name"))??,
+        "call_expression" => {
+            let function = node.child_by_field_name("function")?;
+            if function.child_by_field_name("property")?.utf8_text(content) != Ok("then")
+                || !is_computed_import(function.child_by_field_name("object")?)
+            {
+                return None;
+            }
+            let callback = node.child_by_field_name("arguments")?.named_child(0)?;
+            let parameter = callback.child_by_field_name("parameters")?.named_child(0)?;
+            parameter
+                .child_by_field_name("pattern")
+                .unwrap_or(parameter)
+        }
+        _ => return None,
+    };
+    (pattern.kind() == "object_pattern").then_some(pattern)
 }
 
 fn contains_external_dynamic_import(node: Node, content: &[u8]) -> bool {

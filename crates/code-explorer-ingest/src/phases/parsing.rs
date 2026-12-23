@@ -20,6 +20,7 @@ pub(crate) mod cobol;
 pub mod context_source;
 mod cpp;
 mod csharp;
+mod dynamic_receivers;
 mod fortran;
 mod go;
 mod kotlin;
