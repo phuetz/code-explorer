@@ -1267,3 +1267,32 @@ pub mod mocks;
         .collect();
     assert_eq!(calls, ["live"]);
 }
+
+#[tokio::test]
+async fn cross_package_nested_test_conditions() {
+    let (_, graph) = analyze_files(
+        "nested_conditions",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+#[cfg(any(all(test, unix), all(test, windows)))] pub fn helper() {}
+#[cfg(any(test, unix))] pub fn live() {}
+#[cfg(all(unix, any(test, windows)))] pub fn mixed() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                "fn call() { units::helper(); units::live(); units::mixed(); }",
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    calls.sort();
+    assert_eq!(calls, ["live", "mixed"]);
+}

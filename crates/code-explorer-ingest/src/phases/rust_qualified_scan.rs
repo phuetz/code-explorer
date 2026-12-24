@@ -888,10 +888,14 @@ pub(super) fn rattle_uses(content: &str) -> Vec<super::UseAt> {
 }
 
 // Keep Rust's general cfg classification unchanged. For Rattle exports,
-// a single required test predicate suffices, even with platform conditions.
+// all needs one test-only operand, any needs every alternative to require test.
 fn requires_test(pred: &str) -> bool {
     if let Some(inner) = stripped_call(pred, "all") {
         return split_cfg_args(inner).into_iter().any(requires_test);
+    }
+    if let Some(inner) = stripped_call(pred, "any") {
+        let parts = split_cfg_args(inner);
+        return !parts.is_empty() && parts.into_iter().all(requires_test);
     }
     classify_pred(pred) == CfgKind::Test
 }
