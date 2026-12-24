@@ -720,6 +720,12 @@ struct Alias {
     module: Option<usize>,
 }
 
+#[derive(Default)]
+struct LookupVisits {
+    reexports: HashSet<(String, String)>,
+    targets: HashSet<String>,
+}
+
 #[derive(Debug, Clone)]
 struct PubUse {
     exported: String,
@@ -744,7 +750,7 @@ enum FactoryBinding<'a> {
 
 #[derive(Debug, Clone)]
 struct FileFacts {
-    rattle_exports: HashSet<String>,
+    rattle_exports: scan::RattleExports,
     // Includes external imports and globs which have no indexed location.
     factory_imports: Vec<FactoryImport>,
     aliases: Vec<Alias>,
@@ -897,14 +903,7 @@ impl RustWorkspace {
             };
         }
         if !locs.is_empty() {
-            let targets = self.lookup_locs(
-                from_file,
-                &locs,
-                called_name,
-                symbols,
-                0,
-                &mut HashSet::new(),
-            );
+            let targets = self.lookup_locs(from_file, &locs, called_name, symbols);
             return decision_of(&targets, qualifier, called_name, "rust-path");
         }
         if let Some(decision) = self.resolve_type_call(
@@ -953,14 +952,7 @@ impl RustWorkspace {
         let mut seen_ids = HashSet::new();
         for import in imports {
             let locations: Vec<Loc> = import.modules.iter().cloned().map(Loc::File).collect();
-            for target in self.lookup_locs(
-                from_file,
-                &locations,
-                &import.type_name,
-                symbols,
-                0,
-                &mut HashSet::new(),
-            ) {
+            for target in self.lookup_locs(from_file, &locations, &import.type_name, symbols) {
                 if seen_ids.insert(target.node_id.clone()) {
                     targets.push(target);
                 }
@@ -994,7 +986,7 @@ impl RustWorkspace {
                 return local;
             }
         }
-        let targets = self.methods_named(&files, &name, called_name, symbols);
+        let targets = self.methods_named(from_file, &files, &name, called_name, symbols);
         decision_of(&targets, type_name, called_name, "rust-receiver-type")
     }
 
@@ -1088,7 +1080,7 @@ impl RustWorkspace {
             if files.is_empty() {
                 return None;
             }
-            let targets = self.methods_named(&files, &type_name, called_name, symbols);
+            let targets = self.methods_named(from_file, &files, &type_name, called_name, symbols);
             if targets.is_empty() {
                 return None;
             }
@@ -1107,7 +1099,7 @@ impl RustWorkspace {
                     }
                 }
             }
-            let targets = self.methods_of_names(&files, &names, called_name, symbols);
+            let targets = self.methods_of_names(from_file, &files, &names, called_name, symbols);
             if targets.is_empty() {
                 return None;
             }
@@ -1134,7 +1126,7 @@ impl RustWorkspace {
                 }
             }
         }
-        let targets = self.methods_of_names(&files, &names, called_name, symbols);
+        let targets = self.methods_of_names(from_file, &files, &names, called_name, symbols);
         if targets.is_empty() {
             return None;
         }
@@ -1175,17 +1167,23 @@ impl RustWorkspace {
 
     fn methods_named(
         &self,
+        from_file: &str,
         files: &[String],
         type_name: &str,
         method: &str,
         symbols: &SymbolTable,
     ) -> Vec<Arc<SymbolDefinition>> {
-        self.methods_of_names(files, &[type_name.to_string()], method, symbols)
+        self.methods_of_names(from_file, files, &[type_name.to_string()], method, symbols)
     }
 
     /// A `use` may name a module that only `pub use`s the type. Follow those
     /// re-exports (bounded) before deciding the type has no method.
-    fn expand_type_files(&self, files: &[String], type_names: &[String]) -> Vec<String> {
+    fn expand_type_files(
+        &self,
+        from_file: &str,
+        files: &[String],
+        type_names: &[String],
+    ) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut queue: Vec<String> = files.to_vec();
@@ -1193,7 +1191,7 @@ impl RustWorkspace {
         while !queue.is_empty() && depth <= PUB_USE_MAX_DEPTH {
             let batch = std::mem::take(&mut queue);
             for file in batch {
-                if !seen.insert(file.clone()) {
+                if !seen.insert(file.clone()) || !self.visible_module(from_file, &file) {
                     continue;
                 }
                 let follow = self.facts_of(&file).map(|facts| {
@@ -1231,12 +1229,13 @@ impl RustWorkspace {
 
     fn methods_of_names(
         &self,
+        from_file: &str,
         files: &[String],
         type_names: &[String],
         method: &str,
         symbols: &SymbolTable,
     ) -> Vec<Arc<SymbolDefinition>> {
-        let files = self.expand_type_files(files, type_names);
+        let files = self.expand_type_files(from_file, files, type_names);
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for file in &files {
@@ -1255,7 +1254,13 @@ impl RustWorkspace {
         out.retain(|def| {
             !def.file_path.ends_with(".rt")
                 || type_names.iter().any(|name| {
-                    def.node_id == format!("Function:{}:{name}.{method}", def.file_path)
+                    let member = format!("{name}.{method}");
+                    def.node_id == format!("Function:{}:{member}", def.file_path)
+                        && (!cross_package(from_file, &def.file_path)
+                            || self.facts_of(&def.file_path).is_some_and(|facts| {
+                                facts.rattle_exports.types.contains(name)
+                                    && facts.rattle_exports.methods.contains(&member)
+                            }))
                 })
         });
         out
@@ -1301,7 +1306,7 @@ impl RustWorkspace {
 
     fn build_facts(&self, from_file: &str, content: &str) -> FileFacts {
         self.facts_builds.fetch_add(1, Ordering::SeqCst);
-        let mut rattle_exports = HashSet::new();
+        let mut rattle_exports = scan::RattleExports::default();
         let (mut inline_mods, impls, blocks) = scan::scan_items(
             content,
             from_file.ends_with(".rt").then_some(&mut rattle_exports),
@@ -1341,7 +1346,9 @@ impl RustWorkspace {
                     module,
                 });
                 let item = last_segment(&path).to_string();
-                if stmt.is_pub {
+                if stmt.is_pub
+                    && (!from_file.ends_with(".rt") || (module.is_none() && block.is_none()))
+                {
                     if item == "*" {
                         let module_path = path.trim_end_matches("::*").trim_end_matches("::");
                         if !module_path.is_empty() {
@@ -1629,19 +1636,61 @@ impl RustWorkspace {
         (out, ambiguous)
     }
 
+    // A filename alone is insufficient evidence of visibility. Verify each
+    // declaration back to lib.rt, including intermediates of a re-export.
+    fn visible_module(&self, caller: &str, file: &str) -> bool {
+        if !cross_package(caller, file) {
+            return true;
+        }
+        let Some((package, relative)) = file.rsplit_once("/src/") else {
+            return false;
+        };
+        let mut parent = format!("{package}/src/lib.rt");
+        if file == parent {
+            return true;
+        }
+        let Some(stem) = relative
+            .strip_suffix("/mod.rt")
+            .or_else(|| relative.strip_suffix(".rt"))
+        else {
+            return false;
+        };
+        for name in stem.split('/') {
+            let Some(decls) = self.mod_decls_of(&parent) else {
+                return false;
+            };
+            let mut matching = decls.iter().filter(|d| !d.nested && d.name == name);
+            let Some(decl) = matching.next() else {
+                return false;
+            };
+            if matching.next().is_some()
+                || !decl.public
+                || decl.cfg != CfgKind::Always
+                || decl.path.is_some()
+            {
+                return false;
+            }
+            let children = self.default_children(&parent, name);
+            let [child] = children.as_slice() else {
+                return false;
+            };
+            parent.clone_from(child);
+        }
+        parent == file
+    }
+
     fn lookup_locs(
         &self,
         from_file: &str,
         locs: &[Loc],
         called_name: &str,
         symbols: &SymbolTable,
-        depth: usize,
-        seen: &mut HashSet<(String, String)>,
     ) -> Vec<Arc<SymbolDefinition>> {
         let mut out = Vec::new();
-        let mut ids = HashSet::new();
+        let mut visits = LookupVisits::default();
         for loc in locs {
             match loc {
+                Loc::Inline { file, .. } if cross_package(from_file, file) => continue,
                 Loc::Inline { file, index } => {
                     let listed = self.facts.borrow().get(file).is_some_and(|f| {
                         f.inline_mods
@@ -1649,36 +1698,47 @@ impl RustWorkspace {
                             .is_some_and(|m| m.functions.iter().any(|n| n == called_name))
                     });
                     if listed {
-                        push_module_functions(symbols, file, called_name, &mut out, &mut ids);
+                        push_module_functions(
+                            symbols,
+                            file,
+                            called_name,
+                            &mut out,
+                            &mut visits.targets,
+                        );
                     }
                 }
                 Loc::File(file) => {
+                    if !self.visible_module(from_file, file) {
+                        continue;
+                    }
                     let before = out.len();
-                    push_module_functions(symbols, file, called_name, &mut out, &mut ids);
+                    push_module_functions(
+                        symbols,
+                        file,
+                        called_name,
+                        &mut out,
+                        &mut visits.targets,
+                    );
                     if out.len() == before {
                         out.extend(self.follow_pub_use(
+                            from_file,
                             file,
                             called_name,
                             symbols,
-                            depth,
-                            seen,
-                            &mut ids,
+                            0,
+                            &mut visits,
                         ));
                     }
                 }
             }
         }
         if from_file.ends_with(".rt") {
-            fn package(file: &str) -> Option<&str> {
-                file.rsplit_once("/src/").map(|(dir, _)| dir)
-            }
-            let caller = package(from_file);
             out.retain(|def| {
-                package(&def.file_path) == caller
+                !cross_package(from_file, &def.file_path)
                     || self.facts_of(&def.file_path).is_some_and(|facts| {
                         def.node_id
                             .rsplit_once(':')
-                            .is_some_and(|(_, name)| facts.rattle_exports.contains(name))
+                            .is_some_and(|(_, name)| facts.rattle_exports.functions.contains(name))
                     })
             });
         }
@@ -1687,14 +1747,18 @@ impl RustWorkspace {
 
     fn follow_pub_use(
         &self,
+        from_file: &str,
         file: &str,
         called_name: &str,
         symbols: &SymbolTable,
         depth: usize,
-        seen: &mut HashSet<(String, String)>,
-        ids: &mut HashSet<String>,
+        visits: &mut LookupVisits,
     ) -> Vec<Arc<SymbolDefinition>> {
-        if depth >= PUB_USE_MAX_DEPTH || !seen.insert((file.to_string(), called_name.to_string())) {
+        if depth >= PUB_USE_MAX_DEPTH
+            || !visits
+                .reexports
+                .insert((file.to_string(), called_name.to_string()))
+        {
             return Vec::new();
         }
         let Some(facts) = self.facts_of(file) else {
@@ -1723,16 +1787,19 @@ impl RustWorkspace {
                 continue;
             }
             for loc in loc_files(&locs) {
+                if !self.visible_module(from_file, &loc) {
+                    continue;
+                }
                 let before = out.len();
-                push_module_functions(symbols, &loc, item, &mut out, ids);
+                push_module_functions(symbols, &loc, item, &mut out, &mut visits.targets);
                 if out.len() == before && item == called_name {
                     out.extend(self.follow_pub_use(
+                        from_file,
                         &loc,
                         called_name,
                         symbols,
                         depth + 1,
-                        seen,
-                        ids,
+                        visits,
                     ));
                 }
             }
@@ -2084,6 +2151,13 @@ fn self_loc(from_file: &str, mods: &[InlineMod], byte: Option<usize>) -> Loc {
 fn inline_child(mods: &[InlineMod], parent: Option<usize>, name: &str) -> Option<usize> {
     mods.iter()
         .position(|m| m.parent == parent && m.name == name)
+}
+
+fn cross_package(caller: &str, target: &str) -> bool {
+    fn package(file: &str) -> Option<&str> {
+        file.rsplit_once("/src/").map(|(dir, _)| dir)
+    }
+    caller.ends_with(".rt") && package(caller) != package(target)
 }
 
 fn loc_files(locs: &[Loc]) -> Vec<String> {

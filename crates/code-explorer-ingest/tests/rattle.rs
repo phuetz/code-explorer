@@ -1026,3 +1026,116 @@ fn alias_ok() { u::stamp(); }
         ]
     );
 }
+
+#[tokio::test]
+async fn cross_package_visibility() {
+    let (_, graph) = analyze_files(
+        "visibility",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub struct Weight;
+impl Weight { fn new() -> Self { Weight } pub fn visible() {} }
+struct Hidden;
+impl Hidden { pub fn new() -> Self { Hidden } }
+mod internal;
+pub mod api;
+pub(crate) mod restricted;
+pub use internal::leak;
+pub(crate) use api::inside;
+pub use api::outside;
+"#,
+            ),
+            (
+                "crates/units/src/internal.rt",
+                "pub fn secret() {} pub fn leak() {}",
+            ),
+            (
+                "crates/units/src/restricted.rt",
+                "pub fn restricted_fn() {}",
+            ),
+            ("crates/units/src/unknown.rt", "pub fn uncertain() {}"),
+            (
+                "crates/units/src/api.rt",
+                "pub mod nested; pub fn inside() {} pub fn outside() {}",
+            ),
+            ("crates/units/src/api/nested.rt", "pub fn ok() {}"),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::Weight;
+use units::Hidden;
+fn method() { Weight::new(); }
+fn receiver() { let w: Weight; w.new(); }
+fn private_type() { Hidden::new(); }
+fn qualified() { units::Hidden::new(); }
+fn private_module() { units::internal::secret(); }
+fn restricted_module() { units::restricted::restricted_fn(); }
+fn missing_module() { units::unknown::uncertain(); }
+fn private_path() { units::leak(); }
+fn restricted_use() { units::inside(); }
+fn valid() { units::outside(); Weight::visible(); units::api::nested::ok(); }
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.as_str(),
+            )
+        })
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("valid", "Function:crates/units/src/api.rt:outside"),
+            ("valid", "Function:crates/units/src/api/nested.rt:ok"),
+            ("valid", "Function:crates/units/src/lib.rt:Weight.visible")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cross_package_modifiers() {
+    let (_, graph) = analyze_files(
+        "modifiers",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub async fn later() {}
+pub unsafe fn raw() {}
+pub const fn constant() {}
+pub extern "C" fn foreign() {}
+pub(crate) fn local() {}
+pub(super) fn parent() {}
+pub(in crate::units) fn restricted() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+fn call() {
+    units::later(); units::raw(); units::constant(); units::foreign();
+    units::local(); units::parent(); units::restricted();
+}
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    calls.sort();
+    assert_eq!(calls, ["constant", "foreign", "later", "raw"]);
+}

@@ -58,9 +58,29 @@ pub(super) struct CodeSpan {
     pub end: usize,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct RattleExports {
+    pub functions: std::collections::HashSet<String>,
+    pub types: std::collections::HashSet<String>,
+    pub methods: std::collections::HashSet<String>,
+}
+
+// The lexer skips ABI strings and comments. Restricted visibility leaves
+// another identifier (crate, super, …) between pub and the item.
+fn public_fn(tokens: &[Tok], mut i: usize) -> bool {
+    while i > 0 {
+        i -= 1;
+        match ident_at(tokens, i) {
+            Some("async" | "const" | "unsafe" | "extern") => continue,
+            other => return other == Some("pub"),
+        }
+    }
+    false
+}
+
 pub(super) fn scan_items(
     content: &str,
-    mut rattle_exports: Option<&mut std::collections::HashSet<String>>,
+    mut rattle_exports: Option<&mut RattleExports>,
 ) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<CodeSpan>) {
     let tokens = tokenize(content);
     let mut mods: Vec<InlineMod> = Vec::new();
@@ -165,13 +185,13 @@ pub(super) fn scan_items(
             }
         } else if name == "fn" && (in_mod || in_impl) {
             if let Some((name_at, fname)) = next_ident(&tokens, i + 1) {
+                let top_level = stack.len() == 2;
                 match stack.last_mut() {
-                    // Only plain top-level `pub fn` is evidence for a package import.
-                    Some(Frame::Mod { index: None })
-                        if i > 0 && ident_at(&tokens, i - 1) == Some("pub") =>
-                    {
+                    Some(Frame::Mod { index: None }) => {
                         if let Some(exports) = rattle_exports.as_mut() {
-                            exports.insert(fname);
+                            if public_fn(&tokens, i) {
+                                exports.functions.insert(fname);
+                            }
                         }
                     }
                     Some(Frame::Mod { index: Some(idx) }) => {
@@ -181,6 +201,11 @@ pub(super) fn scan_items(
                     }
                     Some(Frame::Impl { index }) => {
                         if let Some(b) = impls.get_mut(*index) {
+                            if let Some(exports) = rattle_exports.as_mut() {
+                                if top_level && public_fn(&tokens, i) {
+                                    exports.methods.insert(format!("{}.{fname}", b.owner_type));
+                                }
+                            }
                             b.methods.push(fname);
                         }
                     }
@@ -199,6 +224,11 @@ pub(super) fn scan_items(
             }
         } else if matches!(name, "struct" | "enum" | "trait" | "type" | "union") && in_mod {
             if let Some((_, item)) = next_ident(&tokens, i + 1) {
+                if stack.len() == 1 && i > 0 && ident_at(&tokens, i - 1) == Some("pub") {
+                    if let Some(exports) = rattle_exports.as_mut() {
+                        exports.types.insert(item.clone());
+                    }
+                }
                 if let Some(Frame::Mod { index: Some(idx) }) = stack.last() {
                     if let Some(m) = mods.get_mut(*idx) {
                         m.items.push(item);
@@ -246,6 +276,7 @@ pub(super) enum CallMode {
 /// `mod name;` (point-virgule, pas un corps inline), avec son `#[path]` et son `#[cfg]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ModDecl {
+    pub public: bool,
     pub name: String,
     /// Vrai si la déclaration est dans un `mod parent { … }`.
     pub nested: bool,
@@ -268,6 +299,7 @@ pub(super) fn mod_decls(content: &str) -> Vec<ModDecl> {
     let b = content.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
+    let mut public_at = None;
     let mut pending_path: Option<String> = None;
     let mut pending_cfg = CfgKind::Always;
     let mut brace = 0i32;
@@ -327,6 +359,8 @@ pub(super) fn mod_decls(content: &str) -> Vec<ModDecl> {
             i = skip_trivia_span(content, i);
             if i < b.len() && b[i] == b'(' {
                 i = skip_group(content, i, b'(', b')');
+            } else {
+                public_at = Some(i);
             }
             continue;
         }
@@ -342,6 +376,7 @@ pub(super) fn mod_decls(content: &str) -> Vec<ModDecl> {
                 i = skip_trivia_span(content, i);
                 if i < b.len() && b[i] == b';' {
                     out.push(ModDecl {
+                        public: brace == 0 && public_at == Some(start),
                         name,
                         nested: !frames.is_empty(),
                         path: pending_path.take(),
