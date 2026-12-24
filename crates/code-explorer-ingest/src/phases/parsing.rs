@@ -1260,16 +1260,7 @@ fn create_definition_node(
         parent.map_or("", |n| n.kind()),
         parent.and_then(|n| n.parent()).map_or("", |n| n.kind()),
     ];
-    let is_exported = if lang == SupportedLanguage::Rattle && label == NodeLabel::Function {
-        // The name capture alone never contains the visibility modifier.
-        parent
-            .and_then(|item| item.named_child(0))
-            .is_some_and(|child| {
-                child.kind() == "visibility_modifier" && child.utf8_text(content) == Ok("pub")
-            })
-    } else {
-        !expression && provider.check_export(name, node.kind(), &ancestors)
-    };
+    let is_exported = !expression && provider.check_export(name, node.kind(), &ancestors);
 
     let start_line = node.start_position().row as u32 + 1;
     let end_line = parent

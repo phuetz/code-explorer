@@ -58,7 +58,10 @@ pub(super) struct CodeSpan {
     pub end: usize,
 }
 
-pub(super) fn scan_items(content: &str) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<CodeSpan>) {
+pub(super) fn scan_items(
+    content: &str,
+    mut rattle_exports: Option<&mut std::collections::HashSet<String>>,
+) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<CodeSpan>) {
     let tokens = tokenize(content);
     let mut mods: Vec<InlineMod> = Vec::new();
     let mut impls: Vec<ImplBlock> = Vec::new();
@@ -163,6 +166,14 @@ pub(super) fn scan_items(content: &str) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<
         } else if name == "fn" && (in_mod || in_impl) {
             if let Some((name_at, fname)) = next_ident(&tokens, i + 1) {
                 match stack.last_mut() {
+                    // Only plain top-level `pub fn` is evidence for a package import.
+                    Some(Frame::Mod { index: None })
+                        if i > 0 && ident_at(&tokens, i - 1) == Some("pub") =>
+                    {
+                        if let Some(exports) = rattle_exports.as_mut() {
+                            exports.insert(fname);
+                        }
+                    }
                     Some(Frame::Mod { index: Some(idx) }) => {
                         if let Some(m) = mods.get_mut(*idx) {
                             m.functions.push(fname);

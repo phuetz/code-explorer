@@ -744,6 +744,7 @@ enum FactoryBinding<'a> {
 
 #[derive(Debug, Clone)]
 struct FileFacts {
+    rattle_exports: HashSet<String>,
     // Includes external imports and globs which have no indexed location.
     factory_imports: Vec<FactoryImport>,
     aliases: Vec<Alias>,
@@ -1300,7 +1301,11 @@ impl RustWorkspace {
 
     fn build_facts(&self, from_file: &str, content: &str) -> FileFacts {
         self.facts_builds.fetch_add(1, Ordering::SeqCst);
-        let (mut inline_mods, impls, blocks) = scan::scan_items(content);
+        let mut rattle_exports = HashSet::new();
+        let (mut inline_mods, impls, blocks) = scan::scan_items(
+            content,
+            from_file.ends_with(".rt").then_some(&mut rattle_exports),
+        );
         let test_ranges = scan::cfg_test_ranges(content);
         let mut factory_imports = Vec::new();
         let mut aliases = Vec::new();
@@ -1437,6 +1442,7 @@ impl RustWorkspace {
             }
         }
         FileFacts {
+            rattle_exports,
             factory_imports,
             aliases,
             type_imports,
@@ -1667,7 +1673,14 @@ impl RustWorkspace {
                 file.rsplit_once("/src/").map(|(dir, _)| dir)
             }
             let caller = package(from_file);
-            out.retain(|def| def.is_exported || package(&def.file_path) == caller);
+            out.retain(|def| {
+                package(&def.file_path) == caller
+                    || self.facts_of(&def.file_path).is_some_and(|facts| {
+                        def.node_id
+                            .rsplit_once(':')
+                            .is_some_and(|(_, name)| facts.rattle_exports.contains(name))
+                    })
+            });
         }
         out
     }
