@@ -962,3 +962,67 @@ impl Weight { pub fn new() -> Self { Weight } }
         .collect();
     assert_eq!(targets, ["Function:crates/units/src/lib.rt:Weight.new"]);
 }
+
+#[tokio::test]
+async fn rattle_scopes_owners_and_visibility() {
+    let (_, graph) = analyze_files(
+        "scopes",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub struct Length;
+impl Length { pub fn new() -> Self { Length } }
+pub struct Weight;
+impl Weight { pub fn new() -> Self { Weight } }
+pub fn stamp() {}
+fn hidden() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::Weight;
+use units as u;
+use units::hidden;
+fn shadow_type() { use missing::Weight; Weight::new(); }
+fn shadow_alias() { use missing as u; u::stamp(); }
+fn qualified() { units::Weight::new(); }
+fn receiver() { let w: Weight; w.new(); }
+fn private() { hidden(); }
+fn glob() { use units::*; stamp(); }
+fn alias_ok() { u::stamp(); }
+"#,
+            ),
+            ("src/main.rt", "use units::stamp; fn root() { stamp(); }"),
+            (
+                "workspace/src/main.rt",
+                "use units::stamp; fn member() { stamp(); }",
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.as_str(),
+            )
+        })
+        .collect();
+    calls.sort();
+    let stamp = "Function:crates/units/src/lib.rt:stamp";
+    let new = "Function:crates/units/src/lib.rt:Weight.new";
+    assert_eq!(
+        calls,
+        [
+            ("alias_ok", stamp),
+            ("member", stamp),
+            ("qualified", new),
+            ("receiver", new),
+            ("root", stamp)
+        ]
+    );
+}

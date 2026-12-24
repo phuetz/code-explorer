@@ -896,7 +896,14 @@ impl RustWorkspace {
             };
         }
         if !locs.is_empty() {
-            let targets = self.lookup_locs(&locs, called_name, symbols, 0, &mut HashSet::new());
+            let targets = self.lookup_locs(
+                from_file,
+                &locs,
+                called_name,
+                symbols,
+                0,
+                &mut HashSet::new(),
+            );
             return decision_of(&targets, qualifier, called_name, "rust-path");
         }
         if let Some(decision) = self.resolve_type_call(
@@ -946,6 +953,7 @@ impl RustWorkspace {
         for import in imports {
             let locations: Vec<Loc> = import.modules.iter().cloned().map(Loc::File).collect();
             for target in self.lookup_locs(
+                from_file,
                 &locations,
                 &import.type_name,
                 symbols,
@@ -1125,16 +1133,7 @@ impl RustWorkspace {
                 }
             }
         }
-        let mut targets = self.methods_of_names(&files, &names, called_name, symbols);
-        if from_file.ends_with(".rt") {
-            // Several impls in one library can expose the same method. Only
-            // the owner named by the visible import is evidence for this call.
-            targets.retain(|def| {
-                names.iter().any(|name| {
-                    def.node_id == format!("Function:{}:{name}.{called_name}", def.file_path)
-                })
-            });
-        }
+        let targets = self.methods_of_names(&files, &names, called_name, symbols);
         if targets.is_empty() {
             return None;
         }
@@ -1251,6 +1250,13 @@ impl RustWorkspace {
             }
             push_callables(symbols, file, method, &mut out, &mut seen);
         }
+        // One Rattle file may contain several impls with the same method.
+        out.retain(|def| {
+            !def.file_path.ends_with(".rt")
+                || type_names.iter().any(|name| {
+                    def.node_id == format!("Function:{}:{name}.{method}", def.file_path)
+                })
+        });
         out
     }
 
@@ -1371,7 +1377,7 @@ impl RustWorkspace {
                         continue;
                     }
                     let modules = loc_files(&locs);
-                    if !modules.is_empty() {
+                    if !modules.is_empty() || from_file.ends_with(".rt") {
                         type_imports.push(TypeImport {
                             local,
                             type_name: type_base(&item).to_string(),
@@ -1420,7 +1426,7 @@ impl RustWorkspace {
                     continue;
                 }
                 let files = loc_files(&locs);
-                if !files.is_empty() {
+                if !files.is_empty() || from_file.ends_with(".rt") {
                     aliases.push(Alias {
                         local,
                         files,
@@ -1495,9 +1501,16 @@ impl RustWorkspace {
             }
             other => {
                 if let Some(aliases) = aliases {
-                    if let Some(files) =
-                        pick_alias_files(aliases, other, call_byte, &mods(from_file))
-                    {
+                    if let Some(files) = pick_alias_files(
+                        aliases,
+                        other,
+                        call_byte,
+                        &mods(from_file),
+                        from_file.ends_with(".rt"),
+                    ) {
+                        if files.is_empty() {
+                            return (Vec::new(), true);
+                        }
                         current = files.into_iter().map(Loc::File).collect();
                         index = 1;
                     }
@@ -1612,6 +1625,7 @@ impl RustWorkspace {
 
     fn lookup_locs(
         &self,
+        from_file: &str,
         locs: &[Loc],
         called_name: &str,
         symbols: &SymbolTable,
@@ -1647,6 +1661,13 @@ impl RustWorkspace {
                     }
                 }
             }
+        }
+        if from_file.ends_with(".rt") {
+            fn package(file: &str) -> Option<&str> {
+                file.rsplit_once("/src/").map(|(dir, _)| dir)
+            }
+            let caller = package(from_file);
+            out.retain(|def| def.is_exported || package(&def.file_path) == caller);
         }
         out
     }
@@ -2323,6 +2344,7 @@ fn pick_alias_files(
     name: &str,
     call_byte: Option<usize>,
     mods: &[InlineMod],
+    rattle: bool,
 ) -> Option<Vec<String>> {
     let mut best: Option<i64> = None;
     let mut files: Vec<&[String]> = Vec::new();
@@ -2348,7 +2370,7 @@ fn pick_alias_files(
     }
     let first = *files.first()?;
     if files.iter().any(|found| *found != first) {
-        return None;
+        return rattle.then(Vec::new);
     }
     Some(first.to_vec())
 }
