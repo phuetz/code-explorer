@@ -117,9 +117,11 @@ pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result
 /// Whether the reader of the standard output is gone.
 #[cfg(unix)]
 fn output_is_closed() -> bool {
+    // macOS reports nothing about a pipe unless at least one event is asked
+    // for, not even that its reader is gone.
     let mut output = libc::pollfd {
         fd: libc::STDOUT_FILENO,
-        events: 0,
+        events: libc::POLLOUT,
         revents: 0,
     };
     // SAFETY: one valid descriptor entry, and no wait.
