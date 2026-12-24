@@ -212,7 +212,11 @@ impl IndexStorage {
 
     /// Cleaning also needs to check the local registry before reading or rewriting it.
     pub fn check_clean_registry(&self) -> io::Result<()> {
-        check_deletion_path(self.registry_path().parent().unwrap())?;
+        if let Some(root) = &self.external_root {
+            check_deletion_path(root)?;
+        } else {
+            user_root(&get_global_dir())?;
+        }
         self.check_registry_file()
     }
 
@@ -231,7 +235,12 @@ impl IndexStorage {
             None => repo.join(CODE_EXPLORER_DIR),
         };
         check_deletion_path(&index)?;
-        if self.registry_path().starts_with(&index) {
+        // Compare the actual registry location even for a relative or aliased home.
+        let registry_dir = match &self.external_root {
+            Some(root) => root.clone(),
+            None => canonical_prefix(&user_root(&get_global_dir())?)?,
+        };
+        if registry_dir.starts_with(&index) {
             return Err(io::Error::other(
                 "Refusing to delete the registry directory",
             ));

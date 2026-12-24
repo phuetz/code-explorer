@@ -1032,7 +1032,9 @@ fn clean_current_rejects_mismatched_index() {
         entries[0]["storagePath"] = json!(witness);
         let bytes = serde_json::to_vec(&entries).unwrap();
         std::fs::write(&registry, &bytes).unwrap();
-        assert!(!run(&["clean", "--force"]).status.success());
+        let output = run(&["clean", "--force"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Unexpected index path"));
         assert!(index.is_dir() && witness.is_dir());
         assert_eq!(std::fs::read(&registry).unwrap(), bytes);
     }
@@ -1086,4 +1088,56 @@ fn user_storage_rejects_empty_and_filesystem_root() {
     assert!(user_root(Path::new("")).is_err());
     assert!(user_root(root).is_err());
     assert!(user_root(&root.join("cache/..")).is_err());
+}
+
+fn check_local_clean(home: &Path, repo: &Path) {
+    stdout(
+        cli(home, repo)
+            .args(["analyze", "--skip-git"])
+            .output()
+            .unwrap(),
+    );
+    assert!(repo.join(".codeexplorer").is_dir());
+    stdout(cli(home, repo).args(["clean", "--force"]).output().unwrap());
+    assert!(!repo.join(".codeexplorer").exists());
+}
+
+#[test]
+fn clean_local_relative_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = source(temp.path(), "checkout", "hello");
+    check_local_clean(Path::new("../home"), &repo);
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_local_linked_ancestor() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = source(root, "checkout", "hello");
+    std::os::unix::fs::symlink(root, root.join("alias")).unwrap();
+    check_local_clean(&root.join("alias/home"), &repo);
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_local_protects_registry_and_refuses_linked_registry_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = source(temp.path(), "checkout", "hello");
+    let index = repo.join(".codeexplorer");
+    std::fs::create_dir(&index).unwrap();
+    let clean = |home: &Path| {
+        cli(home, &repo)
+            .args(["clean", "--force"])
+            .output()
+            .unwrap()
+    };
+    let output = clean(Path::new("."));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("registry directory"));
+    let home = temp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::os::unix::fs::symlink(&index, home.join(".codeexplorer")).unwrap();
+    let output = clean(&home);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("link"));
+    assert!(index.is_dir());
 }
