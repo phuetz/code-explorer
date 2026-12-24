@@ -1,6 +1,6 @@
 # Code Explorer : guide complet
 
-Version 0.2.3 · [English](GUIDE.md) · [Guide d’installation](../INSTALLATION.md) · [Site français](index.fr.html)
+Version 0.2.4 · [English](GUIDE.md) · [Guide d’installation](../INSTALLATION.md) · [Site français](index.fr.html)
 
 Code Explorer construit une carte locale d’un dépôt : fichiers, symboles, imports,
 appels et héritage. Sa CLI et son serveur MCP permettent de chercher une définition,
@@ -215,11 +215,13 @@ code-explorer query normalize_name --repo /sources/projet --storage-dir /cache/c
 ```
 
 `CODE_EXPLORER_STORAGE_DIR` fournit le même réglage à `analyze`, `status`, `query`,
-`context`, `impact`, `watch`, `mcp` et `serve` (MCP sur HTTP). Une option `--storage-dir`
+`context`, `impact`, `doctor`, `list`, `cypher`, `path`, `coverage`, `diagram`, `clean`, `watch`, `mcp` et `serve` (MCP sur HTTP). Une option `--storage-dir`
 explicite prend le dessus. Chaque chemin de dépôt résolu reçoit son propre
 sous-dossier dans le dossier choisi, même si plusieurs dépôts portent le même nom.
 Le stockage contient les graphes, les caches d’analyse et son `registry.json`.
-Les chemins de stockage qui traversent un lien symbolique sont refusés.
+Un chemin relatif comme `../cache` part du dossier courant. Le dossier choisi peut avoir
+un lien symbolique parmi ses parents, mais ne peut pas être lui-même un lien.
+Pour le nettoyage, les chemins du registre doivent être absolus, sans `..` ni lien.
 
 Pour retrouver ces dépôts dans `list_repos`, lancer `code-explorer mcp` avec le
 même réglage. Avec `--sfd-tools`, les brouillons sont écrits sous `docs/_drafts`

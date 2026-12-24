@@ -1,6 +1,6 @@
 # Code Explorer: full guide
 
-Version 0.2.3 · [Français](GUIDE.fr.md) · [Installation guide (French)](../INSTALLATION.md) · [Website](index.html)
+Version 0.2.4 · [Français](GUIDE.fr.md) · [Installation guide (French)](../INSTALLATION.md) · [Website](index.html)
 
 Code Explorer builds a local map of a repository: files, symbols, imports,
 calls and inheritance. Its CLI and its MCP server let you find a definition,
@@ -216,11 +216,13 @@ code-explorer query normalize_name --repo /sources/project --storage-dir /cache/
 ```
 
 `CODE_EXPLORER_STORAGE_DIR` provides the same setting to `analyze`, `status`, `query`,
-`context`, `impact`, `watch`, `mcp` and `serve` (MCP over HTTP). An explicit `--storage-dir`
+`context`, `impact`, `doctor`, `list`, `cypher`, `path`, `coverage`, `diagram`, `clean`, `watch`, `mcp` and `serve` (MCP over HTTP). An explicit `--storage-dir`
 option takes precedence. Each resolved repository path gets its own subfolder in
 the chosen folder, even when several repositories have the same name. The storage
-holds the graphs, the analysis caches and its `registry.json`. Storage paths that
-go through a symbolic link are refused.
+holds the graphs, the analysis caches and its `registry.json`. A relative path such as
+`../cache` starts in the current directory. The chosen folder may have a symbolic
+link among its parents but cannot itself be a link. For cleanup, registry paths
+must be absolute and contain neither `..` nor symbolic links.
 
 To find these repositories in `list_repos`, run `code-explorer mcp` with the same
 setting. With `--sfd-tools`, drafts are written under `docs/_drafts` in the
