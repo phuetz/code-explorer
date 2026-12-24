@@ -1182,3 +1182,68 @@ fn call() {
     calls.sort();
     assert_eq!(calls, ["Real.live", "ready"]);
 }
+
+#[tokio::test]
+async fn cross_package_factory_visibility() {
+    let (_, graph) = analyze_files("factories", &[
+        ("crates/units/src/lib.rt", r#"
+mod internal;
+#[cfg(test)] pub struct Mock;
+impl Mock { pub fn make() -> Self { Mock } pub fn run(&self) {} }
+pub struct Real;
+impl Real {
+    pub fn make() -> Self { Real }
+    fn secret(&self) {}
+    pub(crate) fn restricted(&self) {}
+    #[cfg(test)] pub fn stub(&self) {}
+    fn hidden() -> Self { Real }
+    fn next(&self) -> Self { Real }
+    pub fn live(&self) {}
+}
+"#),
+        ("crates/units/src/internal.rt", "pub struct Inner; impl Inner { pub fn make() -> Self { Inner } pub fn leak(&self) {} }"),
+        ("crates/app/src/main.rt", r#"
+use units::{Real, Mock};
+use units::internal::Inner;
+fn call() {
+    let r = Real::make();
+    r.secret(); r.restricted(); r.live();
+    let m = Mock::make(); m.run();
+    let i = Inner::make(); i.leak();
+}
+fn hidden() { let x = Real::hidden(); x.live(); }
+fn chain(r: Real) { r.next().live(); }
+#[test] fn check() { let r = Real::make(); r.stub(); }
+"#),
+    ]).await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls && e.target_id.contains("crates/units/"))
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.rsplit(':').next().unwrap(),
+            )
+        })
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("call", "Real.live"),
+            ("call", "Real.make"),
+            ("check", "Real.make")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cross_package_reexport_does_not_bypass_private_constructor() {
+    let (_, graph) = analyze_files("reexport_ctor", &[
+        ("crates/units/src/lib.rt", "pub mod api; pub use api::Unit;"),
+        ("crates/units/src/api.rt", "pub struct Unit; impl Unit { fn new() -> Self { Unit } pub fn default() -> Self { Unit } pub fn live(&self) {} }"),
+        ("crates/app/src/main.rt", "use units::Unit; fn call() { let x = Unit::new(); x.live(); } fn valid() { let x = Unit::default(); x.live(); }"),
+    ]).await;
+    assert!(!has_edge(&graph, RelationshipType::Calls, "call", "live"));
+    assert!(has_edge(&graph, RelationshipType::Calls, "valid", "live"));
+}

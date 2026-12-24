@@ -432,10 +432,13 @@ impl FactoryFacts {
             }
             ws.files_for_type_expr(file, ty, &facts, Some(at), mode)
         };
-        let [file] = files.as_slice() else {
+        let [target] = files.as_slice() else {
             return Err(FactoryMiss::Unsupported);
         };
-        let key = format!("{file}:{name}");
+        let key = format!("{target}:{name}");
+        if self.types.contains_key(&key) && !ws.visible_type(file, target, &name) {
+            return Err(FactoryMiss::Incompatible);
+        }
         match self.types.get(&key) {
             Some(Some(TypeDeclaration::Concrete { .. })) => Ok(key),
             Some(None) => Err(FactoryMiss::Incompatible),
@@ -446,9 +449,14 @@ impl FactoryFacts {
     fn result(
         &self,
         ws: &RustWorkspace,
+        caller: &str,
         id: &str,
         projection: Projection,
     ) -> Result<String, FactoryMiss> {
+        // A private intermediate factory cannot justify even a public final call.
+        if !ws.visible_callable(caller, id) {
+            return Err(FactoryMiss::Incompatible);
+        }
         let sig = self
             .signatures
             .get(id)
@@ -560,7 +568,12 @@ impl FactoryFacts {
                 if !path.is_empty() {
                     match self.nominal(ws, file, path, *at) {
                         Ok(ty) => {
-                            return self.result(ws, &format!("Function:{ty}.{name}"), projection)
+                            return self.result(
+                                ws,
+                                file,
+                                &format!("Function:{ty}.{name}"),
+                                projection,
+                            )
                         }
                         Err(FactoryMiss::Incompatible) => return Err(FactoryMiss::Incompatible),
                         Err(FactoryMiss::Unsupported | FactoryMiss::Pointer) => {}
@@ -580,9 +593,19 @@ impl FactoryFacts {
                         match self.signatures.get(&node_id) {
                             Some(None) => return Err(FactoryMiss::Incompatible),
                             Some(Some(sig)) if sig.is_async || sig.different_constructor_output => {
-                                return self.result(ws, &node_id, projection)
+                                return self.result(ws, file, &node_id, projection)
                             }
                             _ => {}
+                        }
+                    } else if file.ends_with(".rt") && matches!(name.as_str(), "new" | "default") {
+                        // A re-export may identify the type but hide its constructor.
+                        // Do not let the syntactic receiver guess override that refusal.
+                        let facts = ws.facts_for(file, content);
+                        let mode = call_mode_at(&facts.test_ranges, Some(*at));
+                        let (_, files) =
+                            ws.files_for_type_expr(file, path, &facts, Some(*at), mode);
+                        if files.iter().any(|target| cross_package(file, target)) {
+                            return Err(FactoryMiss::Incompatible);
                         }
                     }
                     return Err(FactoryMiss::Unsupported);
@@ -612,7 +635,7 @@ impl FactoryFacts {
                     }
                     _ => return Err(FactoryMiss::Incompatible),
                 };
-                self.result(ws, &id, projection)
+                self.result(ws, file, &id, projection)
             }
             FactoryReceiver::Method { receiver, name } => {
                 let ty = self
@@ -640,7 +663,7 @@ impl FactoryFacts {
                 {
                     return Ok(ty);
                 }
-                self.result(ws, &id, projection)
+                self.result(ws, file, &id, projection)
             }
             FactoryReceiver::Unknown => Err(FactoryMiss::Unsupported),
             _ => Err(FactoryMiss::Incompatible),
@@ -668,6 +691,9 @@ impl FactoryFacts {
                 }
             };
         let id = format!("Function:{ty}.{}", call.called_name);
+        if !ws.visible_callable(file, &id) {
+            return Some(RustCallDecision::Unresolved);
+        }
         match self.signatures.get(&id) {
             Some(Some(signature)) if signature.supported => Some(RustCallDecision::Link {
                 node_id: id,
@@ -1256,11 +1282,7 @@ impl RustWorkspace {
                 || type_names.iter().any(|name| {
                     let member = format!("{name}.{method}");
                     def.node_id == format!("Function:{}:{member}", def.file_path)
-                        && (!cross_package(from_file, &def.file_path)
-                            || self.facts_of(&def.file_path).is_some_and(|facts| {
-                                facts.rattle_exports.types.contains(name)
-                                    && facts.rattle_exports.methods.contains(&member)
-                            }))
+                        && self.visible_callable(from_file, &def.node_id)
                 })
         });
         out
@@ -1636,6 +1658,37 @@ impl RustWorkspace {
         (out, ambiguous)
     }
 
+    fn visible_type(&self, caller: &str, file: &str, name: &str) -> bool {
+        !cross_package(caller, file)
+            || (self.visible_module(caller, file)
+                && self
+                    .facts_of(file)
+                    .is_some_and(|f| f.rattle_exports.types.contains(name)))
+    }
+
+    fn visible_callable(&self, caller: &str, id: &str) -> bool {
+        if !caller.ends_with(".rt") {
+            return true;
+        }
+        let Some((file, member)) = id
+            .strip_prefix("Function:")
+            .and_then(|s| s.rsplit_once(':'))
+        else {
+            return false;
+        };
+        if !cross_package(caller, file) {
+            return true;
+        }
+        let Some(facts) = self.facts_of(file) else {
+            return false;
+        };
+        if let Some((owner, _)) = member.split_once('.') {
+            self.visible_type(caller, file, owner) && facts.rattle_exports.methods.contains(member)
+        } else {
+            self.visible_module(caller, file) && facts.rattle_exports.functions.contains(member)
+        }
+    }
+
     // A filename alone is insufficient evidence of visibility. Verify each
     // declaration back to lib.rt, including intermediates of a re-export.
     fn visible_module(&self, caller: &str, file: &str) -> bool {
@@ -1733,14 +1786,7 @@ impl RustWorkspace {
             }
         }
         if from_file.ends_with(".rt") {
-            out.retain(|def| {
-                !cross_package(from_file, &def.file_path)
-                    || self.facts_of(&def.file_path).is_some_and(|facts| {
-                        def.node_id
-                            .rsplit_once(':')
-                            .is_some_and(|(_, name)| facts.rattle_exports.functions.contains(name))
-                    })
-            });
+            out.retain(|def| self.visible_callable(from_file, &def.node_id));
         }
         out
     }
