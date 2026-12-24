@@ -164,9 +164,16 @@ async fn rejects_other_indexed_repos_and_unsafe_tools() {
         "save_memory",
         "write_sfd_draft",
         "analyze_execution_trace",
+        "update_index",
     ] {
         assert!(backend.call_tool(tool, &json!({})).await.is_err());
     }
+    // Not even a host that enables it by mistake offers it in the chat scope.
+    let mut enabled = LocalBackend::for_repo(outside.path())
+        .unwrap()
+        .with_index_updates("code-explorer".into());
+    assert!(!enabled.mcp_tool_allowed("update_index"));
+    assert!(enabled.call_tool("update_index", &json!({})).await.is_err());
     assert!(backend
         .call_tool("read_file", &json!({"path":".env"}))
         .await

@@ -56,6 +56,15 @@ enum Commands {
         /// Use incremental indexing (only re-parse changed files)
         #[arg(long)]
         incremental: bool,
+        /// Keep the exclusions, documents and third-party options of the existing index
+        #[arg(
+            long,
+            conflicts_with_all = [
+                "include_generated", "include_docs", "no_docs", "exclude", "include",
+                "no_default_excludes", "include_third_party", "include_file", "exclude_file",
+            ]
+        )]
+        saved_options: bool,
         /// Run LLM enrichment (Phase 8) — annotate symbols with code smells, patterns, risk scores
         #[arg(long)]
         llm_enrich: bool,
@@ -89,8 +98,12 @@ enum Commands {
         no_default_excludes: bool,
         /// Refuse to index more candidate files than this, instead of running
         /// for an unbounded time. 0 removes the guard.
-        #[arg(long, default_value = "50000", value_name = "N")]
-        max_files: usize,
+        /// [default: 50000, or the limit of the index with --saved-options]
+        #[arg(long, value_name = "N")]
+        max_files: Option<usize>,
+        /// Copy the content of `analyze.json` to this file
+        #[arg(long, hide = true, value_name = "FILE")]
+        report_file: Option<std::path::PathBuf>,
         #[command(flatten)]
         third_party: commands::third_party::ThirdPartyArgs,
     },
@@ -107,6 +120,9 @@ enum Commands {
         /// Expose the full MCP catalog instead of the eight essential tools
         #[arg(long)]
         all_tools: bool,
+        /// Add `update_index`, which updates the index of a registered repository on request
+        #[arg(long)]
+        allow_update: bool,
     },
     /// Authenticate with ChatGPT (Codex OAuth) so the chat can use your
     /// ChatGPT Pro / Plus subscription instead of a separate API key.
@@ -151,8 +167,13 @@ enum Commands {
     },
     /// List indexed repositories
     List {
+        #[command(flatten)]
+        storage: StorageArgs,
         #[arg(long)]
         json: bool,
+        /// Also list repositories whose folder no longer exists
+        #[arg(long)]
+        all: bool,
     },
     /// Show index status for the current directory
     #[command(
@@ -175,6 +196,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer doctor\n  code-explorer doctor ../other-checkout\n  code-explorer doctor --json"
     )]
     Doctor {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Test protected secret storage in memory, without credentials or files
         #[arg(long)]
         secrets: bool,
@@ -187,6 +210,8 @@ enum Commands {
     },
     /// Delete Code Explorer index
     Clean {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Skip confirmation prompt
         #[arg(long)]
         force: bool,
@@ -337,6 +362,8 @@ enum Commands {
     },
     /// Find a directed path between two symbols along one relationship type
     Path {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Source symbol name or node ID
         from: String,
         /// Target symbol name or node ID
@@ -359,6 +386,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer cypher \"MATCH (a)-[r:CALLS]->(b) RETURN r.confidence, r.reason LIMIT 5\"\n  code-explorer cypher \"MATCH (c)-[:EXTENDS*1..3]->(b) RETURN c.name, b.name\"\n\nVariable paths require explicit bounds (0..32 hops); traversal fails above 100000 expansions."
     )]
     Cypher {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Cypher query string
         query: String,
         /// Repository name or path
@@ -472,6 +501,8 @@ enum Commands {
     },
     /// Watch a repository for changes and incrementally update the knowledge graph
     Watch {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Path to the repository (defaults to current directory)
         path: Option<String>,
     },
@@ -603,6 +634,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer diagram LetterController --type flowchart\n  code-explorer diagram CustomerService --format slides\n  code-explorer diagram LetterController --type class --output diagram.md"
     )]
     Diagram {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Symbol name to diagram
         target: String,
         /// Diagram type: flowchart, sequence, or class
@@ -662,6 +695,8 @@ enum Commands {
         after_help = "Examples:\n  code-explorer coverage LetterService\n  code-explorer coverage --json\n  code-explorer coverage LetterService --path C:\\repos\\sample-app"
     )]
     Coverage {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Class/Service name to analyze (omit for global report)
         target: Option<String>,
         /// Path to the repository (defaults to current directory)
@@ -777,6 +812,7 @@ async fn async_main() -> anyhow::Result<()> {
             skip_git,
             include_generated,
             incremental,
+            saved_options,
             llm_enrich,
             llm_token_budget,
             llm_max_symbols,
@@ -786,6 +822,7 @@ async fn async_main() -> anyhow::Result<()> {
             include,
             no_default_excludes,
             max_files,
+            report_file,
             third_party,
         } => {
             let docs = match (include_docs, no_docs) {
@@ -796,22 +833,27 @@ async fn async_main() -> anyhow::Result<()> {
             commands::analyze::run(
                 &path,
                 &storage.resolve()?,
-                force,
-                embeddings,
-                verbose,
-                skip_git,
-                incremental,
-                llm_enrich,
-                llm_token_budget,
-                llm_max_symbols,
-                docs,
-                commands::analyze::WalkOptions {
-                    exclude,
-                    include,
-                    no_default_excludes,
-                    max_files,
-                    third_party,
-                    include_generated,
+                commands::analyze::AnalyzeOptions {
+                    force,
+                    embeddings,
+                    verbose,
+                    skip_git,
+                    incremental,
+                    saved_options,
+                    llm_enrich,
+                    llm_token_budget,
+                    llm_max_symbols,
+                    include_docs: docs,
+                    walk: commands::analyze::WalkOptions {
+                        exclude,
+                        include,
+                        no_default_excludes,
+                        max_files,
+                        third_party,
+                        include_generated,
+                    },
+                    quiet: false,
+                    report_file,
                 },
             )
             .await
@@ -821,7 +863,17 @@ async fn async_main() -> anyhow::Result<()> {
             repo,
             sfd_tools,
             all_tools,
-        } => commands::mcp::run(repo.as_deref(), sfd_tools, all_tools, storage.resolve()?).await,
+            allow_update,
+        } => {
+            commands::mcp::run(
+                repo.as_deref(),
+                sfd_tools,
+                all_tools,
+                allow_update,
+                storage.resolve()?,
+            )
+            .await
+        }
         Commands::Login => match auth::login().await {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("login failed: {e}")),
@@ -858,7 +910,9 @@ async fn async_main() -> anyhow::Result<()> {
             ui,
             config,
         } => code_explorer_mcp::transport::chat::serve(&repo, &host, port, ui, config).await,
-        Commands::List { json } => commands::list::run(json),
+        Commands::List { storage, json, all } => {
+            commands::list::run(json, all, &storage.resolve()?)
+        }
         Commands::Status {
             storage,
             path,
@@ -870,6 +924,7 @@ async fn async_main() -> anyhow::Result<()> {
             &storage.resolve()?,
         ),
         Commands::Doctor {
+            storage,
             path,
             json,
             secrets,
@@ -877,14 +932,18 @@ async fn async_main() -> anyhow::Result<()> {
             let code = if secrets {
                 commands::doctor::check_secret_store(json)?
             } else {
-                commands::doctor::run(&path, json)?
+                commands::doctor::run(&path, json, &storage.resolve()?)?
             };
             if code != 0 {
                 std::process::exit(code);
             }
             Ok(())
         }
-        Commands::Clean { force, all } => commands::clean::run(force, all),
+        Commands::Clean {
+            force,
+            all,
+            storage,
+        } => commands::clean::run(force, all, storage),
         Commands::Query {
             storage,
             query,
@@ -983,16 +1042,30 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Path {
+            storage,
             from,
             to,
             rel,
             max_depth,
             repo,
             json,
-        } => commands::path_cmd::run(&from, &to, &rel, max_depth, repo.as_deref(), json).await,
-        Commands::Cypher { query, repo } => {
-            commands::cypher_cmd::run(&query, repo.as_deref()).await
+        } => {
+            commands::path_cmd::run(
+                &from,
+                &to,
+                &rel,
+                max_depth,
+                repo.as_deref(),
+                json,
+                &storage.resolve()?,
+            )
+            .await
         }
+        Commands::Cypher {
+            storage,
+            query,
+            repo,
+        } => commands::cypher_cmd::run(&query, repo.as_deref(), &storage.resolve()?).await,
         Commands::Setup => commands::setup::run(),
         Commands::McpInstall {
             scope,
@@ -1064,7 +1137,9 @@ async fn async_main() -> anyhow::Result<()> {
                 enrich_token_budget,
             )
         }
-        Commands::Watch { path } => commands::watch::run(path.as_deref()).await,
+        Commands::Watch { storage, path } => {
+            commands::watch::run(path.as_deref(), &storage.resolve()?).await
+        }
         Commands::Dashboard { path } => commands::dashboard::run(path.as_deref()),
         Commands::Hotspots {
             since,
@@ -1129,6 +1204,7 @@ async fn async_main() -> anyhow::Result<()> {
             json,
         } => commands::trace_files::run(&target, path.as_deref(), depth, json),
         Commands::Diagram {
+            storage,
             target,
             r#type,
             format,
@@ -1140,6 +1216,7 @@ async fn async_main() -> anyhow::Result<()> {
             &format,
             path.as_deref(),
             output.as_deref(),
+            &storage.resolve()?,
         ),
         Commands::TraceImport { file, path } => commands::trace_import::run(&file, path.as_deref()),
         Commands::RagImport { docs_dir, path } => {
@@ -1149,6 +1226,7 @@ async fn async_main() -> anyhow::Result<()> {
             commands::trace_doc::run(&file, output.as_deref(), path.as_deref()).await
         }
         Commands::Coverage {
+            storage,
             target,
             path,
             json,
@@ -1160,6 +1238,7 @@ async fn async_main() -> anyhow::Result<()> {
             json,
             trace,
             &third_party,
+            &storage.resolve()?,
         ),
         Commands::ValidateDocs {
             repo,

@@ -6,12 +6,18 @@ network service is needed for these paths.
 ## Updating after edits
 
 `code-explorer analyze <repo> --incremental` reuses content-addressed parsing
-results for unchanged files. New and modified files are parsed; deleted files
-are excluded. SHA-256 content comparison detects edits even when size and mtime
-are unchanged. `--force` always parses every supported file.
+results for unchanged files, whatever the size of the repository. New and modified
+files are parsed; deleted files are excluded. The summary prints how many files
+were parsed out of how many, and why when unchanged ones had to be parsed again.
+SHA-256 content comparison detects edits even when size and mtime are unchanged.
+`--force` always parses every supported file.
 
 The parsing cache stores nodes, local edges and unresolved imports/calls/heritage
-before cross-file enrichment. Each run reconstructs the graph from those inputs.
+before cross-file enrichment, with what import and call resolution read from the
+syntax tree of each JavaScript or TypeScript source (scopes, declared types,
+export aliases) and of each Java source. Call resolution still parses the Python,
+Go and C# sources of the repository, in every run. Each run reconstructs the graph
+from those inputs.
 TODO inventory and non-C# API endpoint extraction now reuse file-owned enrichment
 artifacts. Changed/deleted files and their old/new direct graph neighbors are
 invalidated; a hash of each scanner's current file-local input also detects
@@ -34,13 +40,21 @@ Byte equality is checked on the fixture and real copies described in the report.
 Optional LLM enrichment is outside these checks.
 The JSON snapshot format remains compatible; ordered lookup costs O(log n).
 
-`.codeexplorer/parse-cache.bin` contains a SHA-256-protected JSON payload and an
-executable fingerprint. Missing, malformed, checksum-invalid or incompatible
-caches cause an explicit `Incremental fallback: ... full refresh` message and
-full parsing. Cache writes use a unique temporary file and atomic replacement;
-cache write failure leaves indexing functional but can prevent reuse next time.
-The cache is independent of graph/manifest publication because every entry is
-validated against current file contents. An executable change invalidates it.
+`.codeexplorer/parse-cache.bin` is a SHA-256-protected JSON index with an
+executable fingerprint. It names, for each source, its content digest and the
+place of its deflated result in a `parse-cache.<nonce>.pack` file. Packs are
+written once: an update adds a small pack, and the live entries are gathered into
+one when packs pile up. Results are read and written in bounded batches, so memory
+does not grow with the cache. A missing, malformed, checksum-invalid or
+incompatible index causes an explicit `Incremental fallback: ... full refresh`
+message and full parsing; a damaged or missing pack only costs a new parse of the
+files it held, with a message giving their number. Cache write failure leaves
+indexing functional but can prevent reuse next time. The cache is independent of
+graph/manifest publication because every entry is validated against current file
+contents. An executable change invalidates it.
+
+`.codeexplorer/index.lock` is held during an analysis. A second one of the same
+index, from any program, waits for the first to finish.
 
 `.codeexplorer/local-enrichment.bin` stores a checksum-protected payload and an
 executable fingerprint. Missing, corrupt or incompatible data causes local phases
@@ -48,7 +62,8 @@ to rescan all files. Its per-file input fingerprints make cache publication
 independent of the final snapshot, as with the parsing cache.
 
 `.codeexplorer/analyze.json` reports `parsed_files`, `total_files`, `duration_ms`,
-`fallback_reason`, `resolution_scope` (still `repository`) and `local_enrichments`.
+`fallback_reason`, `changes` (files added, modified and removed since the previous
+index), `resolution_scope` (still `repository`) and `local_enrichments`.
 The latter reports `scanned_files` and `reused_files` for `todos` and `api_surface`.
 Snapshots and CSVs are regenerated; consumers rebuild text and adjacency indexes.
 
@@ -101,7 +116,8 @@ cargo test --release -p code-explorer-mcp --locked
 
 ## Related boundaries
 
-`watch` uses the in-place incremental engine described below. `status` compares
+`watch` and the `update_index` MCP tool run `analyze --incremental
+--saved-options`: same graph, same files, same storage folder. `status` compares
 indexed source contents with the saved manifest, including uncommitted changes,
 new files and deletions, as well as the Git revision. Excluded and ignored files
 remain outside the indexed scope. A missing or unreadable manifest cannot prove
@@ -110,8 +126,6 @@ Use `analyze --incremental` after editing. These checks do not establish
 relevance-ranking or language-coverage guarantees.
 
 ## Renames, deletions and branch switches
-
-Two incremental paths coexist and they fail differently.
 
 `analyze --incremental` rebuilds the graph from the parsing cache, so a rename,
 a deletion or a `git checkout` cannot leave anything behind: the resulting
@@ -123,8 +137,9 @@ directory, and a branch switch there and back. Each case also reads
 `parsed_files` from `.codeexplorer/analyze.json` to confirm that only the files
 that actually differ were re-parsed.
 
-`watch` uses the in-place engine (`incremental::incremental_update`), which is
-where a node can survive its file. Two defects were fixed there:
+The library also has an in-place engine (`incremental::incremental_update`), which
+no command uses any more. It is where a node can survive its file. Two defects
+were fixed there:
 
 - **Emptied folders.** `remove_nodes_by_file` deletes a file's nodes and the
   edges touching them, but a folder is not a file: its `Folder` node survived

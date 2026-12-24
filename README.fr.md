@@ -49,7 +49,7 @@ Certaines versions proposent aussi des archives prêtes à l’emploi sur la [pa
 | `code-explorer impact normalize_name` | Montre ce qu’une modification peut toucher |
 | `code-explorer status` | Dit si la carte est à jour |
 
-Après avoir modifié votre code, lancez `code-explorer analyze . --incremental`. Dans un dépôt Git, lancez une fois `code-explorer hook install` pour que cela se fasse après chaque commit.
+Après avoir modifié votre code, lancez `code-explorer analyze . --incremental`. Dans un dépôt Git, lancez une fois `code-explorer hook install` pour que cela se fasse après chaque commit. Un agent connecté par `code-explorer mcp --allow-update` peut le demander lui-même, avec l’outil `update_index`.
 
 La carte est rangée dans `.codeexplorer/`, dans votre projet. Ajoutez ce dossier à votre `.gitignore`.
 

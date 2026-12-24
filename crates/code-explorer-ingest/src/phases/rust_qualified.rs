@@ -229,7 +229,11 @@ pub(crate) struct FactoryFacts {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 enum TypeDeclaration {
-    Concrete { derives_clone: bool },
+    Concrete {
+        derives_clone: bool,
+        #[serde(default)]
+        derives_default: bool,
+    },
     Unsupported,
 }
 
@@ -259,15 +263,21 @@ impl FactoryFacts {
             "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item" => {
                 let mut attr = item.prev_named_sibling();
                 let mut clone = false;
+                let mut default = false;
                 while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
                     let compact: String = text(a).unwrap_or("").split_whitespace().collect();
-                    clone |= compact
+                    if let Some(derives) = compact
                         .strip_prefix("#[derive(")
                         .and_then(|s| s.strip_suffix(")]"))
-                        .is_some_and(|s| {
-                            s.split(',')
-                                .any(|t| t == "Clone" || t == "std::clone::Clone")
-                        });
+                    {
+                        for path in derives.split(',') {
+                            clone |= matches!(path, "Clone" | "std::clone::Clone");
+                            default |= matches!(
+                                path,
+                                "Default" | "std::default::Default" | "core::default::Default"
+                            );
+                        }
+                    }
                     attr = a.prev_named_sibling();
                 }
                 insert_unique(
@@ -277,6 +287,7 @@ impl FactoryFacts {
                         if root && matches!(item.kind(), "struct_item" | "enum_item") {
                             TypeDeclaration::Concrete {
                                 derives_clone: clone,
+                                derives_default: default,
                             }
                         } else {
                             TypeDeclaration::Unsupported
@@ -372,6 +383,7 @@ impl FactoryFacts {
         file: &str,
         ty: &str,
         at: usize,
+        factory: Option<&str>,
     ) -> Result<String, FactoryMiss> {
         let facts = ws.facts_of(file).ok_or(FactoryMiss::Unsupported)?;
         // Symbol IDs do not encode inline module ownership.
@@ -392,7 +404,7 @@ impl FactoryFacts {
             ty
         };
         let mode = call_mode_at(&facts.test_ranges, Some(at));
-        let (name, files) = if let Some((module, name)) = split_type_tail(ty) {
+        let (name, mut files) = if let Some((module, name)) = split_type_tail(ty) {
             let (locs, ambiguous) = ws.resolve_locations(
                 file,
                 &module,
@@ -432,10 +444,22 @@ impl FactoryFacts {
             }
             ws.files_for_type_expr(file, ty, &facts, Some(at), mode)
         };
-        let [file] = files.as_slice() else {
+        if files.len() != 1 {
             return Err(FactoryMiss::Unsupported);
+        }
+        // A derived Default has no callable node to follow through a pub use.
+        // Resolve its owner instead, requiring a unique declaration.
+        if factory == Some("default") && cross_package(file, &files[0]) {
+            files = ws.expand_type_files(file, &files, std::slice::from_ref(&name), true);
+            files.retain(|f| self.types.contains_key(&format!("{f}:{name}")));
+        }
+        let [target] = files.as_slice() else {
+            return Err(FactoryMiss::Incompatible);
         };
-        let key = format!("{file}:{name}");
+        let key = format!("{target}:{name}");
+        if self.types.contains_key(&key) && !ws.visible_type(file, target, &name) {
+            return Err(FactoryMiss::Incompatible);
+        }
         match self.types.get(&key) {
             Some(Some(TypeDeclaration::Concrete { .. })) => Ok(key),
             Some(None) => Err(FactoryMiss::Incompatible),
@@ -446,9 +470,14 @@ impl FactoryFacts {
     fn result(
         &self,
         ws: &RustWorkspace,
+        caller: &str,
         id: &str,
         projection: Projection,
     ) -> Result<String, FactoryMiss> {
+        // A private intermediate factory cannot justify even a public final call.
+        if !ws.visible_callable(caller, id) {
+            return Err(FactoryMiss::Incompatible);
+        }
         let sig = self
             .signatures
             .get(id)
@@ -510,10 +539,45 @@ impl FactoryFacts {
             &sig.file,
             sig.output.as_ref().ok_or(FactoryMiss::Incompatible)?,
             sig.at,
+            None,
         )
         // A declared output that we cannot locate does not justify replacing
         // it with a constructor's syntactic owner.
         .map_err(|_| FactoryMiss::Incompatible)
+    }
+
+    fn derived_method(
+        &self,
+        ty: &str,
+        id: &str,
+        name: &str,
+        projection: Projection,
+        symbols: &SymbolTable,
+    ) -> bool {
+        let Some(Some(TypeDeclaration::Concrete {
+            derives_clone,
+            derives_default,
+        })) = self.types.get(ty)
+        else {
+            return false;
+        };
+        let derived = match name {
+            "clone" => *derives_clone,
+            "default" => *derives_default,
+            _ => false,
+        };
+        derived
+            && !projection.tried
+            && !projection.awaited
+            && !self.signatures.contains_key(id)
+            && !symbols.lookup_global(name).into_iter().flatten().any(|d| {
+                // An inherent method may be defined outside the type's file.
+                d.node_id.rsplit(':').next() == id.rsplit(':').next()
+                    && (name == "clone"
+                        || ty
+                            .rsplit_once(':')
+                            .is_some_and(|(file, _)| !cross_package(file, &d.file_path)))
+            })
     }
 
     fn receiver_type(
@@ -527,7 +591,7 @@ impl FactoryFacts {
     ) -> Result<String, FactoryMiss> {
         match expr {
             FactoryReceiver::Typed { ty, at } if !projection.tried && !projection.awaited => {
-                self.nominal(ws, file, ty, *at)
+                self.nominal(ws, file, ty, *at, None)
             }
             FactoryReceiver::Await(inner) if !projection.awaited => self.receiver_type(
                 ws,
@@ -558,9 +622,18 @@ impl FactoryFacts {
                     _ => "",
                 };
                 if !path.is_empty() {
-                    match self.nominal(ws, file, path, *at) {
+                    match self.nominal(ws, file, path, *at, Some(name)) {
                         Ok(ty) => {
-                            return self.result(ws, &format!("Function:{ty}.{name}"), projection)
+                            let id = format!("Function:{ty}.{name}");
+                            if name == "default"
+                                && ty
+                                    .rsplit_once(':')
+                                    .is_some_and(|(target, _)| cross_package(file, target))
+                                && self.derived_method(&ty, &id, name, projection, symbols)
+                            {
+                                return Ok(ty);
+                            }
+                            return self.result(ws, file, &id, projection);
                         }
                         Err(FactoryMiss::Incompatible) => return Err(FactoryMiss::Incompatible),
                         Err(FactoryMiss::Unsupported | FactoryMiss::Pointer) => {}
@@ -580,9 +653,19 @@ impl FactoryFacts {
                         match self.signatures.get(&node_id) {
                             Some(None) => return Err(FactoryMiss::Incompatible),
                             Some(Some(sig)) if sig.is_async || sig.different_constructor_output => {
-                                return self.result(ws, &node_id, projection)
+                                return self.result(ws, file, &node_id, projection)
                             }
                             _ => {}
+                        }
+                    } else if file.ends_with(".rt") && matches!(name.as_str(), "new" | "default") {
+                        // A re-export may identify the type but hide its constructor.
+                        // Do not let the syntactic receiver guess override that refusal.
+                        let facts = ws.facts_for(file, content);
+                        let mode = call_mode_at(&facts.test_ranges, Some(*at));
+                        let (_, files) =
+                            ws.files_for_type_expr(file, path, &facts, Some(*at), mode);
+                        if files.iter().any(|target| cross_package(file, target)) {
+                            return Err(FactoryMiss::Incompatible);
                         }
                     }
                     return Err(FactoryMiss::Unsupported);
@@ -612,7 +695,7 @@ impl FactoryFacts {
                     }
                     _ => return Err(FactoryMiss::Incompatible),
                 };
-                self.result(ws, &id, projection)
+                self.result(ws, file, &id, projection)
             }
             FactoryReceiver::Method { receiver, name } => {
                 let ty = self
@@ -623,24 +706,10 @@ impl FactoryFacts {
                         miss => miss,
                     })?;
                 let id = format!("Function:{ty}.{name}");
-                if name == "clone"
-                    && !projection.tried
-                    && !projection.awaited
-                    && !self.signatures.contains_key(&id)
-                    && matches!(
-                        self.types.get(&ty),
-                        Some(Some(TypeDeclaration::Concrete {
-                            derives_clone: true
-                        }))
-                    )
-                    && !symbols.lookup_global(name).into_iter().flatten().any(|d| {
-                        // An inherent clone may be defined outside the type's file.
-                        d.node_id.rsplit(':').next() == id.rsplit(':').next()
-                    })
-                {
+                if name == "clone" && self.derived_method(&ty, &id, name, projection, symbols) {
                     return Ok(ty);
                 }
-                self.result(ws, &id, projection)
+                self.result(ws, file, &id, projection)
             }
             FactoryReceiver::Unknown => Err(FactoryMiss::Unsupported),
             _ => Err(FactoryMiss::Incompatible),
@@ -668,6 +737,9 @@ impl FactoryFacts {
                 }
             };
         let id = format!("Function:{ty}.{}", call.called_name);
+        if !ws.visible_callable(file, &id) {
+            return Some(RustCallDecision::Unresolved);
+        }
         match self.signatures.get(&id) {
             Some(Some(signature)) if signature.supported => Some(RustCallDecision::Link {
                 node_id: id,
@@ -680,7 +752,7 @@ impl FactoryFacts {
                 let previous = call
                     .receiver_type_name
                     .as_ref()
-                    .and_then(|name| self.nominal(ws, file, name, call.start_byte?).ok());
+                    .and_then(|name| self.nominal(ws, file, name, call.start_byte?, None).ok());
                 (previous.as_ref() != Some(&ty)).then_some(RustCallDecision::Unresolved)
             }
         }
@@ -720,6 +792,12 @@ struct Alias {
     module: Option<usize>,
 }
 
+#[derive(Default)]
+struct LookupVisits {
+    reexports: HashSet<(String, String)>,
+    targets: HashSet<String>,
+}
+
 #[derive(Debug, Clone)]
 struct PubUse {
     exported: String,
@@ -744,6 +822,7 @@ enum FactoryBinding<'a> {
 
 #[derive(Debug, Clone)]
 struct FileFacts {
+    rattle_exports: scan::RattleExports,
     // Includes external imports and globs which have no indexed location.
     factory_imports: Vec<FactoryImport>,
     aliases: Vec<Alias>,
@@ -896,7 +975,7 @@ impl RustWorkspace {
             };
         }
         if !locs.is_empty() {
-            let targets = self.lookup_locs(&locs, called_name, symbols, 0, &mut HashSet::new());
+            let targets = self.lookup_locs(from_file, &locs, called_name, symbols);
             return decision_of(&targets, qualifier, called_name, "rust-path");
         }
         if let Some(decision) = self.resolve_type_call(
@@ -919,18 +998,25 @@ impl RustWorkspace {
 
     fn resolve_free_import(
         &self,
-        _from_file: &str,
+        from_file: &str,
         called_name: &str,
         symbols: &SymbolTable,
         facts: &FileFacts,
         call_byte: Option<usize>,
     ) -> Option<RustCallDecision> {
-        let imports = visible_type_imports(
+        let imports = scoped_imports(
             &facts.function_imports,
             called_name,
             call_byte,
             &facts.inline_mods,
         );
+        if conflicting_imports(&imports) {
+            return from_file
+                .ends_with(".rt")
+                .then(|| RustCallDecision::Ambiguous {
+                    note: format!("use::{called_name} (conflicting imports)"),
+                });
+        }
         if imports.is_empty() {
             return None;
         }
@@ -938,13 +1024,7 @@ impl RustWorkspace {
         let mut seen_ids = HashSet::new();
         for import in imports {
             let locations: Vec<Loc> = import.modules.iter().cloned().map(Loc::File).collect();
-            for target in self.lookup_locs(
-                &locations,
-                &import.type_name,
-                symbols,
-                0,
-                &mut HashSet::new(),
-            ) {
+            for target in self.lookup_locs(from_file, &locations, &import.type_name, symbols) {
                 if seen_ids.insert(target.node_id.clone()) {
                     targets.push(target);
                 }
@@ -978,7 +1058,7 @@ impl RustWorkspace {
                 return local;
             }
         }
-        let targets = self.methods_named(&files, &name, called_name, symbols);
+        let targets = self.methods_named(from_file, &files, &name, called_name, symbols);
         decision_of(&targets, type_name, called_name, "rust-receiver-type")
     }
 
@@ -1072,7 +1152,7 @@ impl RustWorkspace {
             if files.is_empty() {
                 return None;
             }
-            let targets = self.methods_named(&files, &type_name, called_name, symbols);
+            let targets = self.methods_named(from_file, &files, &type_name, called_name, symbols);
             if targets.is_empty() {
                 return None;
             }
@@ -1091,7 +1171,7 @@ impl RustWorkspace {
                     }
                 }
             }
-            let targets = self.methods_of_names(&files, &names, called_name, symbols);
+            let targets = self.methods_of_names(from_file, &files, &names, called_name, symbols);
             if targets.is_empty() {
                 return None;
             }
@@ -1118,7 +1198,7 @@ impl RustWorkspace {
                 }
             }
         }
-        let targets = self.methods_of_names(&files, &names, called_name, symbols);
+        let targets = self.methods_of_names(from_file, &files, &names, called_name, symbols);
         if targets.is_empty() {
             return None;
         }
@@ -1159,17 +1239,24 @@ impl RustWorkspace {
 
     fn methods_named(
         &self,
+        from_file: &str,
         files: &[String],
         type_name: &str,
         method: &str,
         symbols: &SymbolTable,
     ) -> Vec<Arc<SymbolDefinition>> {
-        self.methods_of_names(files, &[type_name.to_string()], method, symbols)
+        self.methods_of_names(from_file, files, &[type_name.to_string()], method, symbols)
     }
 
     /// A `use` may name a module that only `pub use`s the type. Follow those
     /// re-exports (bounded) before deciding the type has no method.
-    fn expand_type_files(&self, files: &[String], type_names: &[String]) -> Vec<String> {
+    fn expand_type_files(
+        &self,
+        from_file: &str,
+        files: &[String],
+        type_names: &[String],
+        require_same_name: bool,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut queue: Vec<String> = files.to_vec();
@@ -1177,7 +1264,7 @@ impl RustWorkspace {
         while !queue.is_empty() && depth <= PUB_USE_MAX_DEPTH {
             let batch = std::mem::take(&mut queue);
             for file in batch {
-                if !seen.insert(file.clone()) {
+                if !seen.insert(file.clone()) || !self.visible_module(from_file, &file) {
                     continue;
                 }
                 let follow = self.facts_of(&file).map(|facts| {
@@ -1186,7 +1273,7 @@ impl RustWorkspace {
                         // Explicit `pub use path::Type` only. A glob would pull every
                         // type of the target file and relink `Vec::new`-shaped calls.
                         let exported = type_names.contains(&re.exported);
-                        if !exported {
+                        if !exported || (require_same_name && re.item != re.exported) {
                             continue;
                         }
                         let (locs, ambiguous) = self.resolve_locations(
@@ -1215,12 +1302,16 @@ impl RustWorkspace {
 
     fn methods_of_names(
         &self,
+        from_file: &str,
         files: &[String],
         type_names: &[String],
         method: &str,
         symbols: &SymbolTable,
     ) -> Vec<Arc<SymbolDefinition>> {
-        let files = self.expand_type_files(files, type_names);
+        let strict = from_file.ends_with(".rt")
+            && matches!(method, "default" | "clone")
+            && files.iter().any(|f| cross_package(from_file, f));
+        let files = self.expand_type_files(from_file, files, type_names, strict);
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for file in &files {
@@ -1235,6 +1326,15 @@ impl RustWorkspace {
             }
             push_callables(symbols, file, method, &mut out, &mut seen);
         }
+        // One Rattle file may contain several impls with the same method.
+        out.retain(|def| {
+            !def.file_path.ends_with(".rt")
+                || type_names.iter().any(|name| {
+                    let member = format!("{name}.{method}");
+                    def.node_id == format!("Function:{}:{member}", def.file_path)
+                        && self.visible_callable(from_file, &def.node_id)
+                })
+        });
         out
     }
 
@@ -1278,14 +1378,23 @@ impl RustWorkspace {
 
     fn build_facts(&self, from_file: &str, content: &str) -> FileFacts {
         self.facts_builds.fetch_add(1, Ordering::SeqCst);
-        let (mut inline_mods, impls, blocks) = scan::scan_items(content);
+        let mut rattle_exports = scan::RattleExports::default();
+        let (mut inline_mods, impls, blocks) = scan::scan_items(
+            content,
+            from_file.ends_with(".rt").then_some(&mut rattle_exports),
+        );
         let test_ranges = scan::cfg_test_ranges(content);
         let mut factory_imports = Vec::new();
         let mut aliases = Vec::new();
         let mut type_imports = Vec::new();
         let mut function_imports = Vec::new();
         let mut pub_uses = Vec::new();
-        for stmt in use_statements_at(content) {
+        let uses = if from_file.ends_with(".rt") {
+            scan::rattle_uses(content)
+        } else {
+            use_statements_at(content)
+        };
+        for stmt in uses {
             let block = innermost_block(&blocks, stmt.byte);
             let module = scan::enclosing_inline(&inline_mods, stmt.byte);
             // `use super::*` au niveau du module seulement. Dans une fonction,
@@ -1309,7 +1418,9 @@ impl RustWorkspace {
                     module,
                 });
                 let item = last_segment(&path).to_string();
-                if stmt.is_pub {
+                if stmt.is_pub
+                    && (!from_file.ends_with(".rt") || (module.is_none() && block.is_none()))
+                {
                     if item == "*" {
                         let module_path = path.trim_end_matches("::*").trim_end_matches("::");
                         if !module_path.is_empty() {
@@ -1350,7 +1461,7 @@ impl RustWorkspace {
                         continue;
                     }
                     let modules = loc_files(&locs);
-                    if !modules.is_empty() {
+                    if !modules.is_empty() || from_file.ends_with(".rt") {
                         type_imports.push(TypeImport {
                             local,
                             type_name: type_base(&item).to_string(),
@@ -1374,7 +1485,8 @@ impl RustWorkspace {
                         );
                         if !ambiguous {
                             let modules = loc_files(&locs);
-                            if !modules.is_empty() {
+                            // Even an unavailable package shadows an outer binding.
+                            if !modules.is_empty() || from_file.ends_with(".rt") {
                                 function_imports.push(TypeImport {
                                     local: local.clone(),
                                     type_name: item.clone(),
@@ -1398,7 +1510,7 @@ impl RustWorkspace {
                     continue;
                 }
                 let files = loc_files(&locs);
-                if !files.is_empty() {
+                if !files.is_empty() || from_file.ends_with(".rt") {
                     aliases.push(Alias {
                         local,
                         files,
@@ -1409,6 +1521,7 @@ impl RustWorkspace {
             }
         }
         FileFacts {
+            rattle_exports,
             factory_imports,
             aliases,
             type_imports,
@@ -1473,9 +1586,16 @@ impl RustWorkspace {
             }
             other => {
                 if let Some(aliases) = aliases {
-                    if let Some(files) =
-                        pick_alias_files(aliases, other, call_byte, &mods(from_file))
-                    {
+                    if let Some(files) = pick_alias_files(
+                        aliases,
+                        other,
+                        call_byte,
+                        &mods(from_file),
+                        from_file.ends_with(".rt"),
+                    ) {
+                        if files.is_empty() {
+                            return (Vec::new(), true);
+                        }
                         current = files.into_iter().map(Loc::File).collect();
                         index = 1;
                     }
@@ -1588,18 +1708,109 @@ impl RustWorkspace {
         (out, ambiguous)
     }
 
+    fn visible_type(&self, caller: &str, file: &str, name: &str) -> bool {
+        !cross_package(caller, file)
+            || (self.visible_module(caller, file)
+                && self
+                    .facts_of(file)
+                    .is_some_and(|f| f.rattle_exports.types.contains(name)))
+    }
+
+    fn visible_callable(&self, caller: &str, id: &str) -> bool {
+        if !caller.ends_with(".rt") {
+            return true;
+        }
+        let Some((file, member)) = id
+            .strip_prefix("Function:")
+            .and_then(|s| s.rsplit_once(':'))
+        else {
+            return false;
+        };
+        if !cross_package(caller, file) {
+            return true;
+        }
+        let Some(facts) = self.facts_of(file) else {
+            return false;
+        };
+        if let Some((owner, method)) = member.split_once('.') {
+            if !self.visible_type(caller, file, owner) {
+                return false;
+            }
+            if facts.rattle_exports.methods.contains(member) {
+                return true;
+            }
+            // A local trait or import can shadow the public prelude trait.
+            let Some(&tr) = facts.rattle_exports.prelude_methods.get(member) else {
+                return false;
+            };
+            !facts.impls.iter().any(|b| b.owner_type == tr)
+                && matches!(facts.factory_binding(tr, 0), FactoryBinding::Local)
+                && facts
+                    .impls
+                    .iter()
+                    .filter(|b| b.owner_type == owner && b.methods.iter().any(|m| m == method))
+                    .count()
+                    == 1
+        } else {
+            self.visible_module(caller, file) && facts.rattle_exports.functions.contains(member)
+        }
+    }
+
+    // A filename alone is insufficient evidence of visibility. Verify each
+    // declaration back to lib.rt, including intermediates of a re-export.
+    fn visible_module(&self, caller: &str, file: &str) -> bool {
+        if !cross_package(caller, file) {
+            return true;
+        }
+        let Some((package, relative)) = file.rsplit_once("/src/") else {
+            return false;
+        };
+        let mut parent = format!("{package}/src/lib.rt");
+        if file == parent {
+            return true;
+        }
+        let Some(stem) = relative
+            .strip_suffix("/mod.rt")
+            .or_else(|| relative.strip_suffix(".rt"))
+        else {
+            return false;
+        };
+        for name in stem.split('/') {
+            let Some(decls) = self.mod_decls_of(&parent) else {
+                return false;
+            };
+            let mut matching = decls.iter().filter(|d| !d.nested && d.name == name);
+            let Some(decl) = matching.next() else {
+                return false;
+            };
+            if matching.next().is_some()
+                || !decl.public
+                || decl.cfg != CfgKind::Always
+                || decl.path.is_some()
+            {
+                return false;
+            }
+            let children = self.default_children(&parent, name);
+            let [child] = children.as_slice() else {
+                return false;
+            };
+            parent.clone_from(child);
+        }
+        parent == file
+    }
+
     fn lookup_locs(
         &self,
+        from_file: &str,
         locs: &[Loc],
         called_name: &str,
         symbols: &SymbolTable,
-        depth: usize,
-        seen: &mut HashSet<(String, String)>,
     ) -> Vec<Arc<SymbolDefinition>> {
         let mut out = Vec::new();
-        let mut ids = HashSet::new();
+        let mut visits = LookupVisits::default();
         for loc in locs {
             match loc {
+                Loc::Inline { file, .. } if cross_package(from_file, file) => continue,
                 Loc::Inline { file, index } => {
                     let listed = self.facts.borrow().get(file).is_some_and(|f| {
                         f.inline_mods
@@ -1607,38 +1818,60 @@ impl RustWorkspace {
                             .is_some_and(|m| m.functions.iter().any(|n| n == called_name))
                     });
                     if listed {
-                        push_module_functions(symbols, file, called_name, &mut out, &mut ids);
+                        push_module_functions(
+                            symbols,
+                            file,
+                            called_name,
+                            &mut out,
+                            &mut visits.targets,
+                        );
                     }
                 }
                 Loc::File(file) => {
+                    if !self.visible_module(from_file, file) {
+                        continue;
+                    }
                     let before = out.len();
-                    push_module_functions(symbols, file, called_name, &mut out, &mut ids);
+                    push_module_functions(
+                        symbols,
+                        file,
+                        called_name,
+                        &mut out,
+                        &mut visits.targets,
+                    );
                     if out.len() == before {
                         out.extend(self.follow_pub_use(
+                            from_file,
                             file,
                             called_name,
                             symbols,
-                            depth,
-                            seen,
-                            &mut ids,
+                            0,
+                            &mut visits,
                         ));
                     }
                 }
             }
+        }
+        if from_file.ends_with(".rt") {
+            out.retain(|def| self.visible_callable(from_file, &def.node_id));
         }
         out
     }
 
     fn follow_pub_use(
         &self,
+        from_file: &str,
         file: &str,
         called_name: &str,
         symbols: &SymbolTable,
         depth: usize,
-        seen: &mut HashSet<(String, String)>,
-        ids: &mut HashSet<String>,
+        visits: &mut LookupVisits,
     ) -> Vec<Arc<SymbolDefinition>> {
-        if depth >= PUB_USE_MAX_DEPTH || !seen.insert((file.to_string(), called_name.to_string())) {
+        if depth >= PUB_USE_MAX_DEPTH
+            || !visits
+                .reexports
+                .insert((file.to_string(), called_name.to_string()))
+        {
             return Vec::new();
         }
         let Some(facts) = self.facts_of(file) else {
@@ -1667,16 +1900,19 @@ impl RustWorkspace {
                 continue;
             }
             for loc in loc_files(&locs) {
+                if !self.visible_module(from_file, &loc) {
+                    continue;
+                }
                 let before = out.len();
-                push_module_functions(symbols, &loc, item, &mut out, ids);
+                push_module_functions(symbols, &loc, item, &mut out, &mut visits.targets);
                 if out.len() == before && item == called_name {
                     out.extend(self.follow_pub_use(
+                        from_file,
                         &loc,
                         called_name,
                         symbols,
                         depth + 1,
-                        seen,
-                        ids,
+                        visits,
                     ));
                 }
             }
@@ -1773,6 +2009,14 @@ impl RustWorkspace {
     }
 
     fn extern_or_self_crate(&self, from_file: &str, name: &str) -> Option<String> {
+        if from_file.ends_with(".rt") {
+            return code_explorer_lang::languages::rattle::package_root(
+                &self.files,
+                from_file,
+                name,
+            )
+            .map(str::to_owned);
+        }
         let pkg = self.owner(from_file)?;
         if let Some((_, dep_dir)) = pkg.deps.iter().find(|(dep, _)| dep == name) {
             let dep_pkg = self.packages.iter().find(|p| &p.dir == dep_dir)?;
@@ -1864,7 +2108,12 @@ impl RustWorkspace {
             return Some(hit.clone());
         }
         let content = self.content_of(module_file)?;
-        let decls = mod_decls(&content);
+        let mut decls = mod_decls(&content);
+        if module_file.ends_with(".rt") && scan::rattle_file_requires_test(&content) {
+            for decl in &mut decls {
+                decl.public = false;
+            }
+        }
         self.mod_decl_cache
             .borrow_mut()
             .insert(module_file.to_string(), decls.clone());
@@ -2020,6 +2269,13 @@ fn self_loc(from_file: &str, mods: &[InlineMod], byte: Option<usize>) -> Loc {
 fn inline_child(mods: &[InlineMod], parent: Option<usize>, name: &str) -> Option<usize> {
     mods.iter()
         .position(|m| m.parent == parent && m.name == name)
+}
+
+fn cross_package(caller: &str, target: &str) -> bool {
+    fn package(file: &str) -> Option<&str> {
+        file.rsplit_once("/src/").map(|(dir, _)| dir)
+    }
+    caller.ends_with(".rt") && package(caller) != package(target)
 }
 
 fn loc_files(locs: &[Loc]) -> Vec<String> {
@@ -2293,6 +2549,7 @@ fn pick_alias_files(
     name: &str,
     call_byte: Option<usize>,
     mods: &[InlineMod],
+    rattle: bool,
 ) -> Option<Vec<String>> {
     let mut best: Option<i64> = None;
     let mut files: Vec<&[String]> = Vec::new();
@@ -2318,12 +2575,34 @@ fn pick_alias_files(
     }
     let first = *files.first()?;
     if files.iter().any(|found| *found != first) {
-        return None;
+        return rattle.then(Vec::new);
     }
     Some(first.to_vec())
 }
 
 fn visible_type_imports<'a>(
+    imports: &'a [TypeImport],
+    local: &str,
+    call_byte: Option<usize>,
+    mods: &[InlineMod],
+) -> Vec<&'a TypeImport> {
+    let chosen = scoped_imports(imports, local, call_byte, mods);
+    if conflicting_imports(&chosen) {
+        Vec::new()
+    } else {
+        chosen
+    }
+}
+
+fn conflicting_imports(chosen: &[&TypeImport]) -> bool {
+    chosen.first().is_some_and(|first| {
+        chosen
+            .iter()
+            .any(|import| import.modules != first.modules || import.type_name != first.type_name)
+    })
+}
+
+fn scoped_imports<'a>(
     imports: &'a [TypeImport],
     local: &str,
     call_byte: Option<usize>,
@@ -2349,16 +2628,6 @@ fn visible_type_imports<'a>(
                 chosen.clear();
                 chosen.push(import);
             }
-        }
-    }
-    if chosen.len() > 1 {
-        let modules = &chosen[0].modules;
-        let type_name = &chosen[0].type_name;
-        if chosen
-            .iter()
-            .any(|import| &import.modules != modules || &import.type_name != type_name)
-        {
-            return Vec::new();
         }
     }
     chosen

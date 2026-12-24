@@ -11,7 +11,7 @@ use code_explorer_core::test_paths::crosses_into_tests;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::sync::Arc;
-use tree_sitter::{Node, Parser, Tree};
+use tree_sitter::{Node, Tree};
 
 use crate::phases::parsing::{CallForm, ExtractedCall, ExtractedData};
 use crate::type_env::TypeEnvironment;
@@ -183,143 +183,325 @@ struct TsScopeRange {
     source_id: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct TsBoundMethodAlias {
     receiver_name: String,
     member_name: String,
 }
 
-struct TsTypeEnvs {
-    envs: HashMap<String, TypeEnvironment>,
+/// What one script binds by type, read from its syntax tree and its text.
+struct TsTypeEnv {
+    env: TypeEnvironment,
     callable_parameter_names: HashMap<String, HashSet<String>>,
     opaque_local_callable_names: HashMap<String, HashSet<String>>,
-    scopes_by_file: HashMap<String, Vec<TsScopeRange>>,
-    this_trees: HashMap<String, Tree>,
+    scopes: Vec<TsScopeRange>,
+    /// The scopes that have a name of their own, without the Express handlers.
+    named_scopes: Vec<TsScopeRange>,
+    /// Express handlers and the functions inside them -> the scope around.
+    enclosing: HashMap<String, String>,
 }
 
-fn build_ts_type_envs(
-    file_entries: &[crate::phases::structure::FileEntry],
-    ts_external_imported_type_names: &HashMap<String, HashSet<String>>,
-) -> TsTypeEnvs {
-    let mut envs = HashMap::new();
+/// Give each anonymous Express handler a scope of its own: two handlers of a
+/// file may use one variable name for different types. A handler still reads
+/// the variables of the function that registers it, and a function declared in
+/// a handler those of the handler.
+fn nest_route_handlers(
+    handlers: Vec<TsScopeRange>,
+    scopes: &mut Vec<TsScopeRange>,
+) -> HashMap<String, String> {
+    let contains = |outer: &TsScopeRange, inner: &TsScopeRange| {
+        outer.start_byte <= inner.start_byte
+            && inner.end_byte <= outer.end_byte
+            && outer.end_byte - outer.start_byte > inner.end_byte - inner.start_byte
+    };
+    let inside: Vec<TsScopeRange> = scopes
+        .iter()
+        .filter(|scope| handlers.iter().any(|handler| contains(handler, scope)))
+        .chain(&handlers)
+        .cloned()
+        .collect();
+    scopes.extend(handlers);
+    let mut enclosing = HashMap::new();
+    let mut unsure = HashSet::new();
+    for scope in inside {
+        let around = scopes
+            .iter()
+            .filter(|outer| contains(outer, &scope))
+            .min_by_key(|outer| outer.end_byte - outer.start_byte)
+            .map(|outer| outer.source_id.clone())
+            .unwrap_or_default();
+        // Functions of the same name in two handlers share one identifier.
+        if let Some(other) = enclosing.insert(scope.source_id.clone(), around.clone()) {
+            if other != around {
+                unsure.insert(scope.source_id);
+            }
+        }
+    }
+    enclosing.retain(|scope, around| !unsure.contains(scope) && !around.is_empty());
+    enclosing
+}
+
+/// What is known by name in the function around a handler holds inside it.
+fn inherit<T: Clone>(
+    names: &mut HashMap<String, T>,
+    enclosing: &HashMap<String, String>,
+    merge: impl Fn(&mut T, T),
+) {
+    let inherited: Vec<(String, T)> = enclosing
+        .keys()
+        .flat_map(|scope| {
+            std::iter::successors(enclosing.get(scope), |around| enclosing.get(*around))
+                .take(enclosing.len())
+                .filter_map(|around| Some((scope.clone(), names.get(around)?.clone())))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (scope, value) in inherited {
+        match names.entry(scope) {
+            std::collections::hash_map::Entry::Occupied(mut known) => merge(known.get_mut(), value),
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(value);
+            }
+        }
+    }
+}
+
+fn build_ts_type_env(
+    file: &crate::phases::structure::FileEntry,
+    tree: Option<&Tree>,
+    external_type_names: Option<&HashSet<String>>,
+) -> TsTypeEnv {
+    let mut env = TypeEnvironment::new();
     let mut callable_parameter_names = HashMap::new();
     let mut opaque_local_callable_names = HashMap::new();
-    let mut scopes_by_file = HashMap::new();
-    let mut this_trees = HashMap::new();
+    let mut scope_ranges = Vec::new();
+    let mut named_scopes = Vec::new();
+    let mut enclosing = HashMap::new();
 
-    for file in file_entries {
-        if !is_ts_like_file(&file.path) {
-            continue;
+    if let Some(tree) = tree {
+        let root = tree.root_node();
+        let content = file.content.as_bytes();
+        collect_ts_scope_ranges(root, &file.path, content, &mut scope_ranges);
+        let handlers = super::express_routes::route_handlers(root, content)
+            .into_iter()
+            .map(|(handler, name)| TsScopeRange {
+                start_byte: handler.start_byte(),
+                end_byte: handler.end_byte(),
+                source_id: generate_id("Function", &format!("{}:{name}", file.path)),
+            })
+            .collect();
+        named_scopes.clone_from(&scope_ranges);
+        enclosing = nest_route_handlers(handlers, &mut scope_ranges);
+        env.nest(enclosing.clone());
+        collect_ts_parameter_type_bindings(root, &file.path, content, &mut env);
+        collect_ts_callable_parameter_names(
+            root,
+            &file.path,
+            content,
+            &mut callable_parameter_names,
+        );
+        collect_ts_opaque_local_callable_names(
+            root,
+            &file.path,
+            content,
+            &mut opaque_local_callable_names,
+        );
+        for names in [
+            &mut callable_parameter_names,
+            &mut opaque_local_callable_names,
+        ] {
+            inherit(names, &enclosing, |known, more| known.extend(more));
         }
+    }
 
-        let mut env = TypeEnvironment::new();
-        let mut scope_ranges = Vec::new();
+    for cap in TS_EXPLICIT_TYPE_RE.captures_iter(&file.content) {
+        if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
+            if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
+                let scope = ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
+                env.bind(scope, var_name.as_str(), type_name);
+            }
+        }
+    }
 
-        let Some(lang @ (SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)) =
-            file.language
-        else {
+    for cap in TS_CONSTRUCTOR_RE.captures_iter(&file.content) {
+        if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
+            if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
+                let scope = ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
+                env.bind_constructor(scope, var_name.as_str(), type_name);
+            }
+        }
+    }
+
+    for cap in TS_FIELD_TYPE_RE.captures_iter(&file.content) {
+        if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
+            if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
+                let scope = ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
+                env.bind(scope, var_name.as_str(), type_name);
+            }
+        }
+    }
+
+    for cap in TS_CONSTRUCTOR_PARAMS_RE.captures_iter(&file.content) {
+        let Some(params) = cap.get(1) else {
             continue;
         };
-        let ts_language = crate::grammar::get_language_for_file(lang, &file.path);
-        let mut parser = Parser::new();
-        if parser.set_language(&ts_language).is_ok() {
-            if let Some(tree) = parser.parse(&file.content, None) {
-                let root = tree.root_node();
-                collect_ts_scope_ranges(
-                    root,
-                    &file.path,
-                    file.content.as_bytes(),
-                    &mut scope_ranges,
-                );
-                collect_ts_parameter_type_bindings(
-                    root,
-                    &file.path,
-                    file.content.as_bytes(),
-                    &mut env,
-                );
-                collect_ts_callable_parameter_names(
-                    root,
-                    &file.path,
-                    file.content.as_bytes(),
-                    &mut callable_parameter_names,
-                );
-                collect_ts_opaque_local_callable_names(
-                    root,
-                    &file.path,
-                    file.content.as_bytes(),
-                    &mut opaque_local_callable_names,
-                );
-                if file.content.contains("this") {
-                    this_trees.insert(file.path.clone(), tree);
-                }
-            }
-        }
-
-        for cap in TS_EXPLICIT_TYPE_RE.captures_iter(&file.content) {
-            if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
-                if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
-                    let scope = ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
-                    env.bind(scope, var_name.as_str(), type_name);
-                }
-            }
-        }
-
-        for cap in TS_CONSTRUCTOR_RE.captures_iter(&file.content) {
-            if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
-                if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
-                    let scope = ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
-                    env.bind_constructor(scope, var_name.as_str(), type_name);
-                }
-            }
-        }
-
-        for cap in TS_FIELD_TYPE_RE.captures_iter(&file.content) {
-            if let (Some(var_name), Some(type_name)) = (cap.get(1), cap.get(2)) {
-                if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
-                    let scope = ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
-                    env.bind(scope, var_name.as_str(), type_name);
-                }
-            }
-        }
-
-        for cap in TS_CONSTRUCTOR_PARAMS_RE.captures_iter(&file.content) {
-            let Some(params) = cap.get(1) else {
-                continue;
-            };
-            for param in params.as_str().split(',') {
-                if let Some(param_cap) = TS_PARAM_TYPE_RE.captures(param) {
-                    if let (Some(var_name), Some(type_name)) = (param_cap.get(1), param_cap.get(2))
-                    {
-                        if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
-                            let scope =
-                                ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
-                            env.bind(scope, var_name.as_str(), type_name);
-                            if is_ts_parameter_property(param) {
-                                env.bind("", var_name.as_str(), type_name);
-                            }
+        for param in params.as_str().split(',') {
+            if let Some(param_cap) = TS_PARAM_TYPE_RE.captures(param) {
+                if let (Some(var_name), Some(type_name)) = (param_cap.get(1), param_cap.get(2)) {
+                    if let Some(type_name) = normalize_ts_type_name(type_name.as_str()) {
+                        let scope = ts_scope_at_byte(&scope_ranges, cap.get(0).unwrap().start());
+                        env.bind(scope, var_name.as_str(), type_name);
+                        if is_ts_parameter_property(param) {
+                            env.bind("", var_name.as_str(), type_name);
                         }
                     }
                 }
             }
         }
-
-        if let Some(external_type_names) = ts_external_imported_type_names.get(&file.path) {
-            bind_ts_external_fluent_assignments(file, &scope_ranges, external_type_names, &mut env);
-        }
-
-        envs.insert(file.path.clone(), env);
-        scopes_by_file.insert(file.path.clone(), scope_ranges);
     }
 
-    TsTypeEnvs {
-        envs,
+    if let Some(external_type_names) = external_type_names {
+        bind_ts_external_fluent_assignments(file, &scope_ranges, external_type_names, &mut env);
+    }
+
+    TsTypeEnv {
+        env,
         callable_parameter_names,
         opaque_local_callable_names,
-        scopes_by_file,
-        this_trees,
+        scopes: scope_ranges,
+        named_scopes,
+        enclosing,
     }
 }
 
+/// Everything call resolution reads from one JavaScript or TypeScript source.
+/// It depends on that source alone, so it is collected while the file is
+/// parsed and stored with the parse result: resolving the calls of the whole
+/// repository then needs no syntax tree.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ScriptCallFacts {
+    /// Absent for a script its extension does not announce.
+    types: Option<TypeEnvironment>,
+    external_receivers: Option<TypeEnvironment>,
+    callable_parameters: HashMap<String, HashSet<String>>,
+    opaque_callables: HashMap<String, HashSet<String>>,
+    bound_methods: HashMap<String, HashMap<String, TsBoundMethodAlias>>,
+    /// Names destructured from an external namespace import.
+    external_names: HashSet<String>,
+    /// What `this` means at each `this.x()` call, by position of the call.
+    this_scopes: HashMap<usize, ScriptThis>,
+}
+
+impl ScriptCallFacts {
+    /// `tree` is the syntax tree of `file`, `extracted` what was read from it.
+    pub(crate) fn collect(
+        file: &crate::phases::structure::FileEntry,
+        tree: Option<&Tree>,
+        extracted: &ExtractedData,
+    ) -> Self {
+        let mut facts = Self::default();
+        let one = std::slice::from_ref(file);
+        let script = matches!(
+            file.language,
+            Some(SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)
+        );
+        let mut scopes = HashMap::new();
+        let mut named_scopes = HashMap::new();
+        let mut enclosing = HashMap::new();
+        if script && is_ts_like_file(&file.path) {
+            let external = build_ts_external_imported_type_names(extracted);
+            let found = build_ts_type_env(file, tree, external.get(&file.path));
+            facts.types = Some(found.env);
+            facts.callable_parameters = found.callable_parameter_names;
+            facts.opaque_callables = found.opaque_local_callable_names;
+            enclosing = found.enclosing;
+            scopes.insert(file.path.clone(), found.scopes);
+            named_scopes.insert(file.path.clone(), found.named_scopes);
+            if let Some(tree) = tree {
+                facts.this_scopes = extracted
+                    .calls
+                    .iter()
+                    .filter(|call| call.receiver_name.as_deref() == Some("this"))
+                    .filter_map(|call| {
+                        let scope = script_this_at(tree, call, file.content.as_bytes())?;
+                        Some((call.start_byte?, scope))
+                    })
+                    .collect();
+            }
+        }
+        // These only ever prevent a link. Seen from the whole file, the `res` of
+        // one handler also says what the `res` of an unnamed middleware is.
+        facts.external_receivers =
+            build_ts_external_receiver_envs(one, &named_scopes, &enclosing).remove(&file.path);
+        if script {
+            facts.bound_methods = build_ts_bound_method_aliases(one, &scopes);
+            inherit(&mut facts.bound_methods, &enclosing, |known, more| {
+                for (alias, target) in more {
+                    known.entry(alias).or_insert(target);
+                }
+            });
+            if let Some(tree) = tree {
+                facts.external_names = ts_external_namespace_destructured_names(file, tree);
+            }
+        }
+        facts
+    }
+}
+
+/// The per-file facts of every script, indexed the way resolution asks.
+#[derive(Default)]
+struct ScriptCallIndex {
+    types: HashMap<String, TypeEnvironment>,
+    external_receivers: HashMap<String, TypeEnvironment>,
+    callable_parameters: HashMap<String, HashSet<String>>,
+    opaque_callables: HashMap<String, HashSet<String>>,
+    bound_methods: HashMap<String, HashMap<String, TsBoundMethodAlias>>,
+    external_names: HashMap<String, HashSet<String>>,
+    this_scopes: HashMap<String, HashMap<usize, ScriptThis>>,
+}
+
+impl ScriptCallIndex {
+    fn build(
+        files: &[crate::phases::structure::FileEntry],
+        mut facts: HashMap<String, super::parsing::ScriptFacts>,
+    ) -> Self {
+        let mut index = Self::default();
+        for file in files {
+            let Some(facts) = facts.remove(&file.path) else {
+                continue;
+            };
+            let facts = facts.calls;
+            let path = || file.path.clone();
+            index.types.extend(facts.types.map(|env| (path(), env)));
+            index
+                .external_receivers
+                .extend(facts.external_receivers.map(|env| (path(), env)));
+            index.callable_parameters.extend(facts.callable_parameters);
+            for (scope, names) in facts.opaque_callables {
+                index
+                    .opaque_callables
+                    .entry(scope)
+                    .or_default()
+                    .extend(names);
+            }
+            for (scope, aliases) in facts.bound_methods {
+                let known = index.bound_methods.entry(scope).or_default();
+                for (alias, target) in aliases {
+                    known.entry(alias).or_insert(target);
+                }
+            }
+            if !facts.external_names.is_empty() {
+                index.external_names.insert(path(), facts.external_names);
+            }
+            if !facts.this_scopes.is_empty() {
+                index.this_scopes.insert(path(), facts.this_scopes);
+            }
+        }
+        index
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 enum ScriptThis {
     Class(String),
     Object,
@@ -356,7 +538,7 @@ fn script_this_at(tree: &Tree, call: &ExtractedCall, content: &[u8]) -> Option<S
     Some(ScriptThis::Unbound)
 }
 
-fn keep_lexical_this_candidates(resolved: &mut TieredCandidates, scope: ScriptThis) {
+fn keep_lexical_this_candidates(resolved: &mut TieredCandidates, scope: &ScriptThis) {
     match scope {
         ScriptThis::Class(id) => resolved
             .candidates
@@ -376,6 +558,7 @@ fn keep_lexical_this_candidates(resolved: &mut TieredCandidates, scope: ScriptTh
 fn build_ts_external_receiver_envs(
     file_entries: &[crate::phases::structure::FileEntry],
     scopes_by_file: &HashMap<String, Vec<TsScopeRange>>,
+    enclosing: &HashMap<String, String>,
 ) -> HashMap<String, TypeEnvironment> {
     let mut envs = HashMap::new();
 
@@ -386,6 +569,7 @@ fn build_ts_external_receiver_envs(
 
         let fs_aliases = collect_ts_node_fs_aliases(&file.content);
         let mut env = TypeEnvironment::new();
+        env.nest(enclosing.clone());
         let scope_ranges = scopes_by_file
             .get(&file.path)
             .map(Vec::as_slice)
@@ -871,6 +1055,7 @@ pub fn resolve_calls(
         file_entries,
         repo_path,
         HashMap::new(),
+        extracted.script_facts.clone(),
     )
 }
 
@@ -887,6 +1072,7 @@ pub(crate) fn resolve_calls_prepared(
     file_entries: &[crate::phases::structure::FileEntry],
     repo_path: &std::path::Path,
     java_files: HashMap<String, super::java_calls::FileSummary>,
+    script_facts: HashMap<String, super::parsing::ScriptFacts>,
 ) -> Result<(), IngestError> {
     let mut ctx = ResolutionContext::new(
         symbol_table,
@@ -911,22 +1097,22 @@ pub(crate) fn resolve_calls_prepared(
     let python_index = super::python_calls::PythonIndex::build(file_entries, graph);
     let csharp_index = super::csharp_calls::CsharpIndex::build(file_entries);
     let ts_external_imported_type_names = build_ts_external_imported_type_names(extracted);
-    let TsTypeEnvs {
-        envs: ts_type_envs,
-        callable_parameter_names: ts_callable_parameter_names,
-        opaque_local_callable_names: ts_opaque_local_callable_names,
-        scopes_by_file: ts_scopes,
-        this_trees,
-    } = build_ts_type_envs(file_entries, &ts_external_imported_type_names);
-    let ts_external_receiver_envs = build_ts_external_receiver_envs(file_entries, &ts_scopes);
+    let ScriptCallIndex {
+        types: ts_type_envs,
+        external_receivers: ts_external_receiver_envs,
+        callable_parameters: ts_callable_parameter_names,
+        opaque_callables: ts_opaque_local_callable_names,
+        bound_methods: ts_bound_method_aliases,
+        external_names: ts_external_names,
+        this_scopes: ts_this_scopes,
+    } = ScriptCallIndex::build(file_entries, script_facts);
     let ts_global_fallback_blocked_names = build_ts_global_fallback_blocked_names(
         extracted,
         named_import_map,
         re_export_map,
         symbol_table,
-        file_entries,
+        ts_external_names,
     );
-    let ts_bound_method_aliases = build_ts_bound_method_aliases(file_entries, &ts_scopes);
     let ts_imported_binding_names = build_ts_imported_binding_names(extracted);
     let mut receiver_resolved = 0u32;
 
@@ -1622,12 +1808,10 @@ pub(crate) fn resolve_calls_prepared(
         };
         if let Some(mut resolved) = resolved {
             if call.receiver_name.as_deref() == Some("this") {
-                if let Some(scope) = this_trees.get(&call.file_path).and_then(|tree| {
-                    script_this_at(
-                        tree,
-                        call,
-                        content_by_path[call.file_path.as_str()].as_bytes(),
-                    )
+                if let Some(scope) = call.start_byte.and_then(|byte| {
+                    ts_this_scopes
+                        .get(&call.file_path)
+                        .and_then(|scopes| scopes.get(&byte))
                 }) {
                     keep_lexical_this_candidates(&mut resolved, scope);
                 }
@@ -1650,6 +1834,17 @@ pub(crate) fn resolve_calls_prepared(
             );
 
             if let Some(target_def) = target {
+                // Cross-file Rattle calls require the scoped path/import evidence
+                // checked above. A file-wide name match can escape a local use.
+                if call.file_path.ends_with(".rt") && target_def.file_path != call.file_path {
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!("unverified Rattle call:{}", call.called_name),
+                    );
+                    continue;
+                }
                 if call.file_path.ends_with(".py") {
                     let member = target_def.owner_id.is_some();
                     if member
@@ -2914,9 +3109,9 @@ fn build_ts_global_fallback_blocked_names(
     named_import_map: &NamedImportMap,
     re_export_map: &ReExportMap,
     symbol_table: &SymbolTable,
-    file_entries: &[crate::phases::structure::FileEntry],
+    external_names: HashMap<String, HashSet<String>>,
 ) -> HashMap<String, HashSet<String>> {
-    let mut names_by_file: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut names_by_file = external_names;
 
     for import in &extracted.imports {
         if !is_ts_like_file(&import.file_path) {
@@ -2953,8 +3148,6 @@ fn build_ts_global_fallback_blocked_names(
             }
         }
     }
-
-    add_ts_external_namespace_destructured_names(file_entries, &mut names_by_file);
 
     names_by_file
 }
@@ -3050,36 +3243,19 @@ fn ts_module_export_exists(
     })
 }
 
-fn add_ts_external_namespace_destructured_names(
-    file_entries: &[crate::phases::structure::FileEntry],
-    names_by_file: &mut HashMap<String, HashSet<String>>,
-) {
-    for file in file_entries {
-        let Some(lang @ (SupportedLanguage::TypeScript | SupportedLanguage::JavaScript)) =
-            file.language
-        else {
-            continue;
-        };
-
-        let ts_language = crate::grammar::get_language_for_file(lang, &file.path);
-        let mut parser = Parser::new();
-        if parser.set_language(&ts_language).is_err() {
-            continue;
-        }
-
-        let Some(tree) = parser.parse(&file.content, None) else {
-            continue;
-        };
-
-        let mut namespace_vars = HashSet::new();
-        collect_ts_external_namespace_destructured_names(
-            tree.root_node(),
-            &file.path,
-            file.content.as_bytes(),
-            &mut namespace_vars,
-            names_by_file,
-        );
-    }
+fn ts_external_namespace_destructured_names(
+    file: &crate::phases::structure::FileEntry,
+    tree: &Tree,
+) -> HashSet<String> {
+    let mut names_by_file = HashMap::new();
+    collect_ts_external_namespace_destructured_names(
+        tree.root_node(),
+        &file.path,
+        file.content.as_bytes(),
+        &mut HashSet::new(),
+        &mut names_by_file,
+    );
+    names_by_file.remove(&file.path).unwrap_or_default()
 }
 
 fn collect_ts_external_namespace_destructured_names(
@@ -3110,6 +3286,30 @@ fn collect_ts_external_namespace_destructured_names(
         }
     }
 
+    // `const m = await import(path)`, or the same as an assignment: what is
+    // taken from `m` afterwards is as unknown as the path.
+    let assigned = match node.kind() {
+        "variable_declarator" => node
+            .child_by_field_name("name")
+            .zip(node.child_by_field_name("value")),
+        "assignment_expression" => node
+            .child_by_field_name("left")
+            .zip(node.child_by_field_name("right")),
+        _ => None,
+    };
+    if let Some((name, value)) = assigned {
+        if name.kind() == "identifier" && is_computed_import(value) {
+            if let Ok(name) = name.utf8_text(content) {
+                namespace_vars.insert(name.to_string());
+            }
+        }
+    }
+
+    // Names taken from a computed `import(path)` must not be guessed globally.
+    if let Some(pattern) = computed_import_pattern(node, content) {
+        add_ts_binding_names_from_pattern(file_path, pattern, content, names_by_file);
+    }
+
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         collect_ts_external_namespace_destructured_names(
@@ -3120,6 +3320,48 @@ fn collect_ts_external_namespace_destructured_names(
             names_by_file,
         );
     }
+}
+
+/// `import(path)`, awaited or not, when `path` is not a string literal.
+fn is_computed_import(mut node: Node) -> bool {
+    while matches!(node.kind(), "await_expression" | "parenthesized_expression") {
+        let Some(child) = node.named_child(0) else {
+            return false;
+        };
+        node = child;
+    }
+    node.kind() == "call_expression"
+        && node
+            .child_by_field_name("function")
+            .is_some_and(|function| function.kind() == "import")
+        && node
+            .child_by_field_name("arguments")
+            .and_then(|arguments| arguments.named_child(0))
+            .is_some_and(|argument| argument.kind() != "string")
+}
+
+/// The object pattern of `const {..} = await import(path)` or
+/// `import(path).then(({..}) => ..)` when `path` is not a string literal.
+fn computed_import_pattern<'tree>(node: Node<'tree>, content: &[u8]) -> Option<Node<'tree>> {
+    let pattern = match node.kind() {
+        "variable_declarator" => is_computed_import(node.child_by_field_name("value")?)
+            .then(|| node.child_by_field_name("name"))??,
+        "call_expression" => {
+            let function = node.child_by_field_name("function")?;
+            if function.child_by_field_name("property")?.utf8_text(content) != Ok("then")
+                || !is_computed_import(function.child_by_field_name("object")?)
+            {
+                return None;
+            }
+            let callback = node.child_by_field_name("arguments")?.named_child(0)?;
+            let parameter = callback.child_by_field_name("parameters")?.named_child(0)?;
+            parameter
+                .child_by_field_name("pattern")
+                .unwrap_or(parameter)
+        }
+        _ => return None,
+    };
+    (pattern.kind() == "object_pattern").then_some(pattern)
 }
 
 fn contains_external_dynamic_import(node: Node, content: &[u8]) -> bool {
@@ -3411,11 +3653,11 @@ fn add_module_export_type_defs(
 }
 
 fn is_ts_like_file(file_path: &str) -> bool {
-    let lower = file_path.to_lowercase();
-    matches!(
-        lower.rsplit('.').next(),
-        Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
-    )
+    // Asked several times for every call of the repository: do not allocate.
+    let extension = file_path.rsplit('.').next().unwrap_or(file_path);
+    ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+        .iter()
+        .any(|script| extension.eq_ignore_ascii_case(script))
 }
 
 fn receiver_root(receiver: &str) -> &str {

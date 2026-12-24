@@ -29,7 +29,8 @@ pub async fn run(path: Option<&str>, symbol: Option<&str>) -> anyhow::Result<()>
     };
 
     // 1. Make sure the repo is indexed (build a graph if there isn't one yet).
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let layout = super::utils::session_storage()?;
+    let storage = layout.paths(&repo_path)?;
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
     if !snap.exists() {
         println!(
@@ -41,17 +42,15 @@ pub async fn run(path: Option<&str>, symbol: Option<&str>) -> anyhow::Result<()>
             .ok_or_else(|| anyhow::anyhow!("Repo path is not valid UTF-8"))?;
         crate::commands::analyze::run(
             path_str,
-            &repo_manager::IndexStorage::default(),
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            None,
-            None,
-            None,
-            crate::commands::analyze::WalkOptions::default(),
+            &layout,
+            crate::commands::analyze::AnalyzeOptions {
+                force: true,
+                walk: crate::commands::analyze::WalkOptions {
+                    max_files: Some(0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         )
         .await?;
         println!();

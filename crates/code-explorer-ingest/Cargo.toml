@@ -15,6 +15,7 @@ code-explorer-db.workspace = true
 code-explorer-git.workspace = true
 code-explorer-lang.workspace = true
 futures-util.workspace = true
+flate2.workspace = true
 rayon.workspace = true
 tokio.workspace = true
 tree-sitter.workspace = true

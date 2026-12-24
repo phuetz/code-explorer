@@ -1570,7 +1570,8 @@ fn git_meta(repo: &Path, since_days: u32, index_commit: Option<&str>) -> Meta {
 }
 
 fn index_commit(repo: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(repo.join(".codeexplorer").join("meta.json")).ok()?;
+    let text =
+        std::fs::read_to_string(crate::commands::utils::index_paths(repo).ok()?.meta_path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get("lastCommit")?.as_str().map(str::to_string)
 }

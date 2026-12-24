@@ -1687,7 +1687,7 @@ async fn run_reranker(query: &str, fts: &[FtsResult]) -> anyhow::Result<Vec<Cand
 }
 
 pub fn resolve_repo_path(repo: Option<&str>) -> anyhow::Result<PathBuf> {
-    resolve_repo_path_with(repo, &IndexStorage::default())
+    resolve_repo_path_with(repo, &super::utils::session_storage()?)
 }
 
 pub fn resolve_repo_path_with(

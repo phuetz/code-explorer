@@ -6,12 +6,16 @@ use std::collections::HashMap;
 /// 1. Explicit type annotations: `let x: User = ...`
 /// 2. Constructor inference: `let x = new User()` -> x is User
 /// 3. Assignment propagation: `let y = x` where x is known -> y has same type
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TypeEnvironment {
     /// scope -> (variable_name -> type_name)
     /// scope="" for file-level, otherwise the source node id for a local scope
     scopes: HashMap<String, HashMap<String, String>>,
     /// Constructor type overrides: "scope\0varName" -> type
     constructor_types: HashMap<String, String>,
+    /// Scope -> the scope around it, for the scopes that read outer variables.
+    #[serde(default)]
+    enclosing: HashMap<String, String>,
 }
 
 impl TypeEnvironment {
@@ -19,7 +23,13 @@ impl TypeEnvironment {
         Self {
             scopes: HashMap::new(),
             constructor_types: HashMap::new(),
+            enclosing: HashMap::new(),
         }
+    }
+
+    /// Let `resolve` look around each of these scopes before the file.
+    pub fn nest(&mut self, enclosing: HashMap<String, String>) {
+        self.enclosing = enclosing;
     }
 
     /// Bind a variable to a type in the given scope.
@@ -50,33 +60,32 @@ impl TypeEnvironment {
         self.constructor_types.get(&key).map(|s| s.as_str())
     }
 
-    /// Lookup with scope fallback: try local scope first, then file scope.
-    /// Also checks constructor types as a secondary source.
+    /// Lookup with scope fallback: the local scope, the scopes known to enclose
+    /// it, then the file. Constructor types are a secondary source in each.
     pub fn resolve(&self, scope: &str, var_name: &str) -> Option<&str> {
-        // 1. Try explicit type annotation in local scope
-        if let Some(t) = self.lookup(scope, var_name) {
-            return Some(t);
-        }
-        // 2. Try constructor inference in local scope
-        if let Some(t) = self.lookup_constructor(scope, var_name) {
-            return Some(t);
-        }
-        // 3. Fallback to file scope (empty string)
-        if !scope.is_empty() {
-            if let Some(t) = self.lookup("", var_name) {
-                return Some(t);
+        let here = |scope: &str| {
+            self.lookup(scope, var_name)
+                .or_else(|| self.lookup_constructor(scope, var_name))
+        };
+        let mut scope = scope;
+        // Two functions can share an identifier: never follow a loop.
+        for _ in 0..=self.enclosing.len() {
+            if scope.is_empty() {
+                break;
             }
-            if let Some(t) = self.lookup_constructor("", var_name) {
-                return Some(t);
+            if let Some(found) = here(scope) {
+                return Some(found);
             }
+            scope = self.enclosing.get(scope).map_or("", String::as_str);
         }
-        None
+        here("")
     }
 
     /// Clear all bindings.
     pub fn clear(&mut self) {
         self.scopes.clear();
         self.constructor_types.clear();
+        self.enclosing.clear();
     }
 }
 

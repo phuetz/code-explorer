@@ -29,6 +29,7 @@ pub(super) struct ImplBlock {
 
 #[derive(Debug)]
 struct Tok {
+    test_only: bool,
     start: usize,
     kind: Kind,
 }
@@ -44,10 +45,20 @@ enum Kind {
 }
 
 enum Frame {
-    Mod { index: Option<usize> },
-    Impl { index: usize },
-    Fn { span: usize },
-    Other { span: usize },
+    Mod {
+        index: Option<usize>,
+    },
+    Impl {
+        index: usize,
+        test_only: bool,
+        plain: bool,
+    },
+    Fn {
+        span: usize,
+    },
+    Other {
+        span: usize,
+    },
 }
 
 /// Accolade d'une fonction ou d'un bloc (pas d'un `mod` ni d'un `impl`).
@@ -58,8 +69,44 @@ pub(super) struct CodeSpan {
     pub end: usize,
 }
 
-pub(super) fn scan_items(content: &str) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<CodeSpan>) {
-    let tokens = tokenize(content);
+#[derive(Debug, Clone, Default)]
+pub(super) struct RattleExports {
+    pub functions: std::collections::HashSet<String>,
+    pub types: std::collections::HashSet<String>,
+    pub methods: std::collections::HashSet<String>,
+    pub prelude_methods: std::collections::HashMap<String, &'static str>,
+}
+
+// Trait methods inherit visibility. Only these prelude pairs are known here.
+fn prelude_trait(block: &ImplBlock, method: &str) -> Option<&'static str> {
+    match (block.trait_name.as_deref(), method) {
+        (Some("Default"), "default") => Some("Default"),
+        (Some("Clone"), "clone") => Some("Clone"),
+        _ => None,
+    }
+}
+
+// The lexer skips ABI strings and comments. Restricted visibility leaves
+// another identifier (crate, super, …) between pub and the item.
+fn public_fn(tokens: &[Tok], mut i: usize) -> bool {
+    if tokens[i].test_only {
+        return false;
+    }
+    while i > 0 {
+        i -= 1;
+        match ident_at(tokens, i) {
+            Some("async" | "const" | "unsafe" | "extern") => continue,
+            other => return other == Some("pub"),
+        }
+    }
+    false
+}
+
+pub(super) fn scan_items(
+    content: &str,
+    mut rattle_exports: Option<&mut RattleExports>,
+) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<CodeSpan>) {
+    let tokens = tokenize(content, rattle_exports.is_some());
     let mut mods: Vec<InlineMod> = Vec::new();
     let mut impls: Vec<ImplBlock> = Vec::new();
     let mut blocks: Vec<CodeSpan> = Vec::new();
@@ -74,7 +121,7 @@ pub(super) fn scan_items(content: &str) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<
                             m.body_end = tokens[i].start;
                         }
                     }
-                    Frame::Impl { index } => {
+                    Frame::Impl { index, .. } => {
                         if let Some(b) = impls.get_mut(index) {
                             b.end = tokens[i].start.saturating_add(1);
                         }
@@ -156,20 +203,51 @@ pub(super) fn scan_items(content: &str) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<
                     trait_name,
                     methods: Vec::new(),
                 });
-                stack.push(Frame::Impl { index: idx });
+                stack.push(Frame::Impl {
+                    index: idx,
+                    test_only: tokens[i].test_only,
+                    // Only "impl Trait for Type", never e.g. private::Default.
+                    plain: name == "impl"
+                        && brace_at == i + 4
+                        && ident_at(&tokens, i + 2) == Some("for"),
+                });
                 i = brace_at + 1;
                 continue;
             }
         } else if name == "fn" && (in_mod || in_impl) {
             if let Some((name_at, fname)) = next_ident(&tokens, i + 1) {
+                let top_level = stack.len() == 2;
                 match stack.last_mut() {
+                    Some(Frame::Mod { index: None }) => {
+                        if let Some(exports) = rattle_exports.as_mut() {
+                            if public_fn(&tokens, i) {
+                                exports.functions.insert(fname);
+                            }
+                        }
+                    }
                     Some(Frame::Mod { index: Some(idx) }) => {
                         if let Some(m) = mods.get_mut(*idx) {
                             m.functions.push(fname);
                         }
                     }
-                    Some(Frame::Impl { index }) => {
+                    Some(Frame::Impl {
+                        index,
+                        test_only,
+                        plain,
+                    }) => {
                         if let Some(b) = impls.get_mut(*index) {
+                            if let Some(exports) = rattle_exports.as_mut() {
+                                if top_level && !*test_only && !tokens[i].test_only {
+                                    let member = format!("{}.{fname}", b.owner_type);
+                                    if public_fn(&tokens, i) {
+                                        exports.methods.insert(member);
+                                    } else if *plain {
+                                        if let Some(tr) = prelude_trait(b, &fname) {
+                                            exports.prelude_methods.insert(member, tr);
+                                        }
+                                    }
+                                }
+                            }
                             b.methods.push(fname);
                         }
                     }
@@ -188,6 +266,15 @@ pub(super) fn scan_items(content: &str) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<
             }
         } else if matches!(name, "struct" | "enum" | "trait" | "type" | "union") && in_mod {
             if let Some((_, item)) = next_ident(&tokens, i + 1) {
+                if stack.len() == 1
+                    && !tokens[i].test_only
+                    && i > 0
+                    && ident_at(&tokens, i - 1) == Some("pub")
+                {
+                    if let Some(exports) = rattle_exports.as_mut() {
+                        exports.types.insert(item.clone());
+                    }
+                }
                 if let Some(Frame::Mod { index: Some(idx) }) = stack.last() {
                     if let Some(m) = mods.get_mut(*idx) {
                         m.items.push(item);
@@ -235,6 +322,7 @@ pub(super) enum CallMode {
 /// `mod name;` (point-virgule, pas un corps inline), avec son `#[path]` et son `#[cfg]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ModDecl {
+    pub public: bool,
     pub name: String,
     /// Vrai si la déclaration est dans un `mod parent { … }`.
     pub nested: bool,
@@ -257,6 +345,7 @@ pub(super) fn mod_decls(content: &str) -> Vec<ModDecl> {
     let b = content.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
+    let mut public_at = None;
     let mut pending_path: Option<String> = None;
     let mut pending_cfg = CfgKind::Always;
     let mut brace = 0i32;
@@ -316,6 +405,8 @@ pub(super) fn mod_decls(content: &str) -> Vec<ModDecl> {
             i = skip_trivia_span(content, i);
             if i < b.len() && b[i] == b'(' {
                 i = skip_group(content, i, b'(', b')');
+            } else {
+                public_at = Some(i);
             }
             continue;
         }
@@ -331,6 +422,7 @@ pub(super) fn mod_decls(content: &str) -> Vec<ModDecl> {
                 i = skip_trivia_span(content, i);
                 if i < b.len() && b[i] == b';' {
                     out.push(ModDecl {
+                        public: brace == 0 && public_at == Some(start),
                         name,
                         nested: !frames.is_empty(),
                         path: pending_path.take(),
@@ -450,8 +542,12 @@ pub(super) fn cfg_test_ranges(content: &str) -> Vec<(usize, usize)> {
 }
 
 fn classify_cfg_attr(content: &str, hash_at: usize) -> Option<CfgKind> {
+    cfg_predicate(content, hash_at + 1).map(classify_pred)
+}
+
+fn cfg_predicate(content: &str, bracket: usize) -> Option<&str> {
     let b = content.as_bytes();
-    let mut j = hash_at + 2;
+    let mut j = bracket + 1;
     while j < b.len() && b[j].is_ascii_whitespace() {
         j += 1;
     }
@@ -469,10 +565,10 @@ fn classify_cfg_attr(content: &str, hash_at: usize) -> Option<CfgKind> {
         return None;
     }
     let end = skip_group(content, j, b'(', b')');
-    if end <= j + 1 {
+    if end <= j + 1 || b[end - 1] != b')' {
         return None;
     }
-    Some(classify_pred(content[j + 1..end - 1].trim()))
+    Some(content[j + 1..end - 1].trim())
 }
 
 fn classify_pred(raw: &str) -> CfgKind {
@@ -800,13 +896,78 @@ pub(super) fn glob_may_descend(pattern: &str, rel: &str) -> bool {
     r < p
 }
 
-fn tokenize(content: &str) -> Vec<Tok> {
+/// Rattle imports may share a line or occur inside a function. Keep the
+/// keyword offset for lexical scope and ignore keywords inside literals.
+pub(super) fn rattle_uses(content: &str) -> Vec<super::UseAt> {
+    let tokens = tokenize(content, true);
+    let mut uses = Vec::new();
+    let mut start = None;
+    for (i, token) in tokens.iter().enumerate() {
+        if ident_at(&tokens, i) == Some("use") {
+            start = Some((
+                token.start,
+                !token.test_only && i > 0 && ident_at(&tokens, i - 1) == Some("pub"),
+            ));
+        } else if matches!(token.kind, Kind::Semi) {
+            if let Some((byte, is_pub)) = start.take() {
+                let text = content[byte + 3..token.start]
+                    .lines()
+                    .map(super::strip_line_comment)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                uses.push(super::UseAt { byte, is_pub, text });
+            }
+        }
+    }
+    uses
+}
+
+// Keep Rust's general cfg classification unchanged. For Rattle exports,
+// all needs one test-only operand, any needs every alternative to require test.
+fn requires_test(pred: &str) -> bool {
+    if let Some(inner) = stripped_call(pred, "all") {
+        return split_cfg_args(inner).into_iter().any(requires_test);
+    }
+    if let Some(inner) = stripped_call(pred, "any") {
+        let parts = split_cfg_args(inner);
+        return !parts.is_empty() && parts.into_iter().all(requires_test);
+    }
+    classify_pred(pred) == CfgKind::Test
+}
+
+pub(super) fn rattle_file_requires_test(content: &str) -> bool {
+    let mut i = 0;
+    while i < content.len() {
+        if let Some(next) = skip_trivia_or_literal(content, i) {
+            i = next;
+        } else if content.as_bytes()[i..].starts_with(b"#![") {
+            if cfg_predicate(content, i + 2).is_some_and(requires_test) {
+                return true;
+            }
+            i = skip_group(content, i + 2, b'[', b']');
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn tokenize(content: &str, rattle: bool) -> Vec<Tok> {
     let b = content.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
+    let file_test = rattle && rattle_file_requires_test(content);
+    let mut test_only = file_test;
     while i < b.len() {
         if let Some(n) = skip_trivia_or_literal(content, i) {
             i = n;
+            continue;
+        }
+        // An outer attribute applies to the next item, including unit
+        // structs with no body. An impl passes its condition to its methods.
+        if rattle && b[i..].starts_with(b"#[") {
+            test_only |= cfg_predicate(content, i + 1).is_some_and(requires_test);
+            i = skip_group(content, i + 1, b'[', b']');
             continue;
         }
         if is_ident_start(b[i]) {
@@ -816,6 +977,7 @@ fn tokenize(content: &str) -> Vec<Tok> {
                 i += 1;
             }
             out.push(Tok {
+                test_only,
                 start,
                 kind: Kind::Ident(content[start..i].to_string()),
             });
@@ -830,7 +992,14 @@ fn tokenize(content: &str) -> Vec<Tok> {
             _ => None,
         };
         if let Some(kind) = kind {
-            out.push(Tok { start: i, kind });
+            if matches!(kind, Kind::Semi | Kind::LBrace | Kind::RBrace) {
+                test_only = file_test;
+            }
+            out.push(Tok {
+                start: i,
+                kind,
+                test_only,
+            });
         }
         i += 1;
     }
@@ -1016,4 +1185,9 @@ pub(super) fn file_has_method(impls: &[ImplBlock], type_name: &str, method: &str
         b.methods.iter().any(|m| m == method)
             && (b.owner_type == type_name || b.trait_name.as_deref() == Some(type_name))
     })
+}
+
+#[test]
+fn truncated_cfg_ending_in_utf8_has_no_predicate() {
+    assert_eq!(cfg_predicate("#[cfg(é", 1), None);
 }

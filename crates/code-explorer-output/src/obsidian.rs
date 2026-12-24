@@ -182,6 +182,7 @@ pub fn generate_obsidian_vault(
     tracing::debug!("obsidian: normalized output_dir = {}", output_dir.display());
 
     let vault_dir = output_dir.join("obsidian_vault");
+    code_explorer_core::storage::repo_manager::check_deletion_path(&vault_dir)?;
     if vault_dir.exists() {
         tracing::debug!("obsidian: remove_dir_all {}", vault_dir.display());
         std::fs::remove_dir_all(&vault_dir)

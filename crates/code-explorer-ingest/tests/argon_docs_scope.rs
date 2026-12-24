@@ -97,3 +97,53 @@ public class Suite {
         "production entry points must remain"
     );
 }
+
+/// The manifest says which text of a document the graph holds, even when the
+/// document is rewritten all along the analysis.
+#[tokio::test]
+async fn a_document_and_its_digest_come_from_one_reading() {
+    use code_explorer_ingest::manifest::compute_hash_from_content;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("notes.md");
+    let versions = ["# First\n", "# Second\n"];
+    std::fs::write(&path, versions[0]).unwrap();
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (done, path, draft) = (done.clone(), path.clone(), root.path().join("draft.tmp"));
+        std::thread::spawn(move || {
+            for version in versions.iter().cycle() {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::fs::write(&draft, version).unwrap();
+                std::fs::rename(&draft, &path).unwrap();
+            }
+        })
+    };
+    let mut mismatches = 0;
+    for _ in 0..60 {
+        let options = PipelineOptions {
+            include_docs: Some(true),
+            ..Default::default()
+        };
+        let result = run_pipeline(root.path(), None, options).await.unwrap();
+        let Some(digest) = result.manifest.files.get("notes.md") else {
+            continue;
+        };
+        let version = versions
+            .iter()
+            .find(|version| compute_hash_from_content(version) == digest.hash)
+            .unwrap();
+        let title = version.trim_start_matches("# ").trim_end();
+        let held = result
+            .graph
+            .iter_nodes()
+            .any(|node| node.properties.name == title);
+        mismatches += usize::from(!held);
+    }
+    done.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert_eq!(mismatches, 0);
+}

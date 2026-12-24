@@ -12,7 +12,6 @@ use anyhow::{anyhow, Result};
 use chrono::Utc;
 
 use code_explorer_core::graph::types::NodeLabel;
-use code_explorer_core::storage::repo_manager;
 use code_explorer_search::embeddings::{
     generate_embeddings, save_embeddings, EmbeddingConfig, EmbeddingHeader, EmbeddingStore,
 };
@@ -86,7 +85,7 @@ pub async fn run(
     };
 
     let repo_path = crate::commands::query_cmd::resolve_repo_path(repo)?;
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let storage = crate::commands::utils::index_paths(&repo_path)?;
     let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
     if !snap.exists() {
         return Err(anyhow!(

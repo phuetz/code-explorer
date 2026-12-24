@@ -2,6 +2,7 @@
 //! same-named method on an unrelated class.
 use super::{parsing::ExtractedCall, structure::FileEntry};
 use code_explorer_core::graph::{KnowledgeGraph, NodeLabel, RelationshipType};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser, Tree};
 
@@ -85,16 +86,18 @@ impl PythonIndex {
     }
 
     pub(crate) fn build(files: &[FileEntry], graph: &KnowledgeGraph) -> Self {
-        let mut trees = HashMap::new();
-        let mut parser = Parser::new();
-        parser
-            .set_language(&tree_sitter_python::LANGUAGE.into())
-            .expect("Python grammar");
-        for file in files.iter().filter(|f| f.path.ends_with(".py")) {
-            if let Some(tree) = parser.parse(&file.content, None) {
-                trees.insert(file.path.clone(), (tree, file.content.clone()));
-            }
-        }
+        let trees: HashMap<String, (Tree, String)> = files
+            .par_iter()
+            .filter(|f| f.path.ends_with(".py"))
+            .filter_map(|file| {
+                let mut parser = Parser::new();
+                parser
+                    .set_language(&tree_sitter_python::LANGUAGE.into())
+                    .expect("Python grammar");
+                let tree = parser.parse(&file.content, None)?;
+                Some((file.path.clone(), (tree, file.content.clone())))
+            })
+            .collect();
         let mut classes: HashMap<String, Vec<String>> = HashMap::new();
         for node in graph.iter_nodes().filter(|n| n.label == NodeLabel::Class) {
             classes

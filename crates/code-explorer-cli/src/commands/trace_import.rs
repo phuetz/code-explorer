@@ -14,7 +14,9 @@ pub fn run(log_file: &str, path: Option<&str>) -> Result<()> {
         std::env::current_dir()?
     };
 
-    let snap_path = repo_path.join(".codeexplorer").join("graph.bin");
+    let snap_path = crate::commands::utils::index_paths(&repo_path)?
+        .storage_path
+        .join("graph.bin");
     if !snap_path.exists() {
         println!(
             "{} No index found. Run 'code-explorer analyze' first.",

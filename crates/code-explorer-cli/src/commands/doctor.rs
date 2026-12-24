@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use code_explorer_core::config::exclusions::ExclusionRules;
-use code_explorer_core::storage::{git, repo_manager};
+use code_explorer_core::storage::{
+    git,
+    repo_manager::{self, IndexStorage},
+};
 use code_explorer_ingest::phases::docs::DocKind;
 use serde::Serialize;
 
@@ -99,7 +102,12 @@ impl DoctorReport {
 
 /// Run every check against `requested`. Never fails: an unusable repository
 /// is a report with errors in it, not an `Err`.
-pub fn diagnose(requested: &str, registry_path: &Path) -> DoctorReport {
+#[cfg(test)]
+fn diagnose(requested: &str, registry_path: &Path) -> DoctorReport {
+    diagnose_in(requested, &IndexStorage::default(), registry_path)
+}
+
+fn diagnose_in(requested: &str, storage_root: &IndexStorage, registry_path: &Path) -> DoctorReport {
     let requested_path = Path::new(requested);
     let canonical = requested_path.canonicalize().ok();
 
@@ -135,7 +143,17 @@ pub fn diagnose(requested: &str, registry_path: &Path) -> DoctorReport {
     checks.push(path_check(requested, &repo_path));
 
     // 2/3. The index and its layout version.
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let storage = match storage_root.paths(&repo_path) {
+        Ok(paths) => paths,
+        Err(error) => {
+            checks.push(Check::new("index", Level::Error, error.to_string()));
+            return DoctorReport::finish(
+                requested.to_string(),
+                Some(repo_path.display().to_string()),
+                checks,
+            );
+        }
+    };
     let meta = repo_manager::load_meta(&storage.storage_path)
         .ok()
         .flatten();
@@ -151,13 +169,34 @@ pub fn diagnose(requested: &str, registry_path: &Path) -> DoctorReport {
     ));
 
     // 5. Coverage: what the repository holds versus what the index holds.
-    checks.push(coverage_check(&repo_path, meta.as_ref()));
+    checks.push(coverage_check(
+        &repo_path,
+        &storage.storage_path,
+        meta.as_ref(),
+    ));
 
     // 6. Bulk: directories git does not ignore that would drown the index.
     checks.push(bulk_check(&repo_path));
 
     // 7. Freshness against git.
-    checks.push(freshness_check(&repo_path, meta.as_ref(), index_usable));
+    checks.push(freshness_check(
+        &repo_path,
+        &storage.storage_path,
+        meta.as_ref(),
+        index_usable,
+    ));
+
+    // A repair command must write to the index that was diagnosed.
+    if storage_root.is_external() {
+        let registry = storage_root.registry_path();
+        if let Some(root) = registry.parent() {
+            for fix in checks.iter_mut().filter_map(|check| check.fix.as_mut()) {
+                if fix.starts_with("code-explorer analyze") {
+                    fix.push_str(&format!(" --storage-dir {}", root.display()));
+                }
+            }
+        }
+    }
 
     DoctorReport::finish(
         requested.to_string(),
@@ -397,8 +436,12 @@ fn registry_check(repo_path: &Path, storage: &Path, registry_path: &Path) -> Che
 /// against prose. A prose repository whose documents were never indexed is the
 /// single most misleading state a user can be in ("search finds nothing"), so
 /// it gets its own verdict and its own fix.
-fn coverage_check(repo_path: &Path, meta: Option<&repo_manager::RepoMeta>) -> Check {
-    let counts = count_repo_files(repo_path);
+fn coverage_check(
+    repo_path: &Path,
+    storage: &Path,
+    meta: Option<&repo_manager::RepoMeta>,
+) -> Check {
+    let counts = count_repo_files(repo_path, storage);
     let stats = meta.and_then(|m| m.stats.as_ref());
     let indexed_code = stats.and_then(|s| s.files);
     let indexed_docs = stats.and_then(|s| s.documents);
@@ -485,11 +528,10 @@ struct FileCounts {
     other: BTreeMap<String, usize>,
 }
 
-fn count_repo_files(repo_path: &Path) -> FileCounts {
-    let saved: Option<serde_json::Value> =
-        std::fs::read(repo_path.join(".codeexplorer/analyze.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+fn count_repo_files(repo_path: &Path, storage: &Path) -> FileCounts {
+    let saved: Option<serde_json::Value> = std::fs::read(storage.join("analyze.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let rules = saved
         .as_ref()
         .and_then(|saved| {
@@ -691,6 +733,7 @@ fn top_extensions(counts: &BTreeMap<String, usize>, limit: usize) -> Vec<(String
 
 fn freshness_check(
     repo_path: &Path,
+    storage: &Path,
     meta: Option<&repo_manager::RepoMeta>,
     index_usable: bool,
 ) -> Check {
@@ -711,10 +754,17 @@ fn freshness_check(
     let Some(head) = git::current_commit(repo_path) else {
         return Check::new("freshness", Level::Warn, "git HEAD could not be read");
     };
+    let sources_changed = || {
+        code_explorer_ingest::freshness::indexed_sources_changed_in(
+            repo_path,
+            storage,
+            &mut Default::default(),
+        )
+    };
     let indexed = meta.last_commit.as_str();
     let analyze = format!("code-explorer analyze {}", repo_path.display());
     if super::utils::only_agent_integration_committed(repo_path, indexed, &head)
-        && !super::utils::indexed_sources_changed(repo_path)
+        && !sources_changed()
     {
         return Check::new(
             "freshness",
@@ -727,7 +777,7 @@ fn freshness_check(
             short(&head)
         ));
     }
-    if indexed == head && super::utils::indexed_sources_changed(repo_path) {
+    if indexed == head && sources_changed() {
         let summary = match git::has_uncommitted_changes(repo_path) {
             Some(true) => "index is stale (working tree sources modified)",
             Some(false) => "index is stale (indexed sources changed)",
@@ -856,8 +906,8 @@ pub fn render_text(report: &DoctorReport) -> String {
 
 /// Returns the process exit code: 0 when the index is usable, 1 when a check
 /// failed hard enough that the tools will not work.
-pub fn run(path: &str, json: bool) -> anyhow::Result<i32> {
-    let report = diagnose(path, &repo_manager::get_global_registry_path());
+pub fn run(path: &str, json: bool, storage: &IndexStorage) -> anyhow::Result<i32> {
+    let report = diagnose_in(path, storage, &storage.registry_path());
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {

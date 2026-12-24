@@ -15,7 +15,7 @@ pub fn run(target: &str, path: Option<&str>, depth: usize, json: bool) -> Result
         std::env::current_dir()?
     };
 
-    let storage = code_explorer_core::storage::repo_manager::get_storage_paths(&repo_path);
+    let storage = crate::commands::utils::index_paths(&repo_path)?;
     let snap_path =
         code_explorer_db::snapshot::snapshot_path(std::path::Path::new(&storage.storage_path));
     if !snap_path.exists() {

@@ -107,26 +107,37 @@ pub fn resolve_ts_path_alias<'a>(import_path: &str, ctx: &ResolveCtx<'a>) -> Imp
     };
     let base_url = ctx.configs.ts_base_url.as_deref().unwrap_or("");
 
-    for (pattern, targets) in ts_paths {
-        if let Some(wildcard_match) = match_ts_pattern(pattern, import_path) {
-            for target in targets {
-                let resolved = target.replace('*', wildcard_match);
-                if !base_url.is_empty() {
-                    let full = if resolved.is_empty() {
-                        base_url.to_string()
-                    } else {
-                        format!("{base_url}/{resolved}")
-                    };
-                    let result = resolve_by_suffix(&full, ctx);
-                    if !matches!(result, ImportResult::Unresolved) {
-                        return result;
-                    }
-                }
-
-                let result = resolve_by_suffix(&resolved, ctx);
+    // Like TypeScript, prefer an exact pattern, then the longest prefix. The map
+    // has no order of its own: following it would vary from one run to the next.
+    let mut matches: Vec<_> = ts_paths
+        .iter()
+        .filter_map(|(pattern, targets)| {
+            let wildcard_match = match_ts_pattern(pattern, import_path)?;
+            Some((pattern, targets, wildcard_match))
+        })
+        .collect();
+    matches.sort_by_key(|(pattern, _, _)| {
+        let prefix = pattern.find('*').unwrap_or(usize::MAX);
+        (std::cmp::Reverse(prefix), *pattern)
+    });
+    for (_, targets, wildcard_match) in matches {
+        for target in targets {
+            let resolved = target.replace('*', wildcard_match);
+            if !base_url.is_empty() {
+                let full = if resolved.is_empty() {
+                    base_url.to_string()
+                } else {
+                    format!("{base_url}/{resolved}")
+                };
+                let result = resolve_by_suffix(&full, ctx);
                 if !matches!(result, ImportResult::Unresolved) {
                     return result;
                 }
+            }
+
+            let result = resolve_by_suffix(&resolved, ctx);
+            if !matches!(result, ImportResult::Unresolved) {
+                return result;
             }
         }
     }

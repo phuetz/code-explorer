@@ -31,6 +31,7 @@ use code_explorer_search::embeddings::{
 use code_explorer_search::hybrid;
 use code_explorer_search::reranker::{Candidate, LlmReranker, Reranker};
 
+use super::update::{self, IndexUpdates};
 use crate::error::{McpError, Result};
 use crate::hints;
 use code_explorer_core::symbol::selection::select_symbol;
@@ -52,6 +53,8 @@ pub struct LocalBackend {
     current_dir: Option<PathBuf>,
     sfd_tools: bool,
     all_tools: bool,
+    /// Absent unless the host opted in: this backend then cannot write an index.
+    updates: Option<IndexUpdates>,
     pool: ConnectionPool,
     registry: Vec<RegistryEntry>,
     index_storage: IndexStorage,
@@ -312,6 +315,7 @@ impl LocalBackend {
             current_dir: None,
             sfd_tools: false,
             all_tools: false,
+            updates: None,
             pool: ConnectionPool::new(),
             registry: Vec::new(),
             index_storage: IndexStorage::default(),
@@ -350,6 +354,22 @@ impl LocalBackend {
         self
     }
 
+    /// Offer `update_index`, which runs `program analyze` on registered
+    /// repositories. Meant for a local stdio session: network and chat hosts
+    /// must not call this.
+    pub fn with_index_updates(mut self, program: PathBuf) -> Self {
+        self.updates = Some(IndexUpdates::new(
+            program,
+            self.index_storage.external_root().map(Path::to_path_buf),
+        ));
+        self
+    }
+
+    /// Whether `name` is `update_index` and this backend may run it.
+    pub fn is_index_update(&self, name: &str) -> bool {
+        name == "update_index" && self.updates.is_some() && !self.scoped
+    }
+
     pub fn all_tools_enabled(&self) -> bool {
         self.all_tools
     }
@@ -361,6 +381,10 @@ impl LocalBackend {
     /// MCP publication and dispatch share both the selected profile and scope.
     /// Internal chat/desktop consumers still use their direct tool surface.
     pub fn mcp_tool_allowed(&self, name: &str) -> bool {
+        if name == "update_index" {
+            // The full catalog does not include it: see `with_index_updates`.
+            return self.is_index_update(name);
+        }
         self.tool_allowed(name)
             && crate::tools::definitions::tool_enabled(name, self.sfd_tools, self.all_tools)
     }
@@ -374,6 +398,9 @@ impl LocalBackend {
                     .as_str()
                     .is_some_and(|name| self.mcp_tool_allowed(name))
             });
+            if self.is_index_update("update_index") {
+                tools.push(crate::tools::definitions::update_index_definition());
+            }
         }
         catalogue
     }
@@ -960,6 +987,7 @@ impl LocalBackend {
             "list_sfd_pages" => self.tool_list_sfd_pages(args).await,
             "write_sfd_draft" => self.tool_write_sfd_draft(args).await,
             "validate_sfd" => self.tool_validate_sfd(args).await,
+            "update_index" => self.start_index_update(args)?.await,
             _ => Err(McpError::UnknownTool(name.to_string())),
         }?;
         if matches!(
@@ -1021,12 +1049,97 @@ impl LocalBackend {
                     }
                 )
             });
+            // Many clients keep `_meta` from the model. The check above is done
+            // for every answer anyway, so say it where the model reads it.
+            if warning.is_some() && matches!(name, "query" | "context" | "impact") {
+                let remedy = if self.is_index_update("update_index") {
+                    "Call update_index to bring it up to date."
+                } else {
+                    "Run `code-explorer analyze --incremental --saved-options` to bring it up to date."
+                };
+                if let Some(content) = response["content"].as_array_mut() {
+                    content.push(json!({
+                        "type": "text",
+                        "text": format!("The index is older than the repository: this answer may miss recent changes. {remedy}")
+                    }));
+                }
+            }
             response["_meta"]["staleWarning"] = json!(warning);
         }
         Ok(response)
     }
 
     // ─── Tool Implementations ───────────────────────────────────────
+
+    /// Check the arguments of `update_index` and return its work, which no
+    /// longer borrows the backend: the server can answer other requests while
+    /// it runs.
+    pub fn start_index_update(
+        &mut self,
+        args: &Value,
+    ) -> Result<impl std::future::Future<Output = Result<Value>> + Send + 'static> {
+        const TOOL: &str = "update_index";
+        let invalid = |reason: String| McpError::InvalidArguments {
+            tool: TOOL.into(),
+            reason,
+        };
+        let updates = self
+            .updates
+            .clone()
+            .filter(|_| self.is_index_update(TOOL))
+            .ok_or_else(|| McpError::UnknownTool(TOOL.into()))?;
+        let repo = match args.get("repo") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(repo)) if !repo.trim().is_empty() => Some(repo.as_str()),
+            Some(_) => return Err(invalid("'repo' must be a repository name or path".into())),
+        };
+        let wait = match args.get("wait_seconds") {
+            None | Some(Value::Null) => update::DEFAULT_WAIT_SECONDS,
+            Some(value) => value
+                .as_u64()
+                .filter(|seconds| *seconds <= update::MAX_WAIT_SECONDS)
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "'wait_seconds' must be a whole number from 0 to {}",
+                        update::MAX_WAIT_SECONDS
+                    ))
+                })?,
+        };
+        self.refresh_registry_if_changed();
+        // Other tools also read an index found on disk beside a path. Writing
+        // is for repositories somebody registered by analyzing them.
+        let entry = self.resolve_repo(repo)?;
+        if !self.registry.iter().any(|known| known.path == entry.path) {
+            return Err(invalid(format!(
+                "'{}' is not a registered repository. Run `code-explorer analyze` on it once.",
+                entry.path
+            )));
+        }
+        if !index_is_present(&entry) {
+            return Err(invalid(format!(
+                "'{}' has no index any more. Run `code-explorer analyze` on it once.",
+                entry.path
+            )));
+        }
+        let target = update::Target {
+            name: entry.name,
+            repo: PathBuf::from(entry.path),
+            storage: PathBuf::from(entry.storage_path),
+        };
+        Ok(async move {
+            let answer = updates
+                .request(target, std::time::Duration::from_secs(wait))
+                .await
+                .map_err(|error| McpError::Internal(format!("update_index: {error}")))?;
+            Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&answer).unwrap_or_default()
+                }],
+                "_meta": { "hint": hints::hint_for(TOOL) }
+            }))
+        })
+    }
 
     /// List the repositories this server can actually answer about.
     ///

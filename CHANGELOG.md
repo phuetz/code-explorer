@@ -5,6 +5,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-24
+
+### Mise à jour de l’index
+
+- La limite de 64 Mo de sources disparaît. Avec un cache valide, la phase d’analyse syntaxique de `analyze --incremental` ne traite que les fichiers nouveaux ou modifiés. Le graphe est reconstruit à chaque passage. La résolution des appels exploite encore le texte des sources, notamment pour Python, Go, C#, Rust et Rattle. Pour Rust et Rattle, elle peut aussi relire sur disque les fichiers des modules recherchés.
+- Le cache conserve les informations de syntaxe utiles à la résolution des imports et appels JavaScript et TypeScript et des appels Java. Les requêtes de grammaire sont réutilisées. Les anciens fichiers du cache sont nettoyés et un cache illisible entraîne une nouvelle analyse.
+- Le résumé de `analyze` indique combien de fichiers ont été analysés, combien ont changé et, le cas échéant, la raison d’une analyse complète.
+- `analyze --saved-options` reprend les exclusions et les réglages des documents et du code tiers, y compris ceux enregistrés par la 0.2.3. Une limite `--max-files` explicite reste prioritaire. `watch` et le hook Git reprennent ces options.
+- Les analyses d’un même index se succèdent. La seconde reprend les options après avoir obtenu le verrou. Le suivi des modifications tient compte du contenu effectivement lu, y compris pour les documents modifiés pendant l’analyse.
+- Les fichiers temporaires abandonnés par une analyse interrompue sont nettoyés lors d’une analyse ultérieure s’ils ont plus d’une heure.
+
+### MCP
+
+- Si l’index est périmé, les réponses de `query`, `context` et `impact` affichent un avertissement et indiquent comment l’actualiser.
+- En stdio, `mcp --allow-update` active `update_index` pour les dépôts enregistrés. L’outil indique le nombre de fichiers ajoutés, modifiés, supprimés et analysés. Les requêtes peuvent continuer pendant la mise à jour et les nouvelles données sont consultables sans redémarrage.
+- Si l’attente expire, l’outil indique que le travail continue. Une nouvelle demande permet de connaître le résultat, y compris un échec. Un changement de configuration déclenche une nouvelle vérification.
+- Le serveur peut encore répondre après la fermeture de l’entrée. Sous Unix, il quitte si le lecteur disparaît. L’écoute de l’interruption reste active pendant l’attente et l’analyse déjà lancée peut se terminer.
+
+### Stockage et commandes
+
+- `doctor`, `list`, `cypher`, `path`, `coverage`, `diagram`, `watch` et `clean` acceptent `--storage-dir` et `CODE_EXPLORER_STORAGE_DIR`. Les commandes de lecture utilisent le stockage sélectionné. Les chemins relatifs fournis par l’utilisateur partent du dossier courant, y compris `../cache`.
+- Pour un index externe, `doctor` tient compte des modifications des sources et indique le dossier de stockage dans la commande de réparation.
+- `watch` actualise aussi le registre et les CSV. Le hook Git mémorise le stockage externe à l’installation et tient compte d’un changement à la réinstallation.
+- `list` masque les dépôts dont le dossier a disparu et indique leur nombre. `list --all` les affiche. `list --json` conserve toutes les entrées et signale les absences par `"missing": true`. Le registre reste intact.
+- `clean` vérifie les chemins du registre et la correspondance entre dépôt et index avant tout effacement. Il conserve les entrées refusées et poursuit le traitement des autres. Les opérations sur le hook Git et le remplacement d’un coffre Obsidian vérifient aussi les liens.
+- L’essai de `status` compare le dossier annoncé en tenant compte de la représentation des chemins Windows.
+
+### Langages
+
+- Rattle suit les appels entre paquets voisins d’un espace de travail. La résolution tient compte de la portée des imports, de la visibilité des modules, types et méthodes et du type propriétaire. Les déclarations réservées aux tests par `#[cfg(test)]` ne sont plus prises pour des exports de production.
+- TypeScript résout les alias qui se recouvrent dans un ordre stable, en privilégiant la correspondance exacte puis le préfixe le plus long.
+- En JavaScript et TypeScript, le dernier argument anonyme d’une route Express devient une fonction nommée par méthode et chemin, par exemple `GET /users/{id}`. Les doublons sont numérotés et chaque fonction garde ses variables. Les chaînes `router.get(...).post(...)` sont reconnues, les chaînes `router.route()` restent hors périmètre.
+- Les appels sur un module chargé par `import("literal")` sont suivis dans `then`, après `await` et lors d’une affectation différée. Un appel sur le résultat d’une fonction du module n’est plus attribué au module. Les chemins calculés et les chargeurs paramétrés ne donnent plus de lien par simple homonymie.
+- C# retrouve les membres et les types de base par nom. Sur la solution mesurée de 2 137 fichiers, l’analyse complète passe de six minutes à moins de vingt secondes pour le même graphe.
+
 ## [0.2.3] - 2026-12-21
 
 ### Langages et recherche

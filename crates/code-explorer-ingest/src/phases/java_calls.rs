@@ -12,6 +12,7 @@ use code_explorer_core::config::languages::SupportedLanguage;
 use code_explorer_core::id::generate_id;
 use code_explorer_core::test_paths::is_test_path;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser, Tree};
 
 use super::{
@@ -33,7 +34,7 @@ const SURE: f64 = 0.85;
 /// it could declare a more specific overload, or a member of the same name.
 const CANDIDATE: f64 = 0.5;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Kind {
     Class,
     Enum,
@@ -44,6 +45,7 @@ enum Kind {
     Anonymous,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Sig {
     /// Unqualified or dotted type names as written, with their array rank.
     params: Vec<String>,
@@ -69,6 +71,7 @@ impl Sig {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 enum TypeRef {
     /// Simple or dotted name as written, type arguments removed.
     Name(String),
@@ -77,6 +80,7 @@ enum TypeRef {
     Unknown,
 }
 
+#[derive(Serialize, Deserialize)]
 struct TypeInfo {
     kind: Kind,
     top_level: bool,
@@ -107,6 +111,7 @@ impl TypeInfo {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub(crate) struct FileSummary {
     calls: HashMap<String, HashMap<usize, Invocation>>,
     package: String,
@@ -148,6 +153,7 @@ enum Lookup<'s> {
     },
 }
 
+#[derive(Serialize, Deserialize)]
 enum Invocation {
     Constructor,
     Method {
@@ -156,6 +162,7 @@ enum Invocation {
         receiver: Receiver,
     },
 }
+#[derive(Serialize, Deserialize)]
 enum Receiver {
     Unqualified,
     This,

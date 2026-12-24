@@ -416,7 +416,7 @@ async fn answer_document_questions(
     limit: Option<usize>,
     force: bool,
 ) -> Result<()> {
-    let mut backend = LocalBackend::new();
+    let mut backend = LocalBackend::with_index_storage(crate::commands::utils::session_storage()?);
     backend
         .init()
         .map_err(|err| anyhow::anyhow!("Failed to initialize MCP backend: {err}"))?;
@@ -1903,7 +1903,10 @@ impl WorkGenerationMetadata {
                 .map(|config| config.reasoning_effort.clone())
                 .filter(|effort| !effort.trim().is_empty()),
             repo_index_sha256: repo_path.and_then(|path| {
-                let graph = path.join(".codeexplorer").join("graph.bin");
+                let graph = crate::commands::utils::index_paths(path)
+                    .ok()?
+                    .storage_path
+                    .join("graph.bin");
                 graph.exists().then(|| sha256_file(&graph).ok()).flatten()
             }),
             updated_at: Some(unix_time_ms()),

@@ -1,6 +1,6 @@
 {
   "name": "code-explorer-export-runtime",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "description": "Runtime local pour les exports PDF et les diagrammes DOCX de Code Explorer",
   "engines": { "node": ">=20" },

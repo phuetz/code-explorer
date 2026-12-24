@@ -137,7 +137,9 @@ pub struct IndexStorage {
 impl IndexStorage {
     pub fn new(external_root: Option<&Path>) -> io::Result<Self> {
         Ok(Self {
-            external_root: external_root.map(external_directory).transpose()?,
+            external_root: external_root
+                .map(|path| canonical_prefix(&user_root(path)?))
+                .transpose()?,
         })
     }
 
@@ -145,18 +147,26 @@ impl IndexStorage {
         self.external_root.is_some()
     }
 
+    /// The root given with `--storage-dir`, to hand over to a child process.
+    pub fn external_root(&self) -> Option<&Path> {
+        self.external_root.as_deref()
+    }
+
     pub fn paths(&self, repo_path: &Path) -> io::Result<StoragePaths> {
         let Some(root) = &self.external_root else {
             return Ok(get_storage_paths(repo_path));
         };
-        let repo = repo_path.canonicalize()?;
+        Self::external_paths(root, &repo_path.canonicalize()?)
+    }
+
+    fn external_paths(root: &Path, repo: &Path) -> io::Result<StoragePaths> {
         #[cfg(windows)]
         let identity = normalize_repo_id_path(&repo.to_string_lossy());
         #[cfg(not(windows))]
         let identity = repo.as_os_str().as_encoded_bytes();
         let key = format!("{:x}", Sha256::digest(identity));
         let bucket = root.join(key);
-        if root.starts_with(&repo) || bucket.starts_with(&repo) {
+        if root.starts_with(repo) || bucket.starts_with(repo) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -181,6 +191,10 @@ impl IndexStorage {
             return Ok(());
         };
         external_directory(root)?;
+        self.check_registry_file()
+    }
+
+    fn check_registry_file(&self) -> io::Result<()> {
         let path = self.registry_path();
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if is_link(&meta) || !meta.is_file() => Err(io::Error::new(
@@ -194,6 +208,58 @@ impl IndexStorage {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// Cleaning also needs to check the local registry before reading or rewriting it.
+    pub fn check_clean_registry(&self) -> io::Result<()> {
+        if let Some(root) = &self.external_root {
+            check_deletion_path(root)?;
+        } else {
+            user_root(&get_global_dir())?;
+        }
+        self.check_registry_file()
+    }
+
+    /// The registry records canonical paths. Validate every existing component
+    /// even if a checkout has since been moved or deleted.
+    pub fn clean_path(&self, repo: &Path) -> io::Result<PathBuf> {
+        if repo.file_name().is_none() {
+            return Err(io::Error::other("Expected a non-root repository directory"));
+        }
+        check_deletion_path(repo)?;
+        if canonical_prefix(repo)?.as_os_str() != repo.as_os_str() {
+            return Err(io::Error::other("Expected a canonical repository path"));
+        }
+        let index = match &self.external_root {
+            Some(root) => Self::external_paths(root, repo)?.storage_path,
+            None => repo.join(CODE_EXPLORER_DIR),
+        };
+        check_deletion_path(&index)?;
+        // Compare the actual registry location even for a relative or aliased home.
+        let registry_dir = match &self.external_root {
+            Some(root) => root.clone(),
+            None => canonical_prefix(&user_root(&get_global_dir())?)?,
+        };
+        if registry_dir.starts_with(&index) {
+            return Err(io::Error::other(
+                "Refusing to delete the registry directory",
+            ));
+        }
+        Ok(index)
+    }
+
+    /// Keep mismatched records, including aliases of a successfully cleaned repo.
+    pub fn unregister_index(&self, repo: &Path, index: &Path) -> Result<()> {
+        self.check_clean_registry()?;
+        let registry = self.registry_path();
+        with_registry_lock(&registry, || {
+            let mut entries = read_registry_from(&registry)?;
+            entries.retain(|e| {
+                Path::new(&e.path).as_os_str() != repo.as_os_str()
+                    || Path::new(&e.storage_path).as_os_str() != index.as_os_str()
+            });
+            write_registry_at(&registry, &entries)
+        })
     }
 
     pub fn resolve_repo_root(&self, start: &Path) -> PathBuf {
@@ -214,22 +280,57 @@ impl IndexStorage {
     }
 }
 
-// Validate the existing prefix before canonicalizing it. In particular, do
-// not silently resolve a symlink or a Windows junction supplied as storage.
-fn external_directory(path: &Path) -> io::Result<PathBuf> {
-    let mut normalized = PathBuf::new();
-    for component in std::path::absolute(path)?.components() {
-        match component {
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::CurDir => {}
-            _ => normalized.push(component),
-        }
+/// Refuse relative paths, traversal, links (including dangling ones) and
+/// non-directories. Check the original spelling before any normalization.
+pub fn check_deletion_path(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(io::Error::other(format!(
+            "Unsafe directory: {}",
+            path.display()
+        )));
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component);
         if matches!(component, Component::Normal(_)) {
-            check_index_directory(&normalized)?;
+            check_index_directory(&prefix)?;
         }
     }
+    Ok(())
+}
+
+/// Anchor a user-selected root without resolving links. Its ancestors may
+/// include system aliases, but the root itself must be a real directory.
+pub fn user_root(path: &Path) -> io::Result<PathBuf> {
+    let unsafe_root = || io::Error::other(format!("Unsafe directory: {}", path.display()));
+    if path.as_os_str().is_empty() {
+        return Err(unsafe_root());
+    }
+    let mut root = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        if component == Component::ParentDir {
+            // Collapsing a link followed by ".." could select a different directory.
+            check_index_directory(&root)?;
+            if !root.pop() {
+                return Err(unsafe_root());
+            }
+        } else {
+            root.push(component);
+        }
+    }
+    if root.parent().is_none() {
+        return Err(unsafe_root());
+    }
+    check_index_directory(&root)?;
+    Ok(root)
+}
+
+fn external_directory(path: &Path) -> io::Result<PathBuf> {
+    check_deletion_path(path)?;
+    canonical_prefix(path)
+}
+
+fn canonical_prefix(normalized: &Path) -> io::Result<PathBuf> {
     // The full path may not exist on the first run. Canonicalizing its
     // existing prefix keeps path comparisons consistent on Windows too.
     for ancestor in normalized.ancestors() {
@@ -240,7 +341,7 @@ fn external_directory(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
-    Ok(normalized)
+    Ok(normalized.to_owned())
 }
 
 fn is_link(meta: &std::fs::Metadata) -> bool {
@@ -501,15 +602,23 @@ fn register_repo_at(
 
 /// Remove a repo from the global registry.
 pub fn unregister_repo(repo_path: &Path) -> Result<()> {
-    let resolved = repo_path
-        .canonicalize()
-        .unwrap_or_else(|_| repo_path.to_path_buf());
-    let registry = get_global_registry_path();
-    with_registry_lock(&registry, || {
-        let mut entries = read_registry_from(&registry)?;
-        entries.retain(|e| !paths_equal(&e.path, &resolved));
-        write_registry_at(&registry, &entries)
-    })
+    IndexStorage::default().unregister_repo(repo_path)
+}
+
+impl IndexStorage {
+    /// Remove only this repository from the selected registry.
+    pub fn unregister_repo(&self, repo_path: &Path) -> Result<()> {
+        self.check_registry()?;
+        let resolved = repo_path
+            .canonicalize()
+            .unwrap_or_else(|_| repo_path.to_path_buf());
+        let registry = self.registry_path();
+        with_registry_lock(&registry, || {
+            let mut entries = read_registry_from(&registry)?;
+            entries.retain(|e| !paths_equal(&e.path, &resolved));
+            write_registry_at(&registry, &entries)
+        })
+    }
 }
 
 /// Check if a path has a Code Explorer index.

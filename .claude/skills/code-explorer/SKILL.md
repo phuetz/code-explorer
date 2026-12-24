@@ -26,7 +26,7 @@ code-explorer demo [path]            # Measure the context an LLM agent saves vs
 ```bash
 code-explorer analyze [path]              # Index a repository
 code-explorer analyze [path] --force      # Force re-index
-code-explorer analyze [path] --incremental # Only re-parse changed files
+code-explorer analyze [path] --incremental # Only re-parse changed files (add --saved-options to keep the index's exclusions)
 code-explorer analyze [path] --embeddings  # Generate ONNX semantic embeddings (feature gated)
 code-explorer analyze [path] --skip-git    # Skip git history phases (required for non-git folders)
 code-explorer status                       # Check if index exists (+ last index duration / phase timings)
@@ -115,8 +115,12 @@ code-explorer mcp                                  # Eight essential tools (stdi
 # list_repos, query, context, impact, path, cypher, search_code, read_file
 code-explorer mcp --all-tools                      # Full 28-tool analysis catalog
 code-explorer mcp --sfd-tools                      # Add three SFD authoring tools
+code-explorer mcp --allow-update                   # Add update_index (stdio only)
 code-explorer mcp-install --scope project          # MCP config + CLAUDE.md / AGENTS.md guidance
 ```
+
+If `update_index` is available, call it after editing files and before the next
+`context` or `impact`: the other tools then answer from the updated graph.
 
 ### 12. HTTP server (REST API)
 

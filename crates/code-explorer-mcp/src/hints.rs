@@ -15,6 +15,10 @@ pub fn hint_for(tool_name: &str) -> &'static str {
              (callers, callees, imports, class hierarchy). \
              Use `impact` to analyze the blast radius of changing a result."
         }
+        "update_index" => {
+            "The other tools now answer from the updated graph. \
+             Use `detect_changes` or `impact` to see what your edits reach."
+        }
         "context" => {
             "To explore further: use `impact` to see the blast radius, \
              or `context` on any connected symbol. \
@@ -147,6 +151,7 @@ mod tests {
             "query",
             "context",
             "impact",
+            "update_index",
             "detect_changes",
             "rename",
             "cypher",

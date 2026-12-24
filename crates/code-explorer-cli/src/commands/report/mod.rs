@@ -257,7 +257,7 @@ fn run_summary(path: Option<&str>, json: bool, third_party_args: &ThirdPartyArgs
     };
 
     // Load graph
-    let storage_path = repo_path.join(".codeexplorer");
+    let storage_path = crate::commands::utils::index_paths(&repo_path)?.storage_path;
     let snap_path = storage_path.join("graph.bin");
     if !snap_path.exists() {
         anyhow::bail!("No index found. Run 'code-explorer analyze' first.");

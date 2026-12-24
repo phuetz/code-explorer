@@ -41,7 +41,9 @@ pub async fn run(trace_file: &str, output_file: Option<&str>, path: Option<&str>
         }
     };
 
-    let snap_path = repo_path.join(".codeexplorer").join("graph.bin");
+    let snap_path = crate::commands::utils::index_paths(&repo_path)?
+        .storage_path
+        .join("graph.bin");
     if !snap_path.exists() {
         println!(
             "{} No index found. Run 'code-explorer analyze' first.",

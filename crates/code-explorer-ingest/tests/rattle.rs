@@ -882,3 +882,505 @@ fn measure_real_rattle_corpus() {
         }
     }
 }
+
+#[tokio::test]
+async fn package_calls_follow_visible_rattle_imports_only() {
+    let files = [
+        ("crates/red/src/lib.rt", "pub fn stamp() {}\n"),
+        ("crates/blue/src/lib.rt", "pub fn stamp() {}\n"),
+        ("rust-engine/src/rt_core/red.rs", "pub fn stamp() {}\n"),
+        (
+            "crates/app/src/main.rt",
+            r#"
+use red::{stamp, stamp as mark};
+fn paint() { stamp(); }
+fn alias() { mark(); }
+fn shadow() { use missing::stamp; stamp(); }
+fn other() { blue::stamp(); }
+fn conflict() { use red::stamp; use blue::stamp; stamp(); }
+"#,
+        ),
+    ];
+    let (_, graph) = analyze_files("packages", &files).await;
+    let targets = |caller: &str| {
+        graph
+            .iter_relationships()
+            .filter(|e| {
+                e.rel_type == RelationshipType::Calls
+                    && e.source_id.ends_with(&format!(":{caller}"))
+            })
+            .map(|e| e.target_id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(targets("paint"), ["Function:crates/red/src/lib.rt:stamp"]);
+    assert_eq!(targets("alias"), ["Function:crates/red/src/lib.rt:stamp"]);
+    assert!(targets("shadow").is_empty());
+    assert_eq!(targets("other"), ["Function:crates/blue/src/lib.rt:stamp"]);
+    assert!(targets("conflict").is_empty());
+    assert!(graph
+        .iter_nodes()
+        .any(|n| n.properties.name == "conflict" && n.properties.ambiguous_calls.is_some()));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Imports,
+        "main.rt",
+        "lib.rt"
+    ));
+    assert!(!has_edge(
+        &graph,
+        RelationshipType::Imports,
+        "main.rt",
+        "red.rs"
+    ));
+}
+
+#[tokio::test]
+async fn imported_rattle_type_selects_its_own_constructor() {
+    let (_, graph) = analyze_files(
+        "constructors",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub struct Length;
+impl Length { pub fn new() -> Self { Length } }
+pub struct Weight;
+impl Weight { pub fn new() -> Self { Weight } }
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                "use units::Weight;\nfn weigh() { Weight::new(); }\n",
+            ),
+        ],
+    )
+    .await;
+    let targets: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls && e.source_id.ends_with(":weigh"))
+        .map(|e| e.target_id.as_str())
+        .collect();
+    assert_eq!(targets, ["Function:crates/units/src/lib.rt:Weight.new"]);
+}
+
+#[tokio::test]
+async fn rattle_scopes_owners_and_visibility() {
+    let (_, graph) = analyze_files(
+        "scopes",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub struct Length;
+impl Length { pub fn new() -> Self { Length } }
+pub struct Weight;
+impl Weight { pub fn new() -> Self { Weight } }
+pub fn stamp() {}
+fn hidden() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::Weight;
+use units as u;
+use units::hidden;
+fn shadow_type() { use missing::Weight; Weight::new(); }
+fn shadow_alias() { use missing as u; u::stamp(); }
+fn qualified() { units::Weight::new(); }
+fn receiver() { let w: Weight; w.new(); }
+fn private() { hidden(); }
+fn glob() { use units::*; stamp(); }
+fn alias_ok() { u::stamp(); }
+"#,
+            ),
+            ("src/main.rt", "use units::stamp; fn root() { stamp(); }"),
+            (
+                "workspace/src/main.rt",
+                "use units::stamp; fn member() { stamp(); }",
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.as_str(),
+            )
+        })
+        .collect();
+    calls.sort();
+    let stamp = "Function:crates/units/src/lib.rt:stamp";
+    let new = "Function:crates/units/src/lib.rt:Weight.new";
+    assert_eq!(
+        calls,
+        [
+            ("alias_ok", stamp),
+            ("member", stamp),
+            ("qualified", new),
+            ("receiver", new),
+            ("root", stamp)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cross_package_visibility() {
+    let (_, graph) = analyze_files(
+        "visibility",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub struct Weight;
+impl Weight { fn new() -> Self { Weight } pub fn visible() {} }
+struct Hidden;
+impl Hidden { pub fn new() -> Self { Hidden } }
+mod internal;
+pub mod api;
+pub(crate) mod restricted;
+pub use internal::leak;
+pub(crate) use api::inside;
+pub use api::outside;
+"#,
+            ),
+            (
+                "crates/units/src/internal.rt",
+                "pub fn secret() {} pub fn leak() {}",
+            ),
+            (
+                "crates/units/src/restricted.rt",
+                "pub fn restricted_fn() {}",
+            ),
+            ("crates/units/src/unknown.rt", "pub fn uncertain() {}"),
+            (
+                "crates/units/src/api.rt",
+                "pub mod nested; pub fn inside() {} pub fn outside() {}",
+            ),
+            ("crates/units/src/api/nested.rt", "pub fn ok() {}"),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::Weight;
+use units::Hidden;
+fn method() { Weight::new(); }
+fn receiver() { let w: Weight; w.new(); }
+fn private_type() { Hidden::new(); }
+fn qualified() { units::Hidden::new(); }
+fn private_module() { units::internal::secret(); }
+fn restricted_module() { units::restricted::restricted_fn(); }
+fn missing_module() { units::unknown::uncertain(); }
+fn private_path() { units::leak(); }
+fn restricted_use() { units::inside(); }
+fn valid() { units::outside(); Weight::visible(); units::api::nested::ok(); }
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.as_str(),
+            )
+        })
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("valid", "Function:crates/units/src/api.rt:outside"),
+            ("valid", "Function:crates/units/src/api/nested.rt:ok"),
+            ("valid", "Function:crates/units/src/lib.rt:Weight.visible")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cross_package_modifiers() {
+    let (_, graph) = analyze_files(
+        "modifiers",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub async fn later() {}
+pub unsafe fn raw() {}
+pub const fn constant() {}
+pub extern "C" fn foreign() {}
+pub(crate) fn local() {}
+pub(super) fn parent() {}
+pub(in crate::units) fn restricted() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+fn call() {
+    units::later(); units::raw(); units::constant(); units::foreign();
+    units::local(); units::parent(); units::restricted();
+}
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    calls.sort();
+    assert_eq!(calls, ["constant", "foreign", "later", "raw"]);
+}
+
+#[tokio::test]
+async fn cross_package_test_only_exports() {
+    let (_, graph) = analyze_files(
+        "test_exports",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+#[cfg(test)] pub fn helper() {}
+#[cfg(test)] pub struct Mock;
+impl Mock { pub fn make() {} }
+pub struct Real;
+#[cfg(test)] impl Real { pub fn fake() {} }
+impl Real {
+    #[cfg(test)] pub fn stub() {}
+    pub fn live() {}
+}
+pub fn ready() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::Real;
+use units::Mock;
+fn call() {
+    units::helper(); Mock::make(); Real::fake(); Real::stub();
+    Real::live(); units::ready();
+}
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    calls.sort();
+    assert_eq!(calls, ["Real.live", "ready"]);
+}
+
+#[tokio::test]
+async fn cross_package_factory_visibility() {
+    let (_, graph) = analyze_files("factories", &[
+        ("crates/units/src/lib.rt", r#"
+mod internal;
+#[cfg(test)] pub struct Mock;
+impl Mock { pub fn make() -> Self { Mock } pub fn run(&self) {} }
+pub struct Real;
+impl Real {
+    pub fn make() -> Self { Real }
+    fn secret(&self) {}
+    pub(crate) fn restricted(&self) {}
+    #[cfg(test)] pub fn stub(&self) {}
+    fn hidden() -> Self { Real }
+    fn next(&self) -> Self { Real }
+    pub fn live(&self) {}
+}
+"#),
+        ("crates/units/src/internal.rt", "pub struct Inner; impl Inner { pub fn make() -> Self { Inner } pub fn leak(&self) {} }"),
+        ("crates/app/src/main.rt", r#"
+use units::{Real, Mock};
+use units::internal::Inner;
+fn call() {
+    let r = Real::make();
+    r.secret(); r.restricted(); r.live();
+    let m = Mock::make(); m.run();
+    let i = Inner::make(); i.leak();
+}
+fn hidden() { let x = Real::hidden(); x.live(); }
+fn chain(r: Real) { r.next().live(); }
+#[test] fn check() { let r = Real::make(); r.stub(); }
+"#),
+    ]).await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls && e.target_id.contains("crates/units/"))
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.rsplit(':').next().unwrap(),
+            )
+        })
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("call", "Real.live"),
+            ("call", "Real.make"),
+            ("check", "Real.make")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cross_package_reexport_does_not_bypass_private_constructor() {
+    let (_, graph) = analyze_files("reexport_ctor", &[
+        ("crates/units/src/lib.rt", "pub mod api; pub use api::Unit;"),
+        ("crates/units/src/api.rt", "pub struct Unit; impl Unit { fn new() -> Self { Unit } pub fn default() -> Self { Unit } pub fn live(&self) {} }"),
+        ("crates/app/src/main.rt", "use units::Unit; fn call() { let x = Unit::new(); x.live(); } fn valid() { let x = Unit::default(); x.live(); }"),
+    ]).await;
+    assert!(!has_edge(&graph, RelationshipType::Calls, "call", "live"));
+    assert!(has_edge(&graph, RelationshipType::Calls, "valid", "live"));
+}
+
+#[tokio::test]
+async fn cross_package_conditional_exports() {
+    let (_, graph) = analyze_files("conditional", &[
+        ("crates/units/src/lib.rt", r#"
+pub mod mocks;
+#[cfg(all(unix, test))] pub fn helper() {}
+#[cfg(any(test, unix))] pub fn live() {}
+"#),
+        ("crates/units/src/mocks.rt", "#![cfg(test)]\npub mod nested; pub fn first() {} pub fn second() {}"),
+        ("crates/units/src/mocks/nested.rt", "pub fn third() {}"),
+        ("crates/app/src/main.rt", "fn call() { units::helper(); units::live(); units::mocks::first(); units::mocks::second(); units::mocks::nested::third(); }"),
+    ]).await;
+    let calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    assert_eq!(calls, ["live"]);
+}
+
+#[tokio::test]
+async fn cross_package_nested_test_conditions() {
+    let (_, graph) = analyze_files(
+        "nested_conditions",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+#[cfg(any(all(test, unix), all(test, windows)))] pub fn helper() {}
+#[cfg(any(test, unix))] pub fn live() {}
+#[cfg(all(unix, any(test, windows)))] pub fn mixed() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                "fn call() { units::helper(); units::live(); units::mixed(); }",
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    calls.sort();
+    assert_eq!(calls, ["live", "mixed"]);
+}
+
+#[tokio::test]
+async fn cross_package_trait_factories() {
+    let (_, graph) = analyze_files(
+        "trait_factories",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub mod api;
+pub use api::{Derived, Manual, Masked};
+pub mod shadow;
+pub struct Stub;
+#[cfg(test)] impl Default for Stub { fn default() -> Self { Stub } }
+impl Stub { pub fn live(&self) {} }
+#[derive(Default)] pub struct Unit;
+impl Unit { pub fn live(&self) {} }
+pub struct Real;
+impl Default for Real { fn default() -> Self { Real } }
+impl Clone for Real { fn clone(&self) -> Self { Real } }
+impl Real { pub fn make() -> Self { Real } pub fn live(&self) {} }
+"#,
+            ),
+            (
+                "crates/units/src/api.rt",
+                r#"
+#[derive(Default)] pub struct Derived;
+impl Derived { pub fn live(&self) {} }
+pub struct Manual;
+impl Default for Manual { fn default() -> Self { Manual } }
+impl Manual { pub fn live(&self) {} }
+#[derive(Default)] pub struct Masked;
+impl Masked { fn default() -> Self { Masked } pub fn live(&self) {} }
+"#,
+            ),
+            (
+                "crates/units/src/shadow.rt",
+                r#"
+trait Default { fn default() -> Self; }
+pub struct Shadow;
+impl Default for Shadow { fn default() -> Self { Shadow } }
+impl Shadow { pub fn live(&self) {} }
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::{Unit, Real, Derived, Manual, Masked, Stub};
+use units::shadow::Shadow;
+fn masked() { let x = Masked::default(); x.live(); }
+fn shadow() { let x = Shadow::default(); x.live(); }
+fn stub() { let x = Stub::default(); x.live(); }
+fn derived() { let x = Unit::default(); x.live(); }
+fn manual() { let x = Real::default(); x.live(); }
+fn exported_derive() { let x = Derived::default(); x.live(); }
+fn exported_impl() { let x = Manual::default(); x.live(); }
+fn cloned() { let r = Real::make(); r.clone().live(); }
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.rsplit(':').next().unwrap(),
+            )
+        })
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("cloned", "Real.clone"),
+            ("cloned", "Real.live"),
+            ("cloned", "Real.make"),
+            ("derived", "Unit.live"),
+            ("exported_derive", "Derived.live"),
+            ("exported_impl", "Manual.default"),
+            ("exported_impl", "Manual.live"),
+            ("manual", "Real.default"),
+            ("manual", "Real.live"),
+        ]
+    );
+}

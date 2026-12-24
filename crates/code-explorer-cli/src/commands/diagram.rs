@@ -15,6 +15,7 @@ pub fn run(
     format: &str,
     path: Option<&str>,
     output: Option<&str>,
+    storage: &code_explorer_core::storage::repo_manager::IndexStorage,
 ) -> Result<()> {
     let repo_path = if let Some(p) = path {
         std::path::PathBuf::from(p)
@@ -22,7 +23,7 @@ pub fn run(
         std::env::current_dir()?
     };
 
-    let snap_path = repo_path.join(".codeexplorer").join("graph.bin");
+    let snap_path = storage.paths(&repo_path)?.storage_path.join("graph.bin");
     if !snap_path.exists() {
         println!(
             "{} No index found. Run 'code-explorer analyze' first.",

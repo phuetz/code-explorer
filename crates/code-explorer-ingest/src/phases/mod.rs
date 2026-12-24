@@ -9,6 +9,7 @@ pub mod db_schema;
 pub mod dead_code;
 pub mod docs;
 pub mod entry_points;
+pub(crate) mod express_routes;
 pub mod file_type;
 pub(crate) mod go_calls;
 pub mod heritage;

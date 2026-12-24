@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use code_explorer_core::graph::{GraphRelationship, KnowledgeGraph, NodeLabel, RelationshipType};
 use code_explorer_core::id::generate_id;
+use rayon::prelude::*;
 use tree_sitter::{Node, Parser};
 
 use super::parsing::ExtractedCall;
@@ -213,8 +214,13 @@ pub(crate) struct CsharpIndex {
     bindings: HashMap<String, Vec<Binding>>,
     scopes: HashMap<String, Vec<TypeScope>>,
     members: Vec<Member>,
+    /// Positions in `members`, in order. Every call asks for one name: reading
+    /// the whole list each time made large solutions take minutes.
+    members_by_name: HashMap<String, Vec<usize>>,
     types: HashMap<String, Vec<TypeScope>>,
     parents: Vec<(String, String, String, usize)>,
+    /// Positions in `parents` of the bases each type declares.
+    parents_by_child: HashMap<String, Vec<usize>>,
     arguments: HashMap<(String, usize), Arguments>,
     imports: HashMap<String, HashSet<String>>,
     file_namespaces: HashMap<String, String>,
@@ -222,21 +228,43 @@ pub(crate) struct CsharpIndex {
 
 impl CsharpIndex {
     pub(crate) fn build(files: &[FileEntry]) -> Self {
+        // Trees weigh far more than their sources: hold one batch at a time.
+        const BATCH: usize = 256;
+        let sources: Vec<_> = files.iter().filter(|f| f.path.ends_with(".cs")).collect();
         let mut index = Self::default();
-        for file in files.iter().filter(|f| f.path.ends_with(".cs")) {
-            let mut parser = Parser::new();
-            if parser
-                .set_language(&crate::grammar::get_language_for_file(
-                    code_explorer_core::config::languages::SupportedLanguage::CSharp,
-                    &file.path,
-                ))
-                .is_err()
-            {
-                continue;
+        for batch in sources.chunks(BATCH) {
+            let trees: Vec<_> = batch
+                .par_iter()
+                .map(|file| {
+                    let mut parser = Parser::new();
+                    parser
+                        .set_language(&crate::grammar::get_language_for_file(
+                            code_explorer_core::config::languages::SupportedLanguage::CSharp,
+                            &file.path,
+                        ))
+                        .ok()?;
+                    parser.parse(&file.content, None)
+                })
+                .collect();
+            for (file, tree) in batch.iter().zip(trees) {
+                if let Some(tree) = tree {
+                    index.collect(tree.root_node(), &file.path, file.content.as_bytes());
+                }
             }
-            if let Some(tree) = parser.parse(&file.content, None) {
-                index.collect(tree.root_node(), &file.path, file.content.as_bytes());
-            }
+        }
+        for (position, member) in index.members.iter().enumerate() {
+            index
+                .members_by_name
+                .entry(member.name.clone())
+                .or_default()
+                .push(position);
+        }
+        for (position, (child, ..)) in index.parents.iter().enumerate() {
+            index
+                .parents_by_child
+                .entry(child.clone())
+                .or_default()
+                .push(position);
         }
         index.infer_bindings();
         index
@@ -538,6 +566,16 @@ impl CsharpIndex {
         }
     }
 
+    fn members_named(&self, name: &str) -> impl Iterator<Item = &Member> {
+        let positions = self.members_by_name.get(name).into_iter().flatten();
+        positions.map(|&position| &self.members[position])
+    }
+
+    fn bases_of(&self, id: &str) -> impl Iterator<Item = &(String, String, String, usize)> {
+        let positions = self.parents_by_child.get(id).into_iter().flatten();
+        positions.map(|&position| &self.parents[position])
+    }
+
     fn owner_at(&self, file: &str, byte: usize) -> Option<&TypeScope> {
         self.scopes
             .get(file)?
@@ -667,11 +705,9 @@ impl CsharpIndex {
                 }
             }
             candidates = self
-                .members
-                .iter()
+                .members_named(&call.called_name)
                 .filter(|m| {
                     owners.contains(m.owner.as_str())
-                        && m.name == call.called_name
                         && m.explicit.is_none()
                         && call.arg_count.is_none_or(|n| {
                             n as usize >= m.required && (m.variadic || n as usize <= m.params.len())
@@ -833,11 +869,9 @@ impl CsharpIndex {
             .zip(generic_arguments(ty))
             .collect();
         let members: Vec<_> = self
-            .members
-            .iter()
+            .members_named(method)
             .filter(|m| {
                 m.owner == owner.id
-                    && m.name == method
                     && arity >= m.required
                     && (m.variadic || arity <= m.params.len())
             })
@@ -858,9 +892,7 @@ impl CsharpIndex {
             return None;
         }
         let mut results = Vec::new();
-        for (_, parent, parent_file, parent_byte) in
-            self.parents.iter().filter(|(c, _, _, _)| c == &owner.id)
-        {
+        for (_, parent, parent_file, parent_byte) in self.bases_of(&owner.id) {
             if let Some(result) = self.member_return(
                 &substitute(parent, &substitution),
                 method,
@@ -922,11 +954,9 @@ impl CsharpIndex {
                 .then(|| "IGuardClause".into())
             })?;
         let candidates: Vec<_> = self
-            .members
-            .iter()
+            .members_named(&call.called_name)
             .filter(|m| {
                 m.extension
-                    && m.name == call.called_name
                     && m.params.first().is_some_and(|p| p == &ty)
                     && call.arg_count.is_some_and(|n| {
                         n as usize + 1 >= m.required
@@ -958,11 +988,7 @@ impl CsharpIndex {
         let mut i = 0;
         while i < queue.len() {
             let current = queue[i].clone();
-            for (_, parent, file, byte) in self
-                .parents
-                .iter()
-                .filter(|(child, _, _, _)| child == &current)
-            {
+            for (_, parent, file, byte) in self.bases_of(&current) {
                 if let Some(scope) = self.type_at(parent, file, *byte) {
                     if seen.insert(scope.id.clone()) {
                         queue.push(scope.id.clone());
@@ -1037,9 +1063,7 @@ impl CsharpIndex {
             .collect();
         for (class, interface) in heritage {
             let substitution: HashMap<String, String> = self
-                .parents
-                .iter()
-                .filter(|(c, _, _, _)| c == &class)
+                .bases_of(&class)
                 .find_map(|(_, ty, file, byte)| {
                     let scope = self.type_at(ty, file, *byte)?;
                     if scope.id != interface {
@@ -1068,11 +1092,9 @@ impl CsharpIndex {
                 .filter(|m| interfaces.contains(&m.owner))
             {
                 let candidates: Vec<_> = self
-                    .members
-                    .iter()
+                    .members_named(&contract.name)
                     .filter(|m| {
                         classes.contains(&m.owner)
-                            && m.name == contract.name
                             && m.can_implement
                             && m.generic_parameters.len() == contract.generic_parameters.len()
                             && {

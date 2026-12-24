@@ -42,7 +42,7 @@ pub struct VerifiedSources {
 
 /// File identity and change times. On Unix the inode change time moves with
 /// any write, even when a tool restores the modification time.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SourceStamp {
     len: u64,
     modified: Option<SystemTime>,
@@ -80,6 +80,41 @@ impl SourceStamp {
             self.modified
         }
     }
+}
+
+/// The state of every file an analysis of `repo_path` may read, configuration
+/// included, and of its commit: two equal values mean an analysis made between
+/// them has nothing to add. No content is read. `None` means it cannot be told.
+///
+/// The manifest does not answer that question: import resolution also reads
+/// `tsconfig.json`, `package.json`, `go.mod` and others, which are not sources.
+pub fn inputs_stamp(repo_path: &Path, storage: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let saved: serde_json::Value = std::fs::read(storage.join("analyze.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default();
+    let rules = crate::phases::structure::saved_exclusion_rules(repo_path, &saved);
+    let mut state = vec![format!("commit {:?}", git::current_commit(repo_path))];
+    for entry in crate::phases::structure::build_walker(repo_path, &rules) {
+        let entry = entry.ok()?;
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            let stamp = SourceStamp::of(&entry.metadata().ok()?);
+            state.push(format!("{:?} {stamp:?}", entry.path()));
+        }
+    }
+    // Read by an analysis although the walk above does not reach them.
+    let settings = repo_path.join(".codeexplorer");
+    let apart = [settings.join("config"), settings.join("third-party.json")]
+        .into_iter()
+        .chain(crate::phases::imports::discover_ts_config_paths(repo_path));
+    for path in apart {
+        let stamp = std::fs::metadata(&path).ok().map(|m| SourceStamp::of(&m));
+        state.push(format!("{path:?} {stamp:?}"));
+    }
+    state.sort();
+    Some(format!("{:x}", Sha256::digest(state.join("\n"))))
 }
 
 /// Freshness concerns indexed sources, not the integration files installed

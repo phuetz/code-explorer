@@ -115,7 +115,7 @@ pub fn run(
     }
 
     let repo_path = Path::new(path.unwrap_or(".")).canonicalize()?;
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let storage = crate::commands::utils::index_paths(&repo_path)?;
     repo_manager::ensure_storage_not_linked(&storage.storage_path)?;
     let snap_path = snapshot::snapshot_path(&storage.storage_path);
     let graph = snapshot::load_snapshot(&snap_path)?;
@@ -123,6 +123,15 @@ pub fn run(
     info!("Generating {} for {}", what, repo_path.display());
 
     let default_docs_dir = repo_path.join(".codeexplorer").join("docs");
+    if matches!(what, TARGET_OBSIDIAN | TARGET_ALL) {
+        // Check before user_output_dir resolves links. Obsidian replaces a whole tree.
+        if let Some(dir) = output_dir {
+            let root = repo_manager::user_root(Path::new(dir))?;
+            repo_manager::user_root(&root.join("obsidian_vault"))?;
+        } else {
+            repo_manager::check_deletion_path(&default_docs_dir.join("obsidian_vault"))?;
+        }
+    }
     let docs_dir = match output_dir {
         Some(dir) => user_output_dir(Path::new(dir))?,
         None => default_docs_dir,

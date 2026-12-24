@@ -131,29 +131,16 @@ pub fn apply(graph: &mut KnowledgeGraph, policy: &ThirdPartyPolicy) -> ThirdPart
 
 /// Load the snapshot of `repo_path` if it has been indexed.
 pub fn load_graph(repo_path: &Path) -> Option<KnowledgeGraph> {
-    let local = repo_path.join(".codeexplorer").join("graph.bin");
-    if local.exists() {
-        return code_explorer_db::snapshot::load_snapshot(&local).ok();
-    }
-    let storage = code_explorer_core::storage::repo_manager::get_storage_paths(repo_path);
-    let snap = code_explorer_db::snapshot::snapshot_path(Path::new(&storage.storage_path));
-    if snap.exists() {
-        code_explorer_db::snapshot::load_snapshot(&snap).ok()
-    } else {
-        None
-    }
+    let storage = super::utils::index_paths(repo_path).ok()?;
+    let snap = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
+    code_explorer_db::snapshot::load_snapshot(&snap).ok()
 }
 
 /// The content digests recorded when the repository was indexed
 /// (`manifest.json`), by path; `None` when the index has none.
 pub fn load_index_digests(repo_path: &Path) -> Option<std::collections::HashMap<String, String>> {
-    let local = repo_path.join(".codeexplorer").join("manifest.json");
-    let path = if local.exists() {
-        local
-    } else {
-        let storage = code_explorer_core::storage::repo_manager::get_storage_paths(repo_path);
-        code_explorer_ingest::manifest::manifest_path(Path::new(&storage.storage_path))
-    };
+    let storage = super::utils::index_paths(repo_path).ok()?;
+    let path = code_explorer_ingest::manifest::manifest_path(&storage.storage_path);
     let manifest = code_explorer_ingest::manifest::load_manifest(&path).ok()??;
     Some(
         manifest

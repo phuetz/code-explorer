@@ -269,6 +269,30 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_aliases_always_follow_the_longest_prefix() {
+        let files = vec![
+            "packages/ui/Button.ts".to_string(),
+            "src/ui/Button.ts".to_string(),
+        ];
+        let index = SuffixIndex::build(&files, &files);
+        // Each map is seeded apart: its own order would differ between runs.
+        for _ in 0..64 {
+            let mut ts_paths = HashMap::new();
+            ts_paths.insert("@/*".to_string(), vec!["src/*".to_string()]);
+            ts_paths.insert("@/ui/*".to_string(), vec!["packages/ui/*".to_string()]);
+            let configs = ImportConfigs {
+                ts_paths: Some(ts_paths),
+                ..Default::default()
+            };
+            let ctx = make_ctx(&files, &index, &configs);
+            match resolve("@/ui/Button", "src/app.ts", &ctx) {
+                ImportResult::Files(f) => assert_eq!(f, vec!["packages/ui/Button.ts"]),
+                other => panic!("Expected Files, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn test_unresolved() {
         let files = vec!["src/index.ts".to_string()];
         let index = SuffixIndex::build(&files, &files);

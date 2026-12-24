@@ -41,7 +41,7 @@ class LicenseReview(unittest.TestCase):
         publish = next(step for step in workflow['jobs']['build']['steps']
                        if step.get('name') == 'Attach to release')
         notes = ROOT / publish['with']['body_path']
-        self.assertEqual(notes.name, 'NOTES-RELEASE-0.2.3.md')
+        self.assertEqual(notes.name, 'NOTES-RELEASE-0.2.4.md')
         self.assertGreater(len(notes.read_text(encoding='utf-8').strip()), 100)
         self.assertTrue(publish['with']['draft'])
 

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use code_explorer_core::graph::{types::*, KnowledgeGraph};
+use rayon::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::structure::FileEntry;
@@ -17,7 +18,7 @@ struct Cache {
     phases: BTreeMap<String, BTreeMap<String, Artifact>>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Artifact {
     input: String,
     nodes: Vec<GraphNode>,
@@ -42,19 +43,7 @@ pub(crate) struct LocalEnrichment {
 impl LocalEnrichment {
     pub fn new(storage: &Path, files: &[FileEntry], incremental: bool) -> Self {
         let path = storage.join("local-enrichment.bin");
-        // On Linux the proc link still refers to the running inode after an upgrade
-        // unlinks its name. Resolving the pathname first loses that guarantee.
-        #[cfg(target_os = "linux")]
-        let metadata = std::fs::metadata("/proc/self/exe");
-        #[cfg(not(target_os = "linux"))]
-        let metadata = std::env::current_exe().and_then(std::fs::metadata);
-        let executable = match metadata.and_then(|m| Ok((m.len(), m.modified()?))) {
-            Ok((len, mtime)) => format!("{len}:{:?}", Some(mtime)),
-            Err(error) => {
-                tracing::warn!(%error, "Cannot identify running executable; local enrichment cache reuse disabled");
-                String::new()
-            }
-        };
+        let executable = super::parsing::executable_identity();
         let mut cache = if incremental && !executable.is_empty() {
             std::fs::read_to_string(&path)
                 .ok()
@@ -104,7 +93,7 @@ impl LocalEnrichment {
         phase: &str,
         graph: &mut KnowledgeGraph,
         files: &[FileEntry],
-        scan: impl Fn(&mut KnowledgeGraph, &[FileEntry]) -> T,
+        scan: impl Fn(&mut KnowledgeGraph, &[FileEntry]) -> T + Sync,
     ) -> (Vec<T>, usize) {
         // Include new direct neighbors too; only expand from changed files.
         for (path, neighbors) in neighbors(graph) {
@@ -112,48 +101,56 @@ impl LocalEnrichment {
                 self.affected.extend(neighbors);
             }
         }
-        let mut old = self.cache.phases.remove(phase).unwrap_or_default();
+        let old = self.cache.phases.remove(phase).unwrap_or_default();
         let mut next = BTreeMap::new();
         let mut counts = LocalPhaseStats::default();
         let mut stats = Vec::new();
         let mut seen = BTreeSet::new();
         let mut emitted = 0;
-        for file in files {
-            let mut local = KnowledgeGraph::new();
-            for id in graph.nodes_by_file(&file.path).unwrap_or_default() {
-                if let Some(node) = graph.get_node(id) {
-                    local.add_node(node.clone());
-                }
-            }
-            let seed: BTreeSet<_> = local.iter_nodes().map(|n| n.id.clone()).collect();
-            let input = compute_hash_from_content(&format!(
-                "{}:{}",
-                self.cache.hashes[&file.path],
-                serde_json::to_string(&local).unwrap()
-            ));
-            let cached = old
-                .remove(&file.path)
-                .filter(|a| !self.affected.contains(&file.path) && a.input == input);
-            let artifact = match cached {
-                Some(artifact) => {
-                    counts.reused_files += 1;
-                    artifact
-                }
-                None => {
-                    counts.scanned_files += 1;
-                    let stats = scan(&mut local, std::slice::from_ref(file));
-                    Artifact {
-                        input,
-                        nodes: local
-                            .iter_nodes()
-                            .filter(|n| !seed.contains(&n.id))
-                            .cloned()
-                            .collect(),
-                        edges: local.iter_relationships().cloned().collect(),
-                        stats: serde_json::to_value(stats).unwrap(),
+        // Outputs belong to one file and never depend on another file's: only
+        // the merge below has to follow the file order.
+        let shared: &KnowledgeGraph = graph;
+        let artifacts: Vec<(Artifact, bool)> = files
+            .par_iter()
+            .map(|file| {
+                let mut local = KnowledgeGraph::new();
+                for id in shared.nodes_by_file(&file.path).unwrap_or_default() {
+                    if let Some(node) = shared.get_node(id) {
+                        local.add_node(node.clone());
                     }
                 }
-            };
+                let input = compute_hash_from_content(&format!(
+                    "{}:{}",
+                    self.cache.hashes[&file.path],
+                    serde_json::to_string(&local).unwrap()
+                ));
+                let known = old
+                    .get(&file.path)
+                    .filter(|a| !self.affected.contains(&file.path) && a.input == input);
+                if let Some(artifact) = known {
+                    return (artifact.clone(), true);
+                }
+                let seed: BTreeSet<_> = local.iter_nodes().map(|n| n.id.clone()).collect();
+                let stats = scan(&mut local, std::slice::from_ref(file));
+                let artifact = Artifact {
+                    input,
+                    nodes: local
+                        .iter_nodes()
+                        .filter(|n| !seed.contains(&n.id))
+                        .cloned()
+                        .collect(),
+                    edges: local.iter_relationships().cloned().collect(),
+                    stats: serde_json::to_value(stats).unwrap(),
+                };
+                (artifact, false)
+            })
+            .collect();
+        for (file, (artifact, reused)) in files.iter().zip(artifacts) {
+            if reused {
+                counts.reused_files += 1;
+            } else {
+                counts.scanned_files += 1;
+            }
             // First declaration wins, matching the API phase's repository-wide
             // route deduplication. Do not retain edges from losing declarations.
             let mut skipped = BTreeSet::new();

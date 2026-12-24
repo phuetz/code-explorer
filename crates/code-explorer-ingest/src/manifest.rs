@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::debug;
@@ -59,9 +60,11 @@ pub fn compute_hash(path: &Path) -> io::Result<String> {
 
 /// Compute SHA-256 hex digest from an in-memory string.
 pub fn compute_hash_from_content(content: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    format!("{:x}", hasher.finalize())
+    compute_hash_from_bytes(content.as_bytes())
+}
+
+pub(crate) fn compute_hash_from_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 // ─── Manifest construction ───────────────────────────────────────────────
@@ -88,18 +91,18 @@ pub fn build_manifest(files: &[(&str, &Path)]) -> FileManifest {
 pub fn build_manifest_from_entries(
     entries: &[crate::phases::structure::FileEntry],
 ) -> FileManifest {
-    let mut manifest = FileManifest::default();
-
-    for entry in entries {
-        let digest = FileDigest {
-            hash: compute_hash_from_content(&entry.content),
-            size: entry.size as u64,
-            modified: 0, // Not available from FileEntry
-        };
-        manifest.files.insert(entry.path.clone(), digest);
-    }
-
-    manifest
+    let files = entries
+        .par_iter()
+        .map(|entry| {
+            let digest = FileDigest {
+                hash: compute_hash_from_content(&entry.content),
+                size: entry.size as u64,
+                modified: 0, // Not available from FileEntry
+            };
+            (entry.path.clone(), digest)
+        })
+        .collect();
+    FileManifest { files }
 }
 
 /// Add readable documents using the same byte hashes as incremental updates.
@@ -115,6 +118,18 @@ pub fn add_documents(
                 manifest.files.insert(doc.path.clone(), digest);
             }
         }
+    }
+}
+
+/// Add documents already read, from the very text the graph is built from.
+pub fn add_loaded_documents(manifest: &mut FileManifest, docs: &[crate::phases::docs::DocEntry]) {
+    for doc in docs {
+        let digest = FileDigest {
+            hash: compute_hash_from_content(&doc.content),
+            size: doc.content.len() as u64,
+            modified: 0,
+        };
+        manifest.files.insert(doc.path.clone(), digest);
     }
 }
 

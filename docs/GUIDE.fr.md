@@ -1,6 +1,6 @@
 # Code Explorer : guide complet
 
-Version 0.2.3 · [English](GUIDE.md) · [Guide d’installation](../INSTALLATION.md) · [Site français](index.fr.html)
+Version 0.2.4 · [English](GUIDE.md) · [Guide d’installation](../INSTALLATION.md) · [Site français](index.fr.html)
 
 Code Explorer construit une carte locale d’un dépôt : fichiers, symboles, imports,
 appels et héritage. Sa CLI et son serveur MCP permettent de chercher une définition,
@@ -215,11 +215,13 @@ code-explorer query normalize_name --repo /sources/projet --storage-dir /cache/c
 ```
 
 `CODE_EXPLORER_STORAGE_DIR` fournit le même réglage à `analyze`, `status`, `query`,
-`context`, `impact`, `mcp` et `serve` (MCP sur HTTP). Une option `--storage-dir`
+`context`, `impact`, `doctor`, `list`, `cypher`, `path`, `coverage`, `diagram`, `clean`, `watch`, `mcp` et `serve` (MCP sur HTTP). Une option `--storage-dir`
 explicite prend le dessus. Chaque chemin de dépôt résolu reçoit son propre
 sous-dossier dans le dossier choisi, même si plusieurs dépôts portent le même nom.
 Le stockage contient les graphes, les caches d’analyse et son `registry.json`.
-Les chemins de stockage qui traversent un lien symbolique sont refusés.
+Un chemin relatif comme `../cache` part du dossier courant. Le dossier choisi peut avoir
+un lien symbolique parmi ses parents, mais ne peut pas être lui-même un lien.
+Pour le nettoyage, les chemins du registre doivent être absolus, sans `..` ni lien.
 
 Pour retrouver ces dépôts dans `list_repos`, lancer `code-explorer mcp` avec le
 même réglage. Avec `--sfd-tools`, les brouillons sont écrits sous `docs/_drafts`
@@ -273,6 +275,22 @@ Le catalogue MCP par défaut contient `list_repos`, `query`, `context`,
 active les outils d’analyse supplémentaires.
 Pour les autres portées et exemples, consulter le [guide d’intégration](agent-install.md).
 
+### Laisser l’agent mettre l’index à jour
+
+```sh
+code-explorer mcp --allow-update
+```
+
+Cette option ajoute un outil, `update_index`, à une session stdio. Il lance
+`analyze --incremental --saved-options` sur un dépôt déjà enregistré, puis les
+autres outils répondent à partir du nouveau graphe, sans redémarrage. La réponse
+donne le nombre de fichiers ajoutés, modifiés, supprimés et relus, et
+`fullParseReason` si des fichiers inchangés ont dû être relus. Passé
+`wait_seconds` (45 par défaut), une mise à jour inachevée répond
+`status: running` : elle continue, les autres outils répondent encore à partir de
+l’index précédent, et l’appel suivant rend son résultat. `serve` et `serve-chat`
+ne proposent jamais cet outil.
+
 ### Actualiser l’index après un commit
 
 ```sh
@@ -283,7 +301,9 @@ code-explorer hook uninstall
 ```
 
 Le hook `post-commit` appelle le hook exécutable qui était déjà en place.
-Il lance `code-explorer analyze --incremental` en arrière-plan. Les analyses de
+Il lance `code-explorer analyze --incremental --saved-options` en arrière-plan, ce
+qui garde les exclusions et les autres options de l’index existant. La valeur de
+`CODE_EXPLORER_STORAGE_DIR` à l’installation est retenue pour les commits faits sans elle. Les analyses de
 commits rapprochés s’exécutent en série. Après le commit, `status --json`
 indique `INDEXED` et `changed_source_files: 0` une fois l’analyse terminée.
 Les erreurs se retrouvent dans `post-commit.code-explorer/analysis.log` sous

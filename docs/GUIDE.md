@@ -1,6 +1,6 @@
 # Code Explorer: full guide
 
-Version 0.2.3 · [Français](GUIDE.fr.md) · [Installation guide (French)](../INSTALLATION.md) · [Website](index.html)
+Version 0.2.4 · [Français](GUIDE.fr.md) · [Installation guide (French)](../INSTALLATION.md) · [Website](index.html)
 
 Code Explorer builds a local map of a repository: files, symbols, imports,
 calls and inheritance. Its CLI and its MCP server let you find a definition,
@@ -216,11 +216,13 @@ code-explorer query normalize_name --repo /sources/project --storage-dir /cache/
 ```
 
 `CODE_EXPLORER_STORAGE_DIR` provides the same setting to `analyze`, `status`, `query`,
-`context`, `impact`, `mcp` and `serve` (MCP over HTTP). An explicit `--storage-dir`
+`context`, `impact`, `doctor`, `list`, `cypher`, `path`, `coverage`, `diagram`, `clean`, `watch`, `mcp` and `serve` (MCP over HTTP). An explicit `--storage-dir`
 option takes precedence. Each resolved repository path gets its own subfolder in
 the chosen folder, even when several repositories have the same name. The storage
-holds the graphs, the analysis caches and its `registry.json`. Storage paths that
-go through a symbolic link are refused.
+holds the graphs, the analysis caches and its `registry.json`. A relative path such as
+`../cache` starts in the current directory. The chosen folder may have a symbolic
+link among its parents but cannot itself be a link. For cleanup, registry paths
+must be absolute and contain neither `..` nor symbolic links.
 
 To find these repositories in `list_repos`, run `code-explorer mcp` with the same
 setting. With `--sfd-tools`, drafts are written under `docs/_drafts` in the
@@ -275,6 +277,21 @@ before committing it. The default MCP catalogue contains `list_repos`, `query`,
 `mcp --all-tools` enables the additional analysis tools.
 For the other scopes and examples, see the [integration guide](agent-install.md).
 
+### Let the agent update the index
+
+```sh
+code-explorer mcp --allow-update
+```
+
+This adds one tool, `update_index`, to a stdio session. It runs
+`analyze --incremental --saved-options` on a repository that is already
+registered, then the other tools answer from the new graph without a restart. The
+answer gives the files added, modified, removed and parsed, and
+`fullParseReason` when unchanged files had to be parsed again. After
+`wait_seconds` (45 by default) an unfinished update answers `status: running`: it
+goes on, the other tools still answer from the previous index, and the next call
+returns its result. `serve` and `serve-chat` never offer this tool.
+
 ### Update the index after a commit
 
 ```sh
@@ -285,9 +302,11 @@ code-explorer hook uninstall
 ```
 
 The `post-commit` hook calls the executable hook that was already in place. It
-runs `code-explorer analyze --incremental` in the background. Analyses of commits
-made close together run one after the other. After the commit, `status --json`
-shows `INDEXED` and `changed_source_files: 0` once the analysis is finished.
+runs `code-explorer analyze --incremental --saved-options` in the background,
+which keeps the exclusions and other options of the existing index. The value of
+`CODE_EXPLORER_STORAGE_DIR` at installation is remembered for commits made without
+it. Analyses of commits made close together run one after the other. After the
+commit, `status --json` shows `INDEXED` and `changed_source_files: 0` once the analysis is finished.
 Errors are in `post-commit.code-explorer/analysis.log`, under the hooks directory
 shown at installation. Uninstalling restores the previous hook and its mode. A
 `core.hooksPath` inside the repository is taken into account. A shared hooks
