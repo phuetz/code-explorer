@@ -125,8 +125,12 @@ pub fn run(
     let default_docs_dir = repo_path.join(".codeexplorer").join("docs");
     if matches!(what, TARGET_OBSIDIAN | TARGET_ALL) {
         // Check before user_output_dir resolves links. Obsidian replaces a whole tree.
-        let dir = output_dir.map(Path::new).unwrap_or(&default_docs_dir);
-        repo_manager::check_deletion_path(&dir.join("obsidian_vault"))?;
+        if let Some(dir) = output_dir {
+            let root = repo_manager::user_root(Path::new(dir))?;
+            repo_manager::user_root(&root.join("obsidian_vault"))?;
+        } else {
+            repo_manager::check_deletion_path(&default_docs_dir.join("obsidian_vault"))?;
+        }
     }
     let docs_dir = match output_dir {
         Some(dir) => user_output_dir(Path::new(dir))?,

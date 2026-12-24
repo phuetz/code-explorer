@@ -871,3 +871,187 @@ fn replacing_a_vault_or_uninstalling_a_hook_refuses_links() {
     assert!(saved.join("install.json").is_file());
     assert!(state.is_symlink());
 }
+
+fn relative_export(target: &str, dir: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = source(root, "checkout", "hello");
+    if target == "all" {
+        // DOCX generation needs at least one documented community.
+        let mut code = String::from("def hello(): return 17\n");
+        for i in 0..12 {
+            code.push_str(&format!(
+                "def step{i}(): return hello() + step{}()\n",
+                (i + 1) % 12
+            ));
+        }
+        std::fs::write(repo.join("src/sample.py"), code).unwrap();
+    }
+    let run = |args: &[&str]| cli(&root.join("home"), &repo).args(args).output().unwrap();
+    stdout(run(&["analyze", "--skip-git"]));
+    #[cfg(unix)]
+    if dir.starts_with("alias/") {
+        std::os::unix::fs::symlink(root, repo.join("alias")).unwrap();
+    }
+    let mut generate = cli(&root.join("home"), &repo);
+    generate.args(["generate", target, "--path", ".", "--output-dir", dir]);
+    if target == "all" {
+        // Stop at the PDF stage, after Obsidian, without requiring a browser.
+        let output = generate
+            .env("CODE_EXPLORER_MERMAID_PLACEHOLDER", "1")
+            .env_remove("CODE_EXPLORER_KROKI_URL")
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Node.js not found"),
+            "{output:?}"
+        );
+    } else {
+        stdout(generate.output().unwrap());
+    }
+    assert!(repo.join(dir).join("obsidian_vault/Symboles").is_dir());
+}
+
+#[test]
+fn obsidian_accepts_relative_output() {
+    relative_export("obsidian", "deliverables");
+}
+#[test]
+fn all_accepts_relative_output() {
+    relative_export("all", "./exports");
+}
+#[cfg(unix)]
+#[test]
+fn output_allows_link_above_root() {
+    relative_export("obsidian", "alias/docs");
+}
+
+fn relative_storage(env: bool, cache: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = source(root, "checkout", "hello");
+    #[cfg(unix)]
+    if cache.starts_with("alias/") {
+        std::os::unix::fs::symlink(root, root.join("alias")).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let mut cmd = cli(&root.join("home"), root);
+        cmd.args(args);
+        if env {
+            cmd.env("CODE_EXPLORER_STORAGE_DIR", cache);
+        } else {
+            cmd.args(["--storage-dir", cache]);
+        }
+        stdout(cmd.output().unwrap())
+    };
+    run(&["analyze", repo.to_str().unwrap(), "--skip-git"]);
+    let registry = root.join(cache).join("registry.json");
+    let index = registered_indexes(&registry)[0].clone();
+    assert!(index.is_dir());
+    run(&["clean", "--all", "--force"]);
+    assert!(!index.exists());
+    assert!(registered_indexes(&registry).is_empty());
+}
+#[test]
+fn clean_relative_storage_env() {
+    relative_storage(true, "./cache");
+}
+#[test]
+fn clean_relative_storage_option() {
+    relative_storage(false, "cache");
+}
+#[cfg(unix)]
+#[test]
+fn storage_allows_link_above_root() {
+    relative_storage(false, "alias/cache");
+}
+
+#[test]
+fn registry_rejects_empty_relative_parent_and_root_repositories() {
+    use code_explorer_core::storage::repo_manager::{read_registry_from, IndexStorage};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = source(&root, "checkout", "hello");
+    let home = root.join("home");
+    stdout(
+        cli(&home, &repo)
+            .args(["analyze", "--skip-git"])
+            .output()
+            .unwrap(),
+    );
+    let registry = home.join(".codeexplorer/registry.json");
+    let mut entries: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    // Exercise validation alone. Never pass a system root to a deletion command.
+    for path in [
+        Path::new(""),
+        Path::new("relative"),
+        &root.join("checkout/../checkout/projet"),
+        root.ancestors().last().unwrap(),
+    ] {
+        entries[0]["path"] = json!(path);
+        std::fs::write(&registry, serde_json::to_vec(&entries).unwrap()).unwrap();
+        let entry = &read_registry_from(&registry).unwrap()[0];
+        assert!(
+            IndexStorage::default()
+                .clean_path(Path::new(&entry.path))
+                .is_err(),
+            "{path:?}"
+        );
+    }
+}
+
+#[test]
+fn clean_current_rejects_mismatched_index() {
+    for external in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let repo = source(root, "checkout", "hello");
+        let home = root.join("home");
+        let cache = root.join("cache");
+        let run = |args: &[&str]| {
+            let mut cmd = cli(&home, &repo);
+            if external {
+                cmd.env("CODE_EXPLORER_STORAGE_DIR", &cache);
+            }
+            cmd.args(args).output().unwrap()
+        };
+        stdout(run(&["analyze", "--skip-git"]));
+        let registry = if external {
+            cache.clone()
+        } else {
+            home.join(".codeexplorer")
+        }
+        .join("registry.json");
+        let index = registered_indexes(&registry)[0].clone();
+        let witness = root.join("witness");
+        std::fs::create_dir(&witness).unwrap();
+        let mut entries: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+        entries[0]["storagePath"] = json!(witness);
+        let bytes = serde_json::to_vec(&entries).unwrap();
+        std::fs::write(&registry, &bytes).unwrap();
+        assert!(!run(&["clean", "--force"]).status.success());
+        assert!(index.is_dir() && witness.is_dir());
+        assert_eq!(std::fs::read(&registry).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_export_refuses_linked_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let docs = temp.path().join(".codeexplorer/docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    let vault = docs.join("obsidian_vault");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &vault).unwrap();
+    let result = code_explorer_output::obsidian::generate_obsidian_vault(
+        &Default::default(),
+        &docs,
+        &Default::default(),
+    );
+    assert!(result.is_err() && vault.is_symlink());
+}

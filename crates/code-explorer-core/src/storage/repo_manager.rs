@@ -137,7 +137,9 @@ pub struct IndexStorage {
 impl IndexStorage {
     pub fn new(external_root: Option<&Path>) -> io::Result<Self> {
         Ok(Self {
-            external_root: external_root.map(external_directory).transpose()?,
+            external_root: external_root
+                .map(|path| canonical_prefix(&user_root(path)?))
+                .transpose()?,
         })
     }
 
@@ -217,8 +219,11 @@ impl IndexStorage {
     /// The registry records canonical paths. Validate every existing component
     /// even if a checkout has since been moved or deleted.
     pub fn clean_path(&self, repo: &Path) -> io::Result<PathBuf> {
+        if repo.file_name().is_none() {
+            return Err(io::Error::other("Expected a non-root repository directory"));
+        }
         check_deletion_path(repo)?;
-        if external_directory(repo)?.as_os_str() != repo.as_os_str() {
+        if canonical_prefix(repo)?.as_os_str() != repo.as_os_str() {
             return Err(io::Error::other("Expected a canonical repository path"));
         }
         let index = match &self.external_root {
@@ -285,22 +290,27 @@ pub fn check_deletion_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// Validate the existing prefix before canonicalizing it. In particular, do
-// not silently resolve a symlink or a Windows junction supplied as storage.
-fn external_directory(path: &Path) -> io::Result<PathBuf> {
-    let mut normalized = PathBuf::new();
-    for component in std::path::absolute(path)?.components() {
-        match component {
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::CurDir => {}
-            _ => normalized.push(component),
-        }
-        if matches!(component, Component::Normal(_)) {
-            check_index_directory(&normalized)?;
-        }
+/// Anchor a user-selected root without resolving links. Its ancestors may
+/// include system aliases, but the root itself must be a real directory.
+pub fn user_root(path: &Path) -> io::Result<PathBuf> {
+    if path.as_os_str().is_empty() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(io::Error::other(format!(
+            "Unsafe directory: {}",
+            path.display()
+        )));
     }
+    // Drop trailing separators before symlink_metadata.
+    let root: PathBuf = std::path::absolute(path)?.components().collect();
+    check_index_directory(&root)?;
+    Ok(root)
+}
+
+fn external_directory(path: &Path) -> io::Result<PathBuf> {
+    check_deletion_path(path)?;
+    canonical_prefix(path)
+}
+
+fn canonical_prefix(normalized: &Path) -> io::Result<PathBuf> {
     // The full path may not exist on the first run. Canonicalizing its
     // existing prefix keeps path comparisons consistent on Windows too.
     for ancestor in normalized.ancestors() {
@@ -311,7 +321,7 @@ fn external_directory(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
-    Ok(normalized)
+    Ok(normalized.to_owned())
 }
 
 fn is_link(meta: &std::fs::Metadata) -> bool {

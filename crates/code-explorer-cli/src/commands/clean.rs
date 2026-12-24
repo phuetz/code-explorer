@@ -4,7 +4,7 @@ use code_explorer_core::storage::repo_manager;
 use std::path::Path;
 
 pub fn run(force: bool, all: bool, storage: super::utils::StorageArgs) -> anyhow::Result<()> {
-    let layout = storage.for_clean()?;
+    let layout = storage.resolve()?;
     layout.check_clean_registry()?;
     if all {
         clean_all(force, &layout)

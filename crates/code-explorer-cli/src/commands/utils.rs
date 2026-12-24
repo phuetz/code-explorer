@@ -25,14 +25,6 @@ impl StorageArgs {
     pub fn resolve(self) -> anyhow::Result<IndexStorage> {
         Ok(IndexStorage::new(self.root().as_deref())?)
     }
-
-    pub fn for_clean(self) -> anyhow::Result<IndexStorage> {
-        let root = self.root();
-        if let Some(dir) = &root {
-            repo_manager::check_deletion_path(dir)?;
-        }
-        Ok(IndexStorage::new(root.as_deref())?)
-    }
 }
 
 /// Commands without a --storage-dir option still share the session layout.
