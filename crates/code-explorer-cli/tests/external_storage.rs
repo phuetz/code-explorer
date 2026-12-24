@@ -1055,3 +1055,35 @@ fn shared_export_refuses_linked_vault() {
     );
     assert!(result.is_err() && vault.is_symlink());
 }
+
+#[test]
+fn clean_storage_from_parent_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = source(root, "checkout", "hello");
+    let run = |args: &[&str]| {
+        stdout(
+            cli(&root.join("home"), &repo)
+                .args(args)
+                .args(["--storage-dir", "../cache"])
+                .output()
+                .unwrap(),
+        )
+    };
+    run(&["analyze", ".", "--skip-git"]);
+    let registry = root.join("checkout/cache/registry.json");
+    let index = registered_indexes(&registry)[0].clone();
+    assert!(index.is_absolute() && index.is_dir());
+    run(&["clean", "--all", "--force"]);
+    assert!(!index.exists());
+}
+
+#[test]
+fn user_storage_rejects_empty_and_filesystem_root() {
+    use code_explorer_core::storage::repo_manager::user_root;
+    let cwd = std::env::current_dir().unwrap();
+    let root = cwd.ancestors().last().unwrap();
+    assert!(user_root(Path::new("")).is_err());
+    assert!(user_root(root).is_err());
+    assert!(user_root(&root.join("cache/..")).is_err());
+}

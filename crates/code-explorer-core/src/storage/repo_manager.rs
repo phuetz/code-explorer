@@ -293,14 +293,25 @@ pub fn check_deletion_path(path: &Path) -> io::Result<()> {
 /// Anchor a user-selected root without resolving links. Its ancestors may
 /// include system aliases, but the root itself must be a real directory.
 pub fn user_root(path: &Path) -> io::Result<PathBuf> {
-    if path.as_os_str().is_empty() || path.components().any(|c| c == Component::ParentDir) {
-        return Err(io::Error::other(format!(
-            "Unsafe directory: {}",
-            path.display()
-        )));
+    let unsafe_root = || io::Error::other(format!("Unsafe directory: {}", path.display()));
+    if path.as_os_str().is_empty() {
+        return Err(unsafe_root());
     }
-    // Drop trailing separators before symlink_metadata.
-    let root: PathBuf = std::path::absolute(path)?.components().collect();
+    let mut root = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        if component == Component::ParentDir {
+            // Collapsing a link followed by ".." could select a different directory.
+            check_index_directory(&root)?;
+            if !root.pop() {
+                return Err(unsafe_root());
+            }
+        } else {
+            root.push(component);
+        }
+    }
+    if root.parent().is_none() {
+        return Err(unsafe_root());
+    }
     check_index_directory(&root)?;
     Ok(root)
 }
