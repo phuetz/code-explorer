@@ -9,7 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Mise à jour de l’index
 
-- La limite de 64 Mo de sources disparaît. Avec un cache valide, la phase d’analyse syntaxique de `analyze --incremental` ne traite que les fichiers nouveaux ou modifiés. Le graphe est reconstruit à chaque passage. La résolution des appels Python, Go et C# relit encore les sources.
+- La limite de 64 Mo de sources disparaît. Avec un cache valide, la phase d’analyse syntaxique de `analyze --incremental` ne traite que les fichiers nouveaux ou modifiés. Le graphe est reconstruit à chaque passage. La résolution des appels exploite encore le texte des sources, notamment pour Python, Go, C#, Rust et Rattle. Pour Rust et Rattle, elle peut aussi relire sur disque les fichiers des modules recherchés.
 - Le cache conserve les informations de syntaxe utiles à la résolution des imports et appels JavaScript et TypeScript et des appels Java. Les requêtes de grammaire sont réutilisées. Les anciens fichiers du cache sont nettoyés et un cache illisible entraîne une nouvelle analyse.
 - Le résumé de `analyze` indique combien de fichiers ont été analysés, combien ont changé et, le cas échéant, la raison d’une analyse complète.
 - `analyze --saved-options` reprend les exclusions et les réglages des documents et du code tiers, y compris ceux enregistrés par la 0.2.3. Une limite `--max-files` explicite reste prioritaire. `watch` et le hook Git reprennent ces options.
