@@ -530,7 +530,7 @@ fn cfg_predicate(content: &str, bracket: usize) -> Option<&str> {
         return None;
     }
     let end = skip_group(content, j, b'(', b')');
-    if end <= j + 1 {
+    if end <= j + 1 || b[end - 1] != b')' {
         return None;
     }
     Some(content[j + 1..end - 1].trim())
@@ -1146,4 +1146,9 @@ pub(super) fn file_has_method(impls: &[ImplBlock], type_name: &str, method: &str
         b.methods.iter().any(|m| m == method)
             && (b.owner_type == type_name || b.trait_name.as_deref() == Some(type_name))
     })
+}
+
+#[test]
+fn truncated_cfg_ending_in_utf8_has_no_predicate() {
+    assert_eq!(cfg_predicate("#[cfg(é", 1), None);
 }
