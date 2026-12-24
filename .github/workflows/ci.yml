@@ -59,6 +59,8 @@ jobs:
   test:
     name: Tests (${{ matrix.os }})
     strategy:
+      # One failing system must not hide the results of the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -92,7 +94,7 @@ jobs:
         run: python -c "import runpy; runpy.run_path('scripts/build-release.py')['prepare_cargo_directories'](profile='debug')"
 
       - name: cargo test
-        run: cargo test --workspace --exclude code-explorer-desktop
+        run: cargo test --workspace --exclude code-explorer-desktop --no-fail-fast
 
   frontend:
     name: Frontend Build & E2E

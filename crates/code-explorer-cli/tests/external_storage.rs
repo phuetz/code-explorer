@@ -897,14 +897,19 @@ fn relative_export(target: &str, dir: &str) {
     generate.args(["generate", target, "--path", ".", "--output-dir", dir]);
     if target == "all" {
         // Stop at the PDF stage, after Obsidian, without requiring a browser.
+        // An empty PATH does not hide Node on Windows, where it is also found
+        // in Program Files, so make the renderer runtime incomplete as well.
         let output = generate
             .env("CODE_EXPLORER_MERMAID_PLACEHOLDER", "1")
             .env_remove("CODE_EXPLORER_KROKI_URL")
             .env("PATH", "")
+            .env("CODE_EXPLORER_EXPORT_RUNTIME", root.join("no-runtime"))
             .output()
             .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Node.js not found"),
+            stderr.contains("Node.js not found") || stderr.contains("Runtime d'export incomplet"),
             "{output:?}"
         );
     } else {
@@ -983,11 +988,17 @@ fn registry_rejects_empty_relative_parent_and_root_repositories() {
     let registry = home.join(".codeexplorer/registry.json");
     let mut entries: Vec<Value> =
         serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    // Written as text: joining onto a canonical Windows path resolves "..".
+    let parent = format!(
+        "{}{sep}..{sep}checkout{sep}projet",
+        root.join("checkout").display(),
+        sep = std::path::MAIN_SEPARATOR
+    );
     // Exercise validation alone. Never pass a system root to a deletion command.
     for path in [
         Path::new(""),
         Path::new("relative"),
-        &root.join("checkout/../checkout/projet"),
+        Path::new(&parent),
         root.ancestors().last().unwrap(),
     ] {
         entries[0]["path"] = json!(path);
