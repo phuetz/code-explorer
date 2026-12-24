@@ -14,9 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Le résumé de `analyze` indique combien de fichiers ont été analysés, combien ont changé et, le cas échéant, la raison d’une analyse complète.
 - `analyze --saved-options` reprend les exclusions et les réglages des documents et du code tiers, y compris ceux enregistrés par la 0.2.3. Une limite `--max-files` explicite reste prioritaire. `watch` et le hook Git reprennent ces options.
 - Les analyses d’un même index se succèdent. La seconde reprend les options après avoir obtenu le verrou. Le suivi des modifications tient compte du contenu effectivement lu, y compris pour les documents modifiés pendant l’analyse.
+- Les fichiers temporaires abandonnés par une analyse interrompue sont nettoyés lors d’une analyse ultérieure s’ils ont plus d’une heure.
 
 ### MCP
 
+- Si l’index est périmé, les réponses de `query`, `context` et `impact` affichent un avertissement et indiquent comment l’actualiser.
 - En stdio, `mcp --allow-update` active `update_index` pour les dépôts enregistrés. L’outil indique le nombre de fichiers ajoutés, modifiés, supprimés et analysés. Les requêtes peuvent continuer pendant la mise à jour et les nouvelles données sont consultables sans redémarrage.
 - Si l’attente expire, l’outil indique que le travail continue. Une nouvelle demande permet de connaître le résultat, y compris un échec. Un changement de configuration déclenche une nouvelle vérification.
 - Le serveur peut encore répondre après la fermeture de l’entrée. Sous Unix, il quitte si le lecteur disparaît. L’écoute de l’interruption reste active pendant l’attente et l’analyse déjà lancée peut se terminer.
@@ -24,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Stockage et commandes
 
 - `doctor`, `list`, `cypher`, `path`, `coverage`, `diagram`, `watch` et `clean` acceptent `--storage-dir` et `CODE_EXPLORER_STORAGE_DIR`. Les commandes de lecture utilisent le stockage sélectionné. Les chemins relatifs fournis par l’utilisateur partent du dossier courant, y compris `../cache`.
+- Pour un index externe, `doctor` tient compte des modifications des sources et indique le dossier de stockage dans la commande de réparation.
 - `watch` actualise aussi le registre et les CSV. Le hook Git mémorise le stockage externe à l’installation et tient compte d’un changement à la réinstallation.
 - `list` masque les dépôts dont le dossier a disparu et indique leur nombre. `list --all` les affiche. `list --json` conserve toutes les entrées et signale les absences par `"missing": true`. Le registre reste intact.
 - `clean` vérifie les chemins du registre et la correspondance entre dépôt et index avant tout effacement. Il conserve les entrées refusées et poursuit le traitement des autres. Les opérations sur le hook Git et le remplacement d’un coffre Obsidian vérifient aussi les liens.
