@@ -45,10 +45,20 @@ enum Kind {
 }
 
 enum Frame {
-    Mod { index: Option<usize> },
-    Impl { index: usize, test_only: bool },
-    Fn { span: usize },
-    Other { span: usize },
+    Mod {
+        index: Option<usize>,
+    },
+    Impl {
+        index: usize,
+        test_only: bool,
+        plain: bool,
+    },
+    Fn {
+        span: usize,
+    },
+    Other {
+        span: usize,
+    },
 }
 
 /// Accolade d'une fonction ou d'un bloc (pas d'un `mod` ni d'un `impl`).
@@ -64,6 +74,16 @@ pub(super) struct RattleExports {
     pub functions: std::collections::HashSet<String>,
     pub types: std::collections::HashSet<String>,
     pub methods: std::collections::HashSet<String>,
+    pub prelude_methods: std::collections::HashMap<String, &'static str>,
+}
+
+// Trait methods inherit visibility. Only these prelude pairs are known here.
+fn prelude_trait(block: &ImplBlock, method: &str) -> Option<&'static str> {
+    match (block.trait_name.as_deref(), method) {
+        (Some("Default"), "default") => Some("Default"),
+        (Some("Clone"), "clone") => Some("Clone"),
+        _ => None,
+    }
 }
 
 // The lexer skips ABI strings and comments. Restricted visibility leaves
@@ -186,6 +206,10 @@ pub(super) fn scan_items(
                 stack.push(Frame::Impl {
                     index: idx,
                     test_only: tokens[i].test_only,
+                    // Only "impl Trait for Type", never e.g. private::Default.
+                    plain: name == "impl"
+                        && brace_at == i + 4
+                        && ident_at(&tokens, i + 2) == Some("for"),
                 });
                 i = brace_at + 1;
                 continue;
@@ -206,11 +230,22 @@ pub(super) fn scan_items(
                             m.functions.push(fname);
                         }
                     }
-                    Some(Frame::Impl { index, test_only }) => {
+                    Some(Frame::Impl {
+                        index,
+                        test_only,
+                        plain,
+                    }) => {
                         if let Some(b) = impls.get_mut(*index) {
                             if let Some(exports) = rattle_exports.as_mut() {
-                                if top_level && !*test_only && public_fn(&tokens, i) {
-                                    exports.methods.insert(format!("{}.{fname}", b.owner_type));
+                                if top_level && !*test_only && !tokens[i].test_only {
+                                    let member = format!("{}.{fname}", b.owner_type);
+                                    if public_fn(&tokens, i) {
+                                        exports.methods.insert(member);
+                                    } else if *plain {
+                                        if let Some(tr) = prelude_trait(b, &fname) {
+                                            exports.prelude_methods.insert(member, tr);
+                                        }
+                                    }
                                 }
                             }
                             b.methods.push(fname);

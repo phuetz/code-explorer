@@ -229,7 +229,11 @@ pub(crate) struct FactoryFacts {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 enum TypeDeclaration {
-    Concrete { derives_clone: bool },
+    Concrete {
+        derives_clone: bool,
+        #[serde(default)]
+        derives_default: bool,
+    },
     Unsupported,
 }
 
@@ -259,15 +263,21 @@ impl FactoryFacts {
             "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item" => {
                 let mut attr = item.prev_named_sibling();
                 let mut clone = false;
+                let mut default = false;
                 while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
                     let compact: String = text(a).unwrap_or("").split_whitespace().collect();
-                    clone |= compact
+                    if let Some(derives) = compact
                         .strip_prefix("#[derive(")
                         .and_then(|s| s.strip_suffix(")]"))
-                        .is_some_and(|s| {
-                            s.split(',')
-                                .any(|t| t == "Clone" || t == "std::clone::Clone")
-                        });
+                    {
+                        for path in derives.split(',') {
+                            clone |= matches!(path, "Clone" | "std::clone::Clone");
+                            default |= matches!(
+                                path,
+                                "Default" | "std::default::Default" | "core::default::Default"
+                            );
+                        }
+                    }
                     attr = a.prev_named_sibling();
                 }
                 insert_unique(
@@ -277,6 +287,7 @@ impl FactoryFacts {
                         if root && matches!(item.kind(), "struct_item" | "enum_item") {
                             TypeDeclaration::Concrete {
                                 derives_clone: clone,
+                                derives_default: default,
                             }
                         } else {
                             TypeDeclaration::Unsupported
@@ -372,6 +383,7 @@ impl FactoryFacts {
         file: &str,
         ty: &str,
         at: usize,
+        factory: Option<&str>,
     ) -> Result<String, FactoryMiss> {
         let facts = ws.facts_of(file).ok_or(FactoryMiss::Unsupported)?;
         // Symbol IDs do not encode inline module ownership.
@@ -392,7 +404,7 @@ impl FactoryFacts {
             ty
         };
         let mode = call_mode_at(&facts.test_ranges, Some(at));
-        let (name, files) = if let Some((module, name)) = split_type_tail(ty) {
+        let (name, mut files) = if let Some((module, name)) = split_type_tail(ty) {
             let (locs, ambiguous) = ws.resolve_locations(
                 file,
                 &module,
@@ -432,8 +444,17 @@ impl FactoryFacts {
             }
             ws.files_for_type_expr(file, ty, &facts, Some(at), mode)
         };
-        let [target] = files.as_slice() else {
+        if files.len() != 1 {
             return Err(FactoryMiss::Unsupported);
+        }
+        // A derived Default has no callable node to follow through a pub use.
+        // Resolve its owner instead, requiring a unique declaration.
+        if factory == Some("default") && cross_package(file, &files[0]) {
+            files = ws.expand_type_files(file, &files, std::slice::from_ref(&name), true);
+            files.retain(|f| self.types.contains_key(&format!("{f}:{name}")));
+        }
+        let [target] = files.as_slice() else {
+            return Err(FactoryMiss::Incompatible);
         };
         let key = format!("{target}:{name}");
         if self.types.contains_key(&key) && !ws.visible_type(file, target, &name) {
@@ -518,10 +539,45 @@ impl FactoryFacts {
             &sig.file,
             sig.output.as_ref().ok_or(FactoryMiss::Incompatible)?,
             sig.at,
+            None,
         )
         // A declared output that we cannot locate does not justify replacing
         // it with a constructor's syntactic owner.
         .map_err(|_| FactoryMiss::Incompatible)
+    }
+
+    fn derived_method(
+        &self,
+        ty: &str,
+        id: &str,
+        name: &str,
+        projection: Projection,
+        symbols: &SymbolTable,
+    ) -> bool {
+        let Some(Some(TypeDeclaration::Concrete {
+            derives_clone,
+            derives_default,
+        })) = self.types.get(ty)
+        else {
+            return false;
+        };
+        let derived = match name {
+            "clone" => *derives_clone,
+            "default" => *derives_default,
+            _ => false,
+        };
+        derived
+            && !projection.tried
+            && !projection.awaited
+            && !self.signatures.contains_key(id)
+            && !symbols.lookup_global(name).into_iter().flatten().any(|d| {
+                // An inherent method may be defined outside the type's file.
+                d.node_id.rsplit(':').next() == id.rsplit(':').next()
+                    && (name == "clone"
+                        || ty
+                            .rsplit_once(':')
+                            .is_some_and(|(file, _)| !cross_package(file, &d.file_path)))
+            })
     }
 
     fn receiver_type(
@@ -535,7 +591,7 @@ impl FactoryFacts {
     ) -> Result<String, FactoryMiss> {
         match expr {
             FactoryReceiver::Typed { ty, at } if !projection.tried && !projection.awaited => {
-                self.nominal(ws, file, ty, *at)
+                self.nominal(ws, file, ty, *at, None)
             }
             FactoryReceiver::Await(inner) if !projection.awaited => self.receiver_type(
                 ws,
@@ -566,14 +622,18 @@ impl FactoryFacts {
                     _ => "",
                 };
                 if !path.is_empty() {
-                    match self.nominal(ws, file, path, *at) {
+                    match self.nominal(ws, file, path, *at, Some(name)) {
                         Ok(ty) => {
-                            return self.result(
-                                ws,
-                                file,
-                                &format!("Function:{ty}.{name}"),
-                                projection,
-                            )
+                            let id = format!("Function:{ty}.{name}");
+                            if name == "default"
+                                && ty
+                                    .rsplit_once(':')
+                                    .is_some_and(|(target, _)| cross_package(file, target))
+                                && self.derived_method(&ty, &id, name, projection, symbols)
+                            {
+                                return Ok(ty);
+                            }
+                            return self.result(ws, file, &id, projection);
                         }
                         Err(FactoryMiss::Incompatible) => return Err(FactoryMiss::Incompatible),
                         Err(FactoryMiss::Unsupported | FactoryMiss::Pointer) => {}
@@ -646,21 +706,7 @@ impl FactoryFacts {
                         miss => miss,
                     })?;
                 let id = format!("Function:{ty}.{name}");
-                if name == "clone"
-                    && !projection.tried
-                    && !projection.awaited
-                    && !self.signatures.contains_key(&id)
-                    && matches!(
-                        self.types.get(&ty),
-                        Some(Some(TypeDeclaration::Concrete {
-                            derives_clone: true
-                        }))
-                    )
-                    && !symbols.lookup_global(name).into_iter().flatten().any(|d| {
-                        // An inherent clone may be defined outside the type's file.
-                        d.node_id.rsplit(':').next() == id.rsplit(':').next()
-                    })
-                {
+                if name == "clone" && self.derived_method(&ty, &id, name, projection, symbols) {
                     return Ok(ty);
                 }
                 self.result(ws, file, &id, projection)
@@ -706,7 +752,7 @@ impl FactoryFacts {
                 let previous = call
                     .receiver_type_name
                     .as_ref()
-                    .and_then(|name| self.nominal(ws, file, name, call.start_byte?).ok());
+                    .and_then(|name| self.nominal(ws, file, name, call.start_byte?, None).ok());
                 (previous.as_ref() != Some(&ty)).then_some(RustCallDecision::Unresolved)
             }
         }
@@ -1209,6 +1255,7 @@ impl RustWorkspace {
         from_file: &str,
         files: &[String],
         type_names: &[String],
+        require_same_name: bool,
     ) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -1226,7 +1273,7 @@ impl RustWorkspace {
                         // Explicit `pub use path::Type` only. A glob would pull every
                         // type of the target file and relink `Vec::new`-shaped calls.
                         let exported = type_names.contains(&re.exported);
-                        if !exported {
+                        if !exported || (require_same_name && re.item != re.exported) {
                             continue;
                         }
                         let (locs, ambiguous) = self.resolve_locations(
@@ -1261,7 +1308,10 @@ impl RustWorkspace {
         method: &str,
         symbols: &SymbolTable,
     ) -> Vec<Arc<SymbolDefinition>> {
-        let files = self.expand_type_files(from_file, files, type_names);
+        let strict = from_file.ends_with(".rt")
+            && matches!(method, "default" | "clone")
+            && files.iter().any(|f| cross_package(from_file, f));
+        let files = self.expand_type_files(from_file, files, type_names, strict);
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for file in &files {
@@ -1682,8 +1732,25 @@ impl RustWorkspace {
         let Some(facts) = self.facts_of(file) else {
             return false;
         };
-        if let Some((owner, _)) = member.split_once('.') {
-            self.visible_type(caller, file, owner) && facts.rattle_exports.methods.contains(member)
+        if let Some((owner, method)) = member.split_once('.') {
+            if !self.visible_type(caller, file, owner) {
+                return false;
+            }
+            if facts.rattle_exports.methods.contains(member) {
+                return true;
+            }
+            // A local trait or import can shadow the public prelude trait.
+            let Some(&tr) = facts.rattle_exports.prelude_methods.get(member) else {
+                return false;
+            };
+            !facts.impls.iter().any(|b| b.owner_type == tr)
+                && matches!(facts.factory_binding(tr, 0), FactoryBinding::Local)
+                && facts
+                    .impls
+                    .iter()
+                    .filter(|b| b.owner_type == owner && b.methods.iter().any(|m| m == method))
+                    .count()
+                    == 1
         } else {
             self.visible_module(caller, file) && facts.rattle_exports.functions.contains(member)
         }

@@ -1296,3 +1296,91 @@ async fn cross_package_nested_test_conditions() {
     calls.sort();
     assert_eq!(calls, ["live", "mixed"]);
 }
+
+#[tokio::test]
+async fn cross_package_trait_factories() {
+    let (_, graph) = analyze_files(
+        "trait_factories",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub mod api;
+pub use api::{Derived, Manual, Masked};
+pub mod shadow;
+pub struct Stub;
+#[cfg(test)] impl Default for Stub { fn default() -> Self { Stub } }
+impl Stub { pub fn live(&self) {} }
+#[derive(Default)] pub struct Unit;
+impl Unit { pub fn live(&self) {} }
+pub struct Real;
+impl Default for Real { fn default() -> Self { Real } }
+impl Clone for Real { fn clone(&self) -> Self { Real } }
+impl Real { pub fn make() -> Self { Real } pub fn live(&self) {} }
+"#,
+            ),
+            (
+                "crates/units/src/api.rt",
+                r#"
+#[derive(Default)] pub struct Derived;
+impl Derived { pub fn live(&self) {} }
+pub struct Manual;
+impl Default for Manual { fn default() -> Self { Manual } }
+impl Manual { pub fn live(&self) {} }
+#[derive(Default)] pub struct Masked;
+impl Masked { fn default() -> Self { Masked } pub fn live(&self) {} }
+"#,
+            ),
+            (
+                "crates/units/src/shadow.rt",
+                r#"
+trait Default { fn default() -> Self; }
+pub struct Shadow;
+impl Default for Shadow { fn default() -> Self { Shadow } }
+impl Shadow { pub fn live(&self) {} }
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::{Unit, Real, Derived, Manual, Masked, Stub};
+use units::shadow::Shadow;
+fn masked() { let x = Masked::default(); x.live(); }
+fn shadow() { let x = Shadow::default(); x.live(); }
+fn stub() { let x = Stub::default(); x.live(); }
+fn derived() { let x = Unit::default(); x.live(); }
+fn manual() { let x = Real::default(); x.live(); }
+fn exported_derive() { let x = Derived::default(); x.live(); }
+fn exported_impl() { let x = Manual::default(); x.live(); }
+fn cloned() { let r = Real::make(); r.clone().live(); }
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| {
+            (
+                e.source_id.rsplit(':').next().unwrap(),
+                e.target_id.rsplit(':').next().unwrap(),
+            )
+        })
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("cloned", "Real.clone"),
+            ("cloned", "Real.live"),
+            ("cloned", "Real.make"),
+            ("derived", "Unit.live"),
+            ("exported_derive", "Derived.live"),
+            ("exported_impl", "Manual.default"),
+            ("exported_impl", "Manual.live"),
+            ("manual", "Real.default"),
+            ("manual", "Real.live"),
+        ]
+    );
+}
