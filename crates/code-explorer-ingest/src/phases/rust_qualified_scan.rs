@@ -29,6 +29,7 @@ pub(super) struct ImplBlock {
 
 #[derive(Debug)]
 struct Tok {
+    test_only: bool,
     start: usize,
     kind: Kind,
 }
@@ -45,7 +46,7 @@ enum Kind {
 
 enum Frame {
     Mod { index: Option<usize> },
-    Impl { index: usize },
+    Impl { index: usize, test_only: bool },
     Fn { span: usize },
     Other { span: usize },
 }
@@ -68,6 +69,9 @@ pub(super) struct RattleExports {
 // The lexer skips ABI strings and comments. Restricted visibility leaves
 // another identifier (crate, super, …) between pub and the item.
 fn public_fn(tokens: &[Tok], mut i: usize) -> bool {
+    if tokens[i].test_only {
+        return false;
+    }
     while i > 0 {
         i -= 1;
         match ident_at(tokens, i) {
@@ -82,7 +86,7 @@ pub(super) fn scan_items(
     content: &str,
     mut rattle_exports: Option<&mut RattleExports>,
 ) -> (Vec<InlineMod>, Vec<ImplBlock>, Vec<CodeSpan>) {
-    let tokens = tokenize(content);
+    let tokens = tokenize(content, rattle_exports.is_some());
     let mut mods: Vec<InlineMod> = Vec::new();
     let mut impls: Vec<ImplBlock> = Vec::new();
     let mut blocks: Vec<CodeSpan> = Vec::new();
@@ -97,7 +101,7 @@ pub(super) fn scan_items(
                             m.body_end = tokens[i].start;
                         }
                     }
-                    Frame::Impl { index } => {
+                    Frame::Impl { index, .. } => {
                         if let Some(b) = impls.get_mut(index) {
                             b.end = tokens[i].start.saturating_add(1);
                         }
@@ -179,7 +183,10 @@ pub(super) fn scan_items(
                     trait_name,
                     methods: Vec::new(),
                 });
-                stack.push(Frame::Impl { index: idx });
+                stack.push(Frame::Impl {
+                    index: idx,
+                    test_only: tokens[i].test_only,
+                });
                 i = brace_at + 1;
                 continue;
             }
@@ -199,10 +206,10 @@ pub(super) fn scan_items(
                             m.functions.push(fname);
                         }
                     }
-                    Some(Frame::Impl { index }) => {
+                    Some(Frame::Impl { index, test_only }) => {
                         if let Some(b) = impls.get_mut(*index) {
                             if let Some(exports) = rattle_exports.as_mut() {
-                                if top_level && public_fn(&tokens, i) {
+                                if top_level && !*test_only && public_fn(&tokens, i) {
                                     exports.methods.insert(format!("{}.{fname}", b.owner_type));
                                 }
                             }
@@ -224,7 +231,11 @@ pub(super) fn scan_items(
             }
         } else if matches!(name, "struct" | "enum" | "trait" | "type" | "union") && in_mod {
             if let Some((_, item)) = next_ident(&tokens, i + 1) {
-                if stack.len() == 1 && i > 0 && ident_at(&tokens, i - 1) == Some("pub") {
+                if stack.len() == 1
+                    && !tokens[i].test_only
+                    && i > 0
+                    && ident_at(&tokens, i - 1) == Some("pub")
+                {
                     if let Some(exports) = rattle_exports.as_mut() {
                         exports.types.insert(item.clone());
                     }
@@ -849,14 +860,14 @@ pub(super) fn glob_may_descend(pattern: &str, rel: &str) -> bool {
 /// Rattle imports may share a line or occur inside a function. Keep the
 /// keyword offset for lexical scope and ignore keywords inside literals.
 pub(super) fn rattle_uses(content: &str) -> Vec<super::UseAt> {
-    let tokens = tokenize(content);
+    let tokens = tokenize(content, true);
     let mut uses = Vec::new();
     let mut start = None;
     for (i, token) in tokens.iter().enumerate() {
         if ident_at(&tokens, i) == Some("use") {
             start = Some((
                 token.start,
-                i > 0 && ident_at(&tokens, i - 1) == Some("pub"),
+                !token.test_only && i > 0 && ident_at(&tokens, i - 1) == Some("pub"),
             ));
         } else if matches!(token.kind, Kind::Semi) {
             if let Some((byte, is_pub)) = start.take() {
@@ -872,13 +883,21 @@ pub(super) fn rattle_uses(content: &str) -> Vec<super::UseAt> {
     uses
 }
 
-fn tokenize(content: &str) -> Vec<Tok> {
+fn tokenize(content: &str, rattle: bool) -> Vec<Tok> {
     let b = content.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
+    let mut test_only = false;
     while i < b.len() {
         if let Some(n) = skip_trivia_or_literal(content, i) {
             i = n;
+            continue;
+        }
+        // An outer attribute applies to the next item, including unit
+        // structs with no body. An impl passes its condition to its methods.
+        if rattle && b[i..].starts_with(b"#[") {
+            test_only |= classify_cfg_attr(content, i) == Some(CfgKind::Test);
+            i = skip_group(content, i + 1, b'[', b']');
             continue;
         }
         if is_ident_start(b[i]) {
@@ -888,6 +907,7 @@ fn tokenize(content: &str) -> Vec<Tok> {
                 i += 1;
             }
             out.push(Tok {
+                test_only,
                 start,
                 kind: Kind::Ident(content[start..i].to_string()),
             });
@@ -902,7 +922,14 @@ fn tokenize(content: &str) -> Vec<Tok> {
             _ => None,
         };
         if let Some(kind) = kind {
-            out.push(Tok { start: i, kind });
+            if matches!(kind, Kind::Semi | Kind::LBrace | Kind::RBrace) {
+                test_only = false;
+            }
+            out.push(Tok {
+                start: i,
+                kind,
+                test_only,
+            });
         }
         i += 1;
     }

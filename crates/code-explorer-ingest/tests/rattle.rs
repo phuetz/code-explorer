@@ -1139,3 +1139,46 @@ fn call() {
     calls.sort();
     assert_eq!(calls, ["constant", "foreign", "later", "raw"]);
 }
+
+#[tokio::test]
+async fn cross_package_test_only_exports() {
+    let (_, graph) = analyze_files(
+        "test_exports",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+#[cfg(test)] pub fn helper() {}
+#[cfg(test)] pub struct Mock;
+impl Mock { pub fn make() {} }
+pub struct Real;
+#[cfg(test)] impl Real { pub fn fake() {} }
+impl Real {
+    #[cfg(test)] pub fn stub() {}
+    pub fn live() {}
+}
+pub fn ready() {}
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                r#"
+use units::Real;
+use units::Mock;
+fn call() {
+    units::helper(); Mock::make(); Real::fake(); Real::stub();
+    Real::live(); units::ready();
+}
+"#,
+            ),
+        ],
+    )
+    .await;
+    let mut calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    calls.sort();
+    assert_eq!(calls, ["Real.live", "ready"]);
+}
