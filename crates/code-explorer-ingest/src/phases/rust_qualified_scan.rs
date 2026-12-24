@@ -800,6 +800,32 @@ pub(super) fn glob_may_descend(pattern: &str, rel: &str) -> bool {
     r < p
 }
 
+/// Rattle imports may share a line or occur inside a function. Keep the
+/// keyword offset for lexical scope and ignore keywords inside literals.
+pub(super) fn rattle_uses(content: &str) -> Vec<super::UseAt> {
+    let tokens = tokenize(content);
+    let mut uses = Vec::new();
+    let mut start = None;
+    for (i, token) in tokens.iter().enumerate() {
+        if ident_at(&tokens, i) == Some("use") {
+            start = Some((
+                token.start,
+                i > 0 && ident_at(&tokens, i - 1) == Some("pub"),
+            ));
+        } else if matches!(token.kind, Kind::Semi) {
+            if let Some((byte, is_pub)) = start.take() {
+                let text = content[byte + 3..token.start]
+                    .lines()
+                    .map(super::strip_line_comment)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                uses.push(super::UseAt { byte, is_pub, text });
+            }
+        }
+    }
+    uses
+}
+
 fn tokenize(content: &str) -> Vec<Tok> {
     let b = content.as_bytes();
     let mut i = 0usize;

@@ -919,18 +919,25 @@ impl RustWorkspace {
 
     fn resolve_free_import(
         &self,
-        _from_file: &str,
+        from_file: &str,
         called_name: &str,
         symbols: &SymbolTable,
         facts: &FileFacts,
         call_byte: Option<usize>,
     ) -> Option<RustCallDecision> {
-        let imports = visible_type_imports(
+        let imports = scoped_imports(
             &facts.function_imports,
             called_name,
             call_byte,
             &facts.inline_mods,
         );
+        if conflicting_imports(&imports) {
+            return from_file
+                .ends_with(".rt")
+                .then(|| RustCallDecision::Ambiguous {
+                    note: format!("use::{called_name} (conflicting imports)"),
+                });
+        }
         if imports.is_empty() {
             return None;
         }
@@ -1118,7 +1125,16 @@ impl RustWorkspace {
                 }
             }
         }
-        let targets = self.methods_of_names(&files, &names, called_name, symbols);
+        let mut targets = self.methods_of_names(&files, &names, called_name, symbols);
+        if from_file.ends_with(".rt") {
+            // Several impls in one library can expose the same method. Only
+            // the owner named by the visible import is evidence for this call.
+            targets.retain(|def| {
+                names.iter().any(|name| {
+                    def.node_id == format!("Function:{}:{name}.{called_name}", def.file_path)
+                })
+            });
+        }
         if targets.is_empty() {
             return None;
         }
@@ -1285,7 +1301,12 @@ impl RustWorkspace {
         let mut type_imports = Vec::new();
         let mut function_imports = Vec::new();
         let mut pub_uses = Vec::new();
-        for stmt in use_statements_at(content) {
+        let uses = if from_file.ends_with(".rt") {
+            scan::rattle_uses(content)
+        } else {
+            use_statements_at(content)
+        };
+        for stmt in uses {
             let block = innermost_block(&blocks, stmt.byte);
             let module = scan::enclosing_inline(&inline_mods, stmt.byte);
             // `use super::*` au niveau du module seulement. Dans une fonction,
@@ -1374,7 +1395,8 @@ impl RustWorkspace {
                         );
                         if !ambiguous {
                             let modules = loc_files(&locs);
-                            if !modules.is_empty() {
+                            // Even an unavailable package shadows an outer binding.
+                            if !modules.is_empty() || from_file.ends_with(".rt") {
                                 function_imports.push(TypeImport {
                                     local: local.clone(),
                                     type_name: item.clone(),
@@ -1773,6 +1795,14 @@ impl RustWorkspace {
     }
 
     fn extern_or_self_crate(&self, from_file: &str, name: &str) -> Option<String> {
+        if from_file.ends_with(".rt") {
+            return code_explorer_lang::languages::rattle::package_root(
+                &self.files,
+                from_file,
+                name,
+            )
+            .map(str::to_owned);
+        }
         let pkg = self.owner(from_file)?;
         if let Some((_, dep_dir)) = pkg.deps.iter().find(|(dep, _)| dep == name) {
             let dep_pkg = self.packages.iter().find(|p| &p.dir == dep_dir)?;
@@ -2329,6 +2359,28 @@ fn visible_type_imports<'a>(
     call_byte: Option<usize>,
     mods: &[InlineMod],
 ) -> Vec<&'a TypeImport> {
+    let chosen = scoped_imports(imports, local, call_byte, mods);
+    if conflicting_imports(&chosen) {
+        Vec::new()
+    } else {
+        chosen
+    }
+}
+
+fn conflicting_imports(chosen: &[&TypeImport]) -> bool {
+    chosen.first().is_some_and(|first| {
+        chosen
+            .iter()
+            .any(|import| import.modules != first.modules || import.type_name != first.type_name)
+    })
+}
+
+fn scoped_imports<'a>(
+    imports: &'a [TypeImport],
+    local: &str,
+    call_byte: Option<usize>,
+    mods: &[InlineMod],
+) -> Vec<&'a TypeImport> {
     let mut best: Option<i64> = None;
     let mut chosen: Vec<&TypeImport> = Vec::new();
     for import in imports {
@@ -2349,16 +2401,6 @@ fn visible_type_imports<'a>(
                 chosen.clear();
                 chosen.push(import);
             }
-        }
-    }
-    if chosen.len() > 1 {
-        let modules = &chosen[0].modules;
-        let type_name = &chosen[0].type_name;
-        if chosen
-            .iter()
-            .any(|import| &import.modules != modules || &import.type_name != type_name)
-        {
-            return Vec::new();
         }
     }
     chosen

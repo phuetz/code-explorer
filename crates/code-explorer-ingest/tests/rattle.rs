@@ -882,3 +882,83 @@ fn measure_real_rattle_corpus() {
         }
     }
 }
+
+#[tokio::test]
+async fn package_calls_follow_visible_rattle_imports_only() {
+    let files = [
+        ("crates/red/src/lib.rt", "pub fn stamp() {}\n"),
+        ("crates/blue/src/lib.rt", "pub fn stamp() {}\n"),
+        ("rust-engine/src/rt_core/red.rs", "pub fn stamp() {}\n"),
+        (
+            "crates/app/src/main.rt",
+            r#"
+use red::{stamp, stamp as mark};
+fn paint() { stamp(); }
+fn alias() { mark(); }
+fn shadow() { use missing::stamp; stamp(); }
+fn other() { blue::stamp(); }
+fn conflict() { use red::stamp; use blue::stamp; stamp(); }
+"#,
+        ),
+    ];
+    let (_, graph) = analyze_files("packages", &files).await;
+    let targets = |caller: &str| {
+        graph
+            .iter_relationships()
+            .filter(|e| {
+                e.rel_type == RelationshipType::Calls
+                    && e.source_id.ends_with(&format!(":{caller}"))
+            })
+            .map(|e| e.target_id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(targets("paint"), ["Function:crates/red/src/lib.rt:stamp"]);
+    assert_eq!(targets("alias"), ["Function:crates/red/src/lib.rt:stamp"]);
+    assert!(targets("shadow").is_empty());
+    assert_eq!(targets("other"), ["Function:crates/blue/src/lib.rt:stamp"]);
+    assert!(targets("conflict").is_empty());
+    assert!(graph
+        .iter_nodes()
+        .any(|n| n.properties.name == "conflict" && n.properties.ambiguous_calls.is_some()));
+    assert!(has_edge(
+        &graph,
+        RelationshipType::Imports,
+        "main.rt",
+        "lib.rt"
+    ));
+    assert!(!has_edge(
+        &graph,
+        RelationshipType::Imports,
+        "main.rt",
+        "red.rs"
+    ));
+}
+
+#[tokio::test]
+async fn imported_rattle_type_selects_its_own_constructor() {
+    let (_, graph) = analyze_files(
+        "constructors",
+        &[
+            (
+                "crates/units/src/lib.rt",
+                r#"
+pub struct Length;
+impl Length { pub fn new() -> Self { Length } }
+pub struct Weight;
+impl Weight { pub fn new() -> Self { Weight } }
+"#,
+            ),
+            (
+                "crates/app/src/main.rt",
+                "use units::Weight;\nfn weigh() { Weight::new(); }\n",
+            ),
+        ],
+    )
+    .await;
+    let targets: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls && e.source_id.ends_with(":weigh"))
+        .map(|e| e.target_id.as_str())
+        .collect();
+    assert_eq!(targets, ["Function:crates/units/src/lib.rt:Weight.new"]);
+}

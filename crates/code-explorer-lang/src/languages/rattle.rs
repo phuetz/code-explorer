@@ -6,6 +6,26 @@ use crate::languages::RustProvider;
 use crate::named_bindings::types::NamedBinding;
 use crate::provider::{ImportSemantics, LanguageProvider, MroStrategy};
 
+/// Resolve only a sibling library in the same crates/ tree. A suffix
+/// search can pick an unrelated workspace or a translated Rust module.
+pub fn package_root<'a>(
+    files: &'a std::collections::HashSet<String>,
+    from: &str,
+    name: &str,
+) -> Option<&'a str> {
+    let (package, _) = from.strip_suffix(".rt")?.rsplit_once("/src/")?;
+    let (tree, _) = package.rsplit_once('/')?;
+    if tree.rsplit('/').next()? != "crates"
+        || name.is_empty()
+        || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    files
+        .get(&format!("{tree}/{name}/src/lib.rt"))
+        .map(String::as_str)
+}
+
 pub struct RattleProvider;
 
 impl LanguageProvider for RattleProvider {
@@ -31,7 +51,17 @@ impl LanguageProvider for RattleProvider {
         file_path: &str,
         ctx: &ResolveCtx<'a>,
     ) -> ImportResult {
-        rust_resolver::resolve_with_extensions(raw_path, file_path, ctx, &[".rt", ".rs"])
+        let first = raw_path
+            .trim_start_matches("::")
+            .split("::")
+            .next()
+            .unwrap_or_default();
+        if !matches!(first, "self" | "super" | "crate") {
+            if let Some(root) = package_root(ctx.all_file_paths, file_path, first) {
+                return ImportResult::Files(vec![root.to_owned()]);
+            }
+        }
+        rust_resolver::resolve_with_extensions(raw_path, file_path, ctx, &[".rt"])
     }
 
     fn import_semantics(&self) -> ImportSemantics {

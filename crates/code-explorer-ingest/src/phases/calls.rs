@@ -1834,6 +1834,17 @@ pub(crate) fn resolve_calls_prepared(
             );
 
             if let Some(target_def) = target {
+                // Cross-file Rattle calls require the scoped path/import evidence
+                // checked above. A file-wide name match can escape a local use.
+                if call.file_path.ends_with(".rt") && target_def.file_path != call.file_path {
+                    note_ambiguous_call(
+                        graph,
+                        &call.source_id,
+                        &call.file_path,
+                        &format!("unverified Rattle call:{}", call.called_name),
+                    );
+                    continue;
+                }
                 if call.file_path.ends_with(".py") {
                     let member = target_def.owner_id.is_some();
                     if member
