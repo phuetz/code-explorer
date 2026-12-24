@@ -154,14 +154,17 @@ impl IndexStorage {
         let Some(root) = &self.external_root else {
             return Ok(get_storage_paths(repo_path));
         };
-        let repo = repo_path.canonicalize()?;
+        Self::external_paths(root, &repo_path.canonicalize()?)
+    }
+
+    fn external_paths(root: &Path, repo: &Path) -> io::Result<StoragePaths> {
         #[cfg(windows)]
         let identity = normalize_repo_id_path(&repo.to_string_lossy());
         #[cfg(not(windows))]
         let identity = repo.as_os_str().as_encoded_bytes();
         let key = format!("{:x}", Sha256::digest(identity));
         let bucket = root.join(key);
-        if root.starts_with(&repo) || bucket.starts_with(&repo) {
+        if root.starts_with(repo) || bucket.starts_with(repo) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -186,6 +189,10 @@ impl IndexStorage {
             return Ok(());
         };
         external_directory(root)?;
+        self.check_registry_file()
+    }
+
+    fn check_registry_file(&self) -> io::Result<()> {
         let path = self.registry_path();
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if is_link(&meta) || !meta.is_file() => Err(io::Error::new(
@@ -199,6 +206,46 @@ impl IndexStorage {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// Cleaning also needs to check the local registry before reading or rewriting it.
+    pub fn check_clean_registry(&self) -> io::Result<()> {
+        check_deletion_path(self.registry_path().parent().unwrap())?;
+        self.check_registry_file()
+    }
+
+    /// The registry records canonical paths. Validate every existing component
+    /// even if a checkout has since been moved or deleted.
+    pub fn clean_path(&self, repo: &Path) -> io::Result<PathBuf> {
+        check_deletion_path(repo)?;
+        if external_directory(repo)?.as_os_str() != repo.as_os_str() {
+            return Err(io::Error::other("Expected a canonical repository path"));
+        }
+        let index = match &self.external_root {
+            Some(root) => Self::external_paths(root, repo)?.storage_path,
+            None => repo.join(CODE_EXPLORER_DIR),
+        };
+        check_deletion_path(&index)?;
+        if self.registry_path().starts_with(&index) {
+            return Err(io::Error::other(
+                "Refusing to delete the registry directory",
+            ));
+        }
+        Ok(index)
+    }
+
+    /// Keep mismatched records, including aliases of a successfully cleaned repo.
+    pub fn unregister_index(&self, repo: &Path, index: &Path) -> Result<()> {
+        self.check_clean_registry()?;
+        let registry = self.registry_path();
+        with_registry_lock(&registry, || {
+            let mut entries = read_registry_from(&registry)?;
+            entries.retain(|e| {
+                Path::new(&e.path).as_os_str() != repo.as_os_str()
+                    || Path::new(&e.storage_path).as_os_str() != index.as_os_str()
+            });
+            write_registry_at(&registry, &entries)
+        })
     }
 
     pub fn resolve_repo_root(&self, start: &Path) -> PathBuf {
@@ -217,6 +264,25 @@ impl IndexStorage {
             &self.registry_path(),
         )
     }
+}
+
+/// Refuse relative paths, traversal, links (including dangling ones) and
+/// non-directories. Check the original spelling before any normalization.
+pub fn check_deletion_path(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(io::Error::other(format!(
+            "Unsafe directory: {}",
+            path.display()
+        )));
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component);
+        if matches!(component, Component::Normal(_)) {
+            check_index_directory(&prefix)?;
+        }
+    }
+    Ok(())
 }
 
 // Validate the existing prefix before canonicalizing it. In particular, do

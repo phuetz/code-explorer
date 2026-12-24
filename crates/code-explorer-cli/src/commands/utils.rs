@@ -14,12 +14,23 @@ pub struct StorageArgs {
 }
 
 impl StorageArgs {
-    pub fn resolve(self) -> anyhow::Result<IndexStorage> {
-        let root = self.storage_dir.or_else(|| {
+    fn root(self) -> Option<PathBuf> {
+        self.storage_dir.or_else(|| {
             std::env::var_os("CODE_EXPLORER_STORAGE_DIR")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
-        });
+        })
+    }
+
+    pub fn resolve(self) -> anyhow::Result<IndexStorage> {
+        Ok(IndexStorage::new(self.root().as_deref())?)
+    }
+
+    pub fn for_clean(self) -> anyhow::Result<IndexStorage> {
+        let root = self.root();
+        if let Some(dir) = &root {
+            repo_manager::check_deletion_path(dir)?;
+        }
         Ok(IndexStorage::new(root.as_deref())?)
     }
 }

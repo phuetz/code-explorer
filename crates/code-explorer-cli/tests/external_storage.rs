@@ -8,6 +8,7 @@ fn cli(home: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_code-explorer"));
     command
         .current_dir(cwd)
+        .env("HOME", home)
         .env("CODE_EXPLORER_HOME", home)
         .env_remove("CODE_EXPLORER_STORAGE_DIR");
     command
@@ -677,7 +678,196 @@ fn legacy_readers_use_the_external_index() {
     let docs = root.join("docs");
     run(&["generate", "docs", "--output-dir", docs.to_str().unwrap()]);
     assert!(docs.is_dir());
+    let index = registered_indexes(&root.join("cache/registry.json"))[0].clone();
+    assert!(index.is_dir());
     run(&["clean", "--force"]);
+    assert!(!index.exists());
     assert!(run(&["clean", "--all"]).contains("No repositories indexed"));
     assert!(!repo.join(".codeexplorer").exists());
+}
+
+fn registered_indexes(registry: &Path) -> Vec<std::path::PathBuf> {
+    let entries: Vec<Value> = serde_json::from_slice(&std::fs::read(registry).unwrap()).unwrap();
+    entries
+        .iter()
+        .map(|e| e["storagePath"].as_str().unwrap().into())
+        .collect()
+}
+
+fn clean_batch(external: bool, case: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let cache = root.join("cache");
+    let registry = if external {
+        cache.clone()
+    } else {
+        home.join(".codeexplorer")
+    }
+    .join("registry.json");
+    let command = |cwd: &Path| {
+        let mut cmd = cli(&home, cwd);
+        if external {
+            cmd.env("CODE_EXPLORER_STORAGE_DIR", &cache);
+        }
+        cmd
+    };
+    let first = source(&root, "one", "first");
+    let second = source(&root, "two", "second");
+    for repo in [&first, &second] {
+        stdout(
+            command(repo)
+                .args(["analyze", "--skip-git"])
+                .output()
+                .unwrap(),
+        );
+    }
+    let indexes = registered_indexes(&registry);
+    assert!(indexes.iter().all(|p| p.is_dir()));
+    let witness = root.join("witness");
+    std::fs::create_dir(&witness).unwrap();
+    let mut entries: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    match case {
+        "gone" => std::fs::remove_dir_all(&first).unwrap(),
+        "forged" => entries[0]["storagePath"] = json!(witness),
+        "relative" => entries[0]["storagePath"] = json!("witness"),
+        "parent" => entries[0]["storagePath"] = json!(first.join("../..").join("witness")),
+        #[cfg(unix)]
+        "link" | "current" => {
+            std::fs::rename(&indexes[0], root.join("saved")).unwrap();
+            std::os::unix::fs::symlink(&witness, &indexes[0]).unwrap();
+        }
+        _ => unreachable!(),
+    }
+    std::fs::write(&registry, serde_json::to_vec(&entries).unwrap()).unwrap();
+    let out = if case == "current" {
+        command(&first).args(["clean", "--force"]).output().unwrap()
+    } else {
+        command(&root)
+            .args(["clean", "--all", "--force"])
+            .output()
+            .unwrap()
+    };
+    assert!(witness.is_dir(), "{case}: witness deleted");
+    assert_eq!(indexes[1].exists(), case == "current", "{case}: next entry");
+    if case == "gone" {
+        stdout(out);
+        assert!(!indexes[0].exists());
+        assert!(registered_indexes(&registry).is_empty());
+    } else {
+        assert!(!out.status.success() && !out.stderr.is_empty());
+        assert!(indexes[0].exists());
+        if matches!(case, "current" | "link") {
+            assert!(indexes[0].is_symlink());
+        }
+        assert_eq!(
+            registered_indexes(&registry)[0],
+            Path::new(entries[0]["storagePath"].as_str().unwrap())
+        );
+    }
+}
+
+#[test]
+fn clean_local_forgery() {
+    clean_batch(false, "forged");
+}
+#[test]
+fn clean_external_forgery() {
+    clean_batch(true, "forged");
+}
+#[test]
+fn clean_relative() {
+    clean_batch(false, "relative");
+}
+#[test]
+fn clean_parent() {
+    clean_batch(false, "parent");
+}
+#[test]
+fn clean_orphan() {
+    clean_batch(true, "gone");
+}
+#[cfg(unix)]
+#[test]
+fn clean_links() {
+    for external in [false, true] {
+        clean_batch(external, "link");
+    }
+}
+#[cfg(unix)]
+#[test]
+fn clean_current_link() {
+    for external in [false, true] {
+        clean_batch(external, "current");
+    }
+}
+
+#[test]
+fn clean_explicit_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = source(&root, "checkout", "hello");
+    let cache = root.join("cache");
+    let run = |args: &[&str]| {
+        stdout(
+            cli(&root.join("home"), &repo)
+                .args(args)
+                .arg("--storage-dir")
+                .arg(&cache)
+                .output()
+                .unwrap(),
+        )
+    };
+    run(&["analyze", "--skip-git"]);
+    let index = registered_indexes(&cache.join("registry.json"))[0].clone();
+    assert!(index.is_dir());
+    run(&["clean", "--force"]);
+    assert!(!index.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_vault_or_uninstalling_a_hook_refuses_links() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = source(&root, "checkout", "hello");
+    let run = |args: &[&str]| cli(&root.join("home"), &repo).args(args).output().unwrap();
+    stdout(run(&["analyze", "--skip-git"]));
+    let docs = root.join("docs");
+    let outside = root.join("outside");
+    let vault = outside.join("obsidian_vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let witness = vault.join("witness");
+    std::fs::write(&witness, "keep").unwrap();
+    std::fs::create_dir(&docs).unwrap();
+    symlink(&vault, docs.join("obsidian_vault")).unwrap();
+    let alias = root.join("alias");
+    symlink(&outside, &alias).unwrap();
+    for dir in [docs, alias] {
+        assert!(!run(&[
+            "generate",
+            "obsidian",
+            "--output-dir",
+            dir.to_str().unwrap()
+        ])
+        .status
+        .success());
+        assert!(witness.is_file());
+    }
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    stdout(run(&["hook", "install"]));
+    let state = repo.join(".git/hooks/post-commit.code-explorer");
+    let saved = root.join("saved");
+    std::fs::rename(&state, &saved).unwrap();
+    symlink(&saved, &state).unwrap();
+    assert!(!run(&["hook", "uninstall"]).status.success());
+    assert!(saved.join("install.json").is_file());
+    assert!(state.is_symlink());
 }

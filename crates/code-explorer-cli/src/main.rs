@@ -210,6 +210,8 @@ enum Commands {
     },
     /// Delete Code Explorer index
     Clean {
+        #[command(flatten)]
+        storage: StorageArgs,
         /// Skip confirmation prompt
         #[arg(long)]
         force: bool,
@@ -937,7 +939,11 @@ async fn async_main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Commands::Clean { force, all } => commands::clean::run(force, all),
+        Commands::Clean {
+            force,
+            all,
+            storage,
+        } => commands::clean::run(force, all, storage),
         Commands::Query {
             storage,
             query,

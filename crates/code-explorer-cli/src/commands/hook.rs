@@ -253,6 +253,7 @@ pub fn run(action: Action) -> Result<()> {
     if matches!(action, Action::Run) {
         return hooks.analyze();
     }
+    code_explorer_core::storage::repo_manager::check_deletion_path(&hooks.state)?;
     let missing = hooks.dir.ancestors().take_while(|p| !p.exists()).count();
     if missing > 0 && matches!(action, Action::Uninstall) {
         return Ok(());
