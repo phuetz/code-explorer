@@ -40,7 +40,7 @@ pub async fn run(question: &str, path: Option<&str>, allow_writes: bool) -> Resu
         std::env::current_dir()?
     };
 
-    let mut backend = LocalBackend::new();
+    let mut backend = LocalBackend::with_index_storage(crate::commands::utils::session_storage()?);
     backend
         .init()
         .map_err(|e| anyhow::anyhow!("Failed to initialize MCP backend: {}", e))?;
@@ -112,7 +112,7 @@ pub fn ask_question(
     };
 
     // Load graph
-    let storage_path = repo_path.join(".codeexplorer");
+    let storage_path = crate::commands::utils::index_paths(&repo_path)?.storage_path;
     let snap_path = storage_path.join("graph.bin");
     if !snap_path.exists() {
         return Err(anyhow::anyhow!(
@@ -427,7 +427,7 @@ async fn ask_question_with_tool_policy(
     let local_openai_compat = !config.provider.eq_ignore_ascii_case("chatgpt")
         && should_compact_openai_compat_tool_results(&config.provider, &config.base_url);
 
-    let storage_path = repo_path.join(".codeexplorer");
+    let storage_path = crate::commands::utils::index_paths(repo_path)?.storage_path;
     let snap_path = storage_path.join("graph.bin");
     if !snap_path.exists() {
         return Err(anyhow::anyhow!(

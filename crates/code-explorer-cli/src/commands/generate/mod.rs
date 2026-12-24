@@ -115,7 +115,7 @@ pub fn run(
     }
 
     let repo_path = Path::new(path.unwrap_or(".")).canonicalize()?;
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let storage = crate::commands::utils::index_paths(&repo_path)?;
     repo_manager::ensure_storage_not_linked(&storage.storage_path)?;
     let snap_path = snapshot::snapshot_path(&storage.storage_path);
     let graph = snapshot::load_snapshot(&snap_path)?;

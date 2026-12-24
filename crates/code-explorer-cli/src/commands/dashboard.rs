@@ -17,7 +17,6 @@ use ratatui::{prelude::*, widgets::*};
 
 use code_explorer_core::graph::types::{NodeLabel, RelationshipType};
 use code_explorer_core::graph::KnowledgeGraph;
-use code_explorer_core::storage::repo_manager;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -1948,7 +1947,7 @@ pub fn run(path: Option<&str>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
 
-    let storage = repo_manager::get_storage_paths(&repo_path);
+    let storage = crate::commands::utils::index_paths(&repo_path)?;
     let snap_path = code_explorer_db::snapshot::snapshot_path(&storage.storage_path);
 
     if !snap_path.exists() {

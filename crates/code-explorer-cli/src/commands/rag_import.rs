@@ -17,7 +17,7 @@ const MIN_SYMBOL_NAME_LEN: usize = 5;
 
 pub fn run(docs_dir: &str, repo_path_str: Option<&str>) -> Result<()> {
     let repo_path = Path::new(repo_path_str.unwrap_or(".")).canonicalize()?;
-    let storage = code_explorer_core::storage::repo_manager::get_storage_paths(&repo_path);
+    let storage = crate::commands::utils::index_paths(&repo_path)?;
     let snap_path = snapshot::snapshot_path(&storage.storage_path);
 
     if !snap_path.exists() {

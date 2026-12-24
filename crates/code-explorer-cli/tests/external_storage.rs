@@ -651,3 +651,33 @@ fn installing_the_hook_again_replaces_its_record_at_once() {
     };
     assert_ne!(install("cache-one"), install("cache-two"));
 }
+
+#[test]
+fn legacy_readers_use_the_external_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = source(&root, "checkout", "external_symbol");
+    let run = |args: &[&str]| {
+        stdout(
+            cli(&root.join("home"), &repo)
+                .env("CODE_EXPLORER_STORAGE_DIR", root.join("cache"))
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    run(&["analyze", "--skip-git"]);
+    assert!(!run(&["report", "--json"]).is_empty());
+    assert!(run(&["trace-files", "external_symbol"]).contains("sample.py"));
+    assert!(run(&["trace-import", "missing"]).contains("Log file not found"));
+    assert!(run(&["rag-import", "missing"]).contains("Documentation directory not found"));
+    assert!(run(&["clean"]).contains("cache"));
+    assert!(run(&["clean", "--all"]).contains("projet"));
+    assert!(!run(&["demo", "--symbol", "external_symbol"]).contains("No index"));
+    let docs = root.join("docs");
+    run(&["generate", "docs", "--output-dir", docs.to_str().unwrap()]);
+    assert!(docs.is_dir());
+    run(&["clean", "--force"]);
+    assert!(run(&["clean", "--all"]).contains("No repositories indexed"));
+    assert!(!repo.join(".codeexplorer").exists());
+}

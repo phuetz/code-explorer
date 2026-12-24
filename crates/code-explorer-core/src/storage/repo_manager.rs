@@ -506,15 +506,23 @@ fn register_repo_at(
 
 /// Remove a repo from the global registry.
 pub fn unregister_repo(repo_path: &Path) -> Result<()> {
-    let resolved = repo_path
-        .canonicalize()
-        .unwrap_or_else(|_| repo_path.to_path_buf());
-    let registry = get_global_registry_path();
-    with_registry_lock(&registry, || {
-        let mut entries = read_registry_from(&registry)?;
-        entries.retain(|e| !paths_equal(&e.path, &resolved));
-        write_registry_at(&registry, &entries)
-    })
+    IndexStorage::default().unregister_repo(repo_path)
+}
+
+impl IndexStorage {
+    /// Remove only this repository from the selected registry.
+    pub fn unregister_repo(&self, repo_path: &Path) -> Result<()> {
+        self.check_registry()?;
+        let resolved = repo_path
+            .canonicalize()
+            .unwrap_or_else(|_| repo_path.to_path_buf());
+        let registry = self.registry_path();
+        with_registry_lock(&registry, || {
+            let mut entries = read_registry_from(&registry)?;
+            entries.retain(|e| !paths_equal(&e.path, &resolved));
+            write_registry_at(&registry, &entries)
+        })
+    }
 }
 
 /// Check if a path has a Code Explorer index.

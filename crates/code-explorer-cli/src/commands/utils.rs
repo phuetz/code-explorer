@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub use code_explorer_ingest::freshness::only_agent_integration_committed;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub struct StorageArgs {
     /// External root for per-repository indexes and their registry [env: CODE_EXPLORER_STORAGE_DIR]
     #[arg(long, value_name = "DIR")]
@@ -22,6 +22,15 @@ impl StorageArgs {
         });
         Ok(IndexStorage::new(root.as_deref())?)
     }
+}
+
+/// Commands without a --storage-dir option still share the session layout.
+pub fn session_storage() -> anyhow::Result<IndexStorage> {
+    StorageArgs::default().resolve()
+}
+
+pub fn index_paths(repo: &Path) -> anyhow::Result<repo_manager::StoragePaths> {
+    Ok(session_storage()?.paths(repo)?)
 }
 
 pub fn check_and_warn_stale_index(repo_path: &Path, storage_path: &Path) {
