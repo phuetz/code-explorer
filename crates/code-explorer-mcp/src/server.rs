@@ -51,9 +51,13 @@ pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result
     // the requests received in the meantime are served without waiting for it.
     let (background, mut finished) = tokio::sync::mpsc::unbounded_channel::<JsonRpcResponse>();
 
+    // Keep the same signal listener across requests, EOF and timer ticks.
+    // Recreating it when another branch wins can discard a pending SIGINT.
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
     loop {
         let response = tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut interrupt => {
                 info!("Received ctrl+c, shutting down MCP server");
                 return Ok(());
             }
@@ -91,7 +95,7 @@ pub async fn start_mcp_server(mut backend: LocalBackend) -> crate::error::Result
     let mut listening = tokio::time::interval(std::time::Duration::from_millis(250));
     loop {
         let response = tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            _ = &mut interrupt => break,
             _ = listening.tick() => {
                 if output_is_closed() {
                     break;
