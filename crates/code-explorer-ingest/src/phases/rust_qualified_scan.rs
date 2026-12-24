@@ -507,8 +507,12 @@ pub(super) fn cfg_test_ranges(content: &str) -> Vec<(usize, usize)> {
 }
 
 fn classify_cfg_attr(content: &str, hash_at: usize) -> Option<CfgKind> {
+    cfg_predicate(content, hash_at + 1).map(classify_pred)
+}
+
+fn cfg_predicate(content: &str, bracket: usize) -> Option<&str> {
     let b = content.as_bytes();
-    let mut j = hash_at + 2;
+    let mut j = bracket + 1;
     while j < b.len() && b[j].is_ascii_whitespace() {
         j += 1;
     }
@@ -529,7 +533,7 @@ fn classify_cfg_attr(content: &str, hash_at: usize) -> Option<CfgKind> {
     if end <= j + 1 {
         return None;
     }
-    Some(classify_pred(content[j + 1..end - 1].trim()))
+    Some(content[j + 1..end - 1].trim())
 }
 
 fn classify_pred(raw: &str) -> CfgKind {
@@ -883,11 +887,38 @@ pub(super) fn rattle_uses(content: &str) -> Vec<super::UseAt> {
     uses
 }
 
+// Keep Rust's general cfg classification unchanged. For Rattle exports,
+// a single required test predicate suffices, even with platform conditions.
+fn requires_test(pred: &str) -> bool {
+    if let Some(inner) = stripped_call(pred, "all") {
+        return split_cfg_args(inner).into_iter().any(requires_test);
+    }
+    classify_pred(pred) == CfgKind::Test
+}
+
+pub(super) fn rattle_file_requires_test(content: &str) -> bool {
+    let mut i = 0;
+    while i < content.len() {
+        if let Some(next) = skip_trivia_or_literal(content, i) {
+            i = next;
+        } else if content.as_bytes()[i..].starts_with(b"#![") {
+            if cfg_predicate(content, i + 2).is_some_and(requires_test) {
+                return true;
+            }
+            i = skip_group(content, i + 2, b'[', b']');
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 fn tokenize(content: &str, rattle: bool) -> Vec<Tok> {
     let b = content.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
-    let mut test_only = false;
+    let file_test = rattle && rattle_file_requires_test(content);
+    let mut test_only = file_test;
     while i < b.len() {
         if let Some(n) = skip_trivia_or_literal(content, i) {
             i = n;
@@ -896,7 +927,7 @@ fn tokenize(content: &str, rattle: bool) -> Vec<Tok> {
         // An outer attribute applies to the next item, including unit
         // structs with no body. An impl passes its condition to its methods.
         if rattle && b[i..].starts_with(b"#[") {
-            test_only |= classify_cfg_attr(content, i) == Some(CfgKind::Test);
+            test_only |= cfg_predicate(content, i + 1).is_some_and(requires_test);
             i = skip_group(content, i + 1, b'[', b']');
             continue;
         }
@@ -923,7 +954,7 @@ fn tokenize(content: &str, rattle: bool) -> Vec<Tok> {
         };
         if let Some(kind) = kind {
             if matches!(kind, Kind::Semi | Kind::LBrace | Kind::RBrace) {
-                test_only = false;
+                test_only = file_test;
             }
             out.push(Tok {
                 start: i,

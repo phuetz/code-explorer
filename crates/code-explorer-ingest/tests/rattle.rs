@@ -1247,3 +1247,23 @@ async fn cross_package_reexport_does_not_bypass_private_constructor() {
     assert!(!has_edge(&graph, RelationshipType::Calls, "call", "live"));
     assert!(has_edge(&graph, RelationshipType::Calls, "valid", "live"));
 }
+
+#[tokio::test]
+async fn cross_package_conditional_exports() {
+    let (_, graph) = analyze_files("conditional", &[
+        ("crates/units/src/lib.rt", r#"
+pub mod mocks;
+#[cfg(all(unix, test))] pub fn helper() {}
+#[cfg(any(test, unix))] pub fn live() {}
+"#),
+        ("crates/units/src/mocks.rt", "#![cfg(test)]\npub mod nested; pub fn first() {} pub fn second() {}"),
+        ("crates/units/src/mocks/nested.rt", "pub fn third() {}"),
+        ("crates/app/src/main.rt", "fn call() { units::helper(); units::live(); units::mocks::first(); units::mocks::second(); units::mocks::nested::third(); }"),
+    ]).await;
+    let calls: Vec<_> = graph
+        .iter_relationships()
+        .filter(|e| e.rel_type == RelationshipType::Calls)
+        .map(|e| e.target_id.rsplit(':').next().unwrap())
+        .collect();
+    assert_eq!(calls, ["live"]);
+}

@@ -2041,7 +2041,12 @@ impl RustWorkspace {
             return Some(hit.clone());
         }
         let content = self.content_of(module_file)?;
-        let decls = mod_decls(&content);
+        let mut decls = mod_decls(&content);
+        if module_file.ends_with(".rt") && scan::rattle_file_requires_test(&content) {
+            for decl in &mut decls {
+                decl.public = false;
+            }
+        }
         self.mod_decl_cache
             .borrow_mut()
             .insert(module_file.to_string(), decls.clone());
